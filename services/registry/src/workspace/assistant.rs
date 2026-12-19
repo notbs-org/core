@@ -49,8 +49,8 @@ use tools::{Citation, Context, Invocation, Outcome, SeenIds, Tool};
 use uuid::Uuid;
 
 pub(in crate::workspace) use actions::{
-    Kind, Prepared, import as import_command, recognize as recognize_command,
-    stock_import as stock_import_command,
+    Kind, Prepared, forms as command_forms, import as import_command,
+    recognize as recognize_command, stock_import as stock_import_command,
 };
 pub(in crate::workspace) use local::Local;
 pub(in crate::workspace) use lookup::{

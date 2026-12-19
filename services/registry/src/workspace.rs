@@ -209,6 +209,25 @@ fn clarify_assistant(
     })
 }
 
+/// No model understands free phrasing here: name the fixed command sentences this person
+/// may use, then related exact questions.
+fn without_model(
+    workspace: &Workspace,
+    grants: &Grants,
+    typed: &[assistant::Offered],
+    question: &str,
+    language: assistant::Language,
+) -> Json<ResultBody> {
+    let mut examples = assistant::command_forms(&grants.catalog, &workspace.owners, language);
+    examples.extend(assistant::lookup_examples(typed, question, language));
+    Json(ResultBody::Clarification {
+        reason: Clarification::ModelDisabled,
+        message: None,
+        capabilities: assistant::capabilities(typed),
+        examples,
+    })
+}
+
 /// An empty plain search in the assistant, as a sentence that says what was searched.
 fn nothing_found(
     searched: assistant::Searched,
@@ -672,6 +691,12 @@ async fn evaluate_goal(
                 return Ok(clarify(Clarification::Warehouse));
             }
             let Some(model) = workspace.model().filter(|_| goal.allow_model) else {
+                if assistant_mode {
+                    let typed = typed_tools(&workspace, &grants, &bearer).await;
+                    return Ok(without_model(
+                        &workspace, &grants, &typed, question, language,
+                    ));
+                }
                 return Ok(clarify(Clarification::ModelDisabled));
             };
             match model.classify(grants.scope, question, candidate).await {
@@ -808,12 +833,7 @@ async fn assistant_goal(
         .transpose()?;
     let typed = typed_tools(workspace, grants, bearer).await;
     if !goal.allow_model {
-        return Ok(clarify_assistant(
-            Clarification::ModelDisabled,
-            &typed,
-            question,
-            language,
-        ));
+        return Ok(without_model(workspace, grants, &typed, question, language));
     }
     let previous = workspace.memory.recall(grants.scope, session);
     let managed;
@@ -833,7 +853,7 @@ async fn assistant_goal(
         None => workspace.assistant(),
     };
     let Some(assistant) = selected else {
-        return Ok(clarify(Clarification::ModelDisabled));
+        return Ok(without_model(workspace, grants, &typed, question, language));
     };
     let request = assistant::Request {
         progress,

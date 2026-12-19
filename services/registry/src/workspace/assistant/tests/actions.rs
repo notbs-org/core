@@ -1113,3 +1113,166 @@ async fn a_quotation_is_mailed_to_the_customer_only_after_confirmation() {
         "Sie dürfen keine Angebote per E-Mail senden; es fehlt documents.mail.send."
     );
 }
+
+/// The owner request a proposal will send, without the ids each proposal draws afresh.
+fn owner_request(body: &Value) -> Value {
+    let mut request = body["proposal"]["request"].clone();
+    if let Some(body) = request["body"].as_object_mut() {
+        for fresh in ["id", "command_id", "order_id"] {
+            body.remove(fresh);
+        }
+    }
+    request
+}
+
+#[tokio::test]
+async fn the_short_goal_one_sentences_prepare_the_same_proposals_without_a_model() {
+    let owner = owners(Arc::default()).await;
+    let gateway = Gateway::start_with_config(&WRITERS, config(&owner, None), None).await;
+    let request = |body: &Value| {
+        assert_eq!(body["source"], "deterministic", "{body}");
+        assert_eq!(body["proposal"]["status"], "pending", "{body}");
+        (body["proposal"]["command"].clone(), owner_request(body))
+    };
+    for (short, long) in [
+        (
+            "Angebot Kunde Synthetic Works: 2× machines",
+            "Create a quotation for 2 machines for customer Synthetic Works",
+        ),
+        (
+            "Quotation customer Synthetic Works: 2× machines",
+            "Create a quotation for 2 machines for customer Synthetic Works",
+        ),
+        (
+            "Auftrag aus Angebot SQ-00000012",
+            "Convert quotation SQ-00000012 into an order",
+        ),
+        (
+            "Fehlteile für Auftrag 42 bestellen",
+            "Order the missing parts for order 42",
+        ),
+        (
+            "Order missing parts for order 42",
+            "Order the missing parts for order 42",
+        ),
+        (
+            "Wareneingang PO-00000007",
+            "Receive purchase order PO-00000007",
+        ),
+        (
+            "Goods receipt PO-00000007",
+            "Receive purchase order PO-00000007",
+        ),
+        ("Auftrag 42 versenden", "Ship order 42"),
+    ] {
+        let (status, body) = gateway.ask(short).await;
+        assert_eq!(status, 200, "{short}: {body}");
+        let (_, expected) = gateway.ask(long).await;
+        assert_eq!(request(&body), request(&expected), "{short}");
+    }
+    // The German sentences are answered in German.
+    let (_, body) = gateway.ask("Auftrag 42 versenden").await;
+    assert!(
+        body["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with("Aus Auftrag SO-00000042 liefern"),
+        "{body}"
+    );
+    assert!(writes(&owner).is_empty());
+}
+
+#[tokio::test]
+async fn a_fixed_quotation_sentence_prepares_what_the_model_proposes() {
+    let owner = owners(Arc::default()).await;
+    let model = scripted(vec![
+        tool(
+            "partner_search",
+            &json!({"role": "customer", "query": "Synthetic Works"}),
+        ),
+        tool("article_search", &json!({"query": "machine"})),
+        completion(
+            &json!({"action": "propose", "command": "propose_quotation", "arguments": {
+                "customer_id": CUSTOMER_ID,
+                "lines": [{"article_id": ARTICLE_ID, "quantity": 2}]}})
+            .to_string(),
+            Some((300, 20)),
+        ),
+    ])
+    .await;
+    let setup = Setup::new();
+    let with_model = Gateway::start_with_config(
+        &WRITERS,
+        config(&owner, Some(setup.model(model.addr))),
+        None,
+    )
+    .await;
+    let (_, proposed) = with_model
+        .ask("Synthetic Works wants two of our machines, please prepare an offer")
+        .await;
+    assert_eq!(proposed["source"], "model", "{proposed}");
+    let without = Gateway::start_with_config(&WRITERS, config(&owner, None), None).await;
+    let (_, fixed) = without
+        .ask("Quotation customer Synthetic Works: 2× machines")
+        .await;
+    assert_eq!(fixed["source"], "deterministic", "{fixed}");
+    assert_eq!(
+        fixed["proposal"]["command"],
+        proposed["proposal"]["command"]
+    );
+    assert_eq!(owner_request(&fixed), owner_request(&proposed));
+    assert_eq!(
+        fixed["proposal"]["summary"],
+        proposed["proposal"]["summary"]
+    );
+    assert!(writes(&owner).is_empty());
+}
+
+#[tokio::test]
+async fn without_a_model_free_phrasing_is_answered_with_the_fixed_sentences() {
+    let owner = owners(Arc::default()).await;
+    let gateway = Gateway::start_with_config(&WRITERS, config(&owner, None), None).await;
+    let (status, body) = gateway
+        .ask("Synthetic Works wants two of our machines, please prepare an offer")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(super::reason(&body), "model_disabled");
+    assert_eq!(
+        body["examples"],
+        json!([
+            "Quotation customer Example Ltd: 2× NM-1000",
+            "Order from quotation SQ-00000012",
+            "Order missing parts for order 42",
+            "Goods receipt PO-00000007",
+            "Ship order 42",
+        ]),
+        "{body}"
+    );
+    let (_, body) = gateway
+        .ask("Bitte bereite für Synthetic Works ein Angebot über zwei Maschinen vor")
+        .await;
+    assert_eq!(super::reason(&body), "model_disabled");
+    assert_eq!(
+        body["examples"][0], "Angebot Kunde Beispiel GmbH: 2× NM-1000",
+        "{body}"
+    );
+    assert_eq!(body["examples"][4], "Auftrag 42 versenden");
+
+    // Only the sentences this person may use are named.
+    let gateway = Gateway::start_with_config(
+        &[
+            "sales.order.read",
+            "inventory.reservation.read",
+            "inventory.shipment.write",
+        ],
+        config(&owner, None),
+        None,
+    )
+    .await;
+    let (_, body) = gateway
+        .ask("Synthetic Works wants two of our machines, please prepare an offer")
+        .await;
+    assert_eq!(super::reason(&body), "model_disabled");
+    assert_eq!(body["examples"], json!(["Ship order 42"]), "{body}");
+    assert!(writes(&owner).is_empty());
+}

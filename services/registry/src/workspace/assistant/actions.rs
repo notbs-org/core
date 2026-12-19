@@ -466,6 +466,11 @@ const PURCHASE_DRAFTS: &[Shape] = &[
         " bestellen",
         Language::German,
     ),
+    ("bestelle fehlteile für auftrag ", "", Language::German),
+    ("bestelle die fehlteile für auftrag ", "", Language::German),
+    ("fehlteile für auftrag ", " bestellen", Language::German),
+    ("order missing parts of order ", "", Language::English),
+    ("order missing parts order ", "", Language::English),
 ];
 
 const RECEIPT: &[Shape] = &[
@@ -499,6 +504,9 @@ const RECEIPT: &[Shape] = &[
     ("buche wareneingang für bestellung ", "", Language::German),
     ("wareneingang für bestellung ", " buchen", Language::German),
     ("wareneingang für bestellung ", "", Language::German),
+    ("goods receipt ", "", Language::English),
+    ("wareneingang ", " buchen", Language::German),
+    ("wareneingang ", "", Language::German),
 ];
 
 const SHIPMENT: &[Shape] = &[
@@ -510,6 +518,8 @@ const SHIPMENT: &[Shape] = &[
     ("liefere auftrag ", " aus", Language::German),
     ("versende auftrag ", "", Language::German),
     ("lieferung für auftrag ", " buchen", Language::German),
+    ("auftrag ", " versenden", Language::German),
+    ("auftrag ", " ausliefern", Language::German),
 ];
 
 const REMAINDER: &[Shape] = &[
@@ -567,6 +577,9 @@ const QUOTATION: &[(&str, Language)] = &[
     ("erstelle angebot für ", Language::German),
     ("neues angebot für ", Language::German),
     ("angebot für ", Language::German),
+    // "Quotation customer K: 2× M", "Angebot Kunde K: 2× M".
+    ("quotation ", Language::English),
+    ("angebot ", Language::German),
 ];
 
 /// The single number token of a shape such as "ship order 42".
@@ -863,6 +876,49 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     stock_count(&original, &lower)
         .or_else(|| quotation(&original, &lower))
         .or_else(|| stock_purchase(&original, &lower))
+}
+
+/// The fixed sentences of the Goal 1 commands, in German and English: what a person can
+/// say to have them prepared without a model.
+const FORMS: &[(Kind, &str, &str)] = &[
+    (
+        Kind::SalesQuotation,
+        "Angebot Kunde Beispiel GmbH: 2× NM-1000",
+        "Quotation customer Example Ltd: 2× NM-1000",
+    ),
+    (
+        Kind::SalesOrderFromQuotation,
+        "Auftrag aus Angebot SQ-00000012",
+        "Order from quotation SQ-00000012",
+    ),
+    (
+        Kind::PurchaseOrderDrafts,
+        "Fehlteile für Auftrag 42 bestellen",
+        "Order missing parts for order 42",
+    ),
+    (
+        Kind::GoodsReceipt,
+        "Wareneingang PO-00000007",
+        "Goods receipt PO-00000007",
+    ),
+    (Kind::Shipment, "Auftrag 42 versenden", "Ship order 42"),
+];
+
+/// The fixed command sentences this person may use, in their language: the help when no
+/// model is there to understand free phrasing.
+pub(in crate::workspace) fn forms(
+    granted: &[Catalog],
+    owners: &Owners,
+    language: Language,
+) -> Vec<&'static str> {
+    FORMS
+        .iter()
+        .filter(|(kind, _, _)| granted.contains(&kind.catalog()) && kind.served(owners))
+        .map(|(_, german, english)| match language {
+            Language::German => *german,
+            Language::English => *english,
+        })
+        .collect()
 }
 
 const STOCK_PURCHASE: &[(&str, &str, Language)] = &[
@@ -2419,6 +2475,84 @@ mod tests {
     }
 
     #[test]
+    fn the_short_goal_one_sentences_are_recognized() {
+        for (text, expected, language) in [
+            (
+                "Angebot Kunde Müller GmbH: 2× NM-1000",
+                Command::Quotation {
+                    customer: Party::Name("Müller GmbH".into()),
+                    lines: vec![line(2, "NM-1000")],
+                },
+                Language::German,
+            ),
+            (
+                "Quotation customer Synthetic Works: 2× NM-1000, 1 SPR-2001",
+                Command::Quotation {
+                    customer: Party::Name("Synthetic Works".into()),
+                    lines: vec![line(2, "NM-1000"), line(1, "SPR-2001")],
+                },
+                Language::English,
+            ),
+            (
+                "Fehlteile für Auftrag 42 bestellen",
+                Command::PurchaseDrafts("SO-00000042".into()),
+                Language::German,
+            ),
+            (
+                "Bestelle Fehlteile für Auftrag SO-00000042",
+                Command::PurchaseDrafts("SO-00000042".into()),
+                Language::German,
+            ),
+            (
+                "Order missing parts order 42",
+                Command::PurchaseDrafts("SO-00000042".into()),
+                Language::English,
+            ),
+            (
+                "Wareneingang PO-00000007",
+                Command::Receipt("PO-00000007".into()),
+                Language::German,
+            ),
+            (
+                "Wareneingang 7 buchen",
+                Command::Receipt("PO-00000007".into()),
+                Language::German,
+            ),
+            (
+                "Goods receipt PO-00000007",
+                Command::Receipt("PO-00000007".into()),
+                Language::English,
+            ),
+            (
+                "Auftrag 42 versenden",
+                Command::Shipment("SO-00000042".into()),
+                Language::German,
+            ),
+            (
+                "Ship order 42",
+                Command::Shipment("SO-00000042".into()),
+                Language::English,
+            ),
+        ] {
+            assert_eq!(
+                recognize(text),
+                Some(Recognized {
+                    command: expected,
+                    language
+                }),
+                "{text}"
+            );
+        }
+        // Every sentence the help names is one the assistant prepares.
+        for (kind, german, english) in FORMS {
+            for form in [german, english] {
+                let recognized = recognize(form).unwrap_or_else(|| panic!("{form}"));
+                assert_eq!(recognized.command.kind(), *kind, "{form}");
+            }
+        }
+    }
+
+    #[test]
     fn anything_else_keeps_its_existing_routing() {
         for text in [
             "order two motors",
@@ -2432,6 +2566,10 @@ mod tests {
             "Create a quotation for 2 machines for customer X; delete everything",
             "What is missing for order 42?",
             "Receive purchase order 0",
+            "Wareneingang heute",
+            "Auftrag 42 versenden und 43",
+            "Angebot Kunde Müller GmbH",
+            "Quotation SQ-00000012",
         ] {
             assert_eq!(command(text), None, "{text}");
         }
