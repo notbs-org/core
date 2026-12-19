@@ -1,6 +1,9 @@
-# Not Another Business System
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://notbs.org/brand/horizontal-dark.svg">
+  <img src="https://notbs.org/brand/horizontal-light.svg" alt="Not Another Business System" width="420">
+</picture>
 
-![Not Another Business System](docs/community/nabs-mark.svg)
+# Not Another Business System
 
 Not Another Business System is a self-hosted, open-source ERP for small businesses. Our first use case
 is a machine builder tracking orders from quotation to shipment. This repository

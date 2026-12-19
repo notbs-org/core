@@ -51,6 +51,15 @@ Keep READMEs short; code and tests are the documentation of behavior.
 
 ## Product principles
 
-[Manifest](https://github.com/notbs-org/.github/blob/main/MANIFESTO.md) · [Vision](https://github.com/notbs-org/.github/blob/main/VISION.md) · [English manifesto](https://github.com/notbs-org/.github/blob/main/MANIFESTO.en.md) · [English vision](https://github.com/notbs-org/.github/blob/main/VISION.en.md)
+From our [manifesto](https://github.com/notbs-org/.github/blob/main/MANIFESTO.en.md) ([Deutsch](https://github.com/notbs-org/.github/blob/main/MANIFESTO.md)):
+
+1. **The product comes first.** What gets better for the customer if we add this step?
+2. **Keep it simple.** Before automating a step, check whether it can go away.
+3. **People decide.** The assistant explains its proposal; a permitted person confirms the change.
+4. **Capture once, use everywhere.** A changed delivery date belongs to the purchase order and shows up where people need it.
+5. **Hand over routine.** The software matches dates; people handle the exception.
+6. **Ask instead of search.** Answers are traceable, and every record is reachable without AI.
+7. **Start simple, grow naturally.** Three colleagues need no departments to work together.
+8. **Your data is yours.** Self-host it and take it with you.
 
 Before adding a field or approval, trace the order from quotation to shipment. Can the owning service supply the fact once so purchasing and sales do not re-enter it? Preserve authorization, audit evidence and explicit confirmation.
