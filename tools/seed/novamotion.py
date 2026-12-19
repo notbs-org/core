@@ -96,10 +96,14 @@ def inventory(compose, tenant, organization, warehouse):
         key = {"tenantId": tenant, "organizationId": organization, "warehouseId": warehouse,
                "catalogSku": row["sku"], "productRevision": row["product_revision"], "unit": "EA"}
         balance = {"_id": key, "available": row["quantity"], "expected": 0, "schemaVersion": 1}
-        movement = {"_id": {"stock": key, "kind": "opening"}, "quantity": row["quantity"],
+        # Inventory's stock journal lists this movement kind as opening stock.
+        movement = {"_id": {"stock": key, "kind": "preview-opening"}, "quantity": row["quantity"],
                     "actor": "novamotion-seed", "schemaVersion": 1}
         statements.append(
             f"if (db.balances.countDocuments({{_id: {ejson(key)}}}) === 0) {{"
+            # Claim the key for whole-EA balances, as Inventory's own first write does.
+            f" db.stock_admissions.updateOne({{_id: {ejson(key)}}},"
+            f" {{$setOnInsert: {{representation: 'legacy-whole-ea'}}}}, {{upsert: true}});"
             f" db.balances.insertOne({ejson(balance)});"
             + (f" db.stock_movements.insertOne(Object.assign({ejson(movement)}, {{createdAt: new Date()}}));"
                if row["quantity"] else "")
