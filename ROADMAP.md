@@ -15,7 +15,7 @@ It keeps no ledger, chart of accounts, postings or period close.
 
 | Step | What the user can do | State | Issues |
 |---|---|---|---|
-| 0. Foundation | Exact quantities and money, consistent errors and service boundaries | in progress | [#633](https://github.com/notbs-org/core/issues/633) [#634](https://github.com/notbs-org/core/issues/634) |
+| 0. Foundation | Exact quantities and money, consistent errors and service boundaries; no demo code in services | done | [#633](https://github.com/notbs-org/core/issues/633) [#634](https://github.com/notbs-org/core/issues/634) |
 | 1. Master data | Customers, suppliers, articles with unit and price, sold from Master Data | done | [#636](https://github.com/notbs-org/core/issues/636) [#671](https://github.com/notbs-org/core/issues/671) |
 | 2. Quotation | Quotation with several lines, price basis per N units | done | [#637](https://github.com/notbs-org/core/issues/637) [#673](https://github.com/notbs-org/core/issues/673) |
 | 3. Order | Convert the quotation into an order and confirm it | done | [#638](https://github.com/notbs-org/core/issues/638) |
@@ -30,11 +30,12 @@ See [Using Not Another Business System](https://notbs.org/docs/using-nabs/) for 
 
 ### Remaining work
 
-- Invoices for delivered orders and incoming payments ([#768](https://github.com/notbs-org/core/issues/768)).
-- Article versions through purchasing, stock and shipped units ([#753](https://github.com/notbs-org/core/issues/753)).
-- Supplier order confirmations by mail and proposals from incoming mail ([#689](https://github.com/notbs-org/core/issues/689), [#652](https://github.com/notbs-org/core/issues/652)).
+- Inbound mail: forward a document, get a prepared proposal ([#652](https://github.com/notbs-org/core/issues/652)).
 - Company profile changes prepared by the assistant ([#696](https://github.com/notbs-org/core/issues/696)).
 - Every Goal 1 action without a language model ([#690](https://github.com/notbs-org/core/issues/690)).
+
+Invoices, incoming payments, supplier invoices, open items and the export to the tax advisor are done.
+Still open from invoicing: bank statement import and receiving e-invoices.
 
 The reference scenario for the whole goal is the end-to-end test
 [tests/integration/machine_builder.py](tests/integration/machine_builder.py).
@@ -53,7 +54,7 @@ or `area:X0N` label. ● = part of Goal 1.
 | 03 | Inventory, stock and warehouse | ● |
 | 04 | Sales, quotations and orders | ● |
 | 05 | Procurement and suppliers | ● |
-| 06 | Manufacturing, BOM and production | |
+| 06 | Manufacturing, BOM and production | Goal 2 |
 | 07 | Fulfillment, shipping and delivery | ● |
 | 08 | Resources, capacity and planning | |
 | 09 | Costing, actuals and forecasting | |
@@ -63,7 +64,7 @@ or `area:X0N` label. ● = part of Goal 1.
 | 13 | Assets, rental and maintenance | |
 | 14 | Documents, PLM and external integrations | |
 | 15 | Regulatory intelligence and compliance | |
-| 16 | Solution designer and industry adaptation | |
+| 16 | Solution designer and industry adaptation | Goal 3 |
 
 | Area | Scope | Goal 1 |
 |---|---|---|
@@ -75,20 +76,31 @@ or `area:X0N` label. ● = part of Goal 1.
 ## Next goals
 
 Each goal is again a vertical cut a real business can use end to end, kept small and assistant-first.
+New capabilities start as a published contract (API first); the UI and the assistant use the same API.
 
-1. **Goal 2: Invoicing and incoming payments** (stages 11, 07): invoice from shipment and service lines,
-   gapless numbers, cancellation as its own document, VAT per rate, open items, payments and bank
-   statement import, supplier invoices checked against purchase order and receipt, export to the tax
-   advisor. No own general ledger. German firms must be able to receive e-invoices since 2025.
-2. **Goal 3: Own production** (stages 06, 08): one BOM with revisions, production order from sales order
-   or stock, material issue, good quantity and scrap; measured quantities for a small sawmill.
+1. **Goal 2: Own assembly to order** (stages 06, 03, 08): the machine builder assembles machines for
+   customer orders from purchased parts. Order → BOM revision → missing parts bought → goods receipt →
+   **assembly order → completion** (components consumed, finished machine with serial number) →
+   shipment → invoice. One end-to-end test with fixed stock numbers, partial deliveries and repeated
+   submissions. When a supplier confirms a part two days late, the affected assembly and customer
+   orders show one exception on Today with the reason and the next steps, with and without the
+   assistant. The process bar shows two variants of the same company: trading goods and own assembly.
+   Assembly is switched on per company; without BOMs nothing of it shows. No routings, machine capacity
+   or shifts yet.
+2. **Goal 3: A small bookstore** (stages 03, 16): the test that the system is industry-neutral. Two
+   people, sales floor and back room with shelves, books by ISBN with author and publisher as article
+   attributes, receive, shelve, reserve for a customer, move between shelves, hand over, reorder below a
+   threshold. Physical, reserved and available stock stay correct at every step. Nothing of
+   manufacturing is needed or shown, and no bookstore-specific code is added to the services.
 3. **Goal 4: Service and maintenance of delivered machines** (stages 10, 13): installed base by serial
-   number, service orders with hours and spare parts, maintenance reminders, billed through Goal 2.
+   number, service orders with hours and spare parts, maintenance reminders, billed with the existing
+   invoices.
 4. **Goal 5: Actual costs per order** (stage 09): planned against actual cost and margin per order.
 
 Later, when a customer needs it: quality and complaints (stage 12), Machinery Regulation hints in the
 assistant (stage 15, possibly earlier as a small slice because the regulation applies from 2027-01-20),
-and integrations, data export and localisation (stage 14).
+and integrations, data export and localisation (stage 14); larger manufacturing with routings,
+machine capacity and shifts (stages 06, 08), measured quantities for a small sawmill (stage 06).
 
 ## How we decide
 

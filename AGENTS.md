@@ -6,10 +6,11 @@ current goal and [docs/architecture.md](docs/architecture.md) for the boundaries
 
 ## Current focus
 
-One process, end to end: a small machine-building company that **buys all parts** (no own
-production) and keeps **at most one small warehouse**: quotation → order → purchase → goods
-receipt → shipment. Prefer work that moves this process forward. Do not start new domains,
-preview slices or demo-only code paths.
+Goal 1 (quotation → order → purchase → goods receipt → shipment → invoice) works end to end. Next is
+**Goal 2: own assembly to order** in [ROADMAP.md](ROADMAP.md): assembly order from the customer order's
+BOM, completion consumes components and adds the finished machine, and a late supplier part shows up
+as one exception. Keep it to assembly: no routings, machine capacity or shifts. Do not add demo-only
+code paths or industry-specific branches.
 
 ## Rules that matter
 
