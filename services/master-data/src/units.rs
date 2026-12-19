@@ -66,34 +66,6 @@ impl Unit {
     }
 }
 
-pub(crate) async fn seed_preview(
-    store: &Store,
-    scope: Scope,
-    id: Uuid,
-    code: &str,
-) -> std::io::Result<()> {
-    use std::io::Error;
-    let unit = Unit {
-        id,
-        ..Unit::register(scope, RegisterUnit { code: code.into() }).map_err(Error::other)?
-    };
-    match store.insert_unit(&unit).await {
-        Ok(()) => Ok(()),
-        Err(InsertError::Conflict) => {
-            let existing = store
-                .get_unit(scope, id)
-                .await
-                .map_err(|_| Error::other("Cannot verify NovaMotion unit replay"))?;
-            if existing.is_some_and(|existing| existing.code == code) {
-                Ok(())
-            } else {
-                Err(Error::other("NovaMotion unit seed identity conflict"))
-            }
-        }
-        Err(InsertError::Database(_)) => Err(Error::other("Cannot persist NovaMotion unit seed")),
-    }
-}
-
 pub(crate) fn valid_code(code: &str) -> bool {
     (1..=16).contains(&code.len())
         && code.as_bytes()[0].is_ascii_uppercase()

@@ -48,15 +48,6 @@ services:
     depends_on:
       inventory-db-init:
         condition: service_completed_successfully
-  inventory-seed:
-    <<: *inventory
-    profiles: ["seed"]
-    command: ["seed-preview"]
-    environment:
-      <<: [*warehouse, *inventory-env]
-    depends_on:
-      inventory-db-init:
-        condition: service_completed_successfully
   inventory-consumer-init:
     <<: *inventory
     command: ["provision-consumer"]

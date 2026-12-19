@@ -258,7 +258,7 @@ def main():
         raise RuntimeError("Run against a fresh, explicitly named test stack")
     wait_until_ready(SALES)
     wait_until_ready(INVENTORY)
-    manage("run", "--rm", "-T", "--no-deps", "inventory-seed", "provision-warehouse")
+    manage("run", "--rm", "-T", "--no-deps", "inventory", "provision-warehouse")
     bins, shipping = seed_warehouse("PARTIAL-SHIPPING", [("A", 6)])
     source_bins, source = seed_warehouse("PARTIAL-SOURCE", [("A", 4)])
     second_bins, second = seed_warehouse("PARTIAL-SECOND", [("A", 3)], "NM-2000")

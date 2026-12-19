@@ -137,7 +137,6 @@ pub(crate) async fn get(
     Path(order_id): Path<String>,
 ) -> Result<Json<Coverage>, StatusCode> {
     let scope = authorize(&state.auth, &headers, READ)?;
-    state.automation_warehouse_for(scope)?;
     let order_id = Uuid::try_parse(&order_id)
         .ok()
         .filter(|id| !id.is_nil() && id.hyphenated().to_string() == order_id)

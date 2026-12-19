@@ -248,7 +248,9 @@ mod tests {
             organization: scope.organization,
             id: Uuid::new_v4(),
         };
-        preview::seed_warehouse(db, warehouse, true).await.unwrap();
+        preview::fixture::seed_warehouse(db, warehouse, true)
+            .await
+            .unwrap();
         preview::reserve_confirmed(db, warehouse, &sale)
             .await
             .unwrap();

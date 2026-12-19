@@ -30,37 +30,8 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
-    pub(super) fn reservation_filter(
-        &self,
-        scope: Scope,
-        line: &Document,
-    ) -> Result<Document, StatusCode> {
-        let mut filter = doc! {"_id": line, "sourceEventId": {"$exists": true}};
-        if let Some(warehouse) = self.automation_warehouse_for(scope)? {
-            filter.insert(
-                "stock",
-                warehouse.stock_key(
-                    preview::AUTOMATION_PRODUCT,
-                    Some(preview::AUTOMATION_REVISION),
-                ),
-            );
-        }
-        Ok(filter)
-    }
-
-    pub(super) fn automation_warehouse_for(
-        &self,
-        scope: Scope,
-    ) -> Result<Option<preview::Warehouse>, StatusCode> {
-        let warehouse = self
-            .stock_warehouse
-            .filter(|warehouse| *warehouse == preview::AUTOMATION_WAREHOUSE);
-        if warehouse.is_some_and(|warehouse| {
-            scope.tenant != warehouse.tenant || scope.organization != warehouse.organization
-        }) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        Ok(warehouse)
+    pub(super) fn reservation_filter(line: &Document) -> Document {
+        doc! {"_id": line, "sourceEventId": {"$exists": true}}
     }
 }
 
@@ -157,7 +128,7 @@ async fn lookup(
         order,
         line,
     );
-    let selector = state.reservation_filter(scope, &key)?;
+    let selector = Inventory::reservation_filter(&key);
     let row = preview::reservations(&state.db)
         .find_one(selector)
         .await
@@ -168,7 +139,7 @@ async fn lookup(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-pub(super) async fn serve(automation: Option<preview::Warehouse>) -> io::Result<()> {
+pub(super) async fn serve() -> io::Result<()> {
     let auth = Auth::load(
         &preview::required("NABS_IDENTITY_POLICY")?,
         &preview::required("NABS_ISSUER_JWKS")?,
@@ -178,11 +149,7 @@ pub(super) async fn serve(automation: Option<preview::Warehouse>) -> io::Result<
     let lifecycle = Lifecycle::default();
     let probe_lifecycle = lifecycle.clone();
     let ping = Arc::new(Ping::new(db.clone()));
-    let shortage_notifications = if automation.is_none() {
-        material_plan::shortage_notification::configured_scope()?
-    } else {
-        None
-    };
+    let shortage_notifications = material_plan::shortage_notification::configured_scope()?;
     let router = Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
         .merge(nabs_service_runtime::version::router("inventory"))
@@ -216,19 +183,15 @@ pub(super) async fn serve(automation: Option<preview::Warehouse>) -> io::Result<
         "/v1/inventory/reservations/{order_id}/{line_id}/material-plan/procurement-handoff",
         get(material_plan::handoff::get).post(material_plan::handoff::send),
     );
-    let router = if automation.is_some() {
-        router
-    } else {
-        let warehouses = preview::Warehouses::serving();
-        let router = crate::stock_correction::http::routes(router, warehouses);
-        let router = crate::stock_import::routes(router, warehouses);
-        crate::warehouse::stock_run::routes(crate::warehouse::routes(router))?
-            .layer(Extension(crate::warehouse::order_admission::sales_peer()?))
-            .route(
-                material_plan::shortages::PATH,
-                get(material_plan::shortages::get),
-            )
-    };
+    let warehouses = preview::Warehouses::serving();
+    let router = crate::stock_correction::http::routes(router, warehouses);
+    let router = crate::stock_import::routes(router, warehouses);
+    let router = crate::warehouse::stock_run::routes(crate::warehouse::routes(router))?
+        .layer(Extension(crate::warehouse::order_admission::sales_peer()?))
+        .route(
+            material_plan::shortages::PATH,
+            get(material_plan::shortages::get),
+        );
     let router = router
         .layer(DefaultBodyLimit::max(1024))
         .layer(middleware::from_fn(
@@ -248,7 +211,7 @@ pub(super) async fn serve(automation: Option<preview::Warehouse>) -> io::Result<
         .with_state(Inventory {
             db,
             auth,
-            stock_warehouse: automation.or_else(|| preview::Warehouse::load_legacy().ok()),
+            stock_warehouse: preview::Warehouse::load().ok(),
         });
     // Keep hostnames as well as numeric bind addresses.
     let bind =

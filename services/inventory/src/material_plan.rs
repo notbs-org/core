@@ -224,14 +224,6 @@ fn plans(db: &Database) -> Collection<Document> {
     db.collection("material_plans")
 }
 
-fn plan_filter(id: &Document, automation: Option<Warehouse>) -> Document {
-    let mut filter = doc! {"_id": id};
-    if let Some(warehouse) = automation {
-        filter.insert("plan.warehouse_id", warehouse.id.to_string());
-    }
-    filter
-}
-
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum PlanView {
@@ -259,9 +251,8 @@ async fn read(
 ) -> Result<PlanView, StatusCode> {
     let scope = authorize(&state.auth, headers, READ)?;
     let id = key(scope, order, line)?;
-    let selector = plan_filter(&id, state.automation_warehouse_for(scope)?);
     let record = plans(&state.db)
-        .find_one(selector)
+        .find_one(doc! {"_id": &id})
         .await
         .map_err(|_| UNAVAILABLE)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -299,26 +290,21 @@ pub(super) async fn create(
         return Err(StatusCode::BAD_REQUEST);
     }
     let id = key(scope, order, line)?;
-    let automation = state.automation_warehouse_for(scope)?;
-    let selector = plan_filter(&id, automation);
     if let Some(record) = plans(&state.db)
-        .find_one(selector)
+        .find_one(doc! {"_id": &id})
         .await
         .map_err(|_| UNAVAILABLE)?
     {
         admitted_path(&record, PlanPath::Legacy)?;
         return Ok((StatusCode::OK, Json(legacy_record::<Record>(record)?.plan)));
     }
-    let selector = state.reservation_filter(scope, &id)?;
+    let selector = Inventory::reservation_filter(&id);
     let row = preview::reservations(&state.db)
         .find_one(selector)
         .await
         .map_err(|_| UNAVAILABLE)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let demand = Demand::read(scope, order, line, &row).ok_or(UNAVAILABLE)?;
-    if demand.warehouse == preview::AUTOMATION_WAREHOUSE && automation.is_none() {
-        return Err(StatusCode::FORBIDDEN);
-    }
     if demand.pieces == 0 || row.contains_key("cancellation") {
         return Err(CONFLICT);
     }
@@ -494,11 +480,6 @@ async fn commit_plan(
     {
         admitted_path(&existing, PlanPath::Legacy).map_err(Error::custom)?;
         let record: Record = legacy_record(existing).map_err(Error::custom)?;
-        if demand.warehouse == preview::AUTOMATION_WAREHOUSE
-            && record.plan.warehouse_id != demand.warehouse.id
-        {
-            return Err(Error::custom(PlanningFailure::LineChanged));
-        }
         return Ok((record.plan, false));
     }
     claim_reservation(session, reservations, id, demand, *plan_id).await?;

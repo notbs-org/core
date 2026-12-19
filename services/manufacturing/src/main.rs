@@ -1,7 +1,6 @@
 mod bom;
 mod domain;
 mod measured_run;
-mod priced_product_seed;
 mod stock_run;
 mod structure;
 
@@ -16,7 +15,7 @@ use axum::{
 use domain::{Catalog, Demand, PlanError};
 use mongodb::{
     Collection, Database,
-    bson::{self, Document, doc},
+    bson::{Document, doc},
 };
 use nabs_identity::{Auth, Denial, Scope};
 use nabs_owner_http::set_no_store_bearer_headers;
@@ -66,11 +65,7 @@ async fn main() -> io::Result<()> {
 }
 
 async fn run(database: Database) -> io::Result<()> {
-    match env::args().nth(1).as_deref() {
-        Some("seed-preview") => seed(database.collection("catalogs")).await,
-        Some("seed-preview-automation-product") => {
-            priced_product_seed::seed(database.collection("catalogs")).await
-        }
+    match env::args().nth(1) {
         None => serve(database).await,
         Some(_) => Err(io::Error::other("Unknown manufacturing command")),
     }
@@ -131,9 +126,6 @@ async fn serve(database: Database) -> io::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     lifecycle.mark_started();
     tracing::info!("Manufacturing planning listening");
-    if preview_diagnostic_codes() {
-        println!("nabs-diagnostic-v1 manufacturing_listening");
-    }
     axum::serve(
         listener,
         router.layer(axum::middleware::map_response(
@@ -159,42 +151,8 @@ async fn ready(lifecycle: &Lifecycle, ping: &Ping) -> StatusCode {
     }
 }
 
-async fn seed(catalogs: Collection<Record>) -> io::Result<()> {
-    let tenant = seed_scope("NABS_SEED_TENANT")?;
-    let organization = seed_scope("NABS_SEED_ORGANIZATION")?;
-    let catalog: Catalog =
-        serde_json::from_str(include_str!("novamotion.json")).map_err(io::Error::other)?;
-    catalog
-        .validate()
-        .map_err(|_| io::Error::other("Invalid manufacturing seed"))?;
-    let payload = bson::to_document(&catalog).map_err(io::Error::other)?;
-    catalogs
-        .update_one(
-            scope_filter(tenant, organization),
-            doc! { "$setOnInsert": {
-                "catalog": payload, "schemaVersion": 1,
-            }},
-        )
-        .upsert(true)
-        .await
-        .map_err(storage_failure)?;
-    tracing::info!("NovaMotion planning seed applied");
-    Ok(())
-}
-
-fn seed_scope(key: &'static str) -> io::Result<Uuid> {
-    Uuid::parse_str(&required(key)?)
-        .ok()
-        .filter(|id| !id.is_nil())
-        .ok_or_else(|| io::Error::other(format!("Invalid {key}")))
-}
-
 fn required(key: &'static str) -> io::Result<String> {
     config::required(key).map_err(|error| io::Error::other(error.to_string()))
-}
-
-fn preview_diagnostic_codes() -> bool {
-    env::var("NABS_PREVIEW_DIAGNOSTIC_CODES").as_deref() == Ok("1")
 }
 
 fn storage_failure(_: mongodb::error::Error) -> io::Error {
@@ -214,12 +172,7 @@ async fn load_record(app: &App, scope: Scope) -> Result<Option<Record>, StatusCo
     app.catalogs
         .find_one(scope_filter(scope.tenant, scope.organization))
         .await
-        .map_err(|_| {
-            if preview_diagnostic_codes() {
-                eprintln!("nabs-diagnostic-v1 plan_read_unavailable");
-            }
-            StatusCode::SERVICE_UNAVAILABLE
-        })
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
 /// The legacy catalog plus the released structure revisions below `roots`.

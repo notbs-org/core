@@ -1,0 +1,17 @@
+[
+  {"sku": "NM-1000", "name": "NovaMotion Linear Module 1000"},
+  {"sku": "NM-1100", "name": "Base frame assembly"},
+  {"sku": "NM-1200", "name": "Drive assembly"},
+  {"sku": "NM-2000", "name": "NovaMotion Frame Kit 2000"},
+  {"sku": "NM-CABLE", "name": "Cable kit"},
+  {"sku": "NM-COUPLING", "name": "Coupling"},
+  {"sku": "NM-ENDPLATE", "name": "End plate"},
+  {"sku": "NM-MOTOR", "name": "Servo motor"},
+  {"sku": "NM-PACK", "name": "Packaging kit"},
+  {"sku": "NM-PROFILE", "name": "Aluminium profile"},
+  {"sku": "NM-RAIL", "name": "Linear rail"},
+  {"sku": "NM-SCREW", "name": "Fastening screw"},
+  {"sku": "NM-SENSOR", "name": "Position sensor"},
+  {"sku": "NM-SPINDLE", "name": "Drive spindle"},
+  {"sku": "SVC-COMMISSION", "name": "Remote commissioning consultation"}
+]

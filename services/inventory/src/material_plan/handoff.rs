@@ -1,4 +1,4 @@
-use super::{CONFLICT, Plan, READ, UNAVAILABLE, key, legacy_record, plan_filter};
+use super::{CONFLICT, Plan, READ, UNAVAILABLE, key, legacy_record};
 use crate::values::count_unit;
 use crate::{
     netting::{Item, positive},
@@ -97,13 +97,6 @@ impl Contract for NettedPlan {
 }
 
 impl NettedPlan {
-    fn is_automation_shortage(&self) -> bool {
-        self.bom.sku == preview::AUTOMATION_PRODUCT
-            && self.bom.revision == preview::AUTOMATION_REVISION
-            && matches!(self.buy_rows.as_slice(), [row] if row.item.sku == "NM2-AUT-00001"
-                && row.item.revision.is_none() && row.unit == count_unit() && row.pieces == "4")
-    }
-
     fn project(plan: &Plan) -> Self {
         let mut buy_rows: Vec<_> = plan
             .materials
@@ -173,9 +166,8 @@ pub(crate) async fn get(
 ) -> Result<Json<View>, StatusCode> {
     let scope = authorize(&state.auth, &headers, READ)?;
     let id = key(scope, order, line)?;
-    let selector = plan_filter(&id, state.automation_warehouse_for(scope)?);
     let record = records(&state.db)
-        .find_one(selector)
+        .find_one(doc! {"_id": &id})
         .await
         .map_err(|_| UNAVAILABLE)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -197,8 +189,7 @@ pub(crate) async fn send(
         return Err(StatusCode::BAD_REQUEST);
     }
     let id = key(scope, order, line)?;
-    let automation = state.automation_warehouse_for(scope)?;
-    let selector = plan_filter(&id, automation);
+    let selector = doc! {"_id": &id};
     let records = records(&state.db);
     let row = records
         .find_one(selector.clone())
@@ -214,17 +205,7 @@ pub(crate) async fn send(
             .unwrap_or_else(|| doc! {"$exists": false}.into()),
     );
     let record: PreparedPlan = legacy_record(row)?;
-    if record.plan.warehouse_id == preview::AUTOMATION_WAREHOUSE.id && automation.is_none() {
-        return Err(StatusCode::FORBIDDEN);
-    }
     let payload = NettedPlan::project(&record.plan);
-    if automation.is_some()
-        && (payload.order_id != order
-            || payload.line_id != line
-            || !payload.is_automation_shortage())
-    {
-        return Err(CONFLICT);
-    }
     if let Some(handoff) = record.handoff {
         return Ok((StatusCode::OK, Json(view(record.plan.id, handoff))));
     }
@@ -338,8 +319,7 @@ pub(crate) async fn relay(scope: Warehouse) -> io::Result<()> {
             .options(IndexOptions::builder().partial_filter_expression(doc! {"handoff.pending": true}).build())
             .build(),
     ).await.map_err(|_| io::Error::other("Could not initialize Inventory plan outbox index"))?;
-    let automation = scope == preview::AUTOMATION_WAREHOUSE;
-    let mut pending_plans = doc! {
+    let pending_plans = doc! {
         "_id.tenantId": scope.tenant.to_string(),
         "_id.organizationId": scope.organization.to_string(),
         "handoff.pending": true,
@@ -348,9 +328,6 @@ pub(crate) async fn relay(scope: Warehouse) -> io::Result<()> {
             {"planningPath": "legacy-v1"},
         ],
     };
-    if automation {
-        pending_plans.insert("plan.warehouse_id", scope.id.to_string());
-    }
     poll(async || {
             let Some(row) = rows.find_one(pending_plans.clone()).sort(doc! {"handoff.event_id": 1}).await.map_err(|_| "read")? else { return Ok(false); };
             let id = row.get_document("_id").map_err(|_| "identity")?.clone();
@@ -362,15 +339,6 @@ pub(crate) async fn relay(scope: Warehouse) -> io::Result<()> {
                 || event.causation_id != Some(record.plan.source_event_id) || event.source_service != SOURCE
             {
                 return Err("identity");
-            }
-            if automation && (!event.payload.is_automation_shortage()
-                || event.payload != NettedPlan::project(&record.plan)
-                || id.get_str("orderId") != Ok(&record.plan.order_id.to_string())
-                || id.get_str("lineId") != Ok(&record.plan.line_id.to_string())
-                || !event.actor.as_ref().is_some_and(|actor| actor.kind == "user"
-                    && Uuid::try_parse(&actor.id).is_ok_and(|id| !id.is_nil())))
-            {
-                return Err("automation-identity");
             }
             timeout(DEADLINE, jetstream.publish(&event)).await.map_err(|_| "timeout")?.map_err(|_| "ack")?;
             rows.update_one(doc! {

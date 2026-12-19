@@ -367,10 +367,8 @@ jobs:
         run: |
           compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml "$@"; }
           compose up --no-build -d manufacturing
-          compose run --rm manufacturing-seed
-          compose run --rm manufacturing-seed
-          compose run --rm master-data-seed
-          compose run --rm master-data-seed
+          python3 tests/integration/novamotion_seed.py manufacturing master-data
+          python3 tests/integration/novamotion_seed.py manufacturing master-data
           python3 tests/integration/manufacturing.py
           python3 tests/integration/preview_partners.py
           python3 tests/integration/preview_catalog.py
@@ -391,7 +389,7 @@ jobs:
         run: |
           compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml "$@"; }
           compose up --no-build -d inventory
-          compose run --rm -T inventory-seed
+          python3 tests/integration/novamotion_seed.py inventory
           compose up --no-build -d inventory-worker
           python3 tests/integration/sales_inventory.py
       - name: Exercise located Sales commitments and partial fulfillment against live owners
@@ -449,7 +447,6 @@ jobs:
       COMPOSE_PROJECT_NAME: nabs-ci-novamotion
       NABS_HEARTBEAT_SECONDS: "2"
       NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
-      NABS_TEST_NOVAMOTION_V2: '1'
       NABS_TEST_SCOPED_DEMO: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -464,53 +461,11 @@ jobs:
         run: |
           trap 'docker compose down --volumes' EXIT
           docker compose up --no-build -d master-data manufacturing sales sales-relay inventory inventory-worker inventory-plan-relay procurement procurement-worker
-          docker compose run --rm -T manufacturing-seed
-          docker compose run --rm -T master-data-seed
-          docker compose run --rm -T master-data-catalog-seed
-          docker compose run --rm -T inventory-seed
+          python3 tests/integration/novamotion_seed.py
           first=$(python3 tests/integration/novamotion_scenario.py)
           replay=$(python3 tests/integration/novamotion_scenario.py)
           test "$first" = "$replay"
           printf '%s\n' "$first"
-          # The v2 step reuses the running owners and tears them down.
-          trap - EXIT
-      - name: Verify NovaMotion v2 catalogs, supplier quotes and disposable reset
-        env:
-          COMPOSE_FILE: compose.yaml:compose.delivery.yaml:compose.manufacturing.yaml:compose.diagnostics.yaml:compose.sales.yaml:compose.sales-events.yaml:compose.inventory.yaml:compose.procurement.yaml:compose.procurement-approvals.yaml:tests/integration/compose.novamotion-v2.yaml
-        run: |
-          trap 'docker compose down --volumes' EXIT
-          seed() {
-            docker compose run --rm -T --no-deps -e NABS_NOVAMOTION_PROFILE=v2 "$@" master-data-catalog-seed
-          }
-          docker compose up --no-build --wait --wait-timeout 45 nats
-          docker compose up --no-build -d procurement diagnostics
-          python3 tests/integration/novamotion_companies.py --empty
-          python3 tests/integration/novamotion_supplier_quotes.py --empty
-          seed
-          first=$(python3 tests/integration/novamotion_companies.py)
-          quotes=$(python3 tests/integration/novamotion_supplier_quotes.py --seed)
-          seed
-          replay=$(python3 tests/integration/novamotion_companies.py)
-          test "$first" = "$replay"
-          quote_replay=$(python3 tests/integration/novamotion_supplier_quotes.py --seed)
-          test "$quotes" = "$quote_replay"
-          docker compose down --volumes
-          volumes=$(docker volume ls --quiet --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:?}")
-          test -z "$volumes"
-          docker compose up --no-build -d master-data procurement
-          python3 tests/integration/novamotion_companies.py --empty
-          python3 tests/integration/novamotion_supplier_quotes.py --empty
-          seed
-          reset=$(python3 tests/integration/novamotion_companies.py)
-          test "$first" = "$reset"
-          quote_reset=$(python3 tests/integration/novamotion_supplier_quotes.py --seed)
-          test "$quotes" = "$quote_reset"
-          printf '%s\n' "$reset" "$quote_reset"
-          seed -e NABS_NOVAMOTION_CUSTOMERS=500 -e NABS_NOVAMOTION_SUPPLIERS=250
-          python3 tests/integration/novamotion_companies.py --customers 500 --suppliers 250
-          python3 tests/integration/novamotion_supplier_quotes.py --seed --per-company 20
-          quote_after_scale=$(python3 tests/integration/novamotion_supplier_quotes.py)
-          test "$quotes" = "$quote_after_scale"
 
   compose-oidc:
     permissions:
@@ -608,9 +563,10 @@ jobs:
           # it exits before Compose could attach a separate wait operation.
           preview run --rm --no-deps -T delivery-init
           preview up --no-build -d master-data manufacturing sales sales-relay diagnostics inventory procurement article-relay
-          preview run --rm manufacturing-seed
-          preview run --rm master-data-seed
-          preview run --rm -T inventory-seed
+          NABS_SEED_TOKEN=$(python3 scripts/preview-identity.py seed-token) python3 tools/seed/novamotion.py \
+            --tenant ddcae139-c1e8-47d2-8b48-349cb6f30ce5 --organization 3e793fb5-75a7-45f6-8f66-45a58fcec674 \
+            --master-data-url "http://127.0.0.1:$NABS_PORT" --compose "docker compose -p nabs-ci-identity -f compose.yaml" \
+            --manufacturing --warehouse 49e7372b-0b8d-4363-b610-99ce38348825
           preview up --no-build -d inventory-worker inventory-plan-relay procurement-worker
       - name: Scan the exact identity image used by the real OIDC checks
         run: |

@@ -1,20 +1,19 @@
 use crate::{
     Scope, configured_scope,
     drafts::{Failure, Store},
-    material_plan::{AUTOMATION_SCOPE, STREAM, decode, subject},
+    material_plan::{STREAM, decode, subject},
     query::exact_handoff::{self, Admission, InventoryBinding},
-    receipt_projection, receipt_wire, required,
+    required,
     terms_store::{WriteGuard, ensure_collection},
 };
 use axum::http::StatusCode;
 use futures_util::StreamExt;
 use nabs_messaging::{AckKind, ConnectOptions, Connection, consumer, stream};
-use std::{env, future::Future, io, time::Duration};
+use std::{future::Future, io, time::Duration};
 use tokio::time::{sleep, timeout};
 
 const DURABLE: &str = "procurement-material-plans-v1";
 const EXACT_DURABLE: &str = "procurement-material-plans-v2";
-const RECEIPT_DURABLE: &str = "procurement-automation-receipts-v1";
 const ACK_WAIT: Duration = Duration::from_secs(30);
 const LEASE_INTERVAL: Duration = Duration::from_secs(10);
 const LEASE_PUBLISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -83,20 +82,11 @@ fn check_policy(
 }
 
 pub(super) async fn provision() -> io::Result<()> {
-    let (scope, _) = v1_scope()?;
+    let scope = configured_scope().map_err(io::Error::other)?;
     let filter = subject(scope).map_err(broker_unavailable)?;
     provision_v1(DURABLE, filter).await?;
     // Inventory's receipts of purchase orders raised for Sales orders, of every tenant.
     crate::order_purchasing::events::provision().await
-}
-
-pub(super) async fn provision_receipts() -> io::Result<()> {
-    let scope = receipts_scope()?;
-    provision_v1(
-        RECEIPT_DURABLE,
-        receipt_wire::subject(scope).map_err(broker_unavailable)?,
-    )
-    .await
 }
 
 async fn provision_v1(name: &str, filter: String) -> io::Result<()> {
@@ -112,36 +102,6 @@ async fn provision_v1(name: &str, filter: String) -> io::Result<()> {
         .await
         .map_err(broker_unavailable)?;
     check_policy(durable.cached_info(), STREAM, name, &filter)
-}
-
-fn receipts_scope() -> io::Result<Scope> {
-    if !receipt_projection::enabled()? {
-        return Err(io::Error::other(
-            "Procurement Automation receipts require an explicit opt-in",
-        ));
-    }
-    Ok(AUTOMATION_SCOPE)
-}
-
-fn v1_scope() -> io::Result<(Scope, bool)> {
-    let scope = configured_scope().map_err(io::Error::other)?;
-    let automation = match env::var("NABS_PROCUREMENT_AUTOMATION_PROOF").as_deref() {
-        Err(env::VarError::NotPresent) | Ok("0") => false,
-        Ok("1") => true,
-        _ => {
-            return Err(io::Error::other(
-                "Invalid NABS_PROCUREMENT_AUTOMATION_PROOF setting",
-            ));
-        }
-    };
-    if (automation && scope != AUTOMATION_SCOPE)
-        || (!automation && scope.organization_id == AUTOMATION_SCOPE.organization_id)
-    {
-        return Err(io::Error::other(
-            "Procurement Automation proof scope mismatch",
-        ));
-    }
-    Ok((scope, automation))
 }
 
 fn retry_delay(delivered: i64) -> Option<Duration> {
@@ -228,18 +188,11 @@ async fn persist_delivery(
 }
 
 pub(super) async fn consume() -> io::Result<()> {
-    let (scope, automation) = v1_scope()?;
+    let scope = configured_scope().map_err(io::Error::other)?;
     let filter = subject(scope).map_err(broker_unavailable)?;
     let store = Store::open().await?;
     let broker = connect("procurement_inventory", "_INBOX.procurement-inventory").await?;
-    consume_from(
-        &broker,
-        &store,
-        scope,
-        &filter,
-        PlanConsumer::V1 { automation },
-    )
-    .await
+    consume_from(&broker, &store, scope, &filter, PlanConsumer::V1).await
 }
 
 pub(super) async fn consume_exact() -> io::Result<()> {
@@ -268,38 +221,16 @@ pub(super) async fn consume_exact() -> io::Result<()> {
     .await
 }
 
-pub(super) async fn consume_receipts() -> io::Result<()> {
-    let scope = receipts_scope()?;
-    let filter = receipt_wire::subject(scope).map_err(broker_unavailable)?;
-    let store = Store::open().await?;
-    let observer = receipt_projection::Observer::open(store.database()).await?;
-    let broker = connect(
-        "procurement_automation_receipts",
-        "_INBOX.procurement-automation-receipts",
-    )
-    .await?;
-    consume_from(
-        &broker,
-        &store,
-        scope,
-        &filter,
-        PlanConsumer::Receipts(observer),
-    )
-    .await
-}
-
 enum PlanConsumer<'a> {
-    V1 { automation: bool },
+    V1,
     Exact(Admission<'a>),
-    Receipts(receipt_projection::Observer),
 }
 
 impl PlanConsumer<'_> {
     fn binding(&self) -> (&'static str, &'static str) {
         match self {
-            Self::V1 { .. } => (STREAM, DURABLE),
+            Self::V1 => (STREAM, DURABLE),
             Self::Exact(_) => (exact_handoff::STREAM, EXACT_DURABLE),
-            Self::Receipts(_) => (STREAM, RECEIPT_DURABLE),
         }
     }
 
@@ -320,13 +251,10 @@ impl PlanConsumer<'_> {
         // Only quarantine writes are retried beyond the final business attempt.
         let exhausted = delivered > RETRY.len() as i64 + 1;
         match self {
-            Self::V1 { automation } => {
-                let Some(mut event) = decode(scope, filter, subject, Some(headers), body) else {
+            Self::V1 => {
+                let Some(event) = decode(scope, filter, subject, Some(headers), body) else {
                     return INVALID;
                 };
-                if *automation && !event.bind_automation() {
-                    return INVALID;
-                }
                 if exhausted {
                     return Action::Quarantine("retry-exhausted");
                 }
@@ -349,17 +277,6 @@ impl PlanConsumer<'_> {
                     Err(_) => INVALID,
                 }
             }
-            Self::Receipts(observer) => match observer.record(store, scope, message).await {
-                Ok(false) => Action::Ack,
-                // A bounded chunk made progress. Retry this delivery until the
-                // runnable prefix has been applied; the inbox makes it a replay.
-                Ok(true) => Action::Retry(Duration::from_secs(1)),
-                Err(StatusCode::CONFLICT) => Action::Quarantine("conflicting-receipt"),
-                Err(StatusCode::SERVICE_UNAVAILABLE) => {
-                    record_action(delivered, Err(Failure::Unavailable))
-                }
-                Err(_) => INVALID,
-            },
         }
     }
 }

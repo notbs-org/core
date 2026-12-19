@@ -55,7 +55,7 @@ async fn mongo_lifecycle_read_binds_exact_issuance_without_attesting_balance() {
         .nest(
             "/enabled",
             line_lifecycle_http::routes(true, &db)
-                .merge(purchase_directory_http::routes(None))
+                .merge(purchase_directory_http::routes())
                 .with_state(api.clone()),
         )
         .nest(

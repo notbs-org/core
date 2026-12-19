@@ -200,7 +200,7 @@ async fn mongo_missing_balance_admission_serializes_with_legacy_zero_allocation(
             .is_err_and(|error| incompatible(&error))
     );
     assert!(
-        crate::preview::seed_balance(&db, exact_stock.clone(), 12, true)
+        crate::preview::fixture::seed_balance(&db, exact_stock.clone(), 12, true)
             .await
             .is_err_and(|error| incompatible(&error))
     );

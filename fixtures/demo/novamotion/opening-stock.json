@@ -1,0 +1,16 @@
+[
+  {"sku": "NM-1000", "product_revision": "A", "quantity": 0},
+  {"sku": "NM-2000", "product_revision": "A", "quantity": 6},
+  {"sku": "NM-1100", "product_revision": "A", "quantity": 0},
+  {"sku": "NM-1200", "product_revision": "A", "quantity": 0},
+  {"sku": "NM-PROFILE", "product_revision": null, "quantity": 20},
+  {"sku": "NM-ENDPLATE", "product_revision": null, "quantity": 8},
+  {"sku": "NM-SCREW", "product_revision": null, "quantity": 120},
+  {"sku": "NM-MOTOR", "product_revision": null, "quantity": 4},
+  {"sku": "NM-COUPLING", "product_revision": null, "quantity": 10},
+  {"sku": "NM-SPINDLE", "product_revision": null, "quantity": 0},
+  {"sku": "NM-RAIL", "product_revision": null, "quantity": 12},
+  {"sku": "NM-SENSOR", "product_revision": null, "quantity": 10},
+  {"sku": "NM-CABLE", "product_revision": null, "quantity": 10},
+  {"sku": "NM-PACK", "product_revision": null, "quantity": 10}
+]

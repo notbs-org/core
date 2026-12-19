@@ -1,16 +1,16 @@
-"""Verify the opt-in catalog fixture and scoped HTTP pages on disposable Compose."""
+"""Verify the NovaMotion fixture catalog, its replay and scoped HTTP pages on disposable Compose."""
 import json
 import os
 from pathlib import Path
-import subprocess
 from urllib.parse import urlencode
 
 import manufacturing
 from identity_fixture import token
+from novamotion_seed import seed
 from smoke import FOREIGN_ARTICLE_SCOPES, mongo_eval, request, wait_until_ready
 
 
-FIXTURE = Path("services/master-data/src/novamotion-articles-v1.json")
+FIXTURE = Path("fixtures/demo/novamotion/articles.json")
 EMPTY = {"items": [], "next_after": None}
 
 
@@ -205,34 +205,19 @@ def main():
         if env_file := os.getenv("NABS_TEST_ENV_FILE"):
             compose += ["--env-file", env_file]
     wait_until_ready()
-    fixture = json.loads(FIXTURE.read_text())
-    expected = sorted(
-        ({**row, "revision": 1} for row in fixture["articles"]), key=lambda row: row["sku"],
-    )
     reader = token(subject="synthetic-reader")
-    assert catalog(reader, sku_prefix="NM-") == EMPTY
-    seed = [*compose, "--profile", "disposable-catalog", "run", "--rm", "-T", "--no-deps"]
-    denied = subprocess.run(
-        [*seed, "-e", "NABS_DISPOSABLE_CATALOG_SEED=0", "master-data-catalog-seed"],
-        capture_output=True, text=True, timeout=60,
-    )
-    assert denied.returncode != 0 and "requires the disposable Compose profile" in denied.stderr
-    assert catalog(reader, sku_prefix="NM-") == EMPTY
-
-    def apply_seed():
-        subprocess.run([*seed, "master-data-catalog-seed"], check=True, timeout=60)
-
-    apply_seed()
+    fixture = sorted(json.loads(FIXTURE.read_text()), key=lambda row: row["sku"])
+    seed("master-data")
+    expected = []
+    for row in fixture:
+        status, _, article = request(f"/v1/articles:find-by-sku?sku={row['sku']}", bearer=reader)
+        assert status == 200 and (article["name"], article["revision"]) == (row["name"], 1), article
+        expected.append({key: article[key] for key in ("id", "sku", "name", "revision")})
     # Other application fixtures may already be present in the CI stack.
     seeded = {"items": [row for row in expected if row["sku"].startswith("NM-")], "next_after": None}
     assert catalog(reader, sku_prefix="NM-") == seeded
     assert catalog(reader, sku_prefix="SVC-")["items"] == expected[-1:]
-    for row in expected:
-        status, _, article = request(f"/v1/articles/{row['id']}", bearer=reader)
-        assert status == 200 and all(article[key] == value for key, value in row.items())
-        assert article["created_at"] == fixture["created_at"]
-        assert article["schema_version"] == 1
-    apply_seed()
+    seed("master-data")
     assert catalog(reader, sku_prefix="NM-") == seeded
     ids = json.dumps([row["id"] for row in expected])
     assert mongo_eval(

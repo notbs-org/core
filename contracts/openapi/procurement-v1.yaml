@@ -1030,37 +1030,6 @@ paths:
         '403': { description: Missing scoped source grant or receiver not permitted by the separation rule }
         '404': { description: No issued batch for the plan in the authorized scope }
         '503': { description: The issued snapshot or separation check cannot be verified }
-  /v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/receipt-status:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - $ref: '#/components/parameters/ReceiptPlan'
-      - $ref: '#/components/parameters/ReceiptPurchaseOrder'
-      - $ref: '#/components/parameters/ReceiptPurchaseLine'
-    get:
-      operationId: getPreviewPurchaseReceiptStatus
-      x-contract-status: proposed
-      description: >
-        Local preview enabled only in the isolated Automation receipt proof. Requires procurement.purchase-order.read and
-        visibility of this issued line in the verified scope. A separate, eventually consistent read;
-        issuance and receipt-source responses remain immutable. Status is derived from committed
-        Inventory receipt facts only. An observed balance is as of an applied per-line sequence,
-        not a claim that Inventory is currently caught up. No verified facts, a known gap, or an
-        unresolved reconciliation issue returns unknown (null balances), never an assumed zero.
-        Not a balance check for posting or authorization to act.
-      responses:
-        '200':
-          description: Projected status or explicit unknown for a visible issued line
-          headers:
-            Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PurchaseReceiptStatus' }
-        '400': { description: Invalid scope selectors or plan/purchase order/purchase line identifiers }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Missing scoped purchase order read grant or outside the opted-in Automation scope }
-        '404': { description: No matching visible issued order and line in the authorized plan and scope }
-        '503': { description: Procurement cannot safely read the issued line or its projection state }
   /v1/procurement/sales-orders/{order_id}/availability:
     parameters: &salesOrderParameters
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -2846,43 +2815,6 @@ components:
           type: string
           format: date-time
           description: Exclusive end of fixture visibility, not a balance freshness guarantee.
-    PurchaseReceiptStatus:
-      type: object
-      additionalProperties: false
-      required: [purchase_order_id, purchase_line_id, unit, ordered_pieces, state, received_pieces, open_pieces, through_receipt_sequence, projected_at]
-      properties:
-        purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
-        purchase_line_id: { $ref: '#/components/schemas/CanonicalId' }
-        unit: { type: string, const: EA }
-        ordered_pieces: { $ref: '#/components/schemas/Pieces' }
-        state: { type: string, enum: [observed, unknown] }
-        received_pieces: { type: [string, 'null'] }
-        open_pieces: { type: [string, 'null'] }
-        through_receipt_sequence: { type: [integer, 'null'] }
-        projected_at: { type: [string, 'null'], format: date-time }
-      oneOf:
-        - properties:
-            state: { const: observed }
-            received_pieces: { $ref: '#/components/schemas/Pieces' }
-            open_pieces:
-              type: string
-              pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])'
-              description: Ordered minus observed received pieces; may overstate current open quantity while facts are in flight.
-            through_receipt_sequence:
-              type: integer
-              minimum: 1
-              maximum: 1000000
-              description: Last contiguous applied sequence for this line; not a broker cursor.
-            projected_at:
-              type: string
-              format: date-time
-              description: UTC time when Procurement last advanced the contiguous prefix, not the time Inventory was checked.
-        - properties:
-            state: { const: unknown }
-            received_pieces: { type: 'null' }
-            open_pieces: { type: 'null' }
-            through_receipt_sequence: { type: 'null' }
-            projected_at: { type: 'null' }
     Proposal:
       type: object
       required: [proposal_id, plan_id, order_id, line_id, status, bom, lines]
@@ -3320,9 +3252,9 @@ components:
         order: { $ref: '#/components/schemas/IssuedPurchaseOrder' }
         receipt_evidence:
           description: >
-            One item per issued line. Observation is eventually consistent and is
-            available only for supported lines in the opted-in Automation scope.
-            This does not establish a remaining quantity or lifecycle transition.
+            One item per issued line. No owner observes receipts per issued line, so
+            every item is unknown. This does not establish a remaining quantity or
+            lifecycle transition.
           type: array
           maxItems: 32
           items: { $ref: '#/components/schemas/PurchaseOrderDirectoryReceiptEvidence' }

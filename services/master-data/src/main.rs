@@ -8,7 +8,6 @@ mod article_substitution;
 mod article_unit_roles;
 mod article_versions;
 mod assistant_tools;
-mod catalog_seed;
 mod classification;
 mod company_profile;
 mod domain;
@@ -36,27 +35,6 @@ async fn main() -> io::Result<()> {
         .try_init()
         .map_err(|_| io::Error::other("Could not initialize Master Data tracing"))?;
     let uri = config::required("MASTER_DATA_MONGODB_URI").map_err(io::Error::other)?;
-    if let Some(command) = env::args().nth(1) {
-        if command == "seed-preview-catalog-v1" {
-            if env::var("NABS_DISPOSABLE_CATALOG_SEED").as_deref() != Ok("1") {
-                return Err(io::Error::other(
-                    "Catalog seed requires the disposable Compose profile",
-                ));
-            }
-            let store = open_store(&uri).await?;
-            return catalog_seed::seed(&store).await;
-        }
-        if command != "seed-preview-partners" {
-            return Err(io::Error::other("Unknown Master Data command"));
-        }
-        let scope = nabs_identity::Scope {
-            tenant: seed_scope("NABS_SEED_TENANT")?,
-            organization: seed_scope("NABS_SEED_ORGANIZATION")?,
-            actor: seed_scope("NABS_SEED_ACTOR")?,
-        };
-        let store = open_store(&uri).await?;
-        return partners::seed_preview(scope, &store).await;
-    }
     let identity_policy = config::required("NABS_IDENTITY_POLICY").map_err(io::Error::other)?;
     let issuer_keys = config::required("NABS_ISSUER_JWKS").map_err(io::Error::other)?;
     let (auth, users) = identity_directory::load_identity(&identity_policy, &issuer_keys)?;
@@ -104,11 +82,4 @@ async fn open_store(uri: &str) -> io::Result<store::Store> {
     store::Store::open(client.database("master_data"))
         .await
         .map_err(|_| io::Error::other("Could not initialize the master-data database"))
-}
-
-fn seed_scope(key: &'static str) -> io::Result<uuid::Uuid> {
-    config::parse::<uuid::Uuid>(key)
-        .ok()
-        .filter(|id| !id.is_nil())
-        .ok_or_else(|| io::Error::other(format!("Missing or invalid {key}")))
 }

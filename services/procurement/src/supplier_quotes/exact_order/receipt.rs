@@ -5,7 +5,6 @@ use super::{Order, Quantity, object, positive};
 use crate::{
     Scope,
     material_plan::{canonical_id, canonical_uuid, required_revision, revision, sku},
-    receipt_wire::MAX_BODY_BYTES,
 };
 use nabs_messaging::{
     Contract, Delivery, Envelope, Error, HeaderMap, Kind, Layer, Route, Scope as SubjectScope,
@@ -14,6 +13,8 @@ use procurement::values::{is_multiple_of, least_common_multiple, microunits, tim
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+const MAX_BODY_BYTES: usize = 7 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -182,7 +183,16 @@ mod tests {
 
     #[test]
     fn reads_original_receipt_evidence_and_rejects_other_scope_line_or_major() {
-        let (scope, subject, _, mut event) = crate::receipt_wire::tests::fixture();
+        let mut sample: Value = serde_json::from_str(include_str!(
+            "../../../../../contracts/examples/nats/inventory-purchase-receipt-posted-v1.json"
+        ))
+        .unwrap();
+        let mut event = sample["envelope"].take();
+        let scope = Scope {
+            tenant_id: serde_json::from_value(event["tenantId"].clone()).unwrap(),
+            organization_id: serde_json::from_value(event["organizationId"].clone()).unwrap(),
+        };
+        let subject = sample["subject"].as_str().unwrap().to_owned();
         let values = orders();
         let order: Order = serde_json::from_value(values[0].clone()).unwrap();
         let order = order.checked().unwrap();
@@ -224,7 +234,6 @@ mod tests {
         let bytes = serde_json::to_vec(&event).unwrap();
         let original = decode(scope, &order, &subject, &headers, &bytes).unwrap();
         assert_eq!(serde_json::to_value(original.payload).unwrap(), payload);
-        assert!(crate::receipt_wire::decode(scope, &subject, &headers, &bytes).is_none());
         assert!(
             decode(
                 Scope {

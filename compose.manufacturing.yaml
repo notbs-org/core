@@ -17,8 +17,7 @@ services:
       context: .
       dockerfile: services/manufacturing/Dockerfile
     environment:
-      <<: &manufacturing-db
-        MANUFACTURING_MONGODB_URI: mongodb://manufacturing_app:${DEV_MANUFACTURING_MONGO_PASSWORD:?Generate the manufacturing database password}@mongo:27017/manufacturing?replicaSet=nabs&serverSelectionTimeoutMS=3000&w=majority
+      MANUFACTURING_MONGODB_URI: mongodb://manufacturing_app:${DEV_MANUFACTURING_MONGO_PASSWORD:?Generate the manufacturing database password}@mongo:27017/manufacturing?replicaSet=nabs&serverSelectionTimeoutMS=3000&w=majority
       NABS_BIND: 0.0.0.0:8090
       NABS_IDENTITY_POLICY: /etc/nabs/identity-policy.json
       NABS_ISSUER_JWKS: /etc/nabs/issuer-jwks.json
@@ -39,41 +38,3 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-  manufacturing-seed:
-    profiles: ["seed"]
-    image: ${COMPOSE_PROJECT_NAME:-nabs}-manufacturing
-    command: ["seed-preview"]
-    environment:
-      <<: *manufacturing-db
-      NABS_SEED_TENANT: ddcae139-c1e8-47d2-8b48-349cb6f30ce5
-      NABS_SEED_ORGANIZATION: 3e793fb5-75a7-45f6-8f66-45a58fcec674
-    depends_on:
-      manufacturing-db-init:
-        condition: service_completed_successfully
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-  master-data-seed: &master-data-seed
-    profiles: ["seed"]
-    image: ${NABS_MASTER_DATA_IMAGE:-${COMPOSE_PROJECT_NAME:-nabs}-master-data}
-    command: ["seed-preview-partners"]
-    environment:
-      MASTER_DATA_MONGODB_URI: &seed-master-data-uri mongodb://master_data_app:${DEV_MASTER_DATA_PASSWORD:?Run sh scripts/init-dev.sh first}@mongo:27017/master_data?replicaSet=nabs&serverSelectionTimeoutMS=3000&w=majority
-      NABS_SEED_TENANT: ddcae139-c1e8-47d2-8b48-349cb6f30ce5
-      NABS_SEED_ORGANIZATION: 3e793fb5-75a7-45f6-8f66-45a58fcec674
-      NABS_SEED_ACTOR: "242a290f-4bbc-438e-aefe-e3697a8bcd16"
-    depends_on:
-      mongo:
-        condition: service_healthy
-      mongo-init:
-        condition: service_completed_successfully
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-  master-data-catalog-seed:
-    <<: *master-data-seed
-    profiles: ["disposable-catalog"]
-    command: ["seed-preview-catalog-v1"]
-    environment:
-      MASTER_DATA_MONGODB_URI: *seed-master-data-uri
-      NABS_DISPOSABLE_CATALOG_SEED: "1"

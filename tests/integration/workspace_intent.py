@@ -148,6 +148,26 @@ def verify_partner_search_registry(port, owner):
     call(port, (400,), GOAL, body=body | {"warehouse_id": WAREHOUSE})
 
 
+def fixture_article_id(tenant, organization, sku):
+    return str(uuid5(NAMESPACE_URL, f"{tenant}/{organization}/{sku}"))
+
+
+def seed_fixture_articles(mongo, uri, companies):
+    """The NovaMotion articles, and four articles of each other company in the same tenant."""
+    base = {"created_by": identity.ACTOR, "schema_version": 1, "revision": 1,
+            "created_at": "2026-01-01T00:00:00Z", "tenant_id": identity.TENANT}
+    rows = [base | {"_id": fixture_article_id(identity.TENANT, identity.ORGANIZATION, row["sku"]),
+                    "organization_id": identity.ORGANIZATION, **row}
+            for row in json.loads(Path("fixtures/demo/novamotion/articles.json").read_text())]
+    for company in companies:
+        for ordinal, family in enumerate(company["families"], 1):
+            sku = f"{company['prefix']}-{ordinal:05}"
+            rows.append(base | {"_id": fixture_article_id(identity.TENANT, company["organization"], sku),
+                                "organization_id": company["organization"], "sku": sku,
+                                "name": f"{family} — Series 001"})
+    mongo(f'new Mongo({json.dumps(uri)}).getDB("master_data").articles.insertMany({json.dumps(rows)});')
+
+
 def seed_article_search(mongo, uri):
     database = f'const dbm = new Mongo({json.dumps(uri)}).getDB("master_data");\n'
     base = {"created_by": identity.ACTOR, "schema_version": 1, "revision": 1,
@@ -348,8 +368,8 @@ def verify_article_search_registry(port):
 
 def verify_natural_article_search(port, owner, german, *, allow_model):
     reader = {"subject": "synthetic-reader"}
-    seeded = {"id": "93ab6547-59f9-4372-9abb-d43515ef0304", "sku": "NM-MOTOR",
-              "name": "Servo motor", "revision": 1}
+    seeded = {"id": fixture_article_id(identity.TENANT, identity.ORGANIZATION, "NM-MOTOR"),
+              "sku": "NM-MOTOR", "name": "Servo motor", "revision": 1}
     for text, query, expected_sku in [
         ("motor", "motor", seeded["sku"]),
         ("motoren suchen", "motor", seeded["sku"]),
@@ -1418,16 +1438,8 @@ def exercise(uris, mongo, internal, directory):
         return mongo(db + 'print(EJSON.stringify(dbi.balances.find().sort({_id:1}).toArray()))')
     before = snapshot()
 
-    for profile in ("v1", "v2"):
-        subprocess.run(
-            [TARGET / "debug" / "master-data", "seed-preview-catalog-v1"], check=True, timeout=30,
-            env=env | {"MASTER_DATA_MONGODB_URI": uris["master_data"],
-                       "NABS_DISPOSABLE_CATALOG_SEED": "1", "NABS_NOVAMOTION_PROFILE": profile,
-                       "NABS_NOVAMOTION_ARTICLES": "24", "NABS_NOVAMOTION_CUSTOMERS": "6",
-                       "NABS_NOVAMOTION_SUPPLIERS": "6"},
-        )
-    # Keep the legacy rows for the normal owner startup backfill rather than
-    # consuming the seed command's deadline on that separate assertion.
+    # Keep the legacy rows for the normal owner startup backfill.
+    seed_fixture_articles(mongo, internal["master_data"], companies)
     seed_article_search(mongo, internal["master_data"])
     seed_partner_search(mongo, internal["master_data"])
     with master_data(env, uris["master_data"]) as article_port, inventory_http(inventory, env) as stock_port:

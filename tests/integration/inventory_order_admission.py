@@ -302,7 +302,7 @@ def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run against a fresh, explicitly named test stack")
     wait_until_ready(INVENTORY)
-    manage("run", "--rm", "-T", "--no-deps", "inventory-seed", "provision-warehouse")
+    manage("run", "--rm", "-T", "--no-deps", "inventory", "provision-warehouse")
     main_bins, main_command = seed_warehouse("ADMISSION-EAST", [("B", 5), ("A", 4)])
     west_bins, west_command = seed_warehouse("ADMISSION-WEST", [("C", 7)])
     root = WAREHOUSES + "/" + main_command["warehouse_id"]

@@ -105,17 +105,9 @@ def scoped_demo_principal():
     return json.loads(profile.read_text(encoding="utf-8"))
 
 
-def company_reader(company):
-    return f"synthetic-{company['prefix'].lower()}-reader"
-
-
-def company_buyer(company):
-    return f"synthetic-{company['prefix'].lower()}-buyer"
-
-
 def company_catalog():
     # The standalone Registry driver imports this module without a source tree.
-    catalog = Path(__file__).resolve().parents[2] / "services/master-data/src/novamotion-companies-v2.json"
+    catalog = Path(__file__).resolve().parents[2] / "tests/integration/fixtures/novamotion/companies.json"
     return json.loads(catalog.read_text(encoding="utf-8"))
 
 
@@ -607,66 +599,6 @@ def initialize():
         "grants": [{"tenant_id": SECOND_TENANT, "organization_id": ORGANIZATION,
                     "permissions": ["inventory.warehouse.read", "inventory.warehouse.write"]}],
     }
-
-    if os.getenv("NABS_TEST_NOVAMOTION_V2") == "1":
-        profile = company_catalog()
-        for company in profile["companies"]:
-            organization = company["organization"]
-            if company["prefix"] == "NM2-AUT":
-                for role, permissions in (
-                    ("planner", ["manufacturing.plan.read", "manufacturing.bom-revision.create",
-                                 "master-data.article.read"]),
-                    ("seller", ["manufacturing.plan.read", "sales.order.draft.create",
-                                "sales.order.read", "master-data.partner.read"]),
-                    ("confirmer", ["sales.order.read", "sales.order.confirm",
-                                   "master-data.company-profile.read"]),
-                    ("allocator", ["manufacturing.plan.read", "inventory.reservation.read",
-                                   "inventory.material-plan.read", "inventory.material-plan.create",
-                                   "inventory.stock-threshold.read"]),
-                    ("handoff-check", ["inventory.material-plan.send"]),
-                    ("proposal-reader", ["procurement.proposal.read", PURCHASE_READ]),
-                    ("unit-role-steward", [UNIT_ROLES_WRITE]),
-                    ("department-approver", ["procurement.proposal.read", "procurement.approval.department"]),
-                    ("budget-approver", ["procurement.proposal.read", "procurement.approval.budget"]),
-                    ("purchase-issuer", [PURCHASE_READ, PURCHASE_ISSUE, *PRINT_READS]),
-                    ("receipt-source-reader", ["procurement.purchase-order.receipt-source.read"]),
-                    ("receiver", ["inventory.purchase-receipt.post", "inventory.purchase-receipt.read",
-                                  "procurement.purchase-order.receipt-source.read"]),
-                    ("run-releaser", ["manufacturing.production-run.read", "manufacturing.production-run.release",
-                                      "inventory.material-plan.read", "inventory.production-readiness.read"]),
-                    ("run-completer", ["manufacturing.production-run.read", "manufacturing.production-run.complete"]),
-                    ("dispatcher", ["sales.order.read", "sales.order.dispatch"]),
-                ):
-                    subject = f"synthetic-automation-{role}"
-                    policy["principals"][subject] = {
-                        "actor_id": str(uuid5(UUID(organization), subject)),
-                        "grants": [{
-                            "tenant_id": profile["tenant"], "organization_id": organization,
-                            "permissions": permissions,
-                        }],
-                    }
-            policy["principals"][company_reader(company)] = {
-                "actor_id": str(uuid5(UUID(organization), "synthetic-company-reader")),
-                "grants": [{
-                    "tenant_id": profile["tenant"], "organization_id": organization,
-                    "permissions": [f"master-data.{resource}.read"
-                                    for resource in ("article", "partner", "unit",
-                                                     "article-unit-roles")],
-                }],
-            }
-            if company["catalog"] == "goods":
-                policy["principals"][company_buyer(company)] = {
-                    "actor_id": str(uuid5(UUID(organization), "synthetic-company-buyer")),
-                    "grants": [{
-                        "tenant_id": profile["tenant"], "organization_id": organization,
-                        "permissions": ["master-data.partner.read", UNIT_ROLES_READ, *CATALOG_PERMISSIONS,
-                                        "procurement.supplier-quote-draft.read",
-                                        "procurement.supplier-quote-draft.write"] + (
-                            ["master-data.article.read", "procurement.proposal.read", "procurement.proposal.terms.write"]
-                            if company["prefix"] == "NM2-AUT" else []
-                        ),
-                    }],
-                }
 
     if os.getenv("NABS_TEST_SCOPED_DEMO") == "1":
         policy["principals"][SCOPED_DEMO_SUBJECT] = scoped_demo_principal()

@@ -214,33 +214,18 @@ async fn run() -> Result<(), &'static str> {
     Ok(())
 }
 async fn run_role(mode: Option<&str>) -> io::Result<()> {
-    if let Some(warehouse) = preview::automation_warehouse()? {
-        return match mode {
-            Some("serve") => query::serve(Some(warehouse)).await,
-            Some("seed-preview") => preview::seed(warehouse).await,
-            Some("provision-consumer") => consumer::provision().await,
-            Some("consume") => consumer::consume(preview::Warehouses::only(warehouse)).await,
-            Some("relay-plans") => material_plan::handoff::relay(warehouse).await,
-            _ => Err(io::Error::other(
-                "Unsupported Inventory Automation proof role",
-            )),
-        };
-    }
     match mode {
         None => run().await.map_err(io::Error::other),
-        Some("serve") => query::serve(None).await,
+        Some("serve") => query::serve().await,
         Some("provision-stock-threshold") => stock_threshold::provision().await,
         Some("provision-warehouse") => warehouse::provision().await,
-        Some("seed-preview") => preview::seed(preview::Warehouse::load_legacy()?).await,
         Some("provision-consumer") => consumer::provision().await,
         Some("consume") => consumer::consume(preview::Warehouses::load()?).await,
         Some("consume-purchase-orders") => {
             order_receipt::events::consume(preview::Warehouses::load()?).await
         }
         Some("relay-purchase-receipts") => order_receipt::events::relay().await,
-        Some("relay-plans") => {
-            material_plan::handoff::relay(preview::Warehouse::load_legacy()?).await
-        }
+        Some("relay-plans") => material_plan::handoff::relay(preview::Warehouse::load()?).await,
         Some("relay-exact-plans") => material_plan::relay_exact().await,
         Some("relay-shortage-notifications") => material_plan::shortage_notification::run().await,
         Some(_) => Err(io::Error::other("Unknown Inventory role")),

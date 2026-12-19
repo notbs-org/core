@@ -153,24 +153,6 @@ impl Catalog {
         self.recipes.last().ok_or(PlanError::InvalidStructure)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), PlanError> {
-        if self.products.is_empty() {
-            return Err(PlanError::InvalidStructure);
-        }
-        let mut keys = BTreeSet::new();
-        for product in &self.products {
-            if !keys.insert((&product.sku, &product.revision)) {
-                return Err(PlanError::InvalidStructure);
-            }
-            self.plan(Demand {
-                sku: product.sku.clone(),
-                revision: product.revision.clone(),
-                pieces: "1".into(),
-            })?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn plan(&self, demand: Demand) -> Result<Plan, PlanError> {
         if demand.pieces.starts_with('0') || !demand.pieces.bytes().all(|b| b.is_ascii_digit()) {
             return Err(PlanError::InvalidQuantity);
@@ -301,7 +283,10 @@ mod tests {
     use super::*;
 
     fn fixture() -> Catalog {
-        serde_json::from_str(include_str!("novamotion.json")).unwrap()
+        serde_json::from_str(include_str!(
+            "../../../fixtures/demo/novamotion/manufacturing.json"
+        ))
+        .unwrap()
     }
     fn demand(pieces: &str) -> Demand {
         Demand {

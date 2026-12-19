@@ -224,69 +224,6 @@ fn collection(database: &Database) -> Collection<Partner> {
     database.collection("partners")
 }
 
-pub(crate) async fn seed_preview(scope: Scope, store: &Store) -> std::io::Result<()> {
-    let details: Vec<RegisterPartner> =
-        serde_json::from_str(include_str!("novamotion-partners.json"))
-            .map_err(std::io::Error::other)?;
-    let partners = details
-        .into_iter()
-        .map(|details| Partner::new(scope, details))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(std::io::Error::other)?;
-    let target = collection(store.database());
-    for partner in partners {
-        let payload = bson::to_document(&partner).map_err(std::io::Error::other)?;
-        target
-            .update_one(
-                doc! {
-                    "tenant_id": scope.tenant.to_string(),
-                    "organization_id": scope.organization.to_string(),
-                    "code": &partner.details.code,
-                },
-                doc! { "$setOnInsert": payload },
-            )
-            .upsert(true)
-            .await
-            .map_err(|_| std::io::Error::other("Partner seed unavailable"))?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn seed_company(
-    store: &Store,
-    scope: Scope,
-    id: Uuid,
-    command: RegisterPartner,
-) -> std::io::Result<()> {
-    use std::io::Error;
-    let partner = Partner {
-        id,
-        ..Partner::new(scope, command).map_err(Error::other)?
-    };
-    let target = collection(store.database());
-    match target
-        .insert_one(&partner)
-        .await
-        .map_err(Store::classify_insert)
-    {
-        Ok(_) => Ok(()),
-        Err(crate::store::InsertError::Conflict) => {
-            let existing = target
-                .find_one(Store::scoped_id(scope, id))
-                .await
-                .map_err(|_| Error::other("Cannot verify NovaMotion partner replay"))?;
-            if existing.is_some_and(|existing| existing.details.code == partner.details.code) {
-                Ok(())
-            } else {
-                Err(Error::other("NovaMotion partner seed identity conflict"))
-            }
-        }
-        Err(crate::store::InsertError::Database(_)) => {
-            Err(Error::other("Cannot persist NovaMotion partner seed"))
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PartnersQuery {

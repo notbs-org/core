@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from delivery import broker_probe, eventually
 from identity_fixture import EXTERNAL_ORGANIZATION, ORGANIZATION, OTHER_TENANT, TENANT, token
+from novamotion_seed import seed
 from sales_confirmation import SUBJECT, STREAM, js_query, mongo_confirmation
 from sales_drafts import ORDERS, ORIGIN as SALES, post
 from smoke import env, mongo_eval, request, wait_until_ready
@@ -199,7 +200,7 @@ def main():
     assert lookup(scenario, bearer=None)[0] == 401
     assert lookup(scenario, bearer=token(subject="synthetic-sales-observer"))[0] == 403
     assert lookup(scenario, scope=(OTHER_TENANT, EXTERNAL_ORGANIZATION))[0] == 404
-    manage("run", "--rm", "-T", "inventory-seed")
+    seed("inventory")
     assert warehouse_quantity() == 0
 
     # Model a Sales relay crash after broker ack but before its database update.

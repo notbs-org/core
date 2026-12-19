@@ -406,62 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn automation_draft_pins_the_warehouse_and_original_event() {
-        use crate::material_plan::{AUTOMATION_SCOPE, decode, subject, tests::headers};
-
-        let mut wire = sample();
-        let route = subject(AUTOMATION_SCOPE).unwrap();
-        wire["messageType"] = json!(route);
-        wire["organizationId"] = json!(AUTOMATION_SCOPE.organization_id);
-        wire["payload"]["bom"] = json!({"sku": "NM2-AUT-00002", "revision": "A"});
-        wire["payload"]["buyRows"] =
-            json!([{"sku": "NM2-AUT-00001", "revision": null, "unit": "EA", "pieces": "4"}]);
-        let read = |wire: &serde_json::Value| {
-            decode(
-                AUTOMATION_SCOPE,
-                &route,
-                &route,
-                Some(&headers(wire)),
-                &serde_json::to_vec(wire).unwrap(),
-            )
-            .unwrap()
-        };
-        let mut event = read(&wire);
-        assert!(event.bind_automation());
-        let draft = Draft::new(&event);
-        let receipt = Receipt::of(&event);
-        assert_eq!(
-            draft.warehouse_id.as_deref(),
-            Some("a295097f-937a-4fcb-99c8-6bf86ca3ad98")
-        );
-        assert_eq!(
-            decide(&event, &receipt, Some(&draft), Some(&receipt)),
-            Ok(Apply::None)
-        );
-        wire["actor"]["id"] = json!(Uuid::new_v4());
-        let mut changed = read(&wire);
-        assert!(changed.bind_automation());
-        assert_eq!(
-            decide(
-                &changed,
-                &Receipt::of(&changed),
-                Some(&draft),
-                Some(&receipt)
-            ),
-            Err(Failure::ConflictingMessage)
-        );
-        wire["messageId"] = json!(Uuid::new_v4());
-        let mut another = read(&wire);
-        assert!(another.bind_automation());
-        assert_eq!(
-            decide(&another, &Receipt::of(&another), Some(&draft), None),
-            Err(Failure::ConflictingPlan)
-        );
-        wire["payload"]["buyRows"][0]["pieces"] = json!("5");
-        assert!(!read(&wire).bind_automation());
-    }
-
-    #[test]
     fn bson_uses_scoped_string_uuid_keys_and_exact_sorted_snapshots() {
         let mut input = sample();
         input["payload"]["supplier"] = json!("not retained");

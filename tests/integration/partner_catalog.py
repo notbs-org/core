@@ -8,8 +8,36 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from identity_fixture import ACTOR, ORGANIZATION, OTHER_ORGANIZATION, OTHER_TENANT, TENANT, token
-from novamotion_companies import pages
 from smoke import request, wait_until_ready
+
+
+def get(path, bearer, scope, expected=200):
+    status, _, body = request(path, bearer=bearer, scope=scope)
+    assert status == expected, (path, scope, expected, status)
+    return body
+
+
+def pages(path, bearer, scope, key, *, limit=7, **filters):
+    """Bound the walk and verify ordered, advancing cursors."""
+    after = None
+    by_name = filters.get("sort") == "name"
+    for _ in range(250):
+        query = {"limit": limit, **filters}
+        if after is not None:
+            query["after"] = after[-1]
+            if by_name:
+                query["after_name"] = after[0]
+        page = get(f"{path}?{urlencode(query)}", bearer, scope)
+        items = page["items"]
+        keys = [(item["name"], item[key]) if by_name else (item[key],) for item in items]
+        assert keys == sorted(set(keys)) and len(items) <= limit
+        assert after is None or all(position > after for position in keys)
+        yield from items
+        if page["next_after"] is None:
+            return
+        after = keys[-1]
+        assert len(items) == limit and page["next_after"] == after[-1]
+    raise AssertionError(f"Too many pages for {path}")
 
 
 def verify_catalog():

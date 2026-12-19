@@ -58,7 +58,7 @@ async fn approved_plan(db: &Database) -> (String, Value, Policy) {
 }
 
 fn routes() -> Router<Api> {
-    purchase_directory_http::routes(None).route(
+    purchase_directory_http::routes().route(
         "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders",
         get(get_purchase_batch).post(issue_purchase_batch),
     )

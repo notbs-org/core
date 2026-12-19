@@ -11,7 +11,7 @@ use crate::{
     terms_store,
 };
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{
         DefaultBodyLimit, FromRequest, Path, Query, Request, State, rejection::QueryRejection,
     },
@@ -626,28 +626,7 @@ async fn printing(
     Ok(Some(printing))
 }
 
-async fn get_receipt_status(
-    State(api): State<Api>,
-    Extension(observer): Extension<crate::receipt_projection::Observer>,
-    headers: HeaderMap,
-    Path(target): Path<crate::supplier_confirmation::Target>,
-) -> Result<Json<crate::receipt_projection::View>, StatusCode> {
-    let identity = purchase_identity(&api.auth, &headers, false)?;
-    bounded(
-        &api.operations,
-        Instant::now() + LOOKUP_TIMEOUT,
-        async move {
-            observer
-                .read(&api.store, identity.into(), target)
-                .await
-                .map(Json)
-        },
-    )
-    .await
-}
-
 pub(super) async fn serve() -> io::Result<()> {
-    let automation_receipts = crate::receipt_projection::enabled()?;
     let lifecycle_enabled =
         line_lifecycle_http::enabled(env::var("NABS_PROCUREMENT_LINE_LIFECYCLE_PROOF").as_deref())?;
     let receipt_timing_enabled = match env::var("NABS_PROCUREMENT_RECEIPT_TIMING_PROOF").as_deref()
@@ -676,19 +655,6 @@ pub(super) async fn serve() -> io::Result<()> {
     )?;
     let budget_policy = budget_approvals::load_policy()?.map(Arc::new);
     let store = Store::open().await?;
-    let receipt_observer = if automation_receipts {
-        Some(crate::receipt_projection::Observer::open(store.database()).await?)
-    } else {
-        None
-    };
-    let receipt_status = if let Some(observer) = &receipt_observer {
-        Router::new().route(
-            "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/receipt-status",
-            get(get_receipt_status).layer(Extension(observer.clone())),
-        )
-    } else {
-        Router::new()
-    };
     let lifecycle = line_lifecycle_http::routes(lifecycle_enabled, store.database());
     let terms = store.open_terms().await?;
     let approvals = store.open_approvals().await?;
@@ -761,8 +727,7 @@ pub(super) async fn serve() -> io::Result<()> {
             .merge(order_purchasing_http::routes())
             .merge(delivery_date_http::routes())
             .merge(stock_purchasing_http::routes())
-            .merge(purchase_directory_http::routes(receipt_observer))
-            .merge(receipt_status)
+            .merge(purchase_directory_http::routes())
             .merge(lifecycle)
             .route(
                 "/v1/procurement/proposals/by-plan/{plan_id}/terms",

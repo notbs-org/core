@@ -1276,19 +1276,6 @@ def check_receipt_contracts(procurement, inventory):
     assert not allocation_view.is_valid({**final_allocation, "reserved": "20", "uncovered": "0"})
     check_receipt_intent_api(inventory, *posted_examples)
 
-    status_base = {**purchase_ids, "unit": "EA", "ordered_pieces": "12"}
-    unknown = {**status_base, "state": "unknown", "received_pieces": None, "open_pieces": None,
-               "through_receipt_sequence": None, "projected_at": None}
-    observed = {**status_base, "state": "observed", "received_pieces": "6", "open_pieces": "6",
-                "through_receipt_sequence": 1, "projected_at": event["timestamp"]}
-    status_view = api_validator(procurement, "PurchaseReceiptStatus")
-    status_view.validate(unknown)
-    status_view.validate(observed)
-    status_view.validate({**observed, "received_pieces": "12", "open_pieces": "0", "through_receipt_sequence": 2})
-    assert not status_view.is_valid({**unknown, "open_pieces": "0"})
-    assert not status_view.is_valid({**observed, "projected_at": None})
-    assert not status_view.is_valid({**observed, "through_receipt_sequence": 0})
-
 
 def check_order_purchasing(procurement, inventory):
     """What a Sales order is missing, the proposal per preferred supplier and its purchase orders."""
@@ -1771,13 +1758,6 @@ confirmed = {
     "confirmation_revision": 2, "recorded_at": "2026-12-02T10:00:00Z",
 }
 supply_wire.validate({**supply, "lines": [{**supply_line, "delivery": confirmed}]})
-partial_observation = {
-    "purchase_order_id": supply_line["purchase_order_id"], "purchase_line_id": supply_line["purchase_line_id"],
-    "unit": supply_line["unit"], "ordered_pieces": supply_line["ordered_pieces"],
-    "state": "observed", "received_pieces": "8", "open_pieces": "4",
-    "through_receipt_sequence": 1, "projected_at": supply["observed_at"],
-}
-api_validator(procurement_api, "PurchaseReceiptStatus").validate(partial_observation)
 lifecycle_wire = api_validator(procurement_api, "PurchaseLineLifecycleEvidence")
 lifecycle = {
     **{key: value for key, value in supply_line.items() if key != "delivery"},
@@ -1804,9 +1784,9 @@ for quantity in ("0", "4", 4):
 for field in ("received_pieces", "through_receipt_sequence", "lifecycle_revision"):
     assert not lifecycle_wire.is_valid({**lifecycle, field: 1})
 # A recent observation of the exact issued line is not a complete, lifecycle-aware balance.
-assert not supply_wire.is_valid({**supply, "outstanding_pieces": partial_observation["open_pieces"]})
+assert not supply_wire.is_valid({**supply, "outstanding_pieces": "4"})
 assert not supply_wire.is_valid({
-    **supply, "balance_status": "observed", "outstanding_pieces": partial_observation["open_pieces"],
+    **supply, "balance_status": "observed", "outstanding_pieces": "4",
 })
 assert not supply_wire.is_valid({**supply, "lines": [{**supply_line, "open_pieces": "4"}]})
 for unavailable_source_fallback in ("0", 0):
@@ -1984,7 +1964,7 @@ for field in ("tenant_name", "organization_name"):
     for invalid in (None, "", 42, "界" * 121):
         assert not verified_session.is_valid({**named_session, "grants": [{**named_grant, field: invalid}]})
 
-companies = load(ROOT.parent / "services/master-data/src/novamotion-companies-v2.json")
+companies = load(ROOT.parent / "tests/integration/fixtures/novamotion/companies.json")
 assert load(ROOT / "examples/identity/novamotion-session-scope-names.json") == [
     {"tenant_id": companies["tenant"], "organization_id": company["organization"],
      "tenant_name": "NovaMotion", "organization_name": company["name"]}
@@ -2371,7 +2351,7 @@ for pieces in (0, "0", "01", "1.0", "1000001"):
     invalid["payload"]["buyRows"][0]["pieces"] = pieces
     assert not netted_wire.is_valid(invalid)
 assert not netted_wire.is_valid({**netted, "actor": {"kind": "user", "id": "non-uuid"}})
-for partner in load(ROOT.parent / "services/master-data/src/novamotion-partners.json"):
+for partner in load(ROOT.parent / "fixtures/demo/novamotion/partners.json"):
     validator("register-partner-v1.json").validate(partner)
 billing = {"street": "Market Street 1", "postal_code": "01067", "city": "Dresden", "country": "DE"}
 addresses = {"billing": billing, "delivery": {**billing, "street": "Industrial Road 2"}}

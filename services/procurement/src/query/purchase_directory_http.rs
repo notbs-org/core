@@ -1,10 +1,8 @@
-use super::{Api, LOOKUP_TIMEOUT, before, bounded, purchase_identity};
+use super::{Api, LOOKUP_TIMEOUT, bounded, purchase_identity};
 use crate::{
     material_plan::{canonical_uuid, sku},
     order_purchasing::document,
     purchase_store::directory::{Entry, Position, Search},
-    receipt_projection::{Observer, automation_scope},
-    supplier_confirmation::Target,
     terms::Supplier,
 };
 use axum::{
@@ -17,12 +15,9 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-pub(super) fn routes(observer: Option<Observer>) -> Router<Api> {
+pub(super) fn routes() -> Router<Api> {
     Router::new()
-        .route(
-            "/v1/procurement/purchase-orders",
-            get(move |state, headers, query| read(state, headers, query, observer)),
-        )
+        .route("/v1/procurement/purchase-orders", get(read))
         .route("/v1/procurement/purchase-orders/{id}", get(read_order))
         .route("/v1/procurement/purchase-orders/{id}/pdf", get(pdf))
         .route(
@@ -206,7 +201,6 @@ async fn read(
     State(api): State<Api>,
     headers: HeaderMap,
     query: Result<Query<Selection>, QueryRejection>,
-    observer: Option<Observer>,
 ) -> Result<Json<Page>, StatusCode> {
     let scope = purchase_identity(&api.auth, &headers, false)?.into();
     let Query(selection) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -224,45 +218,28 @@ async fn read(
             .last()
             .filter(|_| more)
             .map(|entry| entry.position().encode());
-        let observer = observer
-            .as_ref()
-            .filter(|_| automation_scope(scope).is_ok());
-        let mut items = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let mut receipt_evidence = Vec::with_capacity(entry.order.lines.len());
-            for line in &entry.order.lines {
-                let mut evidence = ReceiptEvidence {
-                    purchase_line_id: line.purchase_line_id,
-                    state: "unknown",
-                    received_pieces: None,
-                    through_receipt_sequence: None,
-                    projected_at: None,
-                };
-                if let Some(observer) = observer {
-                    before(deadline)?;
-                    let target = Target {
-                        plan_id: entry.plan_id,
-                        purchase_order_id: entry.order.purchase_order_id,
+        let items = entries
+            .into_iter()
+            .map(|entry| {
+                // No owner observes receipts per purchase line yet.
+                let receipt_evidence = entry
+                    .order
+                    .lines
+                    .iter()
+                    .map(|line| ReceiptEvidence {
                         purchase_line_id: line.purchase_line_id,
-                    };
-                    match observer.read(&api.store, scope, target).await {
-                        Ok(view) => {
-                            evidence.state = view.state;
-                            evidence.received_pieces = view.received_pieces;
-                            evidence.through_receipt_sequence = view.through_receipt_sequence;
-                            evidence.projected_at = view.projected_at;
-                        }
-                        Err(StatusCode::NOT_FOUND) => {} // Not part of the opted-in proof.
-                        Err(error) => return Err(error),
-                    }
+                        state: "unknown",
+                        received_pieces: None,
+                        through_receipt_sequence: None,
+                        projected_at: None,
+                    })
+                    .collect();
+                Item {
+                    entry,
+                    receipt_evidence,
                 }
-                receipt_evidence.push(evidence);
-            }
-            items.push(Item {
-                entry,
-                receipt_evidence,
-            });
-        }
+            })
+            .collect();
         Ok(Json(Page { items, next_cursor }))
     })
     .await

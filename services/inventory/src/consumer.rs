@@ -477,16 +477,13 @@ impl<'a> Header<'a> {
 
 fn permitted(warehouse: Warehouse, event: &SalesEvent) -> Option<OrderFact> {
     let fact = event.fact()?;
-    allowed(warehouse, &event.header(), &fact).then_some(fact)
+    allowed(warehouse, &event.header()).then_some(fact)
 }
 
-fn allowed(warehouse: Warehouse, header: &Header<'_>, fact: &OrderFact) -> bool {
+fn allowed(warehouse: Warehouse, header: &Header<'_>) -> bool {
     header.source_service == SALES
         && header.tenant_id == Some(warehouse.tenant)
         && header.organization_id == Some(warehouse.organization)
-        && fact.lines.iter().all(|line| {
-            preview::accepts_product(warehouse, &line.sku, line.product_revision.as_deref())
-        })
         && header
             .actor
             .is_some_and(|actor| Uuid::parse_str(actor).is_ok_and(|id| !id.is_nil()))
@@ -676,11 +673,7 @@ mod tests {
     use super::*;
 
     fn line_permitted(warehouse: Warehouse, envelope: &Envelope<ConfirmedOrder>) -> bool {
-        allowed(
-            warehouse,
-            &Header::of(envelope),
-            &line_fact(envelope).unwrap(),
-        )
+        line_fact(envelope).is_some() && allowed(warehouse, &Header::of(envelope))
     }
 
     #[test]
@@ -700,26 +693,6 @@ mod tests {
         assert!(!line_permitted(warehouse, &envelope));
         envelope.payload.pieces = "1.0".into();
         assert!(envelope.validate().is_err());
-    }
-
-    #[test]
-    fn automation_confirmation_requires_sales_scope_and_pinned_catalog_stock() {
-        let warehouse = preview::AUTOMATION_WAREHOUSE;
-        let mut envelope: Envelope<ConfirmedOrder> = serde_json::from_str(include_str!(
-            "../../../contracts/examples/nats/sales-order-confirmed-v1.json"
-        ))
-        .unwrap();
-        envelope.tenant_id = Some(warehouse.tenant);
-        assert!(!line_permitted(warehouse, &envelope));
-        envelope.organization_id = Some(warehouse.organization);
-        assert!(!line_permitted(warehouse, &envelope));
-        envelope.payload.sku = preview::AUTOMATION_PRODUCT.into();
-        assert!(line_permitted(warehouse, &envelope));
-        envelope.tenant_id = Some(Uuid::from_u128(42));
-        assert!(!line_permitted(warehouse, &envelope));
-        envelope.tenant_id = Some(warehouse.tenant);
-        envelope.payload.product_revision = "B".into();
-        assert!(!line_permitted(warehouse, &envelope));
     }
 
     #[test]
@@ -835,12 +808,6 @@ mod tests {
             pool.get("productRevision"),
             Some(&mongodb::bson::Bson::Null)
         );
-        // The Automation proof warehouse still takes only its pinned product revision.
-        assert!(!preview::accepts_product(
-            preview::AUTOMATION_WAREHOUSE,
-            preview::AUTOMATION_PRODUCT,
-            None
-        ));
     }
 
     #[test]
