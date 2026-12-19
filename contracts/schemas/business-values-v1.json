@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Not Another Business System — business value vocabulary v1",
+  "title": "NABS business value vocabulary v1",
   "description": "Reusable value definitions from ADR 0009. Reference an individual definition. Owner contracts supply contextual constraints and policy.",
   "$defs": {
     "Decimal": {
