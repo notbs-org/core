@@ -11,7 +11,6 @@ from openapi_spec_validator.validation.exceptions import OpenAPIValidationError
 
 
 ROOT = Path(__file__).resolve().parents[2]
-UI = ROOT / "ui"
 
 
 def prove(label, command, directory, *, source=None, error=None):
@@ -44,16 +43,6 @@ def prove_rust(sandbox):
     prove("Rust Clippy regression", lint, sandbox, error="clippy::needless_bool")
 
 
-def prove_frontend():
-    prettier = ["node_modules/.bin/prettier", "--check", "--stdin-filepath", "tests/quality-fixture.ts"]
-    prove("UI formatting", prettier, UI, source="const count = 2;\n")
-    prove("UI formatting regression", prettier, UI, source="const count=2\n", error="(stdin)")
-    eslint = ["node_modules/.bin/eslint", "--stdin", "--stdin-filename", "tests/quality-fixture.ts"]
-    prove("UI lint", eslint, UI, source="const count: number = 2;\n")
-    prove("UI lint regression", eslint, UI, source="const count: any = 2;\n",
-          error="@typescript-eslint/no-explicit-any")
-
-
 def prove_contract():
     spec = {"openapi": "3.1.0", "info": {"title": "Quality fixture", "version": "1.0"}, "paths": {}}
     validate(spec)
@@ -81,6 +70,5 @@ if __name__ == "__main__":
         # Do not let a shared CARGO_TARGET_DIR contaminate other active worktrees.
         os.environ["CARGO_TARGET_DIR"] = str(Path(folder) / "target")
         prove_rust(Path(folder))
-    prove_frontend()
     prove_contract()
     prove_workflow()

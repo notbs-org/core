@@ -44,5 +44,6 @@ compose up --no-build -d inventory-worker inventory-plan-relay procurement-worke
 compose up --no-build --no-deps --force-recreate -d master-data manufacturing diagnostics sales inventory procurement
 compose run --rm manufacturing-seed
 compose run --rm master-data-seed
-printf '%s\n' 'Preview API, broker and provider started. Start the Angular workspace with: cd ui && npm ci && npm start' \
-    'Open http://127.0.0.1:4200/local-access. Demo credentials are in .nabs-preview/credentials.json (local, private).'
+printf '%s\n' 'Preview API, broker and provider started. Run the workspace from https://github.com/notbs-org/ui' \
+    'with .nabs-preview/demo-oidc.json as its public/demo-oidc.json.' \
+    'Demo credentials are in .nabs-preview/credentials.json (local, private).'

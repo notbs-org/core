@@ -1,9 +1,0 @@
-{
-  "angular.json": "98a7e924efa0e8a26cb270a9145319d59d834fb8fbec05dd4877ea529cb063b4",
-  "src/products.ts": "e19c66ce707832511140b8b371dd0fd46497d6be1222d2f405f01963e6c0ab9b",
-  "src/styles.css": "c73a6708145c5c7acb5d93c5c26bc179dc9f97c203b47143bd1936981ebc5125",
-  "src/ui.ts": "53626d11500e3d0b4de18a7d88edeb7f8257705101de0faa7f8c50a114ae0f1c",
-  "tests/article.spec.ts": "9a72bb65083e3de4a128c159bbbf1597d40b19e70fce49a94b0d3134923c71b0",
-  "tests/shell.spec.ts": "97956dd3dbbdf32151b3fdbf01c14c8fefb55c5c0715f4230eddd0ed72468455",
-  "tsconfig.json": "f1790da111fddee608f75f7086302e84f0db31f8b298ce6e7c674110e2ddcb30"
-}

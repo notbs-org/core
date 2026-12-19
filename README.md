@@ -8,14 +8,21 @@ contains the Rust services behind the workspace. Ask the assistant what is missi
 for an order, inspect the facts and confirm the next action. Each service checks
 permissions and owns its data.
 
-Early development: synthetic data only. To run the whole Workspace, use the
-[installation guide](https://notbs.org/docs/install/).
+Early development: synthetic data only.
+
+## Install
+
+To run the whole Workspace, use the [installation guide](https://notbs.org/docs/install/).
+The installer, `nabsctl` and the production Compose stack live in
+[notbs-org/platform](https://github.com/notbs-org/platform); the browser workspace lives in
+[notbs-org/ui](https://github.com/notbs-org/ui).
 
 [Website](https://notbs.org/) · [Deutsch](https://notbs.org/de/) · [Workspace demos](https://notbs.org/demos/)
 
-## Run locally
+## Run the backend for development
 
-Needs Docker with Compose v2, `openssl` and Python 3.
+Needs Docker with Compose v2, `openssl` and Python 3. The Compose files in this repository
+start the services from source for development and integration tests only.
 
 ```sh
 sh scripts/init-dev.sh                    # generates .env with local secrets

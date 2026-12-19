@@ -48,7 +48,6 @@ jobs:
         run: |
           set -o pipefail
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          python3 scripts/quality/check-ui-format.py --base "$BASE_SHA"
           git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- tests/integration/article_baseline.py \
             | python3 scripts/ci-impact.py "$SAME_REPOSITORY" >> "$GITHUB_OUTPUT"
   infra:
@@ -146,29 +145,6 @@ jobs:
           sh tests/integration/messaging.sh
       - name: Verify receipt delivery, out-of-order observation and replay on disposable dependencies
         run: python3 tests/integration/receipt_transport.py
-      - name: Smoke-test the operator CLI
-        run: |
-          target/debug/nabsctl version --output json
-          target/debug/nabsctl release validate crates/nabsctl/tests/fixtures/nightly.json --channel nightly --from 0.1.0 --output json
-      - name: Build and verify the release-mode Linux operator CLI
-        if: env.FULL_RUN == 'true'
-        run: |
-          cargo build --locked --release -p nabsctl --bin nabsctl
-          target/release/nabsctl version --output json
-          target/release/nabsctl release validate crates/nabsctl/tests/fixtures/nightly.json --channel nightly --from 0.1.0 --output json
-      - name: Rehearse offline release signing with generated test keys
-        if: env.FULL_RUN == 'true'
-        run: python3 tests/integration/nabsctl_signing.py --nabsctl target/release/nabsctl
-      - name: Package the CI-only CLI build
-        if: github.event_name == 'workflow_dispatch'
-        run: tar -C target/release -czf "$RUNNER_TEMP/nabsctl-linux-amd64.tar.gz" nabsctl
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'workflow_dispatch'
-        with:
-          name: nabsctl-linux-amd64-ci-only
-          path: ${{ runner.temp }}/nabsctl-linux-amd64.tar.gz
-          if-no-files-found: error
-          retention-days: 7
   contracts:
     needs: [impact, infra]
     if: ${{ !cancelled() }}
@@ -410,17 +386,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version-file: ui/.nvmrc, package-manager-cache: false }
-      - name: Restore npm download cache
-        id: npm-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.npm/_cacache
-          key: npm-${{ env.CACHE_NAMESPACE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/.nvmrc', 'ui/package-lock.json') }}
-      - name: Install UI dependencies for the live browser tests
-        working-directory: ui
-        run: npm ci
       - uses: ./.github/actions/compose-test-setup
         id: setup
       - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
@@ -475,17 +440,6 @@ jobs:
             image=$(docker inspect --format '{{.Image}}' "$container")
             sh scripts/quality/scan-runtime-image.sh "$RUNNER_TEMP/tools/trivy" "$image"
           done
-      - name: Install Chromium for Article workspace tests
-        uses: ./.github/actions/install-ci-chromium
-      - name: Exercise the Article workspace
-        env:
-          NABS_MANUFACTURING_E2E: '1'
-          NABS_SALES_E2E: '1'
-          NABS_PROCUREMENT_E2E: '1'
-          NABS_PURCHASE_TERMS_E2E: '1'
-          NABS_BUDGET_APPROVAL_E2E: '1'
-        working-directory: ui
-        run: npm run test:e2e
       - run: python3 tests/integration/sales_quotations.py
       - name: Buy the missing parts of a confirmed order from preferred suppliers
         run: python3 tests/integration/order_purchasing.py
@@ -505,12 +459,6 @@ jobs:
         run: |
           python3 tests/integration/two_tenants.py
           python3 tests/integration/demo_seed.py
-      - name: Save trusted npm download cache
-        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.npm/_cacache
-          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - if: failure()
         run: if [ -f .env ]; then docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml logs --no-color --tail=80; fi
       - if: always()
@@ -647,19 +595,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/compose-test-setup
         id: setup
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version-file: ui/.nvmrc, package-manager-cache: false }
-      - name: Restore npm download cache
-        id: npm-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.npm/_cacache
-          key: npm-${{ env.CACHE_NAMESPACE }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/.nvmrc', 'ui/package-lock.json') }}
-      - name: Install and audit UI dependencies
-        working-directory: ui
-        run: |
-          npm ci
-          npm audit --audit-level=high
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           version: v0.31.1
@@ -728,9 +663,7 @@ jobs:
           load: true
           cache-from: type=gha,scope=preview-identity-${{ env.CACHE_NAMESPACE }}
           cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('type=gha,mode=max,ignore-error=true,scope=preview-identity-{0}', env.CACHE_NAMESPACE) || '' }}
-      - name: Install Chromium for real OIDC tests
-        uses: ./.github/actions/install-ci-chromium
-      - name: Verify real preview login, receiving and supplier quote authorization
+      - name: Start the owners against the real preview identity provider
         env:
           NABS_PORT: '8180'
           NABS_MANUFACTURING_PORT: '8190'
@@ -739,14 +672,9 @@ jobs:
           NABS_INVENTORY_PORT: '8193'
           NABS_PROCUREMENT_PORT: '8194'
           NABS_IDENTITY_DIR: ./.nabs-preview
-          NABS_REAL_OIDC_E2E: '1'
-          NABS_PURCHASE_TERMS_E2E: '1'
           NABS_PREVIEW_BUDGET_APPROVALS: '1'
-          NABS_BUDGET_APPROVAL_E2E: '1'
           NABS_PREVIEW_PURCHASE_ISSUANCE: '1'
-          NABS_PURCHASE_ISSUANCE_E2E: '1'
           NABS_PREVIEW_RECEIVING: '1'
-          NABS_RECEIVING_BROWSER_E2E: '1'
           NABS_PREVIEW_SUPPLIER_QUOTE_PROOF: '1'
         run: |
           python3 scripts/preview-identity.py prepare
@@ -778,7 +706,6 @@ jobs:
           preview run --rm master-data-seed
           preview run --rm -T inventory-seed
           preview up --no-build -d inventory-worker inventory-plan-relay procurement-worker
-          npm --prefix ui run test:e2e -- tests/preview-signin.spec.ts
       - name: Scan the exact identity image used by the real OIDC checks
         run: |
           container=$(docker ps -q --filter label=com.docker.compose.project=nabs-ci-identity --filter label=com.docker.compose.service=preview-identity)
@@ -945,42 +872,5 @@ jobs:
           name: backend-runtime-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-runtime-candidate
           compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-  nabsctl-candidate:
-    needs: quality-gate
-    if: ${{ !cancelled() && needs.quality-gate.result == 'success' && github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Build and verify the Linux amd64 candidate
-        env:
-          QUALIFIED_ATTEMPT: ${{ needs.quality-gate.outputs.attempt }}
-        run: |
-          test "$QUALIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
-          test "$(uname -m)" = x86_64
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          cargo build --locked --release -p nabsctl --bin nabsctl
-          python3 tests/integration/nabsctl_signing.py --nabsctl target/release/nabsctl
-      - name: Package the candidate and verify the extracted executable
-        run: |
-          work=$(mktemp -d "$RUNNER_TEMP/nabsctl-candidate.XXXXXX")
-          dist="$RUNNER_TEMP/nabsctl-candidate"
-          mkdir "$dist"
-          tar -C target/release -czf "$dist/nabsctl-linux-amd64.tar.gz" nabsctl
-          (
-            cd "$dist"
-            sha256sum nabsctl-linux-amd64.tar.gz > SHA256SUMS
-            sha256sum --check SHA256SUMS
-            printf '%s\n' "$GITHUB_SHA" > source-commit.txt
-          )
-          tar -C "$work" -xzf "$dist/nabsctl-linux-amd64.tar.gz"
-          "$work/nabsctl" version --output json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nabsctl-linux-amd64-candidate-${{ github.sha }}
-          path: ${{ runner.temp }}/nabsctl-candidate
           if-no-files-found: error
           retention-days: 7

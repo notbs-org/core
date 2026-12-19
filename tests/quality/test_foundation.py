@@ -1,10 +1,7 @@
 """Isolated positive and regression fixtures for the engineering quality checks."""
 
-from hashlib import sha256
-import json
 from pathlib import Path
 from runpy import run_path
-import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -12,7 +9,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts/quality"
 workspace = run_path(str(SCRIPTS / "check-workspace.py"))
-formatting = run_path(str(SCRIPTS / "check-ui-format.py"))
 ci = run_path(str(SCRIPTS / "check-ci-results.py"))
 
 
@@ -68,36 +64,6 @@ class WorkspaceTests(unittest.TestCase):
         self.metadata["packages"][0]["dependencies"].append(dependency)
         self.metadata["packages"][2]["dependencies"].append(dependency)
         self.assertEqual(workspace["check"](self.metadata, self.manifests), [])
-
-
-class RatchetTests(unittest.TestCase):
-    def test_changing_legacy_bytes_reenables_formatting(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "sample.ts"
-            path.write_bytes(b"let n=1\n")
-            baseline = {path.as_posix(): sha256(path.read_bytes()).hexdigest()}
-            self.assertFalse(formatting["needs_format_check"](path, baseline))
-            path.write_bytes(b"let n=2\n")
-            self.assertTrue(formatting["needs_format_check"](path, baseline))
-            self.assertTrue(formatting["needs_format_check"](path, {}))
-
-    def test_baseline_cannot_add_or_rehash_a_file(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "ui").mkdir()
-            original = {"some.ts": "original", "other.ts": "other"}
-            (root / "ui/format-baseline.json").write_text(json.dumps(original))
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-            subprocess.run(["git", "add", "ui"], cwd=root, check=True)
-            tree = subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
-            for changed, code in (({"some.ts": "original"}, 0), ({"some.ts": "new"}, 1), ({"new.ts": "new"}, 1)):
-                result = subprocess.run(
-                    ["python3", "-c",
-                     "import json,sys,runpy; sys.exit(runpy.run_path(sys.argv[1])['verify_ratchet'](sys.argv[2], json.loads(sys.argv[3])))",
-                     str(SCRIPTS / "check-ui-format.py"), tree, json.dumps(changed)],
-                    cwd=root / "ui", capture_output=True,
-                )
-                self.assertEqual(result.returncode, code, result.stderr.decode())
 
 
 class CiResultTests(unittest.TestCase):

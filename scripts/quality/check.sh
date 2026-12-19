@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 usage() {
-    printf '%s\n' 'Usage: scripts/quality/check.sh [--all|--rust|--ui|--contracts|--quality|--infra] ...'
+    printf '%s\n' 'Usage: scripts/quality/check.sh [--all|--rust|--contracts|--quality|--infra] ...'
 }
 
 run() {
@@ -23,14 +23,6 @@ check_rust() {
     run 'Fix Clippy warnings rather than disabling rules.' cargo clippy --workspace --all-targets --locked -- -D warnings
     run 'Fix the failing behavior or test under the pinned toolchain.' cargo test --workspace --locked
 }
-
-check_ui() (
-    cd ui
-    run 'Install pinned dependencies and format the affected files with scripts/quality/format.sh --ui <paths>.' python3 ../scripts/quality/check-ui-format.py
-    run 'Use Node from ui/.nvmrc and npm ci; address the reported rules.' npm run lint
-    run 'Correct the Playwright types without disabling strict mode.' npm run typecheck:tests
-    run 'Fix strict TypeScript and Angular template/build errors.' npm run build
-)
 
 check_contracts() {
     run 'Make the pinned SDK commit available and verify the vendored schemas against their bundles.' sh scripts/quality/check-nats-envelope.sh
@@ -54,7 +46,7 @@ check_infra() {
 [ "$#" -ne 0 ] || set -- --all
 for group in "$@"; do
     case "$group" in
-        --all|--rust|--ui|--contracts|--quality|--infra) ;;
+        --all|--rust|--contracts|--quality|--infra) ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -62,9 +54,8 @@ done
 
 for group in "$@"; do
     case "$group" in
-        --all) check_quality; check_contracts; check_infra; check_rust; check_ui ;;
+        --all) check_quality; check_contracts; check_infra; check_rust ;;
         --rust) check_rust ;;
-        --ui) check_ui ;;
         --contracts) check_contracts ;;
         --quality) check_quality ;;
         --infra) check_infra ;;

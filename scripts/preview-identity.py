@@ -237,7 +237,7 @@ def configure(demo=DEMO, *, execution=False, scoped_demo=False):
                 elif execution:
                     save(demo / "demo-oidc.json", dict(config, executionPreview=True))
                 else:
-                    save(ROOT / "ui/public/demo-oidc.json", config, 0o644)
+                    save(demo / "demo-oidc.json", config, 0o644)
                 return
         except (URLError, TimeoutError):
             time.sleep(1)

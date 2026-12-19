@@ -5,4 +5,3 @@
 __pycache__/
 /.nabs-preview/
 /.nabs-preview-archive-*/
-/ui/public/demo-oidc.json

@@ -1,5 +1,0 @@
-services:
-  mongo:
-    image: ${NABS_MONGO_IMAGE:?nabsctl requires a verified MongoDB digest}
-  mongo-init:
-    image: ${NABS_MONGO_IMAGE:?nabsctl requires a verified MongoDB digest}

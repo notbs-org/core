@@ -1,5 +1,5 @@
 services:
-  # nabsctl embeds the base Compose file and validates its fixed .dev-auth mounts.
+  # The base file keeps its fixed .dev-auth mounts; this overlay replaces them for the preview.
   master-data:
     volumes:
       - type: bind

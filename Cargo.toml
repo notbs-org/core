@@ -5,7 +5,6 @@ members = [
     "crates/nabs-booking-batch",
     "crates/nabs-record-file",
     "crates/nabs-model-adapter",
-    "crates/nabsctl",
     "crates/nabs-spreadsheet",
     "services/master-data",
     "services/master-data/client/article",

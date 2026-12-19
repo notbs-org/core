@@ -4,11 +4,6 @@
 !rust-toolchain.toml
 !third-party/nkeys-compat/Cargo.toml
 !third-party/nkeys-compat/src/**
-!compose.yaml
-!infrastructure/compose/nabsctl.override.yaml
-!infrastructure/compose/start-mongo.sh
-!infrastructure/compose/init-master-data.sh
-!infrastructure/compose/init-replica-set.sh
 !crates/nabs-article-code/Cargo.toml
 !crates/nabs-article-code/src/**
 !crates/nabs-spreadsheet/Cargo.toml
@@ -21,8 +16,6 @@
 !crates/nabs-record-file/src/**
 !crates/nabs-model-adapter/Cargo.toml
 !crates/nabs-model-adapter/src/**
-!crates/nabsctl/Cargo.toml
-!crates/nabsctl/src/**
 !services/master-data/Cargo.toml
 !services/master-data/src/**
 # The synthetic seed ships in the Master Data image for `nabsctl demo-data`.

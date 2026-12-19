@@ -35,5 +35,4 @@ docker compose --project-name nabs-preview --env-file .nabs-preview/compose.env 
     -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml down --volumes
 archive=$(mktemp -d .nabs-preview-archive-XXXXXX)
 mv .nabs-preview "$archive/identity"
-if [ -f ui/public/demo-oidc.json ]; then mv ui/public/demo-oidc.json "$archive/browser-config.json"; fi
 printf '%s\n' 'Only the isolated preview project was reset. Run sh scripts/demo-start.sh to reseed it.'
