@@ -205,6 +205,14 @@ def initialize():
                 "master-data.article.read", "inventory.instance.read",
             ]},
         ]},
+        # Keeps the bills of materials, assembles machines to order and reports them finished.
+        "synthetic-assembler": {"actor_id": "7a3c5e91-2b4d-4f86-a0c1-9e8d7b6a5f42", "grants": [
+            {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
+                "manufacturing.plan.read", "manufacturing.bom-revision.draft", "manufacturing.bom-revision.release",
+                "manufacturing.assembly-order.read", "manufacturing.assembly-order.create",
+                "manufacturing.assembly-order.complete", "master-data.article.read", "inventory.reservation.read",
+            ]},
+        ]},
         # The machine builder's office: keeps article prices and suppliers, quotes and takes orders.
         "synthetic-mb-steward": {"actor_id": "1e7c4a90-5b2d-4f63-8a1e-7d9c0b3f5a21", "grants": [
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [

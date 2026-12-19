@@ -1,0 +1,277 @@
+"""Goal 2 end to end: a machine builder that assembles to order. The machine has a released bill
+of materials; its parts are bought for the order. Quotation → order → assembly order → missing
+parts bought → goods receipt → partial and final completion → shipment with the proposed serial
+numbers → invoice, through the public APIs of the running owners, each step as the person whose
+job it is. Stock numbers are checked at every step.
+
+Runs after machine_builder.py on the same stack; it uses its own machine and parts of the
+synthetic machine-builder data set."""
+import os
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from urllib.parse import urlencode
+from uuid import uuid4
+
+from delivery import eventually
+from machine_builder import (
+    SELLER, SHIPPER, cents, command, each, eur, in_inventory, inventory, load_data_set, partner, pick,
+    purchase_order, sales, sales_order, set_commercial,
+)
+from order_purchasing import call
+from sales_drafts import ORDERS
+from smoke import is_problem, wait_until_ready
+
+MANUFACTURING = f"http://127.0.0.1:{os.getenv('NABS_MANUFACTURING_PORT', '8090')}"
+ASSEMBLER = "synthetic-assembler"
+MACHINE, FILTER, FRAME, SPARE = "MCH-1002", "SPR-2003", "SPR-2005", "SPR-2004"
+FILTERS_PER_MACHINE, FRAMES_PER_MACHINE = 4, 1
+ASSEMBLY = "/v1/manufacturing/assembly-orders"
+
+
+def manufacturing(path, body=None, subject=ASSEMBLER):
+    return call(path, body, origin=MANUFACTURING, subject=subject)
+
+
+def count(quantity):
+    assert quantity is None or quantity["unit"] == "EA", quantity
+    return 0 if quantity is None else int(quantity["value"])
+
+
+def stock(sku):
+    """Physical, free and reserved pieces of an article in the one warehouse."""
+    status, _, article = inventory(f"/v1/inventory/article-stock?{urlencode({'sku': sku})}", subject=SHIPPER)
+    if status == 404:
+        return {"in_stock": 0, "available": 0, "reserved": 0}
+    assert status == 200 and len(article["warehouses"]) == 1, (status, article)
+    [row] = article["warehouses"]
+    return {key: count(row[key]) for key in ("in_stock", "available", "reserved")}
+
+
+def moved(before, **delta):
+    return {key: before[key] + delta.get(key, 0) for key in before}
+
+
+def availability(order_id):
+    status, _, body = call(f"/v1/procurement/sales-orders/{order_id}/availability")
+    assert status == 200, (status, body)
+    return {part["sku"]: part for part in body["parts"]}
+
+
+def released_bom():
+    """The machine's bill of materials: four filter cartridges and one frame per machine."""
+    path = f"/v1/manufacturing/boms/{MACHINE}/A"
+    status, _, bom = manufacturing(path)
+    if status == 404:
+        lines = [{"sku": FILTER, "pieces": FILTERS_PER_MACHINE}, {"sku": FRAME, "pieces": FRAMES_PER_MACHINE}]
+        status, _, bom = manufacturing("/v1/manufacturing/boms", {"sku": MACHINE, "revision": "A", "lines": lines})
+        assert status == 201, (status, bom)
+        status, _, bom = manufacturing(path + "/release", {"expected_version": bom["version"]})
+    assert status == 200 and bom["status"] == "released", (status, bom)
+    return bom
+
+
+def main():
+    if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
+        raise RuntimeError("Run the assembly scenario against a fresh, explicitly named test stack")
+    wait_until_ready(MANUFACTURING)
+
+    # 1. Master data: the machine is built here, so it has no supplier; every machine gets a serial
+    # number. Its parts and the spare part are bought from their preferred suppliers.
+    partners, articles = load_data_set()
+    customer = partner(pick(partners, "customer"))
+    frames = partner(pick(partners, "supplier", "structural"))
+    drives = partner(pick(partners, "supplier", "drive"))
+    machine, spare = articles[MACHINE], articles[SPARE]
+    set_commercial(MACHINE, kind=machine["kind"], sales_price=machine["sales_price"],
+                   purchase_price=machine["purchase_price"], serial_numbered=True)
+    for sku, supplier, days in ((FILTER, drives, 3), (FRAME, frames, 7), (SPARE, drives, 7)):
+        article = articles[sku]
+        set_commercial(sku, kind=article["kind"], sales_price=article["sales_price"],
+                       purchase_price=article["purchase_price"],
+                       preferred_supplier={"partner_id": supplier["id"], "lead_time_days": days})
+    bom = released_bom()
+    assert [(line["sku"], line["pieces"]) for line in bom["lines"]] == [
+        (FILTER, FILTERS_PER_MACHINE), (FRAME, FRAMES_PER_MACHINE)], bom
+    start = {sku: stock(sku) for sku in (MACHINE, FILTER, FRAME)}
+    assert start[MACHINE]["available"] == 0, start
+
+    # 2. Quotation for two machines and one spare part; accepted and confirmed as an order.
+    quote_id = str(uuid4())
+    offer = {"customer_id": customer["id"], "lines": [
+        {"sku": MACHINE, "quantity": each(2)}, {"sku": SPARE, "quantity": each(1)}]}
+    status, _, quote = sales("/v1/sales/quotations", {"id": quote_id, "offer": offer})
+    assert status == 201, (status, quote)
+    path = f"/v1/sales/quotations/{quote_id}"
+    valid_until = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
+    assert sales(path + "/issue", {"expected_revision": 1, "valid_until": valid_until})[0] == 200
+    assert sales(path + "/accept", {"expected_revision": 2})[0] == 200
+    due = (date.today() + timedelta(days=10)).isoformat()
+    status, _, order = sales(path + "/conversion", command(expected_revision=3, order_id=str(uuid4()),
+                                                           delivery_date=due))
+    assert status == 201, (status, order)
+    status, headers, order = sales(f"{ORDERS}/{order['id']}/confirmation", command(expected_revision=1))
+    assert status == 200 and order["status"] == "confirmed", order
+    order_id, order_number = order["id"], headers["Sales-Order-Number"]
+    machine_line, spare_line = (line["id"] for line in order["lines"])
+
+    def reserved():
+        status, _, body = call(f"/v1/procurement/sales-orders/{order_id}/availability")
+        found = {part["sku"]: part for part in body["parts"]} if status == 200 else {}
+        return found if {MACHINE, SPARE} <= set(found) else None
+    before = eventually(reserved, "order reserved in Inventory")
+    # Without an assembly order the machine would be bought.
+    assert before[MACHINE]["missing"] == each(2) and before[MACHINE]["in_assembly"] == each(0), before
+
+    # 3. The assembly order: only the line whose article has a released BOM, at most what is open.
+    def assemble(line, quantity, id=None, subject=ASSEMBLER):
+        body = {"id": id or str(uuid4()), "sales_order_id": order_id, "line_id": line, "quantity": each(quantity)}
+        return manufacturing(ASSEMBLY, body, subject=subject)
+
+    status, _, problem = assemble(spare_line, 1)
+    assert status == 422 and problem["code"] == "no_released_bom" and SPARE in problem["detail"], problem
+    assert assemble(machine_line, 2, subject=SELLER)[0] == 403
+    status, _, problem = assemble(machine_line, 3)
+    assert status == 409 and is_problem(problem, 409) and "2 pieces left" in problem["detail"], problem
+    assembly_id = str(uuid4())
+    status, _, created = assemble(machine_line, 2, assembly_id)
+    assert status == 201, (status, created)
+    number = created["assembly_order_number"]
+    assert number.startswith("AO-") and created["state"] == "open" and created["bom_revision"] == "A", created
+    assert (created["quantity"], created["completed"], created["open"]) == (each(2), each(0), each(2)), created
+    assert [(c["sku"], c["per_unit"], c["quantity"]) for c in created["components"]] == [
+        (FILTER, each(4), each(8)), (FRAME, each(1), each(2))], created
+    # A retry with the same ID changes nothing; a second order for the same pieces is refused.
+    status, _, replayed = assemble(machine_line, 2, assembly_id)
+    assert (status, replayed) == (200, created), (status, replayed)
+    status, _, problem = assemble(machine_line, 1)
+    assert status == 409 and "0 pieces left" in problem["detail"], problem
+    status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'number': number.removeprefix('AO-')})}")
+    assert status == 200 and listed["items"] == [created], listed
+    status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'sales_order_id': order_id, 'state': 'open'})}")
+    assert status == 200 and [item["id"] for item in listed["items"]] == [assembly_id], listed
+
+    # 4. What is missing: the machine is assembled, not bought; its parts are needed for the order.
+    parts = availability(order_id)
+    assert parts[MACHINE]["in_assembly"] == each(2) and parts[MACHINE]["missing"] == each(0), parts
+    filters_missing = max(0, 8 - start[FILTER]["available"])
+    frames_missing = max(0, 2 - start[FRAME]["available"])
+    # The scenario receives the frames one by one; the stack holds none of them before.
+    assert frames_missing == 2, start
+    assert parts[FILTER]["needed"] == each(8) and parts[FILTER]["missing"] == each(filters_missing), parts
+    assert parts[FRAME]["needed"] == each(2) and parts[FRAME]["missing"] == each(frames_missing), parts
+    assert stock(FILTER) == moved(start[FILTER], available=-(8 - filters_missing), reserved=8 - filters_missing)
+
+    # Nothing can be finished before the parts are there; nothing is booked.
+    completions = f"{ASSEMBLY}/{assembly_id}/completions"
+    status, _, problem = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(1)})
+    assert status == 409 and "Not enough components" in problem["detail"] and f"1 {FRAME}" in problem["detail"], problem
+    assert stock(FILTER) == moved(start[FILTER], available=-(8 - filters_missing), reserved=8 - filters_missing)
+
+    # 5. The buyer orders the missing parts from their preferred suppliers.
+    status, _, drafted = call(f"/v1/procurement/sales-orders/{order_id}/purchase-orders", command())
+    assert status == 201 and drafted["unresolved"] == [], drafted
+    lines = {line["sku"]: (draft, line) for draft in drafted["purchase_orders"] for line in draft["lines"]}
+    assert MACHINE not in lines, drafted
+    assert lines[FRAME][1]["quantity"] == each(frames_missing) and lines[FRAME][0]["supplier"]["id"] == frames["id"]
+    if filters_missing:
+        assert lines[FILTER][1]["quantity"] == each(filters_missing), drafted
+    for draft in drafted["purchase_orders"]:
+        status, _, issued = call(f"/v1/procurement/order-purchase-orders/{draft['purchase_order_id']}/issue",
+                                 command(expected_revision=1))
+        assert status == 200 and issued["state"] == "issued", issued
+    assert all(part["missing"] == each(0) for part in availability(order_id).values())
+
+    # 6. Goods receipt: all filters and the spare part, but only one frame for now.
+    def receive(draft, quantities):
+        eventually(lambda: in_inventory(draft["purchase_order_id"]), "issued purchase order in Inventory")
+        received = [{"line_id": line["line_id"], "quantity": each(quantities[line["sku"]])}
+                    for line in draft["lines"] if quantities.get(line["sku"])]
+        status, _, receipt = inventory(f"/v1/inventory/purchase-orders/{draft['purchase_order_id']}/receipts",
+                                       command(lines=received))
+        assert status == 201, (status, receipt)
+        assert {(row["sku"], row["sales_order_id"]) for row in receipt["allocations"]} == {
+            (sku, order_id) for sku, quantity in quantities.items() if quantity}, receipt
+        return receipt
+
+    frame_po = lines[FRAME][0]
+    for draft in drafted["purchase_orders"]:
+        if draft is not frame_po:
+            receive(draft, {line["sku"]: int(line["quantity"]["value"]) for line in draft["lines"]})
+    receive(frame_po, {FRAME: 1})
+    eventually(lambda: purchase_order(frame_po["purchase_order_id"], "partly_received"), "one frame received")
+    filters, frames_now = stock(FILTER), stock(FRAME)
+    assert filters == moved(start[FILTER], in_stock=filters_missing, available=-(8 - filters_missing), reserved=8)
+    assert frames_now["reserved"] == 1, frames_now
+    status, _, view = inventory(f"/v1/inventory/assembly-orders/{assembly_id}", subject=ASSEMBLER)
+    assert status == 200, (status, view)
+    assert [(c["sku"], c["needed"], c["reserved"], c["outstanding"], c["consumed"]) for c in view["components"]] == [
+        (FILTER, each(8), each(8), each(0), each(0)), (FRAME, each(2), each(1), each(1), each(0))], view
+
+    # 7. Partial completion: one machine. Two would need a second frame.
+    status, _, problem = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(2)})
+    assert status == 409 and f"missing 1 {FRAME}" in problem["detail"], problem
+    assert stock(FILTER) == filters and stock(FRAME) == frames_now
+    first = {"command_id": str(uuid4()), "quantity": each(1)}
+    assert manufacturing(completions, first, subject=SHIPPER)[0] == 403
+    status, _, done = manufacturing(completions, first)
+    assert status == 201 and done["completed"] == each(1) and done["open"] == each(1), done
+    [completion] = done["completions"]
+    [first_serial] = completion["serial_numbers"]
+    assert first_serial.startswith(f"{MACHINE}-"), completion
+    after_first = {sku: stock(sku) for sku in (MACHINE, FILTER, FRAME)}
+    assert after_first[FILTER] == moved(filters, in_stock=-4, reserved=-4), after_first
+    assert after_first[FRAME] == moved(frames_now, in_stock=-1, reserved=-1), after_first
+    assert after_first[MACHINE] == moved(start[MACHINE], in_stock=1, reserved=1), after_first
+    # The same report again books nothing; the same command with other facts is refused.
+    status, _, again = manufacturing(completions, first)
+    assert status == 200 and again == done, (status, again)
+    assert {sku: stock(sku) for sku in (MACHINE, FILTER, FRAME)} == after_first
+    assert manufacturing(completions, {**first, "quantity": each(2)})[0] == 409
+    status, _, ready = inventory(f"/v1/inventory/sales-orders/{order_id}/shipments", subject=SHIPPER)
+    assert status == 200, (status, ready)
+    line = next(line for line in ready["lines"] if line["line_id"] == machine_line)
+    assert (line["ready"], line["outstanding"], line["serial_numbers"]) == (each(1), each(1), [first_serial]), line
+
+    # 8. The second frame arrives; the second machine is finished with the serial number on its plate.
+    receive(frame_po, {FRAME: 1})
+    second_serial = f"VIC-{uuid4().hex[:8].upper()}"
+    second = {"command_id": str(uuid4()), "quantity": each(1), "serial_numbers": [second_serial]}
+    status, _, done = manufacturing(completions, second)
+    assert status == 201 and done["state"] == "completed" and done["open"] == each(0), done
+    assert done["completions"][1]["serial_numbers"] == [second_serial], done
+    status, _, problem = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(1)})
+    assert status == 409 and problem["code"] == "over_completion", problem
+    final = {sku: stock(sku) for sku in (MACHINE, FILTER, FRAME)}
+    assert final[MACHINE] == moved(start[MACHINE], in_stock=2, reserved=2), final
+    assert final[FILTER] == moved(start[FILTER], in_stock=filters_missing - 8, available=-(8 - filters_missing)), final
+    assert final[FRAME] == moved(start[FRAME], in_stock=frames_missing - 2, available=-(2 - frames_missing)), final
+    status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'sales_order_id': order_id, 'state': 'completed'})}")
+    assert status == 200 and [item["id"] for item in listed["items"]] == [assembly_id], listed
+
+    # 9. Shipment with the serial numbers Inventory proposes: nobody types them again.
+    status, _, ready = inventory(f"/v1/inventory/sales-orders/{order_id}/shipments", subject=SHIPPER)
+    lines_ready = {line["line_id"]: line for line in ready["lines"]}
+    assert lines_ready[machine_line]["serial_numbers"] == [first_serial, second_serial], ready
+    shipment_id = str(uuid4())
+    shipment = {"command_id": shipment_id, "lines": [
+        {"line_id": machine_line, "quantity": each(2),
+         "serial_numbers": lines_ready[machine_line]["serial_numbers"]},
+        {"line_id": spare_line, "quantity": each(1)}]}
+    status, _, shipped = inventory(f"/v1/inventory/sales-orders/{order_id}/shipments", shipment, subject=SHIPPER)
+    assert status == 201 and shipped["delivery_note_number"].startswith("DN-"), (status, shipped)
+    assert stock(MACHINE) == start[MACHINE], stock(MACHINE)
+    sold = eventually(lambda: sales_order(order_id, "shipped", 1), "shipment in Sales")
+
+    # 10. The invoice bills two machines and the spare part.
+    issue = command(expected_revision=sold["revision"], shipment_ids=[shipment_id],
+                    vat_rates=[{"line_id": line, "percent": "19"} for line in (machine_line, spare_line)])
+    status, _, invoice = sales(f"{ORDERS}/{order_id}/invoices", issue)
+    assert status == 201 and invoice["final_invoice"], (status, invoice)
+    net = 2 * Decimal(machine["sales_price"]["amount"]) + Decimal(spare["sales_price"]["amount"])
+    assert invoice["net"] == eur(cents(net)), invoice
+    print(f"Assembly to order passed: {order_number} → {number} (2 × {MACHINE}, components bought and"
+          f" received, completed 1 + 1) → {shipped['delivery_note_number']} → {invoice['invoice_number']}")
+
+
+if __name__ == "__main__":
+    main()

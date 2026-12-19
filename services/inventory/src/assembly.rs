@@ -915,7 +915,20 @@ fn id(value: &str) -> std::result::Result<Uuid, StatusCode> {
         .ok_or(StatusCode::BAD_REQUEST)
 }
 
-fn refusal(error: &Error) -> Response {
+/// An answer that is not the resource; boxed, so handler results stay small.
+struct Refusal(Box<Response>);
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
+fn refuse(answer: impl IntoResponse) -> Refusal {
+    Refusal(Box::new(answer.into_response()))
+}
+
+fn refusal(error: &Error) -> Refusal {
     let (status, detail) = match error.get_custom::<Rejected>() {
         Some(Rejected::NotFound) => (
             StatusCode::NOT_FOUND,
@@ -923,9 +936,9 @@ fn refusal(error: &Error) -> Response {
         ),
         Some(Rejected::Conflict(detail)) => (StatusCode::CONFLICT, detail.clone()),
         Some(Rejected::Invalid(detail)) => (StatusCode::UNPROCESSABLE_ENTITY, detail.clone()),
-        _ => return shipment_status(error).into_response(),
+        _ => return refuse(shipment_status(error)),
     };
-    Problem::new(status).with_detail(&detail).into_response()
+    refuse(Problem::new(status).with_detail(&detail))
 }
 
 fn shipment_status(error: &Error) -> StatusCode {
@@ -935,17 +948,13 @@ fn shipment_status(error: &Error) -> StatusCode {
     }
 }
 
-fn invalid(detail: String) -> Response {
-    Problem::new(StatusCode::UNPROCESSABLE_ENTITY)
-        .with_detail(&detail)
-        .into_response()
+fn invalid(detail: String) -> Refusal {
+    refuse(Problem::new(StatusCode::UNPROCESSABLE_ENTITY).with_detail(&detail))
 }
 
-async fn bounded<T>(
-    operation: impl Future<Output = Result<T>>,
-) -> std::result::Result<T, Response> {
+async fn bounded<T>(operation: impl Future<Output = Result<T>>) -> std::result::Result<T, Refusal> {
     match tokio::time::timeout(DB_TIME, operation).await {
-        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        Err(_) => Err(refuse(StatusCode::SERVICE_UNAVAILABLE)),
         Ok(Err(error)) => Err(refusal(&error)),
         Ok(Ok(value)) => Ok(value),
     }
@@ -955,9 +964,9 @@ async fn read(
     State(state): State<Inventory>,
     headers: HeaderMap,
     Path(assembly): Path<String>,
-) -> std::result::Result<Json<AssemblyView>, Response> {
-    let scope = authorize(&state.auth, &headers, READ).map_err(IntoResponse::into_response)?;
-    let assembly = id(&assembly).map_err(IntoResponse::into_response)?;
+) -> std::result::Result<Json<AssemblyView>, Refusal> {
+    let scope = authorize(&state.auth, &headers, READ).map_err(refuse)?;
+    let assembly = id(&assembly).map_err(refuse)?;
     let db = &state.db;
     bounded(async {
         let record = records(db)
@@ -975,11 +984,11 @@ async fn reserve(
     headers: HeaderMap,
     Path(assembly): Path<String>,
     payload: std::result::Result<Json<ReserveBody>, JsonRejection>,
-) -> std::result::Result<(StatusCode, Json<AssemblyView>), Response> {
-    authorize(&state.auth, &headers, READ).map_err(IntoResponse::into_response)?;
-    let scope = authorize(&state.auth, &headers, CREATE).map_err(IntoResponse::into_response)?;
-    let assembly = id(&assembly).map_err(IntoResponse::into_response)?;
-    let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+) -> std::result::Result<(StatusCode, Json<AssemblyView>), Refusal> {
+    authorize(&state.auth, &headers, READ).map_err(refuse)?;
+    let scope = authorize(&state.auth, &headers, CREATE).map_err(refuse)?;
+    let assembly = id(&assembly).map_err(refuse)?;
+    let Json(body) = payload.map_err(|_| refuse(StatusCode::BAD_REQUEST))?;
     let command = body.validate().map_err(invalid)?;
     let db = &state.db;
     let (record, created) = bounded(stock_admission::transaction(
@@ -1002,11 +1011,11 @@ async fn complete(
     headers: HeaderMap,
     Path(assembly): Path<String>,
     payload: std::result::Result<Json<CompleteBody>, JsonRejection>,
-) -> std::result::Result<(StatusCode, Json<AssemblyView>), Response> {
-    authorize(&state.auth, &headers, READ).map_err(IntoResponse::into_response)?;
-    let scope = authorize(&state.auth, &headers, COMPLETE).map_err(IntoResponse::into_response)?;
-    let assembly = id(&assembly).map_err(IntoResponse::into_response)?;
-    let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+) -> std::result::Result<(StatusCode, Json<AssemblyView>), Refusal> {
+    authorize(&state.auth, &headers, READ).map_err(refuse)?;
+    let scope = authorize(&state.auth, &headers, COMPLETE).map_err(refuse)?;
+    let assembly = id(&assembly).map_err(refuse)?;
+    let Json(body) = payload.map_err(|_| refuse(StatusCode::BAD_REQUEST))?;
     let command = body.validate().map_err(invalid)?;
     let db = &state.db;
     let record = bounded(async {
@@ -1020,7 +1029,7 @@ async fn complete(
     let numbered =
         shipment::articles::serial_numbered(&headers, scope, BTreeSet::from([record.sku.clone()]))
             .await
-            .map_err(IntoResponse::into_response)?
+            .map_err(refuse)?
             .contains(&record.sku);
     if numbered && command.serial_numbers.is_empty() {
         // Create the counter outside the transaction so concurrent first completions share it.
