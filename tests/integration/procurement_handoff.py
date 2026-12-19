@@ -131,9 +131,7 @@ def exercise(plan, expected):
     assert handoff(send=True, bearer=reader)[0] == 403
     assert request(path, b'{"buyRows":[]}', origin=INVENTORY)[0] == 400
 
-    check_metrics = os.getenv("NABS_PIPELINE_DIAGNOSTICS_E2E") == "1"
-    if check_metrics:
-        manage("stop", "procurement-worker")
+    manage("stop", "procurement-worker")
     manage("stop", "nats")
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -148,18 +146,14 @@ def exercise(plan, expected):
         assert handoff()[2] == handoff(send=True)[2] == sent
     finally:
         manage("start", "nats")
-    if check_metrics:
-        try:
-            manage("restart", "inventory-plan-relay")
-            wait_for_pipeline_backlog(cleared=False)
-        finally:
-            manage("start", "procurement-worker")
-    else:
-        manage("restart", "inventory-plan-relay", "procurement-worker")
+    try:
+        manage("restart", "inventory-plan-relay")
+        wait_for_pipeline_backlog(cleared=False)
+    finally:
+        manage("start", "procurement-worker")
     proposal = eventually(read_draft, "Procurement draft after broker recovery")
-    if check_metrics:
-        wait_for_pipeline_backlog(cleared=True)
-        print("Platform diagnostics observed Procurement backlog before consumption and zero after acknowledgement")
+    wait_for_pipeline_backlog(cleared=True)
+    print("Platform diagnostics observed Procurement backlog before consumption and zero after acknowledgement")
     assert (proposal["plan_id"], proposal["order_id"], proposal["line_id"], proposal["status"]) == (
         plan["id"], plan["order_id"], plan["line_id"], "draft")
     assert proposal["bom"] == {"sku": plan["sku"], "revision": plan["product_revision"]}
@@ -203,25 +197,17 @@ def exercise(plan, expected):
     wait_until_ready(PROCUREMENT)
     assert draft()[2] == proposal and handoff(send=True)[2]["event_id"] == sent["event_id"]
     print("Pending handoff survived outage; one exact draft survived replay, rejected conflicts and foreign scope")
-    if os.getenv("NABS_PURCHASE_TERMS_E2E") == "1":
-        from procurement_terms import PRICES, exercise as exercise_terms
-        from procurement_manual_drafts import exercise as exercise_manual_drafts
-        from procurement_manual_preview import exercise as exercise_manual_preview
-        from procurement_supplier_quotes import exercise as exercise_supplier_quotes
+    from procurement_terms import PRICES, exercise as exercise_terms
+    from procurement_manual_drafts import exercise as exercise_manual_drafts
+    from procurement_manual_preview import exercise as exercise_manual_preview
+    from procurement_supplier_quotes import exercise as exercise_supplier_quotes
+    from procurement_configured_selection import prepare
 
-        exercise_manual_drafts(PROCUREMENT, manage)
-        exercise_manual_preview(PROCUREMENT, manage)
-        quote_compose = manage
-        if os.getenv("NABS_BUDGET_APPROVAL_E2E") == "1":
-            # The quote proof recreates Procurement; preserve the active policy
-            # for the approval and issuance checks that follow.
-            quote_compose = partial(manage, "-f", "compose.procurement-approvals.yaml")
-        prepare_quotes = None
-        if os.getenv("NABS_PURCHASE_ISSUANCE_E2E") == "1":
-            from procurement_configured_selection import prepare
-
-            def prepare_quotes(call):
-                return prepare(proposal, call, PRICES)
-
-        planned_quotes = exercise_supplier_quotes(PROCUREMENT, quote_compose, prepare_quotes)
-        exercise_terms(proposal, planned_quotes)
+    exercise_manual_drafts(PROCUREMENT, manage)
+    exercise_manual_preview(PROCUREMENT, manage)
+    # The quote check recreates Procurement; keep the active policy
+    # for the approval and issuance checks that follow.
+    quote_compose = partial(manage, "-f", "compose.procurement-approvals.yaml")
+    planned_quotes = exercise_supplier_quotes(
+        PROCUREMENT, quote_compose, lambda call: prepare(proposal, call, PRICES))
+    exercise_terms(proposal, planned_quotes)

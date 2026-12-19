@@ -1,11 +1,11 @@
-name: Build and verify a local runtime image
-description: Export an attested OCI image, load its native variant, and scan it without publishing it
+name: Build and verify a runtime image
+description: Export an OCI image with SBOM and provenance, load it, check it and scan it
 inputs:
   service:
     description: Service directory and executable name
     required: true
-  arch:
-    description: OCI architecture of the native runner
+  output:
+    description: Directory for image.oci.tar and image-digest.txt
     required: true
   cache-from:
     description: Optional BuildKit cache import
@@ -15,20 +15,6 @@ inputs:
     description: Optional trusted BuildKit cache export
     required: false
     default: ''
-  candidate-input:
-    description: Optional directory for exact amd64 OCI bytes and scan evidence
-    required: false
-    default: ''
-  source-date-epoch:
-    description: Optional source timestamp for repeatable runtime manifests and layers
-    required: false
-    default: ''
-  evidence-suffix:
-    description: Optional suffix to isolate evidence consumed within a single run attempt
-    default: ''
-  reuse-input:
-    description: Optional already-verified and loaded Diagnostics OCI input
-    default: ''
 runs:
   using: composite
   steps:
@@ -36,84 +22,45 @@ runs:
     # The ISO week refreshes the cached Debian security-upgrade layer weekly.
     - name: Read the build identity
       id: build
-      if: inputs.reuse-input == ''
       shell: bash
       run: |
         TZ=UTC git show -s --format='date=%cd' --date='format-local:%Y-%m-%dT%H:%M:%SZ' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
         echo "security-refresh=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
     - name: Build OCI image with SPDX SBOM and provenance
-      if: inputs.reuse-input == ''
       uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
       with:
         context: .
         file: services/${{ inputs.service }}/Dockerfile
-        platforms: linux/${{ inputs.arch }}
+        platforms: linux/amd64
         tags: nabs-ci-${{ inputs.service }}:latest
         labels: org.opencontainers.image.revision=${{ github.sha }}
         build-args: |
           NABS_BUILD_COMMIT=${{ github.sha }}
           NABS_BUILD_DATE=${{ steps.build.outputs.date }}
           SECURITY_REFRESH=${{ steps.build.outputs.security-refresh }}
-          ${{ inputs.source-date-epoch && format('SOURCE_DATE_EPOCH={0}', inputs.source-date-epoch) || '' }}
-        outputs: type=oci,dest=${{ runner.temp }}/${{ inputs.service }}.tar${{ inputs.source-date-epoch && ',rewrite-timestamp=true' || '' }}
+        outputs: type=oci,dest=${{ runner.temp }}/${{ inputs.service }}.tar
         provenance: mode=min
         sbom: generator=docker/buildkit-syft-scanner:1.10.0@sha256:490c3821680b55fe995766f7f22db4e6566ccef41c4cea13b370c4384d7eb3f2
         cache-from: ${{ inputs.cache-from }}
         cache-to: ${{ inputs.cache-to }}
-    - name: Verify the native image and scan the final runtime
+    - name: Verify the image and scan the final runtime
       shell: bash
       env:
         SERVICE: ${{ inputs.service }}
-        ARCH: ${{ inputs.arch }}
-        CANDIDATE_INPUT: ${{ inputs.candidate-input }}
-        REUSE_INPUT: ${{ inputs.reuse-input }}
-        SOURCE_DATE_EPOCH_INPUT: ${{ inputs.source-date-epoch }}
+        OUTPUT: ${{ inputs.output }}
       run: |
         archive="$RUNNER_TEMP/$SERVICE.tar"
         image="nabs-ci-$SERVICE:latest"
-        evidence="$RUNNER_TEMP/$SERVICE-evidence"
-        revision="$GITHUB_SHA"
-        if [[ -n "$REUSE_INPUT" ]]; then
-          test "$SERVICE/$ARCH" = diagnostics/amd64
-          test -n "$CANDIDATE_INPUT"
-          test -z "$SOURCE_DATE_EPOCH_INPUT"
-          cp -r -- "$REUSE_INPUT" "$CANDIDATE_INPUT"
-          mkdir -- "$evidence"
-          cp -- "$REUSE_INPUT"/{image-digest.txt,source-commit.txt,*.intoto.json} "$evidence"
-          revision=$(cat "$evidence/source-commit.txt")
-        else
-          python3 scripts/quality/image_evidence.py "$archive" "$ARCH" "$evidence"
-          # Docker 28's strict platform import can fail on the attestation manifest.
-          docker image load --input "$archive"
-          printf '%s\n' "$revision" > "$evidence/source-commit.txt"
-        fi
-        test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
-        test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$revision"
+        # Checks that the archive holds one linux/amd64 image with its SBOM and provenance.
+        python3 scripts/quality/image_evidence.py "$archive" amd64 "$OUTPUT"
+        # Docker 28's strict platform import can fail on the attestation manifest.
+        docker image load --input "$archive"
+        test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+        test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
         test "$(docker image inspect --format '{{.Config.User}}' "$image")" = 10001:10001
         test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")" = "[\"/usr/local/bin/$SERVICE\"]"
         docker run --rm --pull never --network none --read-only --cap-drop ALL \
           --entrypoint /usr/bin/test "$image" -x "/usr/local/bin/$SERVICE"
-        if [[ -n "$CANDIDATE_INPUT" ]]; then
-          test "$(docker image inspect --platform "linux/$ARCH" --format '{{.Id}}' "$image")" = "$(cat "$evidence/image-digest.txt")"
-          if [[ -z "$REUSE_INPUT" ]]; then
-            cp -r -- "$evidence" "$CANDIDATE_INPUT"
-            mv -- "$archive" "$CANDIDATE_INPUT/image.oci.tar"
-          fi
-          sh scripts/quality/scan-runtime-image.sh "$RUNNER_TEMP/tools/trivy" "$image" "$CANDIDATE_INPUT/trivy.json"
-          if [[ -n "$REUSE_INPUT" ]]; then
-            python3 scripts/quality/runtime-candidate.py record-reuse \
-              "$CANDIDATE_INPUT" "$SERVICE" "$RUNNER_TEMP/diagnostics-reuse.json"
-            printf 'Skipped Diagnostics BuildKit build; rescanned manifest %s\n' "$(cat "$evidence/image-digest.txt")"
-          else
-            python3 scripts/quality/runtime-candidate.py record "$CANDIDATE_INPUT" "$SERVICE"
-          fi
-        else
-          sh scripts/quality/scan-runtime-image.sh "$RUNNER_TEMP/tools/trivy" "$image"
-          rm "$archive"
-        fi
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: image-evidence-${{ inputs.service }}-linux-${{ inputs.arch }}${{ inputs.evidence-suffix }}
-        path: ${{ runner.temp }}/${{ inputs.service }}-evidence
-        if-no-files-found: error
-        retention-days: 7
+        test "$(docker image inspect --platform linux/amd64 --format '{{.Id}}' "$image")" = "$(cat "$OUTPUT/image-digest.txt")"
+        mv -- "$archive" "$OUTPUT/image.oci.tar"
+        sh scripts/quality/scan-runtime-image.sh "$RUNNER_TEMP/tools/trivy" "$image"

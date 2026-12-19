@@ -16,7 +16,7 @@ def fixture_jetstream(config=None):
 
 @contextmanager
 def restartable_jetstream(config=None):
-    image = output("docker", "compose", "--env-file", "tests/quality/compose.env",
+    image = output("docker", "compose", "--env-file", "tests/integration/compose.env",
                    "-f", "compose.yaml", "-f", "compose.delivery.yaml", "config", "--images", "nats")
     command = ["docker", "run", "-d", "-p", "127.0.0.1::4222"]
     if config is not None:

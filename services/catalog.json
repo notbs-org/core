@@ -1,58 +1,11 @@
 [
-  {
-    "service": "master-data",
-    "architectures": [
-      "amd64",
-      "arm64"
-    ]
-  },
-  {
-    "service": "article-delivery",
-    "architectures": [
-      "amd64",
-      "arm64"
-    ]
-  },
-  {
-    "service": "manufacturing",
-    "architectures": [
-      "amd64"
-    ]
-  },
-  {
-    "service": "diagnostics",
-    "architectures": [
-      "amd64"
-    ]
-  },
-  {
-    "service": "sales",
-    "architectures": [
-      "amd64"
-    ]
-  },
-  {
-    "service": "inventory",
-    "architectures": [
-      "amd64",
-      "arm64"
-    ]
-  },
-  {
-    "service": "procurement",
-    "architectures": [
-      "amd64",
-      "arm64"
-    ]
-  },
-  {
-    "service": "registry",
-    "architectures": ["amd64"],
-    "optional": true
-  },
-  {
-    "service": "documents",
-    "architectures": ["amd64"],
-    "optional": true
-  }
+  {"service": "master-data"},
+  {"service": "article-delivery"},
+  {"service": "manufacturing"},
+  {"service": "diagnostics"},
+  {"service": "sales"},
+  {"service": "inventory"},
+  {"service": "procurement"},
+  {"service": "registry", "optional": true},
+  {"service": "documents", "optional": true}
 ]

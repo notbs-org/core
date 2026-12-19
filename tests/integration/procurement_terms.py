@@ -102,11 +102,9 @@ def exercise(proposal, planned_quotes):
         assert saved["supplier"] == {key: supplier[key] for key in ("id", "code", "name")}
     check_review(created)
 
-    approval_command = None
-    if os.getenv("NABS_BUDGET_APPROVAL_E2E") == "1":
-        from procurement_approval import exercise as exercise_approval
+    from procurement_approval import check_revision_race, check_superseded, exercise as exercise_approval
 
-        approval_command = exercise_approval(proposal, created)
+    approval_command = exercise_approval(proposal, created)
 
     stale = {**requested, "command_id": str(uuid4())}
     assert terms(stale)[0] == 409
@@ -125,10 +123,7 @@ def exercise(proposal, planned_quotes):
     # This date-only edit invalidates approval even though all prices are unchanged.
     assert dated_terms == {**created, "revision": 2}
     check_review(dated_terms, {"date": "2027-03-11", "terms_revision": 2, "actor_id": ACTOR})
-    if approval_command is not None:
-        from procurement_approval import check_superseded
-
-        check_superseded(proposal, dated_terms, approval_command)
+    check_superseded(proposal, dated_terms, approval_command)
 
     revised_date = deepcopy(winner)
     revised_date.update(command_id=str(uuid4()), expected_revision=2)
@@ -197,17 +192,12 @@ def exercise(proposal, planned_quotes):
     wait_until_ready()
     status, _, untouched = request(path.removesuffix("/terms"), origin=PROCUREMENT)
     assert status == 200 and untouched == proposal and untouched["status"] == "draft"
-    if approval_command is not None:
-        from procurement_approval import check_revision_race, check_superseded
-
-        check_superseded(proposal, latest, approval_command)
-        check_revision_race(proposal, latest)
-        status, _, after_race = terms()
-        assert status == 200 and after_race["revision"] == latest["revision"] + 1
-        check_review(after_race, evidence)  # The source now precedes even the previous revision.
+    check_superseded(proposal, latest, approval_command)
+    check_revision_race(proposal, latest)
+    status, _, after_race = terms()
+    assert status == 200 and after_race["revision"] == latest["revision"] + 1
+    check_review(after_race, evidence)  # The source now precedes even the previous revision.
     print("Draft terms verified dates, exact cents, scope, revision conflicts and outage-safe replay passed")
-    if os.getenv("NABS_PURCHASE_ISSUANCE_E2E") == "1":
-        from procurement_issuance import exercise as exercise_issuance
+    from procurement_issuance import exercise as exercise_issuance
 
-        assert approval_command is not None, "Issuance integration proof requires the budget-stage fixture"
-        exercise_issuance(proposal, created, command, target_key, evidence, planned_quotes)
+    exercise_issuance(proposal, created, command, target_key, evidence, planned_quotes)

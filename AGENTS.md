@@ -41,6 +41,10 @@ cargo test --workspace --locked
 python3 tests/contracts/check.py   # after changing contracts/
 ```
 
+CI ([`ci.yml`](.github/workflows/ci.yml)) runs these on every pull request, plus the service
+binaries against test databases and brokers, the order flow from quotation to invoice in Docker
+Compose (`tests/integration`), and `cargo audit`/`cargo deny`.
+
 ## Pull requests
 
 Small and focused. Say what changed and how you checked it. User-visible changes get one line

@@ -600,8 +600,7 @@ def initialize():
                     "permissions": ["inventory.warehouse.read", "inventory.warehouse.write"]}],
     }
 
-    if os.getenv("NABS_TEST_SCOPED_DEMO") == "1":
-        policy["principals"][SCOPED_DEMO_SUBJECT] = scoped_demo_principal()
+    policy["principals"][SCOPED_DEMO_SUBJECT] = scoped_demo_principal()
 
     for filename, contents in (("issuer-jwks.json", jwks), ("identity-policy.json", policy)):
         path = DIRECTORY / filename

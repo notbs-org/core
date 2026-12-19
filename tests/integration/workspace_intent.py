@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import signal
 import socket
@@ -1318,9 +1317,8 @@ def verify_https(file, config, env, article, by_name, stock_path):
             assert all(value not in json.dumps(status)
                        for value in (TLS_TOKEN, str(secret_file), TLS_HOST, vector_token, str(vector_secret)))
             call(port, (409,), f"{MODEL_STATUS}/fast/connection-test", method="POST")
-            if os.getenv("NABS_TEST_SCOPED_DEMO") == "1":
-                verify_health(port, "configured", embedding_reason="adapter_unavailable",
-                              subject=identity.SCOPED_DEMO_SUBJECT)
+            verify_health(port, "configured", embedding_reason="adapter_unavailable",
+                          subject=identity.SCOPED_DEMO_SUBJECT)
             assert not requests, "model health sent a provider request"
             call(port, (400,), GOAL, body={"text": ENGLISH, "allow_model": True, "url": origin})
             verify(port, article, by_name, stock_path, seen, embedding_reason="adapter_unavailable")

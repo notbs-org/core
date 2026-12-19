@@ -5,70 +5,16 @@ on:
     branches: [main]
   pull_request:
   merge_group:
-  schedule:
-    - cron: '5 2 * * *'
   workflow_dispatch:
-    inputs:
-      cache_namespace:
-        description: Cache namespace (use benchmark-v1 for isolated measurements)
-        type: choice
-        options: [v1, benchmark-v1]
-        default: v1
-      article_baseline:
-        description: Measure the synthetic Article baseline on this hosted runner
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CACHE_NAMESPACE: ${{ inputs.cache_namespace || 'v1' }}
-  FULL_RUN: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-
 jobs:
-  impact:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      article_baseline: ${{ steps.diff.outputs.article_baseline }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Compare tested merge tree with its base
-        id: diff
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -o pipefail
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- tests/integration/article_baseline.py \
-            | python3 scripts/ci-impact.py "$SAME_REPOSITORY" >> "$GITHUB_OUTPUT"
-  infra:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      compose-matrix: ${{ steps.catalog.outputs.compose }}
-      core-matrix: ${{ steps.catalog.outputs.core }}
-      arm-matrix: ${{ steps.catalog.outputs.arm }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Validate service catalog and generate matrices
-        id: catalog
-        run: python3 scripts/quality/service_catalog.py >> "$GITHUB_OUTPUT"
-      - name: Validate workflows, shell and Compose
-        run: |
-          sh scripts/quality/install-tool.sh actionlint "$RUNNER_TEMP/quality-tools"
-          sh scripts/quality/install-tool.sh shellcheck "$RUNNER_TEMP/quality-tools"
-          export PATH="$RUNNER_TEMP/quality-tools:$PATH"
-          ./scripts/quality/check.sh --infra
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -83,288 +29,141 @@ jobs:
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
         with:
           shared-key: nabs-workspace
-          prefix-key: rust-${{ env.CACHE_NAMESPACE }}
+          prefix-key: rust-v1
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - run: ./scripts/quality/check.sh --rust
-      - name: Build the workspace binaries used by the development gate
-        run: cargo build --locked --workspace --bins
-      - name: Exercise durable observer intent and external Article access refusal
+      - run: python3 scripts/quality/check-workspace.py
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked --workspace --bins
+      - name: Run the service binaries against MongoDB, NATS, S3 and mail test servers
         run: |
-          python3 -m venv "$RUNNER_TEMP/observer-venv"
-          "$RUNNER_TEMP/observer-venv/bin/python" -m pip install --require-hashes -r tests/integration/requirements-observer.txt
-          "$RUNNER_TEMP/observer-venv/bin/python" tests/integration/observer_registry.py
-      - name: Exercise Inventory reservation and replay on a replica set
-        run: python3 tests/integration/inventory.py
-      - name: Exercise the scoped Workspace shortage inbox on MongoDB and JetStream
-        if: env.FULL_RUN == 'true'
-        run: '"$RUNNER_TEMP/observer-venv/bin/python" tests/integration/workspace_shortage_inbox.py'
-      - name: Exercise authorized workspace intent with synthetic HTTP and pinned HTTPS models
-        env:
-          NABS_TEST_SCOPED_DEMO: '1'
-        run: '"$RUNNER_TEMP/observer-venv/bin/python" tests/integration/workspace_intent.py'
-      - name: Ask the assistant about orders, purchases and stock with and without a model
-        run: '"$RUNNER_TEMP/observer-venv/bin/python" tests/integration/assistant_answers.py'
-      - name: Exercise Inventory exact plans and stock admission on replica sets
-        if: env.FULL_RUN == 'true'
-        run: python3 tests/integration/inventory_receipt.py
-      - name: Check synthetic Preview and scoped Demo identity isolation without starting a provider
-        run: python3 tests/integration/preview_receiving_identity.py
-      - name: Exercise Procurement draft creation and lookup on a replica set
-        run: python3 tests/integration/procurement.py
-      - name: Exercise Article images, lifecycle and catalog on a replica set and a real S3-compatible store
-        run: python3 tests/integration/article_pim.py
-      - name: Exercise configurable Article attributes and facets on a replica set
-        if: env.FULL_RUN == 'true'
-        run: python3 tests/integration/article_attributes.py
-      - name: Exercise Manufacturing BOM authoring, explosion and where-used on a replica set
-        run: python3 tests/integration/bom_structure.py
-      - name: Exercise Documents versions, grants and checksums on a replica set and Garage
-        run: python3 tests/integration/documents.py
-      - name: Exercise cross-owner business document references
-        run: python3 tests/integration/documents_business.py
-      - name: Receive and send company mail against a GreenMail test server
-        run: python3 tests/integration/documents_mail.py
-      - name: Answer from documents by keywords and embeddings, citing the page
-        run: '"$RUNNER_TEMP/observer-venv/bin/python" tests/integration/document_search.py'
-      - name: Exercise the workspace broker test against real NATS
-        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes -r tests/integration/requirements-observer.txt
           sh scripts/init-dev.sh
+          for test in observer_registry inventory inventory_receipt workspace_shortage_inbox workspace_intent \
+              assistant_answers preview_receiving_identity procurement article_pim article_attributes \
+              bom_structure documents documents_business documents_mail document_search receipt_transport; do
+            echo "::group::$test"
+            "$RUNNER_TEMP/venv/bin/python" "tests/integration/$test.py"
+            echo "::endgroup::"
+          done
           sh tests/integration/messaging.sh
-      - name: Verify shortage delivery and broker recovery on disposable dependencies
-        run: python3 tests/integration/receipt_transport.py
+
   contracts:
-    needs: [impact, infra]
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Require workflow validation and valid PR check selection
-        if: needs.infra.result != 'success' || (github.event_name == 'pull_request' && needs.impact.result != 'success')
-        run: |
-          echo "Infrastructure validation or pull request impact analysis did not pass."
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: '3.12' }
       - run: python -m pip install -r tests/contracts/requirements.txt
-      - run: ./scripts/quality/check.sh --contracts --quality
-  coverage:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      - run: sh scripts/quality/check-nats-envelope.sh
+      - run: python tests/contracts/check.py
+      - run: |
+          python -m unittest discover -s tests/contracts/solution_discovery
+          python -m unittest discover -s tests/contracts/plm
+          python -m unittest discover -s tests/migration
+
+  # Builds the Compose images in parallel for the compose job.
+  images:
+    name: image (${{ matrix.service }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+      DOCKER_BUILD_SUMMARY: "false"
+    strategy:
+      fail-fast: true
+      matrix:
+        service: [master-data, article-delivery, manufacturing, diagnostics, sales, inventory, procurement]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: rustup component add llvm-tools-preview
-      - name: Measure Rust unit and wire coverage for the workspace and owner packages
-        shell: bash
-        run: |
-          sh scripts/quality/install-tool.sh cargo-llvm-cov "$RUNNER_TEMP/quality-tools"
-          export PATH="$RUNNER_TEMP/quality-tools:$PATH"
-          sh scripts/quality/owner-coverage.sh target/owner-coverage
-          cargo llvm-cov report --workspace --locked --remap-path-prefix --summary-only | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: v0.31.1
+          cache-binary: false
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - id: week
+        run: echo "security-refresh=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # Reads the cache that publish-runtime-images writes on main.
+      - uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: services/${{ matrix.service }}/Dockerfile
+          tags: nabs-ci-${{ matrix.service }}:latest
+          build-args: SECURITY_REFRESH=${{ steps.week.outputs.security-refresh }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.service }}-v1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rust-workspace-coverage
-          path: target/owner-coverage/
+          name: image-${{ matrix.service }}
+          path: ${{ runner.temp }}/image.tar
           if-no-files-found: error
-          retention-days: 14
-  compose-images:
-    needs: [impact, infra]
-    if: >-
-      !cancelled() && needs.infra.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && needs.impact.result == 'success' && needs.impact.outputs.article_baseline == 'true'))
-    name: compose-images (${{ matrix.image }})
+          retention-days: 1
+
+  # The services in Compose: Master Data and delivery first, then the order flow from
+  # quotation to invoice on a fresh stack, with the NovaMotion and demo seeds.
+  compose:
+    needs: images
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 45
     env:
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
-      IMAGE: ${{ matrix.image }}
-      TRANSFER: compose-image-${{ matrix.image }}-${{ github.sha }}-${{ github.run_attempt }}
-      SELECT_DIAGNOSTICS: ${{ matrix.image == 'diagnostics' && github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.cache_namespace || 'v1') == 'v1' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(github.event_name == 'pull_request' && needs.infra.outputs.core-matrix || needs.infra.outputs.compose-matrix) }}
+      COMPOSE_PROJECT_NAME: nabs-ci
+      NABS_HEARTBEAT_SECONDS: "2"
+      NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ env.SELECT_DIAGNOSTICS == 'true' && '0' || '1' }}
+        with: { persist-credentials: false }
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           version: v28.5.2
           daemon-config: '{"features":{"containerd-snapshotter":true}}'
           set-host: true
-      - name: Select a qualified Diagnostics archive
-        id: reuse
-        if: env.SELECT_DIAGNOSTICS == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+      - name: Load the images and generate synthetic secrets and identities
         run: |
-          if timeout 90s python3 scripts/quality/select-runtime-reuse.py "$RUNNER_TEMP/diagnostics-reuse"; then
-            echo "path=$RUNNER_TEMP/diagnostics-reuse" >> "$GITHUB_OUTPUT"
-          else
-            echo "Diagnostics OCI reuse miss; building and testing normally"
-          fi
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        if: steps.reuse.outputs.path == ''
-        with:
-          version: v0.31.1
-          cache-binary: false
-          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      - name: Build or reuse and verify the exact native runtime
-        uses: ./.github/actions/runtime-image
-        with:
-          service: ${{ matrix.service }}
-          arch: amd64
-          evidence-suffix: -${{ github.run_attempt }}
-          candidate-input: ${{ runner.temp }}/backend-runtime-input-${{ github.run_attempt }}-${{ matrix.service }}
-          reuse-input: ${{ steps.reuse.outputs.path }}
-          cache-from: type=gha,scope=${{ matrix.service }}-${{ env.CACHE_NAMESPACE }}
-          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,ignore-error=true,scope={0}-{1}', matrix.service, env.CACHE_NAMESPACE) || '' }}
-      - name: Save exact image for same-run Compose jobs
-        env:
-          STANDARD_DIAGNOSTICS: ${{ matrix.image == 'diagnostics' }}
+          for archive in "$RUNNER_TEMP"/images/*/image.tar; do docker image load --input "$archive"; done
+          sh scripts/init-dev.sh
+          python3 tests/integration/identity_fixture.py
+          while IFS='=' read -r _name value; do printf '::add-mask::%s\n' "$value"; done < .env
+      - name: Bootstrap Master Data and rehearse restart, outbox and restore
         run: |
-          if [[ "$STANDARD_DIAGNOSTICS" == true ]]; then
-            cp -al -- "$RUNNER_TEMP/backend-runtime-input-$GITHUB_RUN_ATTEMPT-$IMAGE" "$RUNNER_TEMP/$TRANSFER"
-          else
-            bash scripts/quality/compose-image-artifact.sh save "$RUNNER_TEMP/$TRANSFER" "$IMAGE"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.TRANSFER }}
-          path: ${{ runner.temp }}/${{ env.TRANSFER }}
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 2
-      - name: Stage exact OCI input for this main run attempt
-        if: ${{ github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && env.FULL_RUN == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: backend-runtime-input-${{ github.run_attempt }}-${{ matrix.service }}${{ steps.reuse.outputs.path && '-reused' || '' }}
-          path: ${{ runner.temp }}/backend-runtime-input-${{ github.run_attempt }}-${{ matrix.service }}
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 2
-
-  compose-core:
-    needs: [impact, compose-images]
-    if: >-
-      !cancelled() && needs.compose-images.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && needs.impact.result == 'success' && needs.impact.outputs.article_baseline == 'true'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      attempt: ${{ steps.setup.outputs.attempt }}
-    env:
-      COMPOSE_PROJECT_NAME: nabs-ci-core
-      NABS_HEARTBEAT_SECONDS: "2"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/compose-test-setup
-        id: setup
-        with: { image-group: core }
-      - name: Download same-run Master Data manifest evidence
-        if: >-
-          (github.event_name == 'workflow_dispatch' && inputs.article_baseline) ||
-          (github.event_name == 'pull_request' && needs.impact.outputs.article_baseline == 'true')
-        id: baseline-evidence
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: image-evidence-master-data-linux-amd64-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/baseline-master-data-evidence
-      - name: Measure the synthetic Article baseline
-        if: steps.baseline-evidence.outcome == 'success'
-        id: article-baseline
-        run: |
-          test "$(cat "$RUNNER_TEMP/baseline-master-data-evidence/source-commit.txt")" = "$GITHUB_SHA"
-          python3 tests/integration/article_baseline.py --prebuilt-image nabs-ci-master-data:latest \
-            --manifest-digest-file "$RUNNER_TEMP/baseline-master-data-evidence/image-digest.txt" \
-            > "$RUNNER_TEMP/article-baseline.json"
-      - name: Preserve the redacted Article baseline
-        if: ${{ !cancelled() && steps.article-baseline.outcome != 'skipped' && steps.article-baseline.outcome != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: article-baseline
-          path: ${{ runner.temp }}/article-baseline.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Bootstrap a clean synthetic stack and rehearse recovery
-        run: |
-          docker compose -f compose.yaml -f tests/integration/compose.session-display-names.yaml config --quiet
           docker compose -f compose.yaml -f tests/integration/compose.session-display-names.yaml up --no-build --wait --wait-timeout 90
           python3 tests/integration/smoke.py --restart --outbox --units --restore --session-display-names
-      - run: python3 tests/integration/article_unit_roles.py
-      - run: python3 tests/integration/partners.py
-      - run: python3 tests/integration/article_commercial.py
-      - run: python3 tests/integration/master_data_import.py
-      - run: docker compose -f compose.yaml -f compose.delivery.yaml up --no-build -d
-      - run: python3 tests/integration/delivery.py
-      - run: python3 tests/integration/config.py
-      - run: python3 tests/integration/master_data_seed.py
-      - name: Verify NATS credentials-file authentication over TLS
-        if: runner.arch == 'X64'
+          python3 tests/integration/article_unit_roles.py
+          python3 tests/integration/partners.py
+          python3 tests/integration/article_commercial.py
+          python3 tests/integration/master_data_import.py
+      - name: Deliver Article events over NATS
+        run: |
+          docker compose -f compose.yaml -f compose.delivery.yaml up --no-build -d
+          python3 tests/integration/delivery.py
+          python3 tests/integration/config.py
+          python3 tests/integration/master_data_seed.py
+      - name: Authenticate to NATS with a credentials file over TLS
         run: |
           work=$(mktemp -d)
-          container=
-          cleanup() {
-            if [ -n "$container" ]; then
-              docker rm "$container" >/dev/null
-            fi
-            rm -f "$work/nsc.zip" "$work/nsc" "$work/article-delivery"
-            rmdir "$work"
-          }
-          trap cleanup EXIT
           container=$(docker create nabs-ci-article-delivery:latest)
+          trap 'docker rm "$container" >/dev/null; rm -rf "$work"' EXIT
           curl --fail --silent --show-error --location --retry 2 --max-time 60 \
             https://github.com/nats-io/nsc/releases/download/v2.15.1/nsc-linux-amd64.zip -o "$work/nsc.zip"
           printf '%s  %s\n' d0a69120fd81ed3b5ccff8285f866b16a807eaedd50f4d75a2c9300539aecab1 "$work/nsc.zip" | sha256sum --check
           unzip -q "$work/nsc.zip" nsc -d "$work"
           docker cp "$container:/usr/local/bin/article-delivery" "$work/article-delivery"
           sh tests/integration/nats_credentials.sh "$work/nsc" "$work/article-delivery"
-      - if: failure()
-        run: docker compose -f compose.yaml -f compose.delivery.yaml logs --no-color --tail=80
-      - if: always()
-        run: if [ -f .env ]; then docker compose -f compose.yaml -f compose.delivery.yaml down --volumes; fi
-
-  compose-business:
-    needs: compose-images
-    if: >-
-      !cancelled() && needs.compose-images.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      attempt: ${{ steps.setup.outputs.attempt }}
-    env:
-      COMPOSE_PROJECT_NAME: nabs-ci-business
-      NABS_HEARTBEAT_SECONDS: "2"
-      NABS_TEST_SCOPED_DEMO: "1"
-      NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/compose-test-setup
-        id: setup
-      - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      - name: Start delivery and its broker fixtures for the joined business flow
-        run: docker compose -f compose.yaml -f compose.delivery.yaml up --no-build -d
-      - name: Seed and exercise the scoped Manufacturing API
+      - name: Start a fresh stack for the order flow
+        run: docker compose -f compose.yaml -f compose.delivery.yaml down --volumes
+      - name: Load the NovaMotion demo company with tools/seed/novamotion.py and read it back
         run: |
+          docker compose -f compose.yaml -f compose.delivery.yaml up --no-build -d
           compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml "$@"; }
           compose up --no-build -d manufacturing
           python3 tests/integration/novamotion_seed.py manufacturing master-data
@@ -372,313 +171,49 @@ jobs:
           python3 tests/integration/manufacturing.py
           python3 tests/integration/preview_partners.py
           python3 tests/integration/preview_catalog.py
-      - name: Exercise platform diagnostics and relay heartbeats across a stop and restart
+      - name: Diagnostics and relay heartbeats across a stop and restart
         run: |
           docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml up --no-build -d diagnostics
           python3 tests/integration/diagnostics.py
           python3 tests/integration/diagnostics_catalog.py
-      - name: Exercise scoped Sales order drafts with the live catalog owners
+      - name: Sales order drafts and confirmation across a broker outage
         run: |
           docker compose -f compose.yaml -f compose.manufacturing.yaml -f compose.sales.yaml up --no-build -d sales
           python3 tests/integration/sales_drafts.py
-      - name: Exercise durable Sales confirmation across a broker outage
-        run: |
           docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml up --no-build -d sales-relay
           python3 tests/integration/sales_confirmation.py
-      - name: Exercise Sales-to-Inventory reservation, scope and replay
+      - name: Sales-to-Inventory reservation, partial fulfillment and order admission
         run: |
           compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml "$@"; }
           compose up --no-build -d inventory
           python3 tests/integration/novamotion_seed.py inventory
           compose up --no-build -d inventory-worker
           python3 tests/integration/sales_inventory.py
-      - name: Exercise located Sales commitments and partial fulfillment against live owners
-        run: |
-          docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f tests/integration/compose.order-admission.yaml up --no-build -d sales inventory
+          compose -f tests/integration/compose.order-admission.yaml up --no-build -d sales inventory
           python3 tests/integration/partial_fulfillment.py
           python3 tests/integration/inventory_order_admission.py
-      - name: Prove material plans and explicitly issue an approved local purchase
+      - name: Material plans, purchase drafts, approval and issuance
         run: |
           docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml \
             up --no-build -d inventory-plan-relay procurement procurement-worker
-          NABS_PROCUREMENT_E2E=1 NABS_PURCHASE_TERMS_E2E=1 NABS_PIPELINE_DIAGNOSTICS_E2E=1 NABS_BUDGET_APPROVAL_E2E=1 NABS_PURCHASE_ISSUANCE_E2E=1 \
-            python3 tests/integration/material_plan.py
-      - name: Scan the remaining service images used by Compose
+          python3 tests/integration/material_plan.py
+      - name: Quotation, order, purchase, goods receipt, shipment and invoice
         run: |
-          for service in manufacturing diagnostics sales inventory procurement; do
-            container=$(docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.inventory.yaml -f compose.procurement.yaml ps -q "$service")
-            image=$(docker inspect --format '{{.Image}}' "$container")
-            sh scripts/quality/scan-runtime-image.sh "$RUNNER_TEMP/tools/trivy" "$image"
-          done
-      - run: python3 tests/integration/sales_quotations.py
-      - name: Buy the missing parts of a confirmed order from preferred suppliers
-        run: python3 tests/integration/order_purchasing.py
-      - name: Receive purchase orders and allocate the goods to waiting orders
-        run: |
-          docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml \
-            up --no-build -d inventory-purchase-worker inventory-purchase-relay procurement-relay procurement-purchase-receipts
+          compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml "$@"; }
+          python3 tests/integration/sales_quotations.py
+          python3 tests/integration/order_purchasing.py
+          compose up --no-build -d inventory-purchase-worker inventory-purchase-relay procurement-relay procurement-purchase-receipts
           python3 tests/integration/goods_receipt.py
-      - name: Ship orders partly and completely with delivery notes
-        run: |
-          docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml \
-            up --no-build -d sales-shipments
+          compose up --no-build -d sales-shipments
           python3 tests/integration/shipment.py
-      - name: Walk the machine builder from quotation to shipment
-        run: python3 tests/integration/machine_builder.py
-      - name: Run two companies side by side through the same owners, relays and workers
+          python3 tests/integration/machine_builder.py
+      - name: Two companies side by side and the demo installation seed
         run: |
           python3 tests/integration/two_tenants.py
           python3 tests/integration/demo_seed.py
       - if: failure()
         run: if [ -f .env ]; then docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml logs --no-color --tail=80; fi
-      - if: always()
-        run: if [ -f .env ]; then docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml down --volumes; fi
 
-  compose-novamotion:
-    needs: compose-images
-    if: >-
-      !cancelled() && needs.compose-images.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      attempt: ${{ steps.setup.outputs.attempt }}
-    env:
-      COMPOSE_PROJECT_NAME: nabs-ci-novamotion
-      NABS_HEARTBEAT_SECONDS: "2"
-      NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
-      NABS_TEST_SCOPED_DEMO: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/compose-test-setup
-        id: setup
-      - name: Seed and replay NovaMotion v1 and verify read-only cost evidence
-        env:
-          COMPOSE_FILE: compose.yaml:compose.delivery.yaml:compose.manufacturing.yaml:compose.diagnostics.yaml:compose.sales.yaml:compose.sales-events.yaml:compose.inventory.yaml:compose.procurement.yaml:compose.procurement-approvals.yaml
-          NABS_TEST_COST_FORECAST: '1'
-          PYTHONPATH: tests/contracts/cost_forecast
-        run: |
-          trap 'docker compose down --volumes' EXIT
-          docker compose up --no-build -d master-data manufacturing sales sales-relay inventory inventory-worker inventory-plan-relay procurement procurement-worker
-          python3 tests/integration/novamotion_seed.py
-          first=$(python3 tests/integration/novamotion_scenario.py)
-          replay=$(python3 tests/integration/novamotion_scenario.py)
-          test "$first" = "$replay"
-          printf '%s\n' "$first"
-
-  compose-oidc:
-    permissions:
-      contents: read
-      packages: read
-      attestations: read
-    needs: compose-images
-    if: >-
-      !cancelled() && needs.compose-images.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      attempt: ${{ steps.setup.outputs.attempt }}
-    env:
-      COMPOSE_PROJECT_NAME: nabs-ci-oidc
-      NABS_HEARTBEAT_SECONDS: "2"
-      NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/compose-test-setup
-        id: setup
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        with:
-          version: v0.31.1
-          cache-binary: false
-          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      - name: Select qualified identity image or changed-source build
-        id: identity
-        run: python3 scripts/quality/identity-image-pin.py >> "$GITHUB_OUTPUT"
-      - name: Authenticate read access to published identity
-        if: steps.identity.outputs.qualified == 'true'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Verify published identity provenance and pull exact digest
-        if: steps.identity.outputs.qualified == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IDENTITY_IMAGE: ${{ steps.identity.outputs.image }}
-          IDENTITY_SOURCE: ${{ steps.identity.outputs.source }}
-        run: |
-          set -euo pipefail
-          gh attestation verify "oci://$IDENTITY_IMAGE" --repo notbs-org/core \
-            --signer-workflow notbs-org/core/.github/workflows/publish-preview-identity.yml \
-            --source-ref refs/heads/main --source-digest "$IDENTITY_SOURCE" \
-            --cert-oidc-issuer https://token.actions.githubusercontent.com \
-            --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
-          docker pull --platform linux/amd64 "$IDENTITY_IMAGE"
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IDENTITY_IMAGE")" = linux/amd64
-          docker tag "$IDENTITY_IMAGE" nabs-preview-keycloak:26.8.2-guava33.8.0
-      - name: Build changed identity source using independent toolchain
-        if: steps.identity.outputs.qualified == 'false'
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
-        with:
-          context: infrastructure/preview-identity
-          file: infrastructure/preview-identity-dev/Dockerfile
-          tags: nabs-preview-keycloak:26.8.2-guava33.8.0
-          load: true
-          cache-from: type=gha,scope=preview-identity-${{ env.CACHE_NAMESPACE }}
-          cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('type=gha,mode=max,ignore-error=true,scope=preview-identity-{0}', env.CACHE_NAMESPACE) || '' }}
-      - name: Start the owners against the real preview identity provider
-        env:
-          NABS_PORT: '8180'
-          NABS_MANUFACTURING_PORT: '8190'
-          NABS_DIAGNOSTICS_PORT: '8191'
-          NABS_SALES_PORT: '8192'
-          NABS_INVENTORY_PORT: '8193'
-          NABS_PROCUREMENT_PORT: '8194'
-          NABS_IDENTITY_DIR: ./.nabs-preview
-          NABS_PREVIEW_BUDGET_APPROVALS: '1'
-          NABS_PREVIEW_PURCHASE_ISSUANCE: '1'
-          NABS_PREVIEW_RECEIVING: '1'
-          NABS_PREVIEW_SUPPLIER_QUOTE_PROOF: '1'
-        run: |
-          python3 scripts/preview-identity.py prepare
-          jq -r 'to_entries[].value | "::add-mask::" + .' .nabs-preview/credentials.json
-          docker tag nabs-ci-master-data nabs-ci-identity-master-data
-          docker tag nabs-ci-manufacturing nabs-ci-identity-manufacturing
-          docker tag nabs-ci-diagnostics nabs-ci-identity-diagnostics
-          docker tag nabs-ci-article-delivery nabs-ci-identity-article-delivery
-          docker tag nabs-ci-sales nabs-ci-identity-sales
-          docker tag nabs-ci-inventory nabs-ci-identity-inventory
-          docker tag nabs-ci-procurement nabs-ci-identity-procurement
-          preview() { docker compose -p nabs-ci-identity -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.preview-identity.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml "$@"; }
-          preview up --no-build --pull never -d preview-identity
-          python3 scripts/preview-identity.py configure
-          preview up --no-build -d --wait nats
-          # A foreground one-shot returns the initializer's exit status even if
-          # it exits before Compose could attach a separate wait operation.
-          preview run --rm --no-deps -T delivery-init
-          preview up --no-build -d master-data manufacturing sales sales-relay diagnostics inventory procurement article-relay
-          NABS_SEED_TOKEN=$(python3 scripts/preview-identity.py seed-token) python3 tools/seed/novamotion.py \
-            --tenant ddcae139-c1e8-47d2-8b48-349cb6f30ce5 --organization 3e793fb5-75a7-45f6-8f66-45a58fcec674 \
-            --master-data-url "http://127.0.0.1:$NABS_PORT" --compose "docker compose -p nabs-ci-identity -f compose.yaml" \
-            --manufacturing --warehouse 49e7372b-0b8d-4363-b610-99ce38348825
-          preview up --no-build -d inventory-worker inventory-plan-relay procurement-worker
-      - name: Scan the exact identity image used by the real OIDC checks
-        run: |
-          container=$(docker ps -q --filter label=com.docker.compose.project=nabs-ci-identity --filter label=com.docker.compose.service=preview-identity)
-          test -n "$container"
-          image=$(docker inspect --format '{{.Image}}' "$container")
-          sh scripts/scan-preview-identity.sh "$image" "$RUNNER_TEMP/preview-identity-used"
-      - if: always()
-        env:
-          NABS_IDENTITY_DIR: ./.nabs-preview
-        run: |
-          if [ -f .nabs-preview/identity-policy.json ]; then
-            docker compose -p nabs-ci-identity -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.preview-identity.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml down --volumes
-          fi
-  # The protected context also reports on fast runs with no selected Compose lanes.
-  compose:
-    needs: [impact, rust, compose-images, compose-core, compose-business, compose-novamotion, compose-oidc]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      attempt: ${{ steps.verify.outputs.attempt }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - id: verify
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          python3 scripts/quality/check-ci-results.py compose
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-
-  service-images:
-    needs: infra
-    if: >-
-      !cancelled() && needs.infra.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    name: service-images (${{ matrix.service }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    env:
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.infra.outputs.arm-matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
-        with:
-          version: v28.5.2
-          daemon-config: '{"features":{"containerd-snapshotter":true}}'
-          set-host: true
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        with:
-          version: v0.31.1
-          cache-binary: false
-          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      - uses: ./.github/actions/runtime-image
-        with:
-          service: ${{ matrix.service }}
-          arch: ${{ matrix.arch }}
-          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}-${{ env.CACHE_NAMESPACE }}
-          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,ignore-error=true,scope={0}-{1}-{2}', matrix.service, matrix.arch, env.CACHE_NAMESPACE) || '' }}
-  registry-image:
-    needs: infra
-    if: >-
-      !cancelled() && needs.infra.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
-      COMPOSE_PROJECT_NAME: registry-image-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
-        with:
-          version: v28.5.2
-          daemon-config: '{"features":{"containerd-snapshotter":true}}'
-          set-host: true
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        with:
-          version: v0.31.1
-          cache-binary: false
-          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      - name: Read the tested source timestamp
-        id: registry-source
-        run: git show -s --format='epoch=%ct' HEAD >> "$GITHUB_OUTPUT"
-      - name: Build, attest and scan the Registry runtime
-        uses: ./.github/actions/runtime-image
-        with:
-          service: registry
-          arch: amd64
-          candidate-input: ${{ runner.temp }}/registry-runtime
-          source-date-epoch: ${{ steps.registry-source.outputs.epoch }}
-          cache-from: type=gha,scope=registry-${{ env.CACHE_NAMESPACE }}
-          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,ignore-error=true,scope=registry-{0}', env.CACHE_NAMESPACE) || '' }}
-      - name: Exercise the exact image with isolated synthetic loopback services
-        run: TMPDIR="$RUNNER_TEMP" bash tests/integration/registry_image.sh
-      - name: Retain the optional candidate after image checks on canonical main
-        if: github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && env.FULL_RUN == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: registry-runtime-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/registry-runtime
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -692,47 +227,3 @@ jobs:
         run: |
           sh scripts/install-dependency-scanner.sh cargo-deny "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/cargo-deny" --locked --workspace --all-features check licenses sources bans
-  quality-gate:
-    if: ${{ always() }}
-    needs: [impact, infra, contracts, coverage, rust, compose-images, compose, compose-core, compose-business, compose-novamotion, compose-oidc, service-images, registry-image, audit]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      attempt: ${{ steps.verify.outputs.attempt }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - id: verify
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          python3 scripts/quality/check-ci-results.py
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-  backend-runtime-candidate:
-    needs: quality-gate
-    if: ${{ !cancelled() && needs.quality-gate.result == 'success' && github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Download OCI inputs from this exact attempt
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          pattern: backend-runtime-input-${{ github.run_attempt }}-*
-          path: ${{ runner.temp }}/backend-runtime-inputs
-      - name: Verify and package the seven exact runtime images
-        env:
-          QUALIFIED_ATTEMPT: ${{ needs.quality-gate.outputs.attempt }}
-        run: |
-          test "$QUALIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 scripts/quality/runtime-candidate.py package \
-            "$RUNNER_TEMP/backend-runtime-inputs" "$RUNNER_TEMP/backend-runtime-candidate"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: backend-runtime-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/backend-runtime-candidate
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7

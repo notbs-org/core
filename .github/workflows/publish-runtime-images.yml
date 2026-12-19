@@ -66,14 +66,12 @@ jobs:
           cache-binary: false
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
       - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      # The same build, checks and scan as CI's compose-images job, sharing its cache scope.
+      # CI's compose job reads this cache scope.
       - name: Build, verify and scan the exact runtime
         uses: ./.github/actions/runtime-image
         with:
           service: ${{ matrix.service }}
-          arch: amd64
-          evidence-suffix: -publish
-          candidate-input: ${{ runner.temp }}/runtime
+          output: ${{ runner.temp }}/runtime
           cache-from: type=gha,scope=${{ matrix.service }}-${{ env.CACHE_NAMESPACE }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,ignore-error=true,scope={0}-{1}', matrix.service, env.CACHE_NAMESPACE) || '' }}
       - name: Check the Registry ledger command
