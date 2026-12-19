@@ -127,16 +127,21 @@ def main():
         body = {"id": id or str(uuid4()), "sales_order_id": order_id, "line_id": line, "quantity": each(quantity)}
         return manufacturing(ASSEMBLY, body, subject=subject)
 
+    status, _, answer = manufacturing(f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': f'{MACHINE},{SPARE},{MACHINE}'})}")
+    assert status == 200 and answer["items"] == [
+        {"sku": MACHINE, "assemblable": True}, {"sku": SPARE, "assemblable": False}], answer
     status, _, problem = assemble(spare_line, 1)
     assert status == 422 and problem["code"] == "no_released_bom" and SPARE in problem["detail"], problem
     assert assemble(machine_line, 2, subject=SELLER)[0] == 403
     status, _, problem = assemble(machine_line, 3)
     assert status == 409 and is_problem(problem, 409) and "2 pieces left" in problem["detail"], problem
+    assert problem["code"] == "inventory_refused" and problem["pieces_left"] == each(2), problem
     assembly_id = str(uuid4())
     status, _, created = assemble(machine_line, 2, assembly_id)
     assert status == 201, (status, created)
     number = created["assembly_order_number"]
     assert number.startswith("AO-") and created["state"] == "open" and created["bom_revision"] == "A", created
+    assert isinstance(created["article_name"], str) and created["article_name"].strip(), created
     assert (created["quantity"], created["completed"], created["open"]) == (each(2), each(0), each(2)), created
     assert [(c["sku"], c["per_unit"], c["quantity"]) for c in created["components"]] == [
         (FILTER, each(4), each(8)), (FRAME, each(1), each(2))], created
@@ -144,7 +149,7 @@ def main():
     status, _, replayed = assemble(machine_line, 2, assembly_id)
     assert (status, replayed) == (200, created), (status, replayed)
     status, _, problem = assemble(machine_line, 1)
-    assert status == 409 and "0 pieces left" in problem["detail"], problem
+    assert status == 409 and "0 pieces left" in problem["detail"] and problem["pieces_left"] == each(0), problem
     status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'number': number.removeprefix('AO-')})}")
     assert status == 200 and listed["items"] == [created], listed
     status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'sales_order_id': order_id, 'state': 'open'})}")
@@ -165,6 +170,7 @@ def main():
     completions = f"{ASSEMBLY}/{assembly_id}/completions"
     status, _, problem = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(1)})
     assert status == 409 and "Not enough components" in problem["detail"] and f"1 {FRAME}" in problem["detail"], problem
+    assert {"sku": FRAME, "quantity": each(1)} in problem["missing"], problem
     assert stock(FILTER) == moved(start[FILTER], available=-(8 - filters_missing), reserved=8 - filters_missing)
 
     # 5. The buyer orders the missing parts from their preferred suppliers.

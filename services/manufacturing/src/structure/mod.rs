@@ -115,6 +115,7 @@ pub(crate) struct Api {
     code: &'static str,
     detail: String,
     issues: Vec<Issue>,
+    facts: Option<Box<serde_json::Map<String, serde_json::Value>>>,
 }
 
 #[derive(Serialize)]
@@ -127,6 +128,8 @@ struct Problem<'a> {
     detail: &'a str,
     #[serde(skip_serializing_if = "<[Issue]>::is_empty")]
     issues: &'a [Issue],
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    facts: Option<&'a serde_json::Map<String, serde_json::Value>>,
 }
 
 impl Api {
@@ -136,6 +139,7 @@ impl Api {
             code,
             detail: detail.into(),
             issues: Vec::new(),
+            facts: None,
         }
     }
 
@@ -157,6 +161,14 @@ impl Api {
 
     pub(crate) fn with_issues(mut self, issues: Vec<Issue>) -> Self {
         self.issues = issues;
+        self
+    }
+
+    /// One structured fact next to the detail, so a client need not parse text.
+    pub(crate) fn with_fact(mut self, name: &str, fact: serde_json::Value) -> Self {
+        self.facts
+            .get_or_insert_default()
+            .insert(name.to_owned(), fact);
         self
     }
 }
@@ -201,6 +213,7 @@ impl IntoResponse for Api {
                 code: self.code,
                 detail: &self.detail,
                 issues: &self.issues,
+                facts: self.facts.as_deref(),
             }),
         )
             .into_response()

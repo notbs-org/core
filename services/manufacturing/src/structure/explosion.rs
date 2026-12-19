@@ -113,6 +113,30 @@ pub(super) async fn explode_revision(
 
 /// The released revision of `sku`: the named one, else the one that applies on `as_of`.
 /// Several applicable revisions are a conflict; the caller names one.
+/// Which of these articles have a released BOM revision: they are assembled, not bought.
+pub(crate) async fn assemblable(
+    app: &App,
+    scope: Scope,
+    skus: &[String],
+) -> Reply<std::collections::BTreeSet<String>> {
+    let mut found: std::collections::BTreeSet<String> = recipes(app, scope, Vec::new())
+        .await?
+        .into_values()
+        .map(|document| document.sku)
+        .filter(|sku| skus.contains(sku))
+        .collect();
+    let mut filter = store::base(scope);
+    filter.insert("sku", mongodb::bson::doc! {"$in": skus});
+    filter.insert("status", Status::Released.name());
+    found.extend(
+        store::collect(&app.boms, filter)
+            .await?
+            .into_iter()
+            .map(|document| document.sku),
+    );
+    Ok(found)
+}
+
 pub(crate) async fn released(
     app: &App,
     scope: Scope,

@@ -17,7 +17,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -59,6 +59,10 @@ const MAX_PER_LINE: i64 = 50;
 pub(crate) enum Rejected {
     NotFound,
     Conflict(String),
+    /// Too few reserved components: each SKU with the pieces still missing.
+    Short(String, Vec<(String, i64)>),
+    /// More pieces than are left: how many are.
+    Left(String, i64),
     Invalid(String),
     Inconsistent,
 }
@@ -438,9 +442,12 @@ async fn reserve_once(
     let building = in_assembly(session, db, scope, reserve.sales_order_id, reserve.line_id).await?;
     let left = (outstanding - building).max(0);
     if reserve.quantity > left {
-        return Err(reject(Rejected::Conflict(format!(
-            "The order line has {left} pieces left to assemble; the rest is reserved or already in assembly"
-        ))));
+        return Err(reject(Rejected::Left(
+            format!(
+                "The order line has {left} pieces left to assemble; the rest is reserved or already in assembly"
+            ),
+            i64::from(left),
+        )));
     }
     let scope_key = preview::scoped(scope.tenant, scope.organization);
     let now = DateTime::now();
@@ -685,10 +692,13 @@ async fn complete_once(
     }
     let open = record.open();
     if complete.quantity > open {
-        return Err(reject(Rejected::Conflict(format!(
-            "Only {open} of {} pieces are left to complete",
-            record.quantity
-        ))));
+        return Err(reject(Rejected::Left(
+            format!(
+                "Only {open} of {} pieces are left to complete",
+                record.quantity
+            ),
+            i64::from(open),
+        )));
     }
     // Every component first: a shortage refuses the completion before anything is booked.
     let mut rows = Vec::with_capacity(record.components.len());
@@ -705,16 +715,23 @@ async fn complete_once(
             .checked_mul(complete.quantity)
             .ok_or_else(inconsistent)?;
         if line.reserved < needed {
-            missing.push(format!("{} {}", needed - line.reserved, component.sku));
+            missing.push((component.sku.clone(), i64::from(needed - line.reserved)));
         }
         rows.push((row, line, needed));
     }
     if !missing.is_empty() {
-        return Err(reject(Rejected::Conflict(format!(
-            "Not enough components reserved for {} pieces: missing {}",
-            complete.quantity,
-            missing.join(", ")
-        ))));
+        let listed = missing
+            .iter()
+            .map(|(sku, pieces)| format!("{pieces} {sku}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(reject(Rejected::Short(
+            format!(
+                "Not enough components reserved for {} pieces: missing {listed}",
+                complete.quantity
+            ),
+            missing,
+        )));
     }
     for (row, line, needed) in &rows {
         shipment::book_out(session, db, scope, row, line, *needed).await?;
@@ -935,10 +952,38 @@ fn refusal(error: &Error) -> Refusal {
             "No such assembly order or confirmed Sales order line".to_owned(),
         ),
         Some(Rejected::Conflict(detail)) => (StatusCode::CONFLICT, detail.clone()),
+        Some(Rejected::Short(detail, missing)) => {
+            let missing = missing
+                .iter()
+                .map(|(sku, pieces)| serde_json::json!({"sku": sku, "quantity": pieces}))
+                .collect::<Vec<_>>();
+            return refuse(conflict(detail, "missing", missing.into()));
+        }
+        Some(Rejected::Left(detail, pieces)) => {
+            return refuse(conflict(detail, "pieces_left", (*pieces).into()));
+        }
         Some(Rejected::Invalid(detail)) => (StatusCode::UNPROCESSABLE_ENTITY, detail.clone()),
         _ => return refuse(shipment_status(error)),
     };
     refuse(Problem::new(status).with_detail(&detail))
+}
+
+/// A 409 problem with one structured fact next to its detail, so a client need not parse text.
+fn conflict(detail: &str, name: &str, fact: serde_json::Value) -> Response {
+    let status = StatusCode::CONFLICT;
+    let body = serde_json::json!({
+        "type": nabs_owner_http::problem::ABOUT_BLANK,
+        "title": status.canonical_reason().unwrap_or("Conflict"),
+        "status": status.as_u16(),
+        "detail": detail,
+        name: fact,
+    });
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(body),
+    )
+        .into_response()
 }
 
 fn shipment_status(error: &Error) -> StatusCode {
@@ -1134,5 +1179,34 @@ mod tests {
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn shortages_and_what_is_left_are_structured_facts() {
+        use http_body_util::BodyExt;
+        let error = reject(Rejected::Short(
+            "Not enough components reserved for 2 pieces: missing 3 SCREW-1".into(),
+            vec![("SCREW-1".into(), 3)],
+        ));
+        let response = refusal(&error).into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            json["missing"],
+            serde_json::json!([{"sku": "SCREW-1", "quantity": 3}])
+        );
+        assert_eq!(json["status"], 409);
+        let error = reject(Rejected::Left("Only 1 of 2 pieces are left".into(), 1));
+        let bytes = refusal(&error)
+            .into_response()
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["pieces_left"], 1);
+        assert_eq!(json["detail"], "Only 1 of 2 pieces are left");
     }
 }

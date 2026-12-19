@@ -42,10 +42,13 @@ const MAX_PIECES: u32 = 1_000_000;
 const MAX_SERIAL_NUMBERS: usize = 200;
 const PAGE: i64 = 50;
 const INVENTORY_LIMIT: usize = 256 * 1024;
+/// A BOM has at most this many direct components.
+const MAX_MISSING: usize = 100;
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/manufacturing/assembly-orders", get(list).post(create))
+        .route("/v1/manufacturing/assemblable-articles", get(assemblable))
         .route("/v1/manufacturing/assembly-orders/{id}", get(read))
         .route(
             "/v1/manufacturing/assembly-orders/{id}/completions",
@@ -182,6 +185,7 @@ pub(crate) struct Saved {
     sales_order_id: String,
     line_id: String,
     sku: String,
+    article_name: String,
     bom_revision: String,
     bom_version: i64,
     quantity: u32,
@@ -219,6 +223,7 @@ struct View<'a> {
     sales_order_id: &'a str,
     line_id: &'a str,
     sku: &'a str,
+    article_name: &'a str,
     bom_revision: &'a str,
     bom_version: i64,
     quantity: Pieces,
@@ -247,6 +252,7 @@ impl Saved {
             sales_order_id: &self.sales_order_id,
             line_id: &self.line_id,
             sku: &self.sku,
+            article_name: &self.article_name,
             bom_revision: &self.bom_revision,
             bom_version: self.bom_version,
             quantity: Pieces(self.quantity),
@@ -347,6 +353,39 @@ fn inventory() -> Option<&'static Peer> {
 struct InventoryProblem {
     #[serde(default)]
     detail: Option<String>,
+    /// Components too few are reserved for a completion.
+    #[serde(default)]
+    missing: Vec<MissingComponent>,
+    /// Pieces left to assemble on the line, or to complete on the order.
+    #[serde(default)]
+    pieces_left: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct MissingComponent {
+    sku: String,
+    quantity: u32,
+}
+
+impl InventoryProblem {
+    /// Inventory's structured facts in this API's piece shape.
+    fn facts(self, mut refusal: Api) -> Api {
+        if !self.missing.is_empty() {
+            let missing = self
+                .missing
+                .into_iter()
+                .take(MAX_MISSING)
+                .map(|component| {
+                    serde_json::json!({"sku": component.sku, "quantity": Pieces(component.quantity)})
+                })
+                .collect::<Vec<_>>();
+            refusal = refusal.with_fact("missing", missing.into());
+        }
+        match self.pieces_left {
+            Some(left) => refusal.with_fact("pieces_left", serde_json::json!(Pieces(left))),
+            None => refusal,
+        }
+    }
 }
 
 /// One call to Inventory with the caller's credentials. Inventory's refusals keep their
@@ -381,12 +420,15 @@ async fn ask_inventory<T: DeserializeOwned>(
         .map_err(|_| unavailable())?;
     let response = &reply.response;
     let refused = |status: StatusCode, code: &'static str, fallback: &str| {
-        let detail = serde_json::from_slice::<InventoryProblem>(&response.body)
-            .ok()
-            .and_then(|problem| problem.detail)
+        let Ok(mut problem) = serde_json::from_slice::<InventoryProblem>(&response.body) else {
+            return Api::new(status, code, fallback);
+        };
+        let detail = problem
+            .detail
+            .take()
             .filter(|detail| detail.chars().count() <= 500)
             .unwrap_or_else(|| fallback.to_owned());
-        Api::new(status, code, detail)
+        problem.facts(Api::new(status, code, detail))
     };
     match response.status {
         200 | 201 => reply
@@ -648,6 +690,7 @@ async fn create(
             sales_order_id: create.sales_order_id.to_string(),
             line_id: create.line_id.to_string(),
             sku: bom.sku.clone(),
+            article_name: bom.name.clone(),
             bom_revision: bom.revision.clone(),
             bom_version: bom.version,
             quantity: create.quantity,
@@ -669,6 +712,54 @@ async fn create(
             }
             Err(error) => Err(error.into()),
         }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AssemblableQuery {
+    skus: String,
+}
+
+/// At most the lines of one Sales order.
+const MAX_ASSEMBLABLE: usize = 50;
+
+/// Which articles are assembled from a released BOM, so a Sales order screen can offer an
+/// assembly order per line without reading the BOMs themselves.
+async fn assemblable(
+    State(app): State<App>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Reply<Json<serde_json::Value>> {
+    let scope = structure::require(&app, &headers, READ)?;
+    let query: AssemblableQuery = structure::query(&uri)?;
+    let mut skus: Vec<String> = Vec::new();
+    for sku in query.skus.split(',') {
+        if !valid_sku(sku) {
+            return Err(Api::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_query",
+                "skus lists article SKUs, separated by commas",
+            ));
+        }
+        if !skus.iter().any(|known| known == sku) {
+            skus.push(sku.to_owned());
+        }
+    }
+    if skus.len() > MAX_ASSEMBLABLE {
+        return Err(Api::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "At most 50 SKUs at a time",
+        ));
+    }
+    structure::within(async {
+        let found = explosion::assemblable(&app, scope, &skus).await?;
+        let items = skus
+            .iter()
+            .map(|sku| serde_json::json!({"sku": sku, "assemblable": found.contains(sku)}))
+            .collect::<Vec<_>>();
+        Ok(Json(serde_json::json!({"items": items})))
     })
     .await
 }
@@ -965,6 +1056,7 @@ mod tests {
             sales_order_id: create.sales_order_id.to_string(),
             line_id: create.line_id.to_string(),
             sku: "MCH-1".into(),
+            article_name: "Machine".into(),
             bom_revision: "A".into(),
             bom_version: 2,
             quantity: 2,
@@ -998,5 +1090,34 @@ mod tests {
             ..scope
         };
         assert!(replay_create(saved, &named, someone).is_err());
+    }
+
+    #[tokio::test]
+    async fn inventory_refusals_keep_what_is_missing_and_left_as_facts() {
+        use http_body_util::BodyExt;
+        let body = br#"{"type":"about:blank","title":"Conflict","status":409,"detail":"Not enough components reserved for 2 pieces: missing 3 SCREW-1","missing":[{"sku":"SCREW-1","quantity":3}]}"#;
+        let problem: InventoryProblem = serde_json::from_slice(body).unwrap();
+        let refusal = problem.facts(Api::conflict("inventory_refused", "missing"));
+        let response = axum::response::IntoResponse::into_response(refusal);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["code"], "inventory_refused");
+        assert_eq!(
+            json["missing"],
+            serde_json::json!([{"sku": "SCREW-1", "quantity": {"value": "3", "unit": "EA"}}])
+        );
+        assert!(json.get("pieces_left").is_none());
+        let left: InventoryProblem =
+            serde_json::from_str(r#"{"detail":"x","pieces_left":1}"#).unwrap();
+        let response = axum::response::IntoResponse::into_response(
+            left.facts(Api::conflict("inventory_refused", "x")),
+        );
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            json["pieces_left"],
+            serde_json::json!({"value": "1", "unit": "EA"})
+        );
+        assert!(json.get("missing").is_none());
     }
 }

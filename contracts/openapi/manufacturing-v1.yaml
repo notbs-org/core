@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.7.0
-  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0), plus assembly orders that build a Sales order line from its released BOM (additive in 1.7.0). Manufacturing posts no stock itself; Inventory books assembly orders.
+  version: 1.8.0
+  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0), plus assembly orders that build a Sales order line from its released BOM (additive in 1.7.0), with the article name, which articles are assemblable, and structured refusal facts (additive in 1.8.0). Manufacturing posts no stock itself; Inventory books assembly orders.
 security:
   - AccessToken: []
 paths:
@@ -519,7 +519,8 @@ paths:
         effective today. Articles without a released BOM are bought, not assembled (422 no_released_bom).
         Inventory reserves the direct components under the Sales order, so a missing component shows in the order's
         availability and purchase proposal, and the line itself is no longer missing. The client picks id; the same
-        id, line, quantity and actor replays with 200.
+        id, line, quantity and actor replays with 200. More pieces than the line has left to assemble is 409 inventory_refused
+        with pieces_left.
       requestBody:
         required: true
         content:
@@ -542,6 +543,45 @@ paths:
         '415': { description: Expected application/json }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Inventory or assembly orders unavailable; retry with the same id }
+  /v1/manufacturing/assemblable-articles:
+    get:
+      operationId: listAssemblableArticles
+      description: >
+        Requires manufacturing.assembly-order.read. For up to 50 SKUs, typically the lines of one Sales order:
+        whether the article has a released bill of materials, so it is assembled, not bought, and an assembly order
+        can be created for its line. Answers in the order asked, each SKU once.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: query, name: skus, required: true, schema: { type: string, minLength: 1 }, description: 'Article SKUs separated by commas, at most 50' }
+      responses:
+        '200':
+          description: One answer per SKU
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [sku, assemblable]
+                      properties:
+                        sku: { $ref: '#/components/schemas/ArticleSku' }
+                        assemblable: { type: boolean }
+              example:
+                items:
+                  - { sku: MACHINE-A, assemblable: true }
+                  - { sku: SCREW-1, assemblable: false }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing read permission }
+        '503': { description: Bills of materials unavailable }
   /v1/manufacturing/assembly-orders/{id}:
     get:
       operationId: getAssemblyOrder
@@ -565,8 +605,8 @@ paths:
         requires inventory.reservation.read. Reports finished pieces, also part of the order. In one transaction
         Inventory books the components out, books the finished article in and reserves it for the Sales order line,
         ready to ship. A serial-numbered article gets one serial number per piece: the given ones, otherwise the next
-        numbers Inventory proposes. Not enough reserved components is 409 with what is missing; more than is open is
-        409 over_completion. The same command_id, quantity, serial numbers and actor replays with 200 and books
+        numbers Inventory proposes. Not enough reserved components is 409 inventory_refused with missing, each
+        component SKU with the pieces still to reserve; more than is open is 409 with pieces_left. The same command_id, quantity, serial numbers and actor replays with 200 and books
         nothing twice.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -749,7 +789,7 @@ components:
     AssemblyOrder:
       type: object
       additionalProperties: false
-      required: [id, assembly_order_number, state, sales_order_id, line_id, sku, bom_revision, bom_version, quantity,
+      required: [id, assembly_order_number, state, sales_order_id, line_id, sku, article_name, bom_revision, bom_version, quantity,
                  completed, open, components, completions, created_by, created_at]
       properties:
         id: { type: string, format: uuid }
@@ -758,6 +798,7 @@ components:
         sales_order_id: { type: string, format: uuid }
         line_id: { type: string, format: uuid }
         sku: { $ref: '#/components/schemas/ArticleSku' }
+        article_name: { type: string, description: The finished article's name from the pinned BOM revision. }
         bom_revision: { $ref: '#/components/schemas/BomRevisionCode' }
         bom_version: { type: integer, minimum: 1 }
         quantity: { $ref: '#/components/schemas/AssemblyPieces' }
@@ -1037,6 +1078,20 @@ components:
             bom_revision_differs, invalid_assembly_order, invalid_completion (422).
         detail: { type: string }
         issues: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
+        missing:
+          description: inventory_refused on a completion; each component reserved too few, with the pieces missing.
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity]
+            properties:
+              sku: { $ref: '#/components/schemas/ArticleSku' }
+              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+        pieces_left:
+          description: inventory_refused when asked for too many pieces; what the line has left to assemble, or the order to complete.
+          $ref: '#/components/schemas/AssemblyPieces'
     StructureTotal:
       type: object
       required: [sku, name, quantity, unit]
