@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.16.0
-  description: Scoped quotations and orders with up to 50 lines in exact ADR 0009 values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. The opt-in partial-order reference is separate. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation.
+  version: 4.17.0
+  description: Scoped quotations and orders with up to 50 lines in exact ADR 0009 values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. The opt-in partial-order reference is separate. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
 paths:
@@ -337,16 +337,13 @@ paths:
         default: { $ref: '#/components/responses/QuotationFailure' }
     get:
       operationId: listSalesQuotations
-      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number (or number, the same filter named like the order filters) selects the one issued quotation with that number (an empty page if there is none). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the three is accepted. pending selects the quotations waiting for a step, paged like the plain list.
+      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list.
       parameters:
         - in: query
           name: after
           schema: { $ref: '#/components/schemas/DirectoryUuid' }
         - in: query
           name: quotation_number
-          schema: { $ref: '#/components/schemas/QuotationNumber' }
-        - in: query
-          name: number
           schema: { $ref: '#/components/schemas/QuotationNumber' }
         - in: query
           name: number_prefix
@@ -372,6 +369,18 @@ paths:
                     oneOf:
                       - $ref: '#/components/schemas/DirectoryUuid'
                       - type: 'null'
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/by-number/{number}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { name: number, in: path, required: true, schema: { $ref: '#/components/schemas/QuotationNumber' } }
+    get:
+      operationId: findSalesQuotation
+      description: Requires sales.quotation.read. The issued quotation with this exact number within the verified organization, as GET /v1/sales/quotations/{id} returns it. A link can name the number instead of the ID.
+      responses:
+        '200': { $ref: '#/components/responses/Quotation' }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}:
     parameters:
@@ -624,6 +633,21 @@ paths:
         '400': { description: Invalid scope or cursor }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing exact permission in this scope }
+        '503': { description: Storage unavailable }
+  /v1/sales/orders/by-number/{number}:
+    get:
+      operationId: findSalesOrder
+      description: Requires sales.order.read. The confirmed order with this exact number within the verified organization, read like GET /v1/sales/orders/{id}. A link can name the number instead of the ID.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { name: number, in: path, required: true, schema: { $ref: '#/components/schemas/OrderNumber' } }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '400': { description: Invalid scope or number }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No confirmed order with this number in this organization }
         '503': { description: Storage unavailable }
   /v1/sales/orders/{id}:
     get:
@@ -1346,14 +1370,15 @@ components:
     IssueInvoice:
       type: object
       additionalProperties: false
-      required: [command_id, expected_revision, shipment_ids]
+      required: [command_id, expected_revision]
       properties:
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
         expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
         shipment_ids:
+          description: The delivery notes to bill. Omitted or empty, the invoice bills every delivery note of the order not billed yet (at most 50, oldest first); with none left the command is refused (422).
           type: array
-          minItems: 1
+          minItems: 0
           maxItems: 50
           uniqueItems: true
           items: { $ref: '#/components/schemas/DirectoryUuid' }
@@ -1808,6 +1833,9 @@ components:
       required: [id, status, revision, created_at]
       properties:
         id: { type: string, format: uuid }
+        order_number:
+          $ref: '#/components/schemas/OrderNumber'
+          description: The business number, from the confirmation on. Absent for drafts and for orders confirmed before numbering was introduced.
         status: { enum: [draft, confirmed, cancelled] }
         revision:
           description: 1 for a new draft; every change, confirmation and cancellation adds one.

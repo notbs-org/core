@@ -322,6 +322,25 @@ impl SavedOrder {
     }
 
     /// The Master Data articles on the named delivery notes that the command leaves unrated.
+    /// The command with the delivery notes it bills: those it names, or else every delivery
+    /// note of the order not billed yet (at most 50, oldest first).
+    pub(crate) fn billable(
+        &self,
+        input: &crate::domain::invoice::Issue,
+    ) -> crate::domain::invoice::Issue {
+        let mut billable = input.clone();
+        if billable.shipment_ids.is_empty() {
+            billable.shipment_ids = self
+                .shipments
+                .iter()
+                .map(|shipment| shipment.shipment_id)
+                .filter(|id| !self.billed_shipments.contains(&id.to_string()))
+                .take(50)
+                .collect();
+        }
+        billable
+    }
+
     pub(crate) fn unrated_articles(&self, input: &crate::domain::invoice::Issue) -> Vec<String> {
         let mut skus: Vec<String> = self
             .shipments
@@ -391,6 +410,11 @@ impl SavedOrder {
     fn current_view(&self) -> OrderView {
         self.current()
             .into_view()
+            .with_number(
+                self.confirmation
+                    .as_ref()
+                    .and_then(|confirmation| confirmation.order_number.clone()),
+            )
             .with_shipments(&self.shipments, &self.services_done)
     }
 }
@@ -680,6 +704,17 @@ impl Store {
 
     pub(crate) async fn get(&self, scope: Scope, id: Uuid) -> Result<Option<SavedOrder>, Error> {
         self.orders.find_one(order_filter(scope, id)).await
+    }
+
+    /// The confirmed order with this business number.
+    pub(crate) async fn order_by_number(
+        &self,
+        scope: Scope,
+        number: &str,
+    ) -> Result<Option<SavedOrder>, Error> {
+        let mut filter = scoped(scope);
+        filter.insert("confirmation.order_number", number);
+        self.orders.find_one(filter).await
     }
 
     pub(crate) async fn page(

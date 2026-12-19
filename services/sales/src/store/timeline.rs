@@ -339,6 +339,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_confirmed_order_reads_with_its_number_and_bills_unbilled_notes_by_default() {
+        let mut order = confirmed("2026-12-20");
+        let line = order.draft.offer().lines()[0].id;
+        order
+            .shipments
+            .push(shipment_fixture(9, "DN-00000004", &[(line, "1", "1")]));
+        order
+            .shipments
+            .push(shipment_fixture(10, "DN-00000005", &[(line, "1", "2")]));
+        order.billed_shipments.push(Uuid::from_u128(9).to_string());
+        let unnamed: crate::domain::invoice::Issue = serde_json::from_value(json!({
+            "command_id": Uuid::from_u128(11), "expected_revision": 2
+        }))
+        .unwrap();
+        assert!(unnamed.valid());
+        assert_eq!(order.billable(&unnamed).shipment_ids, [Uuid::from_u128(10)]);
+        let mut named = unnamed.clone();
+        named.shipment_ids = vec![Uuid::from_u128(9)];
+        assert_eq!(order.billable(&named).shipment_ids, [Uuid::from_u128(9)]);
+        let view = serde_json::to_value(order.view()).unwrap();
+        assert_eq!(view["order_number"], "SO-00000012");
+        assert!(
+            serde_json::to_value(super::tests::order().view()).unwrap()["order_number"].is_null()
+        );
+    }
+
+    #[test]
     fn an_order_timeline_reads_the_facts_the_order_keeps_newest_first() {
         let mut order = order();
         order.confirmation = Some(Confirmation {

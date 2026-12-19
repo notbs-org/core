@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Users and roles
-  version: 1.0.0
+  version: 1.1.0
   description: >
     Registry manages who may do what in a company (core#716). Keycloak keeps the accounts
     (name, e-mail, password, enabled); Registry keeps the roles and the role assignments per
@@ -13,7 +13,9 @@ info:
     they were not saved with as new_permissions until they are saved again. No change may
     take registry.users.manage from the last enabled user who has it (409). First passwords
     are temporary, returned once and never again. Responses are not cacheable; errors are
-    application/problem+json.
+    application/problem+json. Labels of areas and permissions and the names of unchanged
+    predefined roles follow Accept-Language (de or en, the first of the two; English otherwise);
+    a role name an administrator saved is returned as saved.
 security:
   - bearer: []
 paths:
@@ -21,6 +23,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/AcceptLanguage'
     get:
       operationId: listAccessPermissions
       responses:
@@ -43,6 +46,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/AcceptLanguage'
     get:
       operationId: listAccessRoles
       responses:
@@ -85,6 +89,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/AcceptLanguage'
       - $ref: '#/components/parameters/RoleId'
     put:
       operationId: changeAccessRole
@@ -281,6 +286,12 @@ components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
   parameters:
+    AcceptLanguage:
+      in: header
+      name: Accept-Language
+      required: false
+      description: de for German labels and predefined role names; English otherwise.
+      schema: { type: string, example: 'de-DE,de;q=0.9,en;q=0.8' }
     Tenant:
       in: header
       name: X-Nabs-Tenant
@@ -337,7 +348,7 @@ components:
       required: [id, label, permissions]
       properties:
         id: { type: string, enum: [sales, purchasing, warehouse, production, master_data, documents, administration] }
-        label: { type: string }
+        label: { type: string, description: In the language of Accept-Language. }
         permissions:
           type: array
           items:
@@ -345,13 +356,13 @@ components:
             required: [id, label]
             properties:
               id: { $ref: '#/components/schemas/PermissionId' }
-              label: { type: string, description: Business wording, e.g. "Create and issue quotations". }
+              label: { type: string, description: 'Business wording in the language of Accept-Language, e.g. "Create and issue quotations" or "Angebote erstellen und ausstellen".' }
     Role:
       type: object
       required: [id, name, predefined, modified, permissions, new_permissions]
       properties:
         id: { type: string }
-        name: { type: string, minLength: 1, maxLength: 60 }
+        name: { type: string, minLength: 1, maxLength: 60, description: 'An unchanged predefined role in the language of Accept-Language (Sales or Vertrieb); otherwise the saved name. No two roles share a name in either language.' }
         predefined: { type: boolean }
         modified: { type: boolean, description: A predefined role that no longer follows the release. }
         permissions:

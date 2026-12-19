@@ -257,7 +257,7 @@ async fn issue(
         let revision = letterhead::current(&headers, caller, &app.orders).await?;
         // Lines the command leaves unrated take their article's VAT rate from Master Data.
         let unrated = match app.orders.get(caller, order).await.map_err(storage)? {
-            Some(saved) => saved.unrated_articles(&input),
+            Some(saved) => saved.unrated_articles(&saved.billable(&input)),
             None => return Err(StatusCode::NOT_FOUND),
         };
         let article_vat = catalog::vat_rates(&headers, caller, &unrated).await?;

@@ -515,6 +515,9 @@ pub(crate) struct Draft {
 pub(crate) struct OrderView {
     #[serde(flatten)]
     order: Draft,
+    /// The business number, from the confirmation on; absent for drafts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_number: Option<String>,
     /// Deprecated: the only line of a single-line order, for readers of the one-line shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<Line>,
@@ -532,6 +535,11 @@ pub(crate) struct OrderView {
 impl OrderView {
     pub(crate) fn id(&self) -> Uuid {
         self.order.id
+    }
+
+    pub(crate) fn with_number(mut self, number: Option<String>) -> Self {
+        self.order_number = number;
+        self
     }
 
     pub(crate) fn with_shipments(mut self, shipments: &[Shipment], done: &[ServiceDone]) -> Self {
@@ -864,6 +872,7 @@ impl Draft {
         let line = self.single_line().cloned();
         OrderView {
             order: self,
+            order_number: None,
             line,
             fulfillment: None,
             billed_shipment_ids: Vec::new(),

@@ -25,6 +25,7 @@ pub(crate) fn router() -> Router<Sales> {
     Router::new()
         .route("/v1/sales/quotations", get(list).post(create))
         .route("/v1/sales/quotations/{id}", get(detail).put(update))
+        .route("/v1/sales/quotations/by-number/{number}", get(by_number))
         .route(
             "/v1/sales/quotations/{id}/document-attach-check",
             get(check_document_attachment),
@@ -284,8 +285,6 @@ struct ListQuery {
     limit: Option<u8>,
     /// Selects the one issued quotation with this number.
     quotation_number: Option<String>,
-    /// The same exact match as `quotation_number`, named like the order filters.
-    number: Option<String>,
     /// Issued quotations whose number starts with this part of `SQ-00000000`.
     number_prefix: Option<String>,
     /// Quotations waiting for a step: `issue` (drafts) or `convert` (accepted, no order yet).
@@ -325,21 +324,19 @@ async fn list(
     }
     .bounds()?;
     if query.pending.is_some()
-        && (query.quotation_number.is_some()
-            || query.number.is_some()
-            || query.number_prefix.is_some())
+        && (query.quotation_number.is_some() || query.number_prefix.is_some())
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let filter = match (query.quotation_number, query.number, query.number_prefix) {
-        (None, None, None) => query.pending.map(NumberFilter::Pending),
-        (Some(number), None, None) | (None, Some(number), None) => {
+    let filter = match (query.quotation_number, query.number_prefix) {
+        (None, None) => query.pending.map(NumberFilter::Pending),
+        (Some(number), None) => {
             if !quotation_number(&number) {
                 return Err(StatusCode::BAD_REQUEST);
             }
             Some(NumberFilter::Exact(number))
         }
-        (None, None, Some(prefix)) => Some(NumberFilter::Prefix(
+        (None, Some(prefix)) => Some(NumberFilter::Prefix(
             number_prefix(&prefix).ok_or(StatusCode::BAD_REQUEST)?,
         )),
         _ => return Err(StatusCode::BAD_REQUEST),
@@ -350,6 +347,28 @@ async fn list(
         .await
         .map_err(storage)?;
     Ok(Json(Page { items, next_after }))
+}
+
+/// The issued quotation with this number, for a link that names the business number.
+async fn by_number(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+) -> Result<Json<Quotation>, StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    if !quotation_number(&number) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let (items, _) = app
+        .orders
+        .quotation_page(scope, None, 1, Some(NumberFilter::Exact(number)))
+        .await
+        .map_err(storage)?;
+    items
+        .into_iter()
+        .next()
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn update(

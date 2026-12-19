@@ -70,6 +70,10 @@ pub(super) fn routes() -> Router<Api> {
             get(read_order),
         )
         .route(
+            "/v1/procurement/order-purchase-orders/by-number/{number}",
+            get(read_order_by_number),
+        )
+        .route(
             "/v1/procurement/order-purchase-orders:other-version-lines",
             get(other_version_lines),
         )
@@ -438,6 +442,37 @@ async fn read_order(
         &api.operations.clone(),
         Instant::now() + LOOKUP_TIMEOUT,
         async move { Ok(Json(api.order_purchases.get(scope, order, today()).await?)) },
+    )
+    .await
+}
+
+/// The issued purchase order with this business number, read like `read_order`.
+async fn read_order_by_number(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+) -> Result<Json<PurchaseOrder>, StatusCode> {
+    let scope: Scope = purchase_identity(&api.auth, &headers, false)?.into();
+    if !purchase_order_number(&number) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let selection = Selection {
+        purchase_order_number: Some(number),
+        limit: 1,
+        ..Selection::default()
+    };
+    bounded(
+        &api.operations.clone(),
+        Instant::now() + LOOKUP_TIMEOUT,
+        async move {
+            api.order_purchases
+                .list(scope, &selection, today())
+                .await?
+                .into_iter()
+                .next()
+                .map(Json)
+                .ok_or(StatusCode::NOT_FOUND)
+        },
     )
     .await
 }

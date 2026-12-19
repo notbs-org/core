@@ -43,6 +43,7 @@ mod manual_draft_http;
 mod manual_preview_http;
 mod order_purchasing_http;
 mod purchase_directory_http;
+mod refusal;
 mod stock_purchasing_http;
 mod supplier_confirmation_http;
 mod supplier_invoice_export_http;
@@ -724,6 +725,7 @@ pub(super) async fn serve() -> io::Result<()> {
                 "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/receipt-source",
                 get(get_receipt_source),
             )
+            .layer(middleware::from_fn(refusal::explain))
             .layer(middleware::from_fn(
                 |request: Request, next: Next| async move {
                     let mut response = next.run(request).await;

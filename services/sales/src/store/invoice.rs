@@ -499,7 +499,8 @@ impl Store {
         let Some(order_number) = order.document_number() else {
             return Ok(ResultOfIssue::Conflict);
         };
-        let notes: Vec<_> = input.shipment_ids.iter().map(Uuid::to_string).collect();
+        let billable = order.billable(input);
+        let notes: Vec<_> = billable.shipment_ids.iter().map(Uuid::to_string).collect();
         if draft.status() != Status::Confirmed
             || draft.revision() != input.expected_revision
             || notes.iter().any(|id| order.billed_shipments.contains(id))
@@ -516,7 +517,7 @@ impl Store {
             article_vat,
         };
         let Some(mut invoice) = billing.issue(
-            input,
+            &billable,
             now.date(),
             scope.actor,
             after_timestamp(now)?,

@@ -9,6 +9,8 @@ const CATALOG: &str = include_str!("catalog.json");
 pub(crate) struct Area {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// The German label.
+    pub(crate) de: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -17,6 +19,8 @@ pub(crate) struct Permission {
     pub(crate) id: String,
     pub(crate) area: String,
     pub(crate) label: String,
+    /// The German label.
+    pub(crate) de: String,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +42,7 @@ enum AllMarker {
 struct RawRole {
     id: String,
     name: String,
+    de: String,
     permissions: Grants,
 }
 
@@ -53,6 +58,8 @@ struct Raw {
 pub(crate) struct Predefined {
     pub(crate) id: String,
     pub(crate) name: String,
+    /// The German name.
+    pub(crate) de: String,
     pub(crate) permissions: BTreeSet<String>,
 }
 
@@ -69,10 +76,11 @@ impl Catalog {
         let ids: BTreeSet<String> = raw.permissions.iter().map(|p| p.id.clone()).collect();
         let areas: BTreeSet<&str> = raw.areas.iter().map(|a| a.id.as_str()).collect();
         if ids.len() != raw.permissions.len()
-            || raw
-                .permissions
-                .iter()
-                .any(|p| !areas.contains(p.area.as_str()) || p.label.trim().is_empty())
+            || raw.permissions.iter().any(|p| {
+                !areas.contains(p.area.as_str())
+                    || p.label.trim().is_empty()
+                    || p.de.trim().is_empty()
+            })
         {
             return None;
         }
@@ -94,6 +102,7 @@ impl Catalog {
             roles.push(Predefined {
                 id: role.id,
                 name: role.name,
+                de: role.de,
                 permissions,
             });
         }
@@ -162,20 +171,37 @@ mod tests {
     fn catalog_rejects_unknown_areas_permissions_and_duplicates() {
         let base = |permissions: &str, roles: &str| {
             format!(
-                r#"{{"areas":[{{"id":"a","label":"A"}}],"permissions":[{permissions}],"roles":[{roles}]}}"#
+                r#"{{"areas":[{{"id":"a","label":"A","de":"A"}}],"permissions":[{permissions}],"roles":[{roles}]}}"#
             )
         };
-        let one = r#"{"id":"a.x","area":"a","label":"X"}"#;
+        let one = r#"{"id":"a.x","area":"a","label":"X","de":"X"}"#;
         assert!(
-            Catalog::parse(&base(one, r#"{"id":"r","name":"R","permissions":"all"}"#)).is_some()
+            Catalog::parse(&base(
+                one,
+                r#"{"id":"r","name":"R","de":"R","permissions":"all"}"#
+            ))
+            .is_some()
         );
         assert!(
-            Catalog::parse(&base(one, r#"{"id":"r","name":"R","permissions":["a.y"]}"#)).is_none()
+            Catalog::parse(&base(
+                one,
+                r#"{"id":"r","name":"R","de":"R","permissions":["a.y"]}"#
+            ))
+            .is_none()
         );
         assert!(Catalog::parse(&base(&format!("{one},{one}"), "")).is_none());
-        assert!(Catalog::parse(&base(r#"{"id":"a.x","area":"b","label":"X"}"#, "")).is_none());
         assert!(
-            Catalog::parse(&base(one, r#"{"id":"r","name":"R","permissions":"some"}"#)).is_none()
+            Catalog::parse(&base(r#"{"id":"a.x","area":"b","label":"X","de":"X"}"#, "")).is_none()
+        );
+        assert!(
+            Catalog::parse(&base(r#"{"id":"a.x","area":"a","label":"X","de":" "}"#, "")).is_none()
+        );
+        assert!(
+            Catalog::parse(&base(
+                one,
+                r#"{"id":"r","name":"R","de":"R","permissions":"some"}"#
+            ))
+            .is_none()
         );
     }
 }

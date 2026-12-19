@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.25.0
-  description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods.
+  version: 1.26.0
+  description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
 paths:
@@ -1357,6 +1357,25 @@ paths:
     get:
       operationId: getOrderPurchaseOrder
       description: Requires procurement.purchase-order.read.
+      responses:
+        '200':
+          description: The purchase order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderPurchaseOrder' }
+        '400': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/order-purchase-orders/by-number/{number}:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: path, name: number, required: true, schema: { $ref: '#/components/schemas/PurchaseOrderNumber' } }
+    get:
+      operationId: findOrderPurchaseOrder
+      description: Requires procurement.purchase-order.read. The issued purchase order with this exact number within the verified organization, as GET /v1/procurement/order-purchase-orders/{id} returns it. A link can name the number instead of the ID.
       responses:
         '200':
           description: The purchase order.

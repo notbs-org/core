@@ -8,6 +8,7 @@ mod invoice_export;
 mod letterhead;
 mod order;
 mod quotation;
+mod refusal;
 mod shipment;
 mod stage;
 mod store;
@@ -198,12 +199,40 @@ async fn detail(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    order_read(&app, &headers, scope, order).await
+}
+
+/// The confirmed order with this business number, read like `GET /v1/sales/orders/{id}`.
+async fn by_number(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+) -> Result<Json<OrderView>, StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    if !directory::valid_number(&number) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let order = app
+        .orders
+        .order_by_number(scope, &number)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    order_read(&app, &headers, scope, order).await
+}
+
+async fn order_read(
+    app: &Sales,
+    headers: &HeaderMap,
+    scope: Scope,
+    order: SavedOrder,
+) -> Result<Json<OrderView>, StatusCode> {
     // Invoices show only to callers who may read them; billed notes are order facts.
-    let invoices = if self::scope(&app.auth, &headers, invoice::VIEW).is_ok() {
+    let invoices = if self::scope(&app.auth, headers, invoice::VIEW).is_ok() {
         let today = OffsetDateTime::now_utc().date();
         Some(
             app.orders
-                .order_invoices(scope, id, today)
+                .order_invoices(scope, order.draft.id, today)
                 .await
                 .map_err(storage)?,
         )
@@ -320,6 +349,7 @@ async fn serve() -> io::Result<()> {
         )
         .route("/v1/sales/orders", get(list).post(create))
         .route("/v1/sales/orders/{id}", get(detail))
+        .route("/v1/sales/orders/by-number/{number}", get(by_number))
         .route(
             "/v1/sales/orders/{id}/document-attach-check",
             get(check_order_document_attachment),
@@ -344,6 +374,7 @@ async fn serve() -> io::Result<()> {
             Router::new()
         })
         .layer(DefaultBodyLimit::max(4096))
+        .layer(middleware::from_fn(refusal::explain))
         .layer(middleware::from_fn(
             |request: Request, next: Next| async move {
                 let mut response: Response = next.run(request).await;

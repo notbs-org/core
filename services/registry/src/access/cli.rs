@@ -164,7 +164,7 @@ pub(crate) async fn run(access: &Arc<Access>, invocation: Invocation) -> (Value,
                 };
                 access.apply_role(scope, change).await
             }
-            Command::ListPermissions => Ok(access.permissions()),
+            Command::ListPermissions => Ok(access.permissions(false)),
             Command::RemoveUser => {
                 let id = access.user_by_email(&option("email")).await?;
                 access.remove_user(scope, id).await?;

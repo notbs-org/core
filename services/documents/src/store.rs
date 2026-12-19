@@ -705,7 +705,7 @@ impl Store {
         while cursor.advance().await? {
             items.push(cursor.deserialize_current()?);
         }
-        for (code, _) in BUILT_IN_CATEGORIES {
+        for (code, _, _) in BUILT_IN_CATEGORIES {
             if !items.iter().any(|item| item.code == code) {
                 items.extend(built_in_category(scope, code));
             }

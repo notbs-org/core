@@ -120,7 +120,7 @@ pub enum ColumnType {
 #[serde(deny_unknown_fields)]
 pub struct Column {
     pub key: String,
-    /// An English label; Registry gives it in German for a German request (see [`german`]).
+    /// An English label; Registry gives it in German for a German request (see [`present`]).
     pub label: String,
     #[serde(rename = "type")]
     pub kind: ColumnType,
@@ -178,15 +178,11 @@ impl Table {
         }
     }
 
-    /// The column labels in German when `german`; a label without a translation stays English.
-    pub fn localize(&mut self, german: bool) {
-        if german {
-            for column in &mut self.columns {
-                if let Some(label) = self::german(&column.label) {
-                    column.label = label.into();
-                }
-            }
-        }
+    /// The table as a person sees it: column labels in German when `german` (a label without a
+    /// translation stays English), and without the ID columns a business number column already
+    /// names (see [`present`]). Rows keep every cell, so the IDs still link the records.
+    pub fn present(&mut self, german: bool) {
+        present(&mut self.columns, german);
     }
 
     /// The distinct texts of one column, in row order, for example the SKUs to ask about next.
@@ -198,6 +194,30 @@ impl Table {
             }
         }
         texts
+    }
+}
+
+/// Columns for a person: labels in German when `german`, and no `{record}_id` column when the
+/// same record's number or code column is there (`{record}_number`, `{record}_code`, or `sku`
+/// for `article_id`). An ID without such a column stays, as the only reference to its record.
+pub fn present(columns: &mut Vec<Column>, german: bool) {
+    let keys: Vec<String> = columns.iter().map(|column| column.key.clone()).collect();
+    let named = |record: &str| {
+        keys.iter().any(|key| {
+            *key == format!("{record}_number")
+                || *key == format!("{record}_code")
+                || (record == "article" && key == "sku")
+        })
+    };
+    columns.retain(|column| {
+        column.kind != ColumnType::Id || !column.key.strip_suffix("_id").is_some_and(&named)
+    });
+    if german {
+        for column in columns {
+            if let Some(label) = self::german(&column.label) {
+                column.label = label.into();
+            }
+        }
     }
 }
 
@@ -252,6 +272,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Order value" => "Auftragswert",
         "Orders" => "Aufträge",
         "Overdue purchase orders" => "Überfällige Bestellungen",
+        "Partner" => "Geschäftspartner",
         "Purchase order" => "Bestellung",
         "Purchase order ID" => "Bestell-ID",
         "Purchase price" => "Einkaufspreis",
@@ -488,5 +509,36 @@ mod tests {
             text["columns"][0],
             json!({"key": "sku", "label": "SKU", "type": "text"})
         );
+    }
+
+    #[test]
+    fn a_presented_table_drops_ids_a_number_names_and_speaks_german() {
+        let mut columns = vec![
+            Column::new("invoice_number", "Invoice", ColumnType::Text),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("invoice_id", "Invoice ID", ColumnType::Id),
+            Column::new("article_id", "Article ID", ColumnType::Id),
+            Column::new("export_id", "Export ID", ColumnType::Id),
+        ];
+        present(&mut columns, true);
+        let shown: Vec<(&str, &str)> = columns
+            .iter()
+            .map(|column| (column.key.as_str(), column.label.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("invoice_number", "Rechnung"),
+                ("customer", "Kunde"),
+                ("article_id", "Artikel-ID"),
+                ("export_id", "Export-ID"),
+            ]
+        );
+        let mut columns = vec![
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("article_id", "Article ID", ColumnType::Id),
+        ];
+        present(&mut columns, false);
+        assert_eq!(columns, [Column::new("sku", "SKU", ColumnType::Text)]);
     }
 }

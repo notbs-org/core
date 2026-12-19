@@ -197,6 +197,7 @@ pub(super) async fn serve() -> io::Result<()> {
         );
     let router = router
         .layer(DefaultBodyLimit::max(1024))
+        .layer(middleware::from_fn(crate::refusal::explain))
         .layer(middleware::from_fn(
             |request: Request, next: Next| async move {
                 let mut response: Response = next.run(request).await;

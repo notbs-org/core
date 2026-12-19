@@ -569,7 +569,7 @@ impl Access {
                 "A company has at most 100 roles.",
             ));
         }
-        unique_name(&views, &name, None)?;
+        unique_name(self.catalog, &views, &name, None)?;
         let role = StoredRole {
             id: Uuid::new_v4().to_string(),
             name,
@@ -622,7 +622,7 @@ impl Access {
         if !views.iter().any(|role| role.id == id) {
             return Err(not_found());
         }
-        unique_name(&views, &name, Some(id))?;
+        unique_name(self.catalog, &views, &name, Some(id))?;
         // Saving acknowledges every permission of this release, ticked or not.
         let role = StoredRole {
             id: id.to_owned(),
@@ -674,19 +674,53 @@ impl Access {
         Ok(())
     }
 
-    pub(crate) fn permissions(&self) -> Value {
+    /// The permissions by area, labelled in German when `german`.
+    pub(crate) fn permissions(&self, german: bool) -> Value {
+        let label = |en: &str, de: &str| if german { de.to_owned() } else { en.to_owned() };
         json!({
             "areas": self.catalog.areas.iter().map(|area| json!({
                 "id": area.id,
-                "label": area.label,
+                "label": label(&area.label, &area.de),
                 "permissions": self.catalog.permissions.iter()
                     .filter(|permission| permission.area == area.id)
-                    .map(|permission| json!({"id": permission.id, "label": permission.label}))
+                    .map(|permission| json!({
+                        "id": permission.id,
+                        "label": label(&permission.label, &permission.de),
+                    }))
                     .collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "takes_effect_within_seconds": TAKES_EFFECT_WITHIN_SECONDS,
         })
     }
+
+    /// A role as a person sees it: an unchanged predefined role named in German when `german`.
+    /// A name an administrator saved stays as saved.
+    fn shown(&self, mut role: RoleView, german: bool) -> RoleView {
+        if german
+            && role.predefined
+            && !role.modified
+            && let Some(predefined) = self.catalog.predefined(&role.id)
+        {
+            role.name = predefined.de.clone();
+        }
+        role
+    }
+}
+
+/// Whether the request prefers German: the first `de` or `en` language of `Accept-Language`.
+/// Without either, English.
+pub(crate) fn german(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok())
+        .into_iter()
+        .flat_map(|value| value.split(','))
+        .map(|tag| {
+            let tag = tag.split(';').next().unwrap_or("").trim();
+            tag.split('-').next().unwrap_or("").to_ascii_lowercase()
+        })
+        .find(|primary| primary == "de" || primary == "en")
+        .is_some_and(|primary| primary == "de")
 }
 
 fn replaced(members: &[Member], member: Option<Member>, id: Uuid) -> Vec<Member> {
@@ -698,9 +732,21 @@ fn replaced(members: &[Member], member: Option<Member>, id: Uuid) -> Vec<Member>
         .collect()
 }
 
-fn unique_name(views: &[RoleView], name: &str, except: Option<&str>) -> Result<(), Refusal> {
+/// A name no other role has, in English or, for an unchanged predefined role, in German.
+fn unique_name(
+    catalog: &Catalog,
+    views: &[RoleView],
+    name: &str,
+    except: Option<&str>,
+) -> Result<(), Refusal> {
+    let name = name.to_lowercase();
     let taken = views.iter().any(|role| {
-        Some(role.id.as_str()) != except && role.name.to_lowercase() == name.to_lowercase()
+        let german = catalog
+            .predefined(&role.id)
+            .filter(|_| !role.modified)
+            .map(|predefined| predefined.de.to_lowercase());
+        Some(role.id.as_str()) != except
+            && (role.name.to_lowercase() == name || german.as_deref() == Some(name.as_str()))
     });
     if taken {
         return Err(problem(
@@ -956,7 +1002,7 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
         .route(
             "/v1/admin/permissions",
             get(|State(access): State<Shared>, headers: HeaderMap| async move {
-                result(authorized(&access, &headers).map(|_| Json(access.permissions()).into_response()))
+                result(authorized(&access, &headers).map(|_| Json(access.permissions(german(&headers))).into_response()))
             }),
         )
         .route(
@@ -964,15 +1010,19 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
             get(|State(access): State<Shared>, headers: HeaderMap| async move {
                 result(async {
                     let scope = authorized(&access, &headers)?;
-                    Ok(Json(json!({ "roles": access.roles(scope).await? })).into_response())
+                    let german = german(&headers);
+                    let roles: Vec<RoleView> = access.roles(scope).await?.into_iter()
+                        .map(|role| access.shown(role, german)).collect();
+                    Ok(Json(json!({ "roles": roles })).into_response())
                 }.await)
             })
             .post(|State(access): State<Shared>, request: Request| async move {
                 result(async {
                     let scope = authorized(&access, request.headers())?;
+                    let german = german(request.headers());
                     let change = body::<RoleChange>(request).await?;
                     let role = access.create_role(scope, change).await?;
-                    Ok((StatusCode::CREATED, Json(role)).into_response())
+                    Ok((StatusCode::CREATED, Json(access.shown(role, german))).into_response())
                 }.await)
             }),
         )
@@ -981,8 +1031,10 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
             put(|State(access): State<Shared>, Path(id): Path<String>, request: Request| async move {
                 result(async {
                     let scope = authorized(&access, request.headers())?;
+                    let german = german(request.headers());
                     let change = body::<RoleChange>(request).await?;
-                    Ok(Json(access.change_role(scope, &id, change).await?).into_response())
+                    let role = access.change_role(scope, &id, change).await?;
+                    Ok(Json(access.shown(role, german)).into_response())
                 }.await)
             })
             .delete(|State(access): State<Shared>, Path(id): Path<String>, headers: HeaderMap| async move {

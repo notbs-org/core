@@ -78,7 +78,7 @@ impl<C> Search<C> {
     }
 }
 
-fn valid_number(number: &str) -> bool {
+pub(crate) fn valid_number(number: &str) -> bool {
     number.strip_prefix("SO-").is_some_and(|digits| {
         (8..=19).contains(&digits.len())
             && digits.bytes().all(|byte| byte.is_ascii_digit())

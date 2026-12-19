@@ -228,6 +228,18 @@ fn without_model(
     })
 }
 
+/// An assistant answer with its tables as the person sees them (see `Answer::present`).
+fn answered(
+    source: Source,
+    answer: assistant::Answer,
+    language: assistant::Language,
+) -> Json<ResultBody> {
+    Json(ResultBody::AssistantAnswer {
+        source,
+        answer: Box::new(answer.present(language)),
+    })
+}
+
 /// An empty plain search in the assistant, as a sentence that says what was searched.
 fn nothing_found(
     searched: assistant::Searched,
@@ -235,10 +247,11 @@ fn nothing_found(
     evidence: String,
     language: assistant::Language,
 ) -> Json<ResultBody> {
-    Json(ResultBody::AssistantAnswer {
-        source: Source::Deterministic,
-        answer: Box::new(assistant::nothing_found(searched, text, evidence, language)),
-    })
+    answered(
+        Source::Deterministic,
+        assistant::nothing_found(searched, text, evidence, language),
+        language,
+    )
 }
 
 impl Goal {
@@ -495,10 +508,7 @@ async fn evaluate_goal(
         )
         .await?;
         workspace.propose(grants.scope, &mut answer)?;
-        return Ok(Json(ResultBody::AssistantAnswer {
-            source: Source::Deterministic,
-            answer: Box::new(answer),
-        }));
+        return Ok(answered(Source::Deterministic, answer, language));
     }
     if assistant_mode && let Some(change) = assistant::users::recognize(question) {
         if !grants.catalog.contains(&Catalog::ManageUsers) {
@@ -509,10 +519,7 @@ async fn evaluate_goal(
         }
         let mut answer = assistant::users::prepare(change, &workspace, &grants, &bearer).await?;
         workspace.propose(grants.scope, &mut answer)?;
-        return Ok(Json(ResultBody::AssistantAnswer {
-            source: Source::Deterministic,
-            answer: Box::new(answer),
-        }));
+        return Ok(answered(Source::Deterministic, answer, language));
     }
     if assistant_mode && let Some(review) = assistant::confirmation::recognize(question) {
         if !grants.catalog.contains(&Catalog::ConfirmationReview) {
@@ -524,10 +531,7 @@ async fn evaluate_goal(
         let mut answer =
             assistant::confirmation::review(review, &workspace.owners, &grants, &bearer).await?;
         workspace.propose(grants.scope, &mut answer)?;
-        return Ok(Json(ResultBody::AssistantAnswer {
-            source: Source::Deterministic,
-            answer: Box::new(answer),
-        }));
+        return Ok(answered(Source::Deterministic, answer, language));
     }
     if assistant_mode && let Some(from) = assistant::from_mail::recognize(question) {
         if goal.shortage_context.is_some() || warehouse.is_some() {
@@ -539,10 +543,7 @@ async fn evaluate_goal(
         let mut answer =
             assistant::from_mail::prepare(from, &workspace.owners, &grants, &bearer).await?;
         workspace.propose(grants.scope, &mut answer)?;
-        return Ok(Json(ResultBody::AssistantAnswer {
-            source: Source::Deterministic,
-            answer: Box::new(answer),
-        }));
+        return Ok(answered(Source::Deterministic, answer, language));
     }
     // Questions an owner's typed tool answers exactly, and follow-ups on the last result,
     // need no model.
@@ -588,10 +589,7 @@ async fn evaluate_goal(
                         .memory
                         .remember(grants.scope, session, result.clone());
                 }
-                Ok(Json(ResultBody::AssistantAnswer {
-                    source: Source::Deterministic,
-                    answer: Box::new(answer.localize(language)),
-                }))
+                Ok(answered(Source::Deterministic, answer, language))
             }
             Err(reason) => Ok(clarify_assistant(reason, &typed, question, language)),
         };
@@ -614,10 +612,7 @@ async fn evaluate_goal(
             &bearer,
         )
         .await?;
-        return Ok(Json(ResultBody::AssistantAnswer {
-            source: Source::Deterministic,
-            answer: Box::new(answer),
-        }));
+        return Ok(answered(Source::Deterministic, answer, language));
     }
     // Clear commands are prepared from owner facts without a model; nothing is written
     // until the person confirms the stored proposal.
@@ -638,10 +633,7 @@ async fn evaluate_goal(
         )
         .await?;
         workspace.propose(grants.scope, &mut answer)?;
-        return Ok(Json(ResultBody::AssistantAnswer {
-            source: Source::Deterministic,
-            answer: Box::new(answer),
-        }));
+        return Ok(answered(Source::Deterministic, answer, language));
     }
     let mut parsed = intent::parse(question);
     if assistant_mode {
@@ -880,10 +872,7 @@ async fn assistant_goal(
                     .memory
                     .remember(grants.scope, session, result.clone());
             }
-            Ok(Json(ResultBody::AssistantAnswer {
-                source: Source::Model,
-                answer: Box::new(answer.localize(language)),
-            }))
+            Ok(answered(Source::Model, answer, language))
         }
         Err(assistant::Stop::Invalid(message)) => Ok(Json(ResultBody::Clarification {
             reason: Clarification::ModelInvalid,

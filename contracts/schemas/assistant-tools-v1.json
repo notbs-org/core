@@ -58,7 +58,7 @@
       }
     },
     "Table": {
-      "description": "A typed result. Rows hold cells by column key; a missing key is an empty cell. total counts every match even when fewer rows are returned.",
+      "description": "A typed result. Rows hold cells by column key; a missing key is an empty cell. total counts every match even when fewer rows are returned. Owners label columns in English. In a Workspace assistant answer (result and each step's data) Registry gives the labels in the request's language and leaves out an id column {record}_id when the table has {record}_number, {record}_code or, for article_id, sku; the rows keep the ID so the record can still be linked.",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "columns", "rows", "total", "query"],

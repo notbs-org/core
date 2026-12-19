@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Workspace assistant goals and proposals
-  version: 1.8.0
+  version: 1.9.0
   description: >
     Commands the assistant prepared in answer to a workspace goal (mode assistant_v1): a draft
     Sales quotation, a Sales order from an accepted quotation, draft purchase orders for the
@@ -29,6 +29,10 @@ paths:
     post:
       operationId: evaluateWorkspaceGoal
       description: >
+        Answers follow Accept-Language (de or en), else the language of the question; an
+        assistant answer's tables (result and the data of each step) carry column labels in
+        that language and no ID column that a business number column already names (see
+        assistant-tools-v1 Table).
         By default the response is one JSON answer or a problem. Explicitly accepting
         text/event-stream selects a 200 event stream. Each permitted model tool call
         emits a step before work and a matching step on completion, in order. Progress

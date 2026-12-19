@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.11.0
+  version: 1.12.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
 security:
   - AccessToken: []
@@ -392,7 +392,9 @@ paths:
       - $ref: '#/components/parameters/Organization'
     get:
       operationId: listDocumentCategories
-      description: Requires documents.document.read. Every organization has the built-in categories drawing, supplier-quote and data-sheet; further categories are configured per organization. A configured category with a built-in code replaces it.
+      parameters:
+        - { name: Accept-Language, in: header, required: false, schema: { type: string, example: 'de-DE,de;q=0.9' } }
+      description: Requires documents.document.read. Every organization has the built-in categories drawing, supplier-quote and data-sheet; further categories are configured per organization. A configured category with a built-in code replaces it. A built-in category's name follows Accept-Language (de or en, the first of the two; English otherwise), e.g. Zeichnung for de; a configured category keeps the name it was given.
       responses:
         '200':
           description: The built-in and configured categories, sorted by code

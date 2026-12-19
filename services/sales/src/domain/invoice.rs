@@ -12,6 +12,8 @@ pub(crate) struct Issue {
     #[serde(with = "uuid::serde::hyphenated")]
     pub command_id: Uuid,
     pub expected_revision: u32,
+    /// The delivery notes to bill; none named bills every delivery note not billed yet.
+    #[serde(default)]
     pub shipment_ids: Vec<Uuid>,
     /// Rates for some or all billed lines; the others take their article's VAT rate.
     #[serde(default)]
@@ -46,7 +48,7 @@ impl Issue {
         !self.command_id.is_nil()
             && self.expected_revision > 0
             && self.payment_days.is_none_or(|days| days <= 365)
-            && (1..=50).contains(&self.shipment_ids.len())
+            && self.shipment_ids.len() <= 50
             && self
                 .shipment_ids
                 .iter()

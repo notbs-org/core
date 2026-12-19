@@ -32,6 +32,7 @@ mod query;
 #[cfg(test)]
 #[path = "../../../tests/integration/receipt_transport.rs"]
 mod receipt_transport_fixture;
+mod refusal;
 mod sales_order;
 mod shipment;
 mod stock_admission;

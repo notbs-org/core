@@ -30,7 +30,7 @@ use super::{
     usage::{Cost, Ledger, Sessions},
 };
 use axum::http::{HeaderValue, StatusCode};
-use nabs_assistant_tools::Table;
+use nabs_assistant_tools::{Column, Table};
 use nabs_identity::Scope;
 use nabs_model_adapter::v1::{
     CallBudget, FallbackReason, ModelAdapter, ModelError, ModelOutcome, ModelOutput, ModelProvider,
@@ -429,10 +429,31 @@ impl Answer {
         self.result.as_ref()
     }
 
-    /// The result's column labels in the person's language.
-    pub(in crate::workspace) fn localize(mut self, language: Language) -> Self {
+    /// The tables of the answer as the person sees them: column labels in their language and
+    /// no ID column a business number already names, in the result and in each step's table.
+    pub(in crate::workspace) fn present(mut self, language: Language) -> Self {
+        let german = language == Language::German;
         if let Some(table) = &mut self.result {
-            table.localize(language == Language::German);
+            table.present(german);
+        }
+        for step in &mut self.steps {
+            let Some(data) = step
+                .data
+                .as_object_mut()
+                .filter(|data| data.contains_key("query"))
+            else {
+                continue;
+            };
+            let Some(mut columns) = data
+                .get("columns")
+                .and_then(|columns| Vec::<Column>::deserialize(columns).ok())
+            else {
+                continue;
+            };
+            nabs_assistant_tools::present(&mut columns, german);
+            if let Ok(columns) = serde_json::to_value(columns) {
+                data.insert("columns".into(), columns);
+            }
         }
         self
     }

@@ -68,17 +68,27 @@ pub(crate) fn valid_kind(kind: &str) -> bool {
 }
 
 /// Kinds every organization has without configuring them: the files a machine
-/// builder keeps on an article. Configured categories add to these.
-pub(crate) const BUILT_IN_CATEGORIES: [(&str, &str); 3] = [
-    ("drawing", "Drawing"),
-    ("supplier-quote", "Supplier quote"),
-    ("data-sheet", "Data sheet"),
+/// builder keeps on an article, by code with their English and German names. Configured
+/// categories add to these.
+pub(crate) const BUILT_IN_CATEGORIES: [(&str, &str, &str); 3] = [
+    ("drawing", "Drawing", "Zeichnung"),
+    ("supplier-quote", "Supplier quote", "Lieferantenangebot"),
+    ("data-sheet", "Data sheet", "Datenblatt"),
 ];
 
-pub(crate) fn built_in_category(scope: Scope, code: &str) -> Option<CategoryRecord> {
-    let (code, name) = BUILT_IN_CATEGORIES
+/// The German name of a built-in category that no configured category replaced.
+pub(crate) fn german_category_name(record: &CategoryRecord) -> Option<&'static str> {
+    let code = record.id.strip_prefix("built-in:")?;
+    BUILT_IN_CATEGORIES
         .into_iter()
-        .find(|(built_in, _)| *built_in == code)?;
+        .find(|(built_in, _, _)| *built_in == code)
+        .map(|(_, _, german)| german)
+}
+
+pub(crate) fn built_in_category(scope: Scope, code: &str) -> Option<CategoryRecord> {
+    let (code, name, _) = BUILT_IN_CATEGORIES
+        .into_iter()
+        .find(|(built_in, _, _)| *built_in == code)?;
     Some(CategoryRecord {
         id: format!("built-in:{code}"),
         tenant_id: scope.tenant.to_string(),
@@ -494,11 +504,12 @@ mod tests {
         };
         let drawing = built_in_category(scope, "drawing").unwrap();
         assert_eq!(drawing.name, "Drawing");
+        assert_eq!(german_category_name(&drawing), Some("Zeichnung"));
         assert_eq!(drawing.organization_id, scope.organization.to_string());
         assert!(
             BUILT_IN_CATEGORIES
                 .iter()
-                .all(|(code, _)| valid_category_code(code))
+                .all(|(code, _, _)| valid_category_code(code))
         );
         assert!(built_in_category(scope, "invoice").is_none());
     }

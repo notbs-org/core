@@ -7,8 +7,8 @@ use crate::{
     },
     model::{
         AuditRecord, AuditView, CategoryRecord, CategoryView, DocumentRecord, DocumentView, Entity,
-        Link, MAX_CATEGORIES, MAX_REFERENCES, VersionView, description, scoped, search_terms,
-        title, valid_category_code, valid_kind,
+        Link, MAX_CATEGORIES, MAX_REFERENCES, VersionView, description, german_category_name,
+        scoped, search_terms, title, valid_category_code, valid_kind,
     },
     owners::Verdict,
     store::{DirectoryPosition, is_duplicate, link_update},
@@ -582,15 +582,38 @@ pub(crate) async fn create_category(
     }
 }
 
+/// The categories; built-in names follow Accept-Language, configured ones stay as named.
 pub(crate) async fn categories(
     State(app): State<App>,
     Extension(scope): Extension<Scope>,
+    headers: HeaderMap,
 ) -> Reply {
-    let records = app.store.categories(scope).await.map_err(db_error)?;
+    let german = german(&headers);
+    let mut records = app.store.categories(scope).await.map_err(db_error)?;
+    for record in &mut records {
+        if let Some(name) = german_category_name(record).filter(|_| german) {
+            record.name = name.to_owned();
+        }
+    }
     Ok(json(
         StatusCode::OK,
         &records.iter().map(CategoryView::from).collect::<Vec<_>>(),
     ))
+}
+
+/// Whether the request prefers German: the first `de` or `en` language of `Accept-Language`.
+fn german(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok())
+        .into_iter()
+        .flat_map(|value| value.split(','))
+        .map(|tag| {
+            let tag = tag.split(';').next().unwrap_or("").trim();
+            tag.split('-').next().unwrap_or("").to_ascii_lowercase()
+        })
+        .find(|primary| primary == "de" || primary == "en")
+        .is_some_and(|primary| primary == "de")
 }
 
 #[derive(Deserialize)]
