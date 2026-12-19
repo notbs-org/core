@@ -703,3 +703,193 @@ async fn my_tasks_come_from_the_owners_lists_with_the_callers_token() {
     let (status, _) = today(&gateway, "/v1/workspace/tasks?x=1", TENANT, ORGANIZATION).await;
     assert_eq!(status, 400);
 }
+
+const SALES_OPEN: &str = "/v1/sales/invoices/open-items";
+const SUPPLIER_OPEN: &str = "/v1/procurement/supplier-invoices/open-items";
+const INVOICE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
+const SUPPLIER_INVOICE_ID: &str = "00000000-0000-4000-8000-0000000000a2";
+
+fn open_item(id: &str, number: &str, partner: &str, due: &str, days: u64, status: &str) -> Value {
+    let amount = json!({"amount": "595.00", "currency": "EUR"});
+    json!({"invoice_id": id, "direction": "receivable", "document_number": number,
+           "partner_name": partner, "invoice_date": "2026-10-01", "due_date": due,
+           "overdue_days": days, "total": amount, "open_amount": amount,
+           "status": status})
+}
+
+async fn open_items() -> Mock {
+    owner(vec![
+        (
+            SALES_OPEN,
+            200,
+            json!({"items": [open_item(INVOICE_ID, "INV-00000012", "Synthetic Customer",
+                                       "2026-11-30", 19, "overdue")]}),
+        ),
+        (
+            SUPPLIER_OPEN,
+            200,
+            json!({"items": [open_item(SUPPLIER_INVOICE_ID, "R-77", "Synthetic Supplier",
+                                       "2026-12-01", 0, "open")]}),
+        ),
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn what_is_overdue_reads_both_sides_the_caller_may_read() {
+    let source = open_items().await;
+    let gateway = Gateway::start_with_config(
+        &[
+            BUYER[0],
+            "sales.invoice.read",
+            "procurement.supplier-invoice.read",
+        ],
+        config(&source),
+        None,
+    )
+    .await;
+    let answer = ask(&gateway, "What is overdue?", None).await;
+    assert_eq!(answer["source"], "deterministic", "{answer}");
+    assert_eq!(answer["result"]["query"]["tool"], "overdue_items");
+    assert_eq!(answer["result"]["query"]["service"], "registry");
+    assert_eq!(answer["result"]["total"], 2);
+    assert_eq!(answer["result"]["rows"][0]["kind"], "customer_invoice");
+    assert_eq!(answer["result"]["rows"][1]["partner"], "Synthetic Supplier");
+    assert_eq!(
+        answer["answer"],
+        "Overdue customer invoices: 1. INV-00000012 (Synthetic Customer, EUR 595.00, due \
+         2026-11-30, 19 days overdue). Supplier invoices overdue or due within 7 days: 1. R-77 \
+         (Synthetic Supplier, EUR 595.00, due 2026-12-01)."
+    );
+    assert_eq!(
+        answer["sources"][0]["api"],
+        format!("/v1/sales/invoices/{INVOICE_ID}")
+    );
+    assert_eq!(
+        answer["sources"][1]["api"],
+        format!("/v1/procurement/supplier-invoices/{SUPPLIER_INVOICE_ID}")
+    );
+    let reads = source.requests();
+    assert_eq!(reads[0].path, format!("{SALES_OPEN}?overdue=true"));
+    assert!(
+        reads[1]
+            .path
+            .starts_with(&format!("{SUPPLIER_OPEN}?due_until="))
+    );
+    assert!(
+        reads
+            .iter()
+            .all(|read| read.headers["authorization"] == BEARER)
+    );
+
+    // A buyer without Sales invoices reads only the supplier side; German in German.
+    let buyer = Gateway::start_with_config(
+        &[BUYER[0], "procurement.supplier-invoice.read"],
+        config(&source),
+        None,
+    )
+    .await;
+    let answer = ask(&buyer, "Was ist überfällig?", None).await;
+    assert_eq!(answer["result"]["total"], 1, "{answer}");
+    assert!(
+        answer["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with("Lieferantenrechnungen überfällig oder in 7 Tagen fällig: 1. R-77"),
+        "{answer}"
+    );
+    assert_eq!(source.count(), 3);
+    assert!(source.requests()[2].path.starts_with(SUPPLIER_OPEN));
+
+    // Without either read the question is not offered and nothing is read.
+    let other = Gateway::start_with_config(&BUYER, config(&source), None).await;
+    let answer = ask(&other, "What is overdue?", None).await;
+    assert_eq!(answer["kind"], "clarification", "{answer}");
+    assert_eq!(source.count(), 3);
+}
+
+#[tokio::test]
+async fn preparing_the_export_names_the_period_and_the_downloads_or_how_to_start() {
+    let run = "00000000-0000-4000-8000-0000000000b1";
+    let source = owner(vec![
+        (
+            "/v1/sales/invoice-exports",
+            200,
+            json!({"items": [{"id": run, "from": "2025-11-01", "to": "2025-11-30",
+                              "created_at": "2025-12-02T09:30:00Z", "invoice_count": 14}]}),
+        ),
+        (
+            "/v1/procurement/supplier-invoice-exports",
+            200,
+            json!({"items": []}),
+        ),
+    ])
+    .await;
+    let exporter = [
+        BUYER[0],
+        "sales.invoice.read",
+        "sales.invoice.export",
+        "procurement.supplier-invoice.read",
+        "procurement.supplier-invoice.export",
+    ];
+    let gateway = Gateway::start_with_config(&exporter, config(&source), None).await;
+    let answer = ask(&gateway, "Prepare the export for November 2025", None).await;
+    assert_eq!(
+        answer["result"]["query"]["tool"], "invoice_export",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["result"]["query"]["arguments"],
+        json!({"month": 11, "year": 2025})
+    );
+    assert_eq!(
+        answer["answer"],
+        format!(
+            "Export for the tax advisor, 2025-11-01 to 2025-11-30. Customer invoices: exported \
+             on 2025-12-02 (14 invoices); booking batch /v1/sales/invoice-exports/{run}/booking-batch, \
+             documents /v1/sales/invoice-exports/{run}/archive. Supplier invoices: not exported \
+             yet; start the export with POST /v1/procurement/supplier-invoice-exports."
+        )
+    );
+    let reads: Vec<String> = source
+        .requests()
+        .into_iter()
+        .map(|read| read.path)
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            "/v1/sales/invoice-exports?limit=50",
+            "/v1/procurement/supplier-invoice-exports?limit=50"
+        ]
+    );
+
+    // Without a year the latest November that has begun; the German sentence works too.
+    let answer = ask(&gateway, "Bereite den Export für November vor", None).await;
+    let year = answer["result"]["query"]["arguments"]["year"]
+        .as_u64()
+        .unwrap();
+    assert!(year >= 2026, "{answer}");
+    assert!(
+        answer["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Export für den Steuerberater, {year}-11-01 bis ")),
+        "{answer}"
+    );
+
+    // Reading invoices is not enough to see or start an export.
+    let reader = Gateway::start_with_config(
+        &[
+            BUYER[0],
+            "sales.invoice.read",
+            "procurement.supplier-invoice.read",
+        ],
+        config(&source),
+        None,
+    )
+    .await;
+    let answer = ask(&reader, "Prepare the export for November", None).await;
+    assert_eq!(answer["kind"], "clarification", "{answer}");
+    assert_eq!(source.count(), 4);
+}

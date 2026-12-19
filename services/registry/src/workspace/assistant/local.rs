@@ -1,5 +1,9 @@
-//! Registry's typed reads: today's work, the access directory and the budget ledger.
-use super::typed::{Offered, Source};
+//! Registry's typed reads: today's work, the access directory, the budget ledger, and what is
+//! overdue or to export across Sales and Procurement.
+use super::{
+    invoices::{self, Sides},
+    typed::{Offered, Source},
+};
 use crate::{
     access::{self, Access},
     workspace::{
@@ -106,6 +110,9 @@ pub(in crate::workspace) enum Tool {
     AttentionToday,
     ActiveUsers(Arc<Access>),
     AiSpend(Arc<Ledger>, Option<u64>),
+    /// Reads only the sides the caller may read; each owner checks again.
+    OverdueItems(Sides),
+    InvoiceExport(Sides),
 }
 
 impl Local {
@@ -132,6 +139,13 @@ impl Local {
         }
         if let Some((ledger, limit)) = self.model.as_ref().and_then(|model| model.spend_ledger()) {
             offered.push((ai_spend(), Tool::AiSpend(ledger, limit)));
+        }
+        let may = |permission: &str| self.auth.authorize(headers, permission).is_ok();
+        if let Some(sides) = Sides::granted(owners, may, false) {
+            offered.push((invoices::overdue_spec(sides), Tool::OverdueItems(sides)));
+        }
+        if let Some(sides) = Sides::granted(owners, may, true) {
+            offered.push((invoices::export_spec(sides), Tool::InvoiceExport(sides)));
         }
         offered
             .into_iter()
@@ -221,6 +235,12 @@ impl Tool {
                     "available": eur(balance.available),
                 }))];
                 Ok(Table::new(spec, arguments, rows, 1))
+            }
+            Self::OverdueItems(sides) => {
+                invoices::overdue(spec, arguments, *sides, owners, scope, bearer).await
+            }
+            Self::InvoiceExport(sides) => {
+                invoices::export(spec, arguments, *sides, owners, scope, bearer).await
             }
         }
     }

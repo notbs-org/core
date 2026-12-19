@@ -536,6 +536,43 @@ fn canonical(value: &Value) -> Option<Uuid> {
         .filter(|id| !id.is_nil() && id.to_string() == text)
 }
 
+/// Record links for the rows of an open-items result: customer invoices in Sales, supplier
+/// invoices in Procurement. Neither has a Workspace page yet.
+pub(super) fn open_items(table: &nabs_assistant_tools::Table) -> Vec<Citation> {
+    table
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let id = canonical(row.get("invoice_id")?)?;
+            let (service, resource, api) = match row.get("kind")?.as_str()? {
+                "customer_invoice" => (
+                    Owner::Sales.service(),
+                    "invoice",
+                    format!("/v1/sales/invoices/{id}"),
+                ),
+                "supplier_invoice" => (
+                    Owner::Procurement.service(),
+                    "supplier_invoice",
+                    format!("/v1/procurement/supplier-invoices/{id}"),
+                ),
+                _ => return None,
+            };
+            Some(Citation {
+                service,
+                resource,
+                id: id.to_string(),
+                label: row.get("invoice_number").and_then(label),
+                api,
+                ui: None,
+                version: None,
+                page: None,
+                support: None,
+                basis: Basis::CurrentFact,
+            })
+        })
+        .collect()
+}
+
 fn label(value: &Value) -> Option<String> {
     value
         .as_str()

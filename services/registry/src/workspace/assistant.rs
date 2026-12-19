@@ -11,6 +11,7 @@ mod amount;
 pub(super) mod confirmation;
 mod delivery;
 pub(super) mod from_mail;
+mod invoices;
 mod local;
 mod lookup;
 mod mail;

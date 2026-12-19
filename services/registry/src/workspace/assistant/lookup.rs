@@ -1,13 +1,13 @@
 //! Exact questions answered with the owners' typed tools, without a model: where an article is
 //! used, what an assembly consists of, what an article costs at which supplier, what arrives
 //! tomorrow and when an article comes, the top customers, how many users there are and what
-//! the AI has cost, which orders are overdue, which supplier invoices are open or to be checked;
-//! and two follow-ups on the conversation's last result: the cheapest, and
+//! the AI has cost, which orders are overdue, which supplier invoices are open or to be checked,
+//! what is overdue on both sides and the tax-advisor export of a month; and two follow-ups on the conversation's last result: the cheapest, and
 //! only those in stock.
 use super::{
-    Answer, Grounding, Step, Usage, amount,
+    Answer, Grounding, Step, Usage, amount, invoices,
     process::Language,
-    tools::{Outcome, compact},
+    tools::{self, Outcome, compact},
     typed::{self, Offered},
 };
 use crate::workspace::{attention, intent::Clarification, owner::Owners};
@@ -40,6 +40,13 @@ pub(in crate::workspace) enum Question {
     MonthlyRevenue,
     Users,
     AiSpend,
+    /// Overdue customer invoices and supplier invoices overdue or due soon.
+    OverdueItems,
+    /// The tax-advisor export of one month (1 to 12), in the given year or the latest.
+    InvoiceExport {
+        month: u8,
+        year: Option<u16>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -428,7 +435,57 @@ const FIXED: &[(&str, Question, Language)] = &[
         Language::English,
     ),
     ("what has the ai cost", Question::AiSpend, Language::English),
+    (
+        "was ist überfällig",
+        Question::OverdueItems,
+        Language::German,
+    ),
+    (
+        "was ist alles überfällig",
+        Question::OverdueItems,
+        Language::German,
+    ),
+    ("what is overdue", Question::OverdueItems, Language::English),
+    ("what's overdue", Question::OverdueItems, Language::English),
 ];
+
+/// "Prepare the export for November", "Bereite den Export für November 2025 vor".
+const EXPORT_SHAPES: &[(&str, &str, Language)] = &[
+    ("bereite den export für ", " vor", Language::German),
+    ("bereite den export von ", " vor", Language::German),
+    ("export für ", "", Language::German),
+    ("prepare the export for ", "", Language::English),
+    ("prepare the export of ", "", Language::English),
+    ("export for ", "", Language::English),
+];
+
+const MONTHS: [[&str; 2]; 12] = [
+    ["januar", "january"],
+    ["februar", "february"],
+    ["märz", "march"],
+    ["april", "april"],
+    ["mai", "may"],
+    ["juni", "june"],
+    ["juli", "july"],
+    ["august", "august"],
+    ["september", "september"],
+    ["oktober", "october"],
+    ["november", "november"],
+    ["dezember", "december"],
+];
+
+/// A month name in either language, with an optional four-digit year.
+fn month(text: &str) -> Option<(u8, Option<u16>)> {
+    let mut words = text.split(' ');
+    let name = words.next()?;
+    let month = MONTHS.iter().position(|names| names.contains(&name))?;
+    let year = match (words.next(), words.next()) {
+        (None, _) => None,
+        (Some(year), None) if year.len() == 4 => Some(year.parse().ok()?),
+        _ => return None,
+    };
+    Some((u8::try_from(month + 1).ok()?, year))
+}
 
 const CHEAPEST_DE: &[&str] = &[
     "welcher ist der billigste",
@@ -622,6 +679,37 @@ const EXAMPLES: &[Example] = &[
             "mahn",
             "zahlung",
             "payment",
+        ],
+    },
+    Example {
+        tool: invoices::OVERDUE,
+        german: "Was ist überfällig?",
+        english: "What is overdue?",
+        topics: &[
+            "überfällig",
+            "overdue",
+            "fällig",
+            "due",
+            "posten",
+            "items",
+            "mahn",
+            "zahlung",
+            "payment",
+        ],
+    },
+    Example {
+        tool: invoices::EXPORT,
+        german: "Bereite den Export für November vor",
+        english: "Prepare the export for November",
+        topics: &[
+            "export",
+            "steuerber",
+            "tax",
+            "advisor",
+            "buchhalt",
+            "accountant",
+            "buchungsstapel",
+            "booking",
         ],
     },
     Example {
@@ -905,6 +993,12 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     if let Some((_, question, language)) = FIXED.iter().find(|(fixed, _, _)| *fixed == text) {
         return found(question.clone(), *language);
     }
+    if let Some(lookup) = EXPORT_SHAPES.iter().find_map(|(prefix, suffix, language)| {
+        let (month, year) = month(text.strip_prefix(prefix)?.strip_suffix(suffix)?)?;
+        found(Question::InvoiceExport { month, year }, *language)
+    }) {
+        return Some(lookup);
+    }
     if let Some(lookup) = ARRIVAL_SHAPES
         .iter()
         .find_map(|(prefix, suffix, language)| {
@@ -949,6 +1043,22 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             (open_quotations(&table, english), table)
+        }
+        Question::OverdueItems => {
+            let Some(table) = run.call(invoices::OVERDUE, json!({})).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (overdue_items_text(&table, english), table)
+        }
+        Question::InvoiceExport { month, year } => {
+            let mut arguments = json!({"month": month});
+            if let Some(year) = year {
+                arguments["year"] = json!(year);
+            }
+            let Some(table) = run.call(invoices::EXPORT, arguments).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (invoice_export_text(&table, english), table)
         }
         Question::OverdueOrders => {
             let Some(table) = run.call("overdue_orders", json!({})).await? else {
@@ -1341,10 +1451,15 @@ pub(in crate::workspace) async fn answer(
             (text, table)
         }
     };
+    let sources = if table.query.tool == invoices::OVERDUE {
+        tools::open_items(&table)
+    } else {
+        Vec::new()
+    };
     Ok(Ok(Answer {
         answer: Some(text),
         grounding: Grounding::Verified,
-        sources: Vec::new(),
+        sources,
         steps: run.steps,
         missing_permissions: Vec::new(),
         candidates: Vec::new(),
@@ -1558,6 +1673,163 @@ fn supplier_invoices_text(table: &Table, to_check: bool, english: bool) -> Strin
             details.join(", ")
         )
     })
+}
+
+/// Each side's count and its first rows. The table lists up to 50 of each side.
+fn overdue_items_text(table: &Table, english: bool) -> String {
+    const SHOWN: usize = 5;
+    let mut parts = Vec::new();
+    for (kind, head_en, head_de) in [
+        (
+            "customer_invoice",
+            "Overdue customer invoices",
+            "Überfällige Kundenrechnungen",
+        ),
+        (
+            "supplier_invoice",
+            "Supplier invoices overdue or due within 7 days",
+            "Lieferantenrechnungen überfällig oder in 7 Tagen fällig",
+        ),
+    ] {
+        let rows: Vec<_> = table
+            .rows
+            .iter()
+            .filter(|row| row.get("kind").and_then(Value::as_str) == Some(kind))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let items: Vec<String> = rows
+            .iter()
+            .take(SHOWN)
+            .map(|row| {
+                let due = text_of(row, "due_date");
+                let state = match (row.get("status").and_then(Value::as_str), english) {
+                    (Some("overdue"), true) => {
+                        format!("due {due}, {} days overdue", text_of(row, "days_overdue"))
+                    }
+                    (Some("overdue"), false) => {
+                        format!(
+                            "fällig am {due}, {} Tage überfällig",
+                            text_of(row, "days_overdue")
+                        )
+                    }
+                    (_, true) => format!("due {due}"),
+                    (_, false) => format!("fällig am {due}"),
+                };
+                format!(
+                    "{} ({}, {}, {state})",
+                    text_of(row, "invoice_number"),
+                    text_of(row, "partner"),
+                    money(row.get("open_amount").unwrap_or(&Value::Null), english)
+                )
+            })
+            .collect();
+        let mut part = format!(
+            "{}: {}. {}",
+            pick(english, head_en.to_owned(), head_de.to_owned()),
+            rows.len(),
+            items.join("; ")
+        );
+        if rows.len() > SHOWN {
+            part.push_str(&pick(
+                english,
+                format!("; and {} more", rows.len() - SHOWN),
+                format!("; und {} weitere", rows.len() - SHOWN),
+            ));
+        }
+        part.push('.');
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return pick(
+            english,
+            "Nothing is overdue, and no supplier invoice is due within 7 days.".to_owned(),
+            "Nichts ist überfällig, und keine Lieferantenrechnung ist in 7 Tagen fällig."
+                .to_owned(),
+        );
+    }
+    if table.total > table.rows.len() as u64 {
+        parts.push(pick(
+            english,
+            format!(
+                "Only the first 50 of each are listed ({} in all).",
+                table.total
+            ),
+            format!(
+                "Nur die ersten 50 je Seite sind aufgeführt ({} insgesamt).",
+                table.total
+            ),
+        ));
+    }
+    parts.join(" ")
+}
+
+/// The period and, per side, the downloads of its export or how to start one.
+fn invoice_export_text(table: &Table, english: bool) -> String {
+    let Some(first) = table.rows.first() else {
+        let argument = |key: &str| table.query.arguments.get(key).and_then(Value::as_u64);
+        let (month, year) = (argument("month").unwrap_or(0), argument("year"));
+        let month = format!(
+            "{month:02}{}",
+            year.map(|year| format!("/{year}")).unwrap_or_default()
+        );
+        return pick(
+            english,
+            format!("The month {month} has not begun yet; there is nothing to export."),
+            format!("Der Monat {month} hat noch nicht begonnen; es gibt nichts zu exportieren."),
+        );
+    };
+    let (from, to) = (text_of(first, "from"), text_of(first, "to"));
+    let mut text = pick(
+        english,
+        format!("Export for the tax advisor, {from} to {to}."),
+        format!("Export für den Steuerberater, {from} bis {to}."),
+    );
+    for row in &table.rows {
+        let side = match (row.get("invoices").and_then(Value::as_str), english) {
+            (Some("customer_invoices"), true) => "Customer invoices",
+            (Some("customer_invoices"), false) => "Ausgangsrechnungen",
+            (_, true) => "Supplier invoices",
+            (_, false) => "Eingangsrechnungen",
+        };
+        let state = match (row.get("status").and_then(Value::as_str), english) {
+            (Some("exported"), true) => format!(
+                "exported on {} ({} invoices); booking batch {}, documents {}",
+                text_of(row, "exported_at"),
+                text_of(row, "invoice_count"),
+                text_of(row, "booking_batch"),
+                text_of(row, "archive")
+            ),
+            (Some("exported"), false) => format!(
+                "exportiert am {} ({} Rechnungen); Buchungsstapel {}, Belege {}",
+                text_of(row, "exported_at"),
+                text_of(row, "invoice_count"),
+                text_of(row, "booking_batch"),
+                text_of(row, "archive")
+            ),
+            (Some("partly_exported"), true) => format!(
+                "partly exported before; start the export with POST {}, it asks whether to skip or \
+                 repeat the invoices already exported",
+                text_of(row, "start")
+            ),
+            (Some("partly_exported"), false) => format!(
+                "teilweise schon exportiert; Export starten mit POST {}, dabei wird gefragt, ob \
+                 bereits exportierte Rechnungen übersprungen oder wiederholt werden",
+                text_of(row, "start")
+            ),
+            (_, true) => format!(
+                "not exported yet; start the export with POST {}",
+                text_of(row, "start")
+            ),
+            (_, false) => format!(
+                "noch nicht exportiert; Export starten mit POST {}",
+                text_of(row, "start")
+            ),
+        };
+        text.push_str(&format!(" {side}: {state}."));
+    }
+    text
 }
 
 struct Run<'a> {
@@ -1877,6 +2149,34 @@ mod tests {
                 Language::German
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn overdue_items_and_the_export_of_a_month_are_recognized() {
+        use Language::{English, German};
+        assert_eq!(
+            asked("What is overdue?"),
+            Some((Question::OverdueItems, English))
+        );
+        assert_eq!(
+            asked("Was ist überfällig?"),
+            Some((Question::OverdueItems, German))
+        );
+        let export = |month, year| Question::InvoiceExport { month, year };
+        assert_eq!(
+            asked("Prepare the export for November"),
+            Some((export(11, None), English))
+        );
+        assert_eq!(
+            asked("Bereite den Export für März 2025 vor."),
+            Some((export(3, Some(2025)), German))
+        );
+        assert_eq!(asked("Prepare the export for Nov"), None);
+        assert_eq!(asked("Prepare the export for November 25"), None);
+        assert_eq!(
+            asked("Bereite den Export für November und Dezember vor"),
+            None
         );
     }
 
