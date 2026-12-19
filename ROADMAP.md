@@ -26,7 +26,7 @@ It keeps no ledger, chart of accounts, postings or period close.
 | 8. Install | Self-host the whole stack with a few commands | done, including confirmed updates | [Platform #262](https://github.com/notbs-org/platform/issues/262) |
 
 The [Workspace](https://github.com/notbs-org/ui) covers the business process.
-See [Using NABS](https://notbs-org.github.io/docs/using-erp4us/) for current screens.
+See [Using NABS](https://notbs.org/docs/using-nabs/) for current screens.
 
 ### Remaining work
 
