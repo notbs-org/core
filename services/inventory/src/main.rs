@@ -16,8 +16,6 @@ use uuid::Uuid;
 
 mod cancellation;
 mod consumer;
-#[cfg(any(test, feature = "preview-execution-proof"))]
-mod dispatch;
 #[cfg(test)]
 #[path = "../../../tests/integration/exact_handoff_broker.rs"]
 mod exact_handoff_broker;
@@ -29,15 +27,7 @@ mod order_coverage;
 mod order_receipt;
 mod owner_http;
 mod preview;
-#[cfg(any(test, feature = "preview-execution-proof"))]
-mod production_wire;
 mod query;
-#[cfg(any(
-    test,
-    feature = "preview-execution-proof",
-    feature = "preview-receiving-proof"
-))]
-mod receipt;
 #[cfg(test)]
 #[path = "../../../tests/integration/receipt_transport.rs"]
 mod receipt_transport_fixture;
@@ -48,6 +38,8 @@ mod stock_correction;
 mod stock_identity;
 mod stock_import;
 mod stock_threshold;
+#[cfg(test)]
+mod test_auth;
 mod values;
 mod warehouse;
 
@@ -222,60 +214,24 @@ async fn run() -> Result<(), &'static str> {
     Ok(())
 }
 async fn run_role(mode: Option<&str>) -> io::Result<()> {
-    let execution = preview::execution_warehouse()?;
-    let automation = preview::automation_warehouse()?;
-    let production = preview::automation_production_enabled(automation, execution)?;
-    if let Some(warehouse) = automation {
-        if execution.is_some() {
-            return Err(io::Error::other(
-                "Inventory proof modes are mutually exclusive",
-            ));
-        }
+    if let Some(warehouse) = preview::automation_warehouse()? {
         return match mode {
-            Some("serve") => query::serve(None, Some(warehouse), production).await,
-            Some("seed-preview") => preview::seed(Some(warehouse)).await,
+            Some("serve") => query::serve(Some(warehouse)).await,
+            Some("seed-preview") => preview::seed(warehouse).await,
             Some("provision-consumer") => consumer::provision().await,
             Some("consume") => consumer::consume(preview::Warehouses::only(warehouse)).await,
             Some("relay-plans") => material_plan::handoff::relay(warehouse).await,
-            #[cfg(feature = "preview-receiving-proof")]
-            Some("relay-automation-receipts") => {
-                query::require_receiving_proof()?;
-                receipt::relay_automation_receipts(warehouse).await
-            }
-            #[cfg(feature = "preview-execution-proof")]
-            Some("automation-production-provision") if production => {
-                receipt::execution::provision_production(warehouse).await
-            }
-            #[cfg(feature = "preview-execution-proof")]
-            Some("automation-production-worker") if production => {
-                receipt::execution::run_production(warehouse).await
-            }
-            #[cfg(feature = "preview-execution-proof")]
-            Some("execution-provision") if production => {
-                receipt::execution::Role::Provision.run(warehouse).await
-            }
-            #[cfg(feature = "preview-execution-proof")]
-            Some("dispatch-worker") if production => {
-                receipt::execution::Role::Dispatch.run(warehouse).await
-            }
-            #[cfg(feature = "preview-execution-proof")]
-            Some("dispatch-result-relay") if production => {
-                receipt::execution::Role::DispatchRelay.run(warehouse).await
-            }
             _ => Err(io::Error::other(
                 "Unsupported Inventory Automation proof role",
             )),
         };
     }
     match mode {
-        None if execution.is_some() => Err(io::Error::other(
-            "Inventory execution requires an explicit role",
-        )),
         None => run().await.map_err(io::Error::other),
-        Some("serve") => query::serve(execution, None, false).await,
+        Some("serve") => query::serve(None).await,
         Some("provision-stock-threshold") => stock_threshold::provision().await,
         Some("provision-warehouse") => warehouse::provision().await,
-        Some("seed-preview") => preview::seed(execution).await,
+        Some("seed-preview") => preview::seed(preview::Warehouse::load_legacy()?).await,
         Some("provision-consumer") => consumer::provision().await,
         Some("consume") => consumer::consume(preview::Warehouses::load()?).await,
         Some("consume-purchase-orders") => {
@@ -287,16 +243,7 @@ async fn run_role(mode: Option<&str>) -> io::Result<()> {
         }
         Some("relay-exact-plans") => material_plan::relay_exact().await,
         Some("relay-shortage-notifications") => material_plan::shortage_notification::run().await,
-        Some(_role) => {
-            #[cfg(feature = "preview-execution-proof")]
-            if let Some(role) = receipt::execution::Role::from_arg(_role) {
-                let warehouse = execution.ok_or_else(|| {
-                    io::Error::other("Inventory execution requires NABS_PREVIEW_EXECUTION=1")
-                })?;
-                return role.run(warehouse).await;
-            }
-            Err(io::Error::other("Unknown Inventory role"))
-        }
+        Some(_) => Err(io::Error::other("Unknown Inventory role")),
     }
 }
 

@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 pub(super) mod joined;
 pub(super) mod outbox;
+mod source_receiver;
 mod stock;
 mod tests;
 

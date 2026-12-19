@@ -7,8 +7,6 @@ mod invoice;
 mod invoice_export;
 mod letterhead;
 mod order;
-#[cfg(feature = "preview-execution-proof")]
-mod preview;
 mod quotation;
 mod shipment;
 mod stage;
@@ -43,8 +41,6 @@ struct Sales {
     auth: Auth,
     orders: Store,
     partial_orders_enabled: bool,
-    #[cfg(feature = "preview-execution-proof")]
-    execution: Option<preview::Execution>,
 }
 
 #[derive(Deserialize)]
@@ -96,23 +92,9 @@ async fn create(
 ) -> Result<(StatusCode, Json<OrderView>), StatusCode> {
     let scope = scope(&app.auth, &headers, CREATE)?;
     let Json(input) = input.map_err(command_rejection)?;
-    #[cfg(not(feature = "preview-execution-proof"))]
     if input.shipment_terms.is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    #[cfg(feature = "preview-execution-proof")]
-    let shipment_execution = if input.shipment_terms.is_some() {
-        let execution = app.execution.ok_or(StatusCode::BAD_REQUEST)?;
-        if scope.tenant != preview::TENANT
-            || scope.organization != execution.organization()
-            || !execution.accepts(&input)
-        {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
-        }
-        Some(execution)
-    } else {
-        None
-    };
     if !input.is_valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -126,10 +108,6 @@ async fn create(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let draft =
         Draft::new(&input, customer, product, created_at).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    #[cfg(feature = "preview-execution-proof")]
-    if shipment_execution.is_some_and(|execution| !execution.matches_draft(&draft, &input)) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
     let order = SavedOrder::new(scope, input, draft);
     match app.orders.insert(&order).await.map_err(storage)? {
         Insert::Created => Ok((StatusCode::CREATED, Json(order.draft_view()))),
@@ -288,21 +266,7 @@ async fn main() -> io::Result<()> {
         Some("relay") => delivery::relay(open_orders().await?).await,
         Some("provision-shipments") => shipment::provision().await,
         Some("consume-shipments") => shipment::consume(open_orders().await?).await,
-        #[cfg(feature = "preview-execution-proof")]
-        Some(role @ ("execution-provision" | "dispatch-relay" | "dispatch-result-worker")) => {
-            let execution = preview::Execution::configured()?.ok_or_else(|| {
-                io::Error::other("Sales execution requires an enabled proof profile")
-            })?;
-            let organization = execution.organization();
-            match role {
-                "execution-provision" => store::dispatch::provision(organization).await,
-                "dispatch-relay" => {
-                    store::dispatch::relay(open_orders().await?, organization).await
-                }
-                _ => store::dispatch::consume(open_orders().await?, organization).await,
-            }
-        }
-        Some(_) => Err(io::Error::other("Unknown or disabled Sales role")),
+        Some(_) => Err(io::Error::other("Unknown Sales role")),
     }
 }
 
@@ -318,20 +282,11 @@ async fn open_orders() -> io::Result<Store> {
 }
 
 async fn serve() -> io::Result<()> {
-    #[cfg(feature = "preview-execution-proof")]
-    let execution = preview::Execution::configured()?;
-    #[cfg(feature = "preview-execution-proof")]
-    let dispatcher = execution.map(preview::dispatcher).transpose()?;
     let orders = open_orders().await?;
     let auth = Auth::load(
         &required("NABS_IDENTITY_POLICY")?,
         &required("NABS_ISSUER_JWKS")?,
     )?;
-    #[cfg(feature = "preview-execution-proof")]
-    let dispatch = match dispatcher {
-        Some(binding) => store::dispatch::router(auth.clone(), &orders, binding).await?,
-        None => Router::new(),
-    };
     let client = orders.database().client().clone();
     let ping = Arc::new(Ping::new(orders.database().clone()));
     let lifecycle = Lifecycle::default();
@@ -403,11 +358,7 @@ async fn serve() -> io::Result<()> {
             auth,
             orders,
             partial_orders_enabled,
-            #[cfg(feature = "preview-execution-proof")]
-            execution,
         });
-    #[cfg(feature = "preview-execution-proof")]
-    let router = router.merge(dispatch);
     lifecycle.mark_started();
     tracing::info!("Sales listening");
     let result = axum::serve(

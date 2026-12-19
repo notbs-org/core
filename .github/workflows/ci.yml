@@ -94,12 +94,6 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/observer-venv"
           "$RUNNER_TEMP/observer-venv/bin/python" -m pip install --require-hashes -r tests/integration/requirements-observer.txt
           "$RUNNER_TEMP/observer-venv/bin/python" tests/integration/observer_registry.py
-      - name: Check the explicitly opt-in receiving proof binary
-        run: cargo clippy --locked -p inventory --all-targets --features preview-receiving-proof -- -D warnings
-      - name: Check the joined production proof binaries
-        run: |
-          cargo clippy --locked -p inventory --all-targets --features preview-receiving-proof,preview-execution-proof -- -D warnings
-          cargo clippy --locked -p manufacturing --all-targets --features preview-execution-proof -- -D warnings
       - name: Exercise Inventory reservation and replay on a replica set
         run: python3 tests/integration/inventory.py
       - name: Exercise the scoped Workspace shortage inbox on MongoDB and JetStream
@@ -111,15 +105,9 @@ jobs:
         run: '"$RUNNER_TEMP/observer-venv/bin/python" tests/integration/workspace_intent.py'
       - name: Ask the assistant about orders, purchases and stock with and without a model
         run: '"$RUNNER_TEMP/observer-venv/bin/python" tests/integration/assistant_answers.py'
-      - name: Exercise Inventory receipt atomicity and durable recovery on replica sets
+      - name: Exercise Inventory exact plans and stock admission on replica sets
         if: env.FULL_RUN == 'true'
         run: python3 tests/integration/inventory_receipt.py
-      - name: Exercise Manufacturing release and completion recovery on replica sets
-        run: python3 tests/integration/manufacturing_release.py
-      - name: Exercise Sales dispatch intent and recovery on a replica set
-        run: python3 tests/integration/sales_dispatch.py
-      - name: Post and observe a joined dispatch over scoped JetStream
-        run: python3 tests/integration/joined_dispatch.py
       - name: Check synthetic Preview and scoped Demo identity isolation without starting a provider
         run: python3 tests/integration/preview_receiving_identity.py
       - name: Exercise Procurement draft creation and lookup on a replica set
@@ -143,7 +131,7 @@ jobs:
         run: |
           sh scripts/init-dev.sh
           sh tests/integration/messaging.sh
-      - name: Verify receipt delivery, out-of-order observation and replay on disposable dependencies
+      - name: Verify shortage delivery and broker recovery on disposable dependencies
         run: python3 tests/integration/receipt_transport.py
   contracts:
     needs: [impact, infra]
@@ -202,8 +190,8 @@ jobs:
     env:
       DOCKER_BUILD_RECORD_UPLOAD: "false"
       IMAGE: ${{ matrix.image }}
-      TRANSFER: ${{ matrix.proof-args && 'compose-proof' || 'compose-image' }}-${{ matrix.image }}-${{ github.sha }}-${{ github.run_attempt }}
-      SELECT_DIAGNOSTICS: ${{ matrix.image == 'diagnostics' && !matrix.proof-args && github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.cache_namespace || 'v1') == 'v1' }}
+      TRANSFER: compose-image-${{ matrix.image }}-${{ github.sha }}-${{ github.run_attempt }}
+      SELECT_DIAGNOSTICS: ${{ matrix.image == 'diagnostics' && github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.cache_namespace || 'v1') == 'v1' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(github.event_name == 'pull_request' && needs.infra.outputs.core-matrix || needs.infra.outputs.compose-matrix) }}
@@ -234,10 +222,8 @@ jobs:
           version: v0.31.1
           cache-binary: false
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - if: '!matrix.proof-args'
-        run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
+      - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
       - name: Build or reuse and verify the exact native runtime
-        if: '!matrix.proof-args'
         uses: ./.github/actions/runtime-image
         with:
           service: ${{ matrix.service }}
@@ -247,23 +233,9 @@ jobs:
           reuse-input: ${{ steps.reuse.outputs.path }}
           cache-from: type=gha,scope=${{ matrix.service }}-${{ env.CACHE_NAMESPACE }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,ignore-error=true,scope={0}-{1}', matrix.service, env.CACHE_NAMESPACE) || '' }}
-      - name: Build the isolated Automation proof image once
-        if: matrix.proof-args
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
-        with:
-          context: .
-          file: services/${{ matrix.service }}/Dockerfile
-          tags: nabs-ci-${{ matrix.image }}:latest
-          platforms: linux/amd64
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          build-args: ${{ matrix.proof-args }}
-          load: true
-          cache-from: |
-            ${{ matrix.service == 'inventory' && format('type=gha,scope=inventory-receiving-proof-{0}', env.CACHE_NAMESPACE) || '' }}
-            type=gha,scope=${{ matrix.service }}-${{ env.CACHE_NAMESPACE }}
       - name: Save exact image for same-run Compose jobs
         env:
-          STANDARD_DIAGNOSTICS: ${{ matrix.image == 'diagnostics' && !matrix.proof-args }}
+          STANDARD_DIAGNOSTICS: ${{ matrix.image == 'diagnostics' }}
         run: |
           if [[ "$STANDARD_DIAGNOSTICS" == true ]]; then
             cp -al -- "$RUNNER_TEMP/backend-runtime-input-$GITHUB_RUN_ATTEMPT-$IMAGE" "$RUNNER_TEMP/$TRANSFER"
@@ -278,7 +250,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Stage exact OCI input for this main run attempt
-        if: ${{ !matrix.proof-args && github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && env.FULL_RUN == 'true' }}
+        if: ${{ github.repository == 'notbs-org/core' && github.ref == 'refs/heads/main' && env.FULL_RUN == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-runtime-input-${{ github.run_attempt }}-${{ matrix.service }}${{ steps.reuse.outputs.path && '-reused' || '' }}
@@ -484,7 +456,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/compose-test-setup
         id: setup
-        with: { automation-images: 'true' }
       - name: Seed and replay NovaMotion v1 and verify read-only cost evidence
         env:
           COMPOSE_FILE: compose.yaml:compose.delivery.yaml:compose.manufacturing.yaml:compose.diagnostics.yaml:compose.sales.yaml:compose.sales-events.yaml:compose.inventory.yaml:compose.procurement.yaml:compose.procurement-approvals.yaml
@@ -501,42 +472,13 @@ jobs:
           replay=$(python3 tests/integration/novamotion_scenario.py)
           test "$first" = "$replay"
           printf '%s\n' "$first"
-          # v2 checks the retained v1 order, material plan and stock during Automation replay.
+          # The v2 step reuses the running owners and tears them down.
           trap - EXIT
-      - name: Verify NovaMotion v2 catalogs, Automation dispatch, scoped Demo, and disposable reset
+      - name: Verify NovaMotion v2 catalogs, supplier quotes and disposable reset
         env:
-          COMPOSE_FILE: compose.yaml:compose.delivery.yaml:compose.manufacturing.yaml:compose.diagnostics.yaml:compose.sales.yaml:compose.sales-events.yaml:compose.inventory.yaml:compose.procurement.yaml:compose.procurement-approvals.yaml:tests/integration/compose.novamotion-v2.yaml:tests/integration/compose.automation-receipts.yaml:tests/integration/compose.automation-production.yaml:tests/integration/compose.automation-dispatch.yaml
-          AUTOMATION_COMPLETER_ACTOR: 39362668-373d-55d5-bbfb-6a0bdbeca3ec
-          AUTOMATION_DISPATCHER_ACTOR: 56c901a9-3b47-5878-a089-a2b83d659f99
+          COMPOSE_FILE: compose.yaml:compose.delivery.yaml:compose.manufacturing.yaml:compose.diagnostics.yaml:compose.sales.yaml:compose.sales-events.yaml:compose.inventory.yaml:compose.procurement.yaml:compose.procurement-approvals.yaml:tests/integration/compose.novamotion-v2.yaml
         run: |
-          export AUTOMATION_RECEIPT_NATS_CONFIG="$RUNNER_TEMP/automation-receipt-nats.conf"
-          python3 tests/integration/automation_receipt_broker.py "$AUTOMATION_RECEIPT_NATS_CONFIG" --production --dispatch
-          AUTOMATION_RECEIPT_PUBLISH_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_RECEIPT_PULL_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_COMPLETION_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_PRODUCTION_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_DISPATCH_PUBLISH_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_DISPATCH_PULL_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_DISPATCH_RESULT_PUBLISH_PASSWORD=$(openssl rand -hex 32)
-          AUTOMATION_DISPATCH_RESULT_PULL_PASSWORD=$(openssl rand -hex 32)
-          export AUTOMATION_RECEIPT_PUBLISH_PASSWORD AUTOMATION_RECEIPT_PULL_PASSWORD
-          export AUTOMATION_COMPLETION_PASSWORD AUTOMATION_PRODUCTION_PASSWORD
-          printf '::add-mask::%s\n' "$AUTOMATION_RECEIPT_PUBLISH_PASSWORD" "$AUTOMATION_RECEIPT_PULL_PASSWORD"
-          printf '::add-mask::%s\n' "$AUTOMATION_COMPLETION_PASSWORD" "$AUTOMATION_PRODUCTION_PASSWORD"
-          export AUTOMATION_DISPATCH_PUBLISH_PASSWORD AUTOMATION_DISPATCH_PULL_PASSWORD
-          export AUTOMATION_DISPATCH_RESULT_PUBLISH_PASSWORD AUTOMATION_DISPATCH_RESULT_PULL_PASSWORD
-          printf '::add-mask::%s\n' "$AUTOMATION_DISPATCH_PUBLISH_PASSWORD" "$AUTOMATION_DISPATCH_PULL_PASSWORD"
-          printf '::add-mask::%s\n' "$AUTOMATION_DISPATCH_RESULT_PUBLISH_PASSWORD" "$AUTOMATION_DISPATCH_RESULT_PULL_PASSWORD"
-          export COMPOSE_PROFILES=automation-receipts,automation-production,automation-dispatch
-          cleanup() {
-            if [ "$?" -ne 0 ]; then
-              docker compose logs --no-color --tail=80 inventory inventory-receipt-relay procurement procurement-receipt-worker \
-                manufacturing manufacturing-completion-relay inventory-production-worker \
-                sales sales-dispatch-relay sales-dispatch-result-worker inventory-dispatch-worker inventory-dispatch-result-relay || true
-            fi
-            docker compose down --volumes
-          }
-          trap cleanup EXIT
+          trap 'docker compose down --volumes' EXIT
           seed() {
             docker compose run --rm -T --no-deps -e NABS_NOVAMOTION_PROFILE=v2 "$@" master-data-catalog-seed
           }
@@ -552,7 +494,6 @@ jobs:
           test "$first" = "$replay"
           quote_replay=$(python3 tests/integration/novamotion_supplier_quotes.py --seed)
           test "$quotes" = "$quote_replay"
-          python3 tests/integration/novamotion_sales_admission.py
           docker compose down --volumes
           volumes=$(docker volume ls --quiet --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:?}")
           test -z "$volumes"
@@ -589,7 +530,6 @@ jobs:
       NABS_HEARTBEAT_SECONDS: "2"
       NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
       DOCKER_BUILD_RECORD_UPLOAD: "false"
-      NABS_TEST_RECEIPT_TIMING: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -601,32 +541,6 @@ jobs:
           cache-binary: false
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
       - run: sh scripts/install-dependency-scanner.sh trivy "$RUNNER_TEMP/tools"
-      - name: Build the separate synthetic Inventory receiving proof image
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
-        with:
-          context: .
-          file: services/inventory/Dockerfile
-          tags: nabs-ci-inventory-receiving-proof:latest
-          build-args: NABS_INVENTORY_RECEIVING_PROOF_BUILD=1
-          load: true
-          cache-from: |
-            type=gha,scope=inventory-receiving-proof-${{ env.CACHE_NAMESPACE }}
-            type=gha,scope=inventory-${{ env.CACHE_NAMESPACE }}
-          cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && format('type=gha,mode=max,ignore-error=true,scope=inventory-receiving-proof-{0}', env.CACHE_NAMESPACE) || '' }}
-      - name: Explain one purchase line using scoped receipt timing from both live owners
-        env:
-          COMPOSE_FILE: compose.yaml:compose.delivery.yaml:compose.manufacturing.yaml:compose.sales.yaml:compose.sales-events.yaml:compose.inventory.yaml:compose.procurement.yaml:compose.procurement-approvals.yaml:tests/integration/compose.receiving-proof.yaml
-          NABS_PROCUREMENT_RECEIPT_TIMING_PROOF: '1'
-          NABS_PROCUREMENT_DELIVERY_EXPLANATION_PROOF: '1'
-        run: |
-          trap 'docker compose down --volumes' EXIT
-          docker compose up --no-build -d master-data manufacturing sales sales-relay inventory inventory-worker inventory-plan-relay procurement procurement-worker
-          docker compose run --rm -T manufacturing-seed
-          docker compose run --rm -T master-data-seed
-          docker compose run --rm -T inventory-seed
-          python3 tests/integration/purchase_receipt_timing.py
-          NABS_PROCUREMENT_DELIVERY_EXPLANATION_PROOF=0 docker compose up --no-deps --no-build -d procurement
-          python3 tests/integration/purchase_receipt_timing.py --expect-explanation-disabled
       - name: Select qualified identity image or changed-source build
         id: identity
         run: python3 scripts/quality/identity-image-pin.py >> "$GITHUB_OUTPUT"
@@ -684,17 +598,9 @@ jobs:
           docker tag nabs-ci-diagnostics nabs-ci-identity-diagnostics
           docker tag nabs-ci-article-delivery nabs-ci-identity-article-delivery
           docker tag nabs-ci-sales nabs-ci-identity-sales
-          # Only the HTTP owner uses the proof image; seed and workers use the normal image.
           docker tag nabs-ci-inventory nabs-ci-identity-inventory
           docker tag nabs-ci-procurement nabs-ci-identity-procurement
-          preview() { docker compose -p nabs-ci-identity -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.preview-identity.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml -f tests/integration/compose.receiving-proof.yaml "$@"; }
-          preview --profile seed config --format json | jq -e '
-            .services as $services
-            | ($services.inventory.image == "nabs-ci-inventory-receiving-proof:latest")
-              and (["inventory-seed", "inventory-consumer-init", "inventory-worker", "inventory-plan-relay"]
-                | all(.[]; $services[.].image == "nabs-ci-identity-inventory"))
-          ' >/dev/null
-          docker image inspect nabs-ci-inventory-receiving-proof:latest nabs-ci-identity-inventory:latest >/dev/null
+          preview() { docker compose -p nabs-ci-identity -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.preview-identity.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml "$@"; }
           preview up --no-build --pull never -d preview-identity
           python3 scripts/preview-identity.py configure
           preview up --no-build -d --wait nats
@@ -717,7 +623,7 @@ jobs:
           NABS_IDENTITY_DIR: ./.nabs-preview
         run: |
           if [ -f .nabs-preview/identity-policy.json ]; then
-            docker compose -p nabs-ci-identity -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.preview-identity.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml -f tests/integration/compose.receiving-proof.yaml down --volumes
+            docker compose -p nabs-ci-identity -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.preview-identity.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml down --volumes
           fi
   # The protected context also reports on fast runs with no selected Compose lanes.
   compose:

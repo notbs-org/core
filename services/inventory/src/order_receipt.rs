@@ -9,9 +9,6 @@
 //! rejected; a cancelled purchase order receives nothing more. The receipt and its
 //! `purchase-receipt.recorded.v1` event commit together; the relay publishes the event so
 //! Procurement can record the received quantities.
-//!
-//! This replaces nothing of the plan-based receipt in `receipt` (preview builds only), which
-//! books against the older plan-based purchase orders and can go with them (#663, #633).
 pub(crate) mod events;
 pub(crate) mod http;
 pub(crate) mod releases;

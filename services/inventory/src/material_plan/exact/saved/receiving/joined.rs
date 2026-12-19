@@ -1,10 +1,8 @@
 //! Internal owner-to-owner rehearsal of the proposed exact receipt GET.
 
+use super::source_receiver::SourceReceiver;
 use super::{super::rows, *};
-use crate::{
-    material_plan::{PlanPath, admitted_path, key as plan_key, plans},
-    receipt::SourceReceiver,
-};
+use crate::material_plan::{PlanPath, admitted_path, key as plan_key, plans};
 use axum::http::{HeaderMap, StatusCode, header};
 use mongodb::Client;
 use nabs_identity::{Auth, ORGANIZATION_HEADER, TENANT_HEADER};

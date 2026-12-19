@@ -1,4 +1,4 @@
-"""Verify Inventory shortage publication and receipt delivery on disposable loopback fixtures."""
+"""Verify Inventory shortage publication on disposable loopback fixtures."""
 
 import os
 import subprocess
@@ -11,8 +11,6 @@ from fixture_mongo import fixture_replica_set, output
 def main():
     cases = (
         ('inventory', 'material_plan::shortage_notification::tests::publishes_one_committed_shortage_after_broker_recovery'),
-        ('inventory', 'receipt::mongo::tests::receipt_transport_publish_committed_inventory_outbox'),
-        ('procurement', 'receipt_projection::store::tests::receipt_transport_observe_inventory_facts_and_exact_replay'),
     )
     for owner, test in cases:
         ignored = output('cargo', 'test', '--locked', '-p', owner, '--', '--ignored', '--list')

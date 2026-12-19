@@ -4,7 +4,7 @@ use crate::{
     material_plan::exact::saved::{Allocation, Evidence, Intent, Leaf},
     preview::Warehouse,
     query::authorize,
-    receipt::{fixture_auth, fixture_headers},
+    test_auth::{fixture_auth, fixture_headers},
 };
 use mongodb::Client;
 use serde_json::{Value, json};

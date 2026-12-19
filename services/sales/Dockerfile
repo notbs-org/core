@@ -11,12 +11,7 @@ COPY --from=planner /recipe.json /recipe.json
 COPY third-party/nkeys-compat/ third-party/nkeys-compat/
 RUN cargo chef cook --locked --release -p sales --recipe-path /recipe.json
 COPY . .
-ARG NABS_EXECUTION_PROOF_BUILD=0
-RUN case "$NABS_EXECUTION_PROOF_BUILD" in \
-      0) cargo build --locked --release -p sales ;; \
-      1) cargo build --locked --release -p sales --features preview-execution-proof ;; \
-      *) exit 2 ;; \
-    esac
+RUN cargo build --locked --release -p sales
 
 FROM debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 # Apply pending Debian security updates; the pinned base lags behind them.

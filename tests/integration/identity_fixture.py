@@ -608,26 +608,6 @@ def initialize():
                     "permissions": ["inventory.warehouse.read", "inventory.warehouse.write"]}],
     }
 
-    if os.getenv("NABS_TEST_RECEIPT_TIMING") == "1":
-        inventory_read = "inventory.purchase-receipt.read"
-        source_read = "procurement.purchase-order.receipt-source.read"
-        for subject, actor, permissions in (
-            ("synthetic-receipt-timing-reader", "43e9cb08-d258-419d-8a50-fb286df6c789",
-             [PURCHASE_READ, inventory_read, source_read]),
-            ("synthetic-receipt-timing-no-source", "80e2e43a-7056-4778-9d76-5c0eda5331ab",
-             [PURCHASE_READ, inventory_read]),
-            ("synthetic-receipt-timing-receiver", "348fc61f-a726-44a7-bcc7-54bd222ab97c",
-             [inventory_read, source_read, "inventory.purchase-receipt.post",
-              "inventory.warehouse-stock.read", "inventory.warehouse-stock.journal.read"]),
-            ("synthetic-receipt-location-admin", "16043df1-d893-426c-ac05-e509497ea349",
-             ["inventory.warehouse.write"]),
-        ):
-            policy["principals"][subject] = {
-                "actor_id": actor, "grants": [{
-                    "tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": permissions,
-                }],
-            }
-
     if os.getenv("NABS_TEST_NOVAMOTION_V2") == "1":
         profile = company_catalog()
         for company in profile["companies"]:

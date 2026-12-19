@@ -53,44 +53,6 @@ pub(super) const AUTOMATION_PRODUCT: &str = "NM2-AUT-00002";
 pub(super) const AUTOMATION_COMPONENT: &str = "NM2-AUT-00001";
 pub(super) const AUTOMATION_REVISION: &str = "A";
 
-#[cfg(any(test, feature = "preview-execution-proof"))]
-const EXECUTION_WAREHOUSE: Warehouse = Warehouse {
-    tenant: uuid::uuid!("ddcae139-c1e8-47d2-8b48-349cb6f30ce5"),
-    organization: uuid::uuid!("3e793fb5-75a7-45f6-8f66-45a58fcec674"),
-    id: uuid::uuid!("49e7372b-0b8d-4363-b610-99ce38348825"),
-};
-
-fn execution_setting(value: Result<&str, &env::VarError>) -> io::Result<bool> {
-    match value {
-        Err(env::VarError::NotPresent) | Ok("0") => Ok(false),
-        Ok("1") if cfg!(feature = "preview-execution-proof") => Ok(true),
-        _ => Err(io::Error::other(
-            "Inventory execution requires the dedicated proof build and NABS_PREVIEW_EXECUTION=1",
-        )),
-    }
-}
-
-pub(super) fn execution_warehouse() -> io::Result<Option<Warehouse>> {
-    let enabled = execution_setting(env::var("NABS_PREVIEW_EXECUTION").as_deref())?;
-    #[cfg(feature = "preview-execution-proof")]
-    if enabled {
-        return checked_execution_warehouse(Warehouse::load()?).map(Some);
-    }
-    #[cfg(not(feature = "preview-execution-proof"))]
-    let _ = enabled;
-    Ok(None)
-}
-
-#[cfg(any(test, feature = "preview-execution-proof"))]
-fn checked_execution_warehouse(warehouse: Warehouse) -> io::Result<Warehouse> {
-    if warehouse != EXECUTION_WAREHOUSE {
-        return Err(io::Error::other(
-            "Inventory execution scope is not NovaMotion",
-        ));
-    }
-    Ok(warehouse)
-}
-
 pub(super) fn automation_warehouse() -> io::Result<Option<Warehouse>> {
     match env::var("NABS_INVENTORY_AUTOMATION_PROOF").as_deref() {
         Err(env::VarError::NotPresent) | Ok("0") => Ok(None),
@@ -108,25 +70,6 @@ fn checked_automation_warehouse(warehouse: Warehouse) -> io::Result<Warehouse> {
         ));
     }
     Ok(warehouse)
-}
-
-pub(super) fn automation_production_enabled(
-    automation: Option<Warehouse>,
-    legacy: Option<Warehouse>,
-) -> io::Result<bool> {
-    match env::var("NABS_AUTOMATION_PRODUCTION_PROOF").as_deref() {
-        Err(env::VarError::NotPresent) | Ok("0") => Ok(false),
-        Ok("1")
-            if cfg!(feature = "preview-execution-proof")
-                && automation == Some(AUTOMATION_WAREHOUSE)
-                && legacy.is_none() =>
-        {
-            Ok(true)
-        }
-        _ => Err(io::Error::other(
-            "Automation production requires the execution proof build and exclusive Automation warehouse",
-        )),
-    }
 }
 
 /// The warehouse Inventory's event workers book a company's stock in: one per company. A
@@ -233,37 +176,23 @@ impl Warehouse {
     }
 }
 
-pub(super) async fn seed(execution: Option<Warehouse>) -> io::Result<()> {
-    let warehouse = match execution {
-        Some(warehouse) => warehouse,
-        None => Warehouse::load_legacy()?,
-    };
-    let physical = execution.is_some() || cfg!(any(test, feature = "preview-receiving-proof"));
-    let seed = async {
-        let db = open().await?;
-        let result = if warehouse == AUTOMATION_WAREHOUSE {
-            seed_catalog(
-                &db,
-                warehouse,
-                true,
-                [
-                    (AUTOMATION_PRODUCT, Some(AUTOMATION_REVISION), 0),
-                    (AUTOMATION_COMPONENT, None, 2),
-                ],
-            )
-            .await
-        } else {
-            seed_warehouse(&db, warehouse, physical).await
-        };
-        result.map_err(|_| io::Error::other("Inventory preview seed unavailable"))
-    };
-    if execution.is_some() {
-        tokio::time::timeout(std::time::Duration::from_secs(30), seed)
-            .await
-            .map_err(|_| io::Error::other("Inventory execution seed timed out"))?
+pub(super) async fn seed(warehouse: Warehouse) -> io::Result<()> {
+    let db = open().await?;
+    let result = if warehouse == AUTOMATION_WAREHOUSE {
+        seed_catalog(
+            &db,
+            warehouse,
+            true,
+            [
+                (AUTOMATION_PRODUCT, Some(AUTOMATION_REVISION), 0),
+                (AUTOMATION_COMPONENT, None, 2),
+            ],
+        )
+        .await
     } else {
-        seed.await
-    }
+        seed_warehouse(&db, warehouse, false).await
+    };
+    result.map_err(|_| io::Error::other("Inventory preview seed unavailable"))
 }
 
 pub(super) async fn seed_warehouse(
@@ -369,57 +298,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn execution_requires_the_feature_and_exact_opt_in() {
-        assert!(!execution_setting(Err(&env::VarError::NotPresent)).unwrap());
-        assert!(!execution_setting(Ok("0")).unwrap());
-        assert!(execution_setting(Ok("true")).is_err());
-        if cfg!(feature = "preview-execution-proof") {
-            assert!(execution_setting(Ok("1")).unwrap());
-        } else {
-            assert!(execution_setting(Ok("1")).is_err());
-        }
-    }
-
-    #[test]
-    fn execution_denies_each_scope_override() {
-        assert!(checked_execution_warehouse(EXECUTION_WAREHOUSE).is_ok());
+    fn automation_scope_is_an_exact_tuple_separate_from_legacy() {
+        assert!(checked_automation_warehouse(AUTOMATION_WAREHOUSE).is_ok());
         let foreign = Uuid::from_u128(42);
         for warehouse in [
             Warehouse {
                 tenant: foreign,
-                ..EXECUTION_WAREHOUSE
+                ..AUTOMATION_WAREHOUSE
             },
             Warehouse {
                 organization: foreign,
-                ..EXECUTION_WAREHOUSE
+                ..AUTOMATION_WAREHOUSE
             },
             Warehouse {
                 id: foreign,
-                ..EXECUTION_WAREHOUSE
-            },
-        ] {
-            assert!(checked_execution_warehouse(warehouse).is_err());
-        }
-    }
-
-    #[test]
-    fn automation_scope_is_an_exact_tuple_separate_from_legacy() {
-        assert!(checked_automation_warehouse(AUTOMATION_WAREHOUSE).is_ok());
-        assert!(checked_execution_warehouse(AUTOMATION_WAREHOUSE).is_err());
-        for warehouse in [
-            Warehouse {
-                tenant: Uuid::from_u128(42),
                 ..AUTOMATION_WAREHOUSE
             },
-            Warehouse {
-                organization: EXECUTION_WAREHOUSE.organization,
-                ..AUTOMATION_WAREHOUSE
-            },
-            Warehouse {
-                id: EXECUTION_WAREHOUSE.id,
-                ..AUTOMATION_WAREHOUSE
-            },
-            EXECUTION_WAREHOUSE,
         ] {
             assert!(checked_automation_warehouse(warehouse).is_err());
         }

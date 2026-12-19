@@ -406,20 +406,6 @@ pub(super) async fn move_free(
     ])
 }
 
-#[cfg(any(
-    test,
-    feature = "preview-receiving-proof",
-    feature = "preview-execution-proof"
-))]
-pub(super) async fn receive_held(
-    db: &Database,
-    session: &mut ClientSession,
-    key: &Document,
-    quantity: i32,
-) -> Result<Shift> {
-    change(db, session, key, true, 0, quantity).await
-}
-
 async fn change(
     db: &Database,
     session: &mut ClientSession,

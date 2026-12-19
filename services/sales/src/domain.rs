@@ -863,23 +863,6 @@ impl Draft {
         self
     }
 
-    #[cfg(feature = "preview-execution-proof")]
-    pub(crate) fn matches_dispatch_snapshot(
-        &self,
-        input: &CreateDraft,
-        customer_code: &str,
-    ) -> bool {
-        let Some(line) = self.single_line() else {
-            return false;
-        };
-        self.id == input.id
-            && self.offer.customer().id == input.customer_id
-            && self.offer.customer().code == customer_code
-            && line.sku == input.sku
-            && line.product_revision.as_ref() == Some(&input.product_revision)
-            && line.quantity == input.quantity
-    }
-
     pub(crate) fn confirmed(mut self, timestamp: String, message_id: Uuid) -> Self {
         self.status = Status::Confirmed;
         self.revision = self.revision.saturating_add(1);

@@ -2,7 +2,6 @@
 # Exchange exact amd64 images only within the same unprivileged CI run attempt.
 set -euo pipefail
 catalog_names=$(python3 scripts/quality/service_catalog.py names)
-proof_names=$(python3 scripts/quality/service_catalog.py proof-names)
 : "${GITHUB_SHA:?Expected exact workflow checkout SHA}"
 : "${GITHUB_RUN_ATTEMPT:?Expected workflow run attempt}"
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -23,7 +22,7 @@ case "$#:${1:-}" in
     3:save)
         dir=$2
         service=$3
-        if ! grep -Fxq -- "$service" <<< "$catalog_names"$'\n'"$proof_names"; then
+        if ! grep -Fxq -- "$service" <<< "$catalog_names"; then
             echo "Unexpected service: $service" >&2
             exit 2
         fi
@@ -41,7 +40,6 @@ case "$#:${1:-}" in
         case "$3" in
             core) services=(master-data article-delivery); prefix=compose-image ;;
             runtime) mapfile -t services <<< "$catalog_names"; prefix=compose-image ;;
-            proof) mapfile -t services <<< "$proof_names"; prefix=compose-proof ;;
             *) echo "Unexpected image group: $3" >&2; exit 2 ;;
         esac
         for service in "${services[@]}"; do
@@ -83,11 +81,9 @@ for field in ("config", "layers"):
     if original != loaded:
         raise SystemExit(f"Runtime {field} mismatch: {root.name}")
 PY
-            if [[ "$3" != proof ]]; then
-                docker tag "$image" "${COMPOSE_PROJECT_NAME:?Expected isolated project}-$service:latest"
-            fi
+            docker tag "$image" "${COMPOSE_PROJECT_NAME:?Expected isolated project}-$service:latest"
             printf 'Verified runtime config and layers for %s\n' "$service"
         done
         ;;
-    *) printf 'Usage: %s save DIRECTORY IMAGE | load DIRECTORY {core|runtime|proof}\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s save DIRECTORY IMAGE | load DIRECTORY {core|runtime}\n' "$0" >&2; exit 2 ;;
 esac

@@ -400,75 +400,6 @@ impl Outgoing {
     }
 }
 
-/// What a stored confirmation event says, in either version.
-#[cfg_attr(not(feature = "preview-execution-proof"), allow(dead_code))]
-pub(crate) struct ConfirmedSnapshot {
-    pub message_id: Uuid,
-    pub timestamp: String,
-    pub source_service: String,
-    pub tenant_id: Option<Uuid>,
-    pub organization_id: Option<Uuid>,
-    pub actor_id: Option<String>,
-    pub order_id: Uuid,
-    pub revision: u32,
-    pub lines: Vec<OrderLine>,
-}
-
-#[cfg_attr(not(any(test, feature = "preview-execution-proof")), allow(dead_code))]
-impl Outgoing {
-    /// The confirmed order of a confirmation event; `None` for change and cancel events.
-    pub(crate) fn confirmation(self) -> Option<ConfirmedSnapshot> {
-        fn snapshot<T>(
-            event: Envelope<T>,
-            order_id: Uuid,
-            revision: u32,
-            lines: Vec<OrderLine>,
-        ) -> ConfirmedSnapshot {
-            ConfirmedSnapshot {
-                message_id: event.message_id,
-                timestamp: event.timestamp,
-                source_service: event.source_service,
-                tenant_id: event.tenant_id,
-                organization_id: event.organization_id,
-                actor_id: event.actor.map(|actor| actor.id),
-                order_id,
-                revision,
-                lines,
-            }
-        }
-        match self {
-            Self::LineConfirmed(event) => {
-                let payload = &event.payload;
-                let line = OrderLine {
-                    line_id: payload.line_id,
-                    sku: payload.sku.clone(),
-                    product_revision: Some(payload.product_revision.clone()),
-                    article_version: None,
-                    quantity: from_v1_pieces(&payload.pieces)?,
-                };
-                let (order, revision) = (payload.order_id, payload.revision);
-                Some(snapshot(event, order, revision, vec![line]))
-            }
-            Self::Confirmed(event) => {
-                let OrderLines {
-                    order_id,
-                    revision,
-                    ref lines,
-                    ..
-                } = event.payload.0;
-                let lines = lines.clone();
-                Some(snapshot(event, order_id, revision, lines))
-            }
-            Self::OriginalConfirmed(event) => {
-                let order = &event.payload.0;
-                let (id, revision, lines) = (order.order_id, order.revision, order.lines.clone());
-                Some(snapshot(event, id, revision, lines))
-            }
-            Self::Changed(_) | Self::OriginalChanged(_) | Self::Cancelled(_) => None,
-        }
-    }
-}
-
 /// The per-line v1 confirmation of a partial-delivery order.
 pub(crate) fn event(
     scope: IdentityScope,
@@ -633,10 +564,6 @@ mod tests {
         let read = Outgoing::decode(&current.to_string()).unwrap();
         assert!(matches!(read, Outgoing::Confirmed(_)));
         assert_eq!(read.identity(), identity);
-        assert_eq!(
-            read.confirmation().unwrap().lines,
-            event.confirmation().unwrap().lines
-        );
         assert!(matches!(
             Outgoing::decode(include_str!(
                 "../../../contracts/examples/nats/sales-order-changed-v1.json"

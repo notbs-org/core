@@ -2,8 +2,6 @@ mod bom;
 mod domain;
 mod measured_run;
 mod priced_product_seed;
-#[cfg(any(test, feature = "preview-execution-proof"))]
-mod run_release;
 mod stock_run;
 mod structure;
 
@@ -73,67 +71,16 @@ async fn run(database: Database) -> io::Result<()> {
         Some("seed-preview-automation-product") => {
             priced_product_seed::seed(database.collection("catalogs")).await
         }
-        #[cfg(feature = "preview-execution-proof")]
-        Some("completion-relay") => {
-            let scope = execution_scope()?.ok_or_else(execution_required)?;
-            run_release::runtime::completion_relay(database, scope).await
-        }
-        #[cfg(not(feature = "preview-execution-proof"))]
-        Some("completion-relay") => Err(execution_required()),
         None => serve(database).await,
         Some(_) => Err(io::Error::other("Unknown manufacturing command")),
     }
 }
 
-fn execution_required() -> io::Error {
-    io::Error::other(
-        "Manufacturing execution requires the proof build and an explicit execution opt-in",
-    )
-}
-
-fn execution_setting(value: Result<&str, &env::VarError>) -> io::Result<bool> {
-    match value {
-        Err(env::VarError::NotPresent) | Ok("0") => Ok(false),
-        Ok("1") if cfg!(feature = "preview-execution-proof") => Ok(true),
-        _ => Err(execution_required()),
-    }
-}
-
-fn execution_mode() -> io::Result<(bool, bool)> {
-    let legacy = execution_setting(env::var("NABS_PREVIEW_EXECUTION").as_deref())?;
-    let automation = execution_setting(env::var("NABS_AUTOMATION_PRODUCTION_PROOF").as_deref())?;
-    if legacy && automation {
-        return Err(io::Error::other(
-            "Manufacturing execution proof modes are mutually exclusive",
-        ));
-    }
-    Ok((legacy, automation))
-}
-
-#[cfg(feature = "preview-execution-proof")]
-fn execution_scope() -> io::Result<Option<(Uuid, Uuid)>> {
-    let (legacy, automation) = execution_mode()?;
-    Ok(if legacy {
-        Some(run_release::PREVIEW_SCOPE)
-    } else {
-        automation.then_some(run_release::AUTOMATION_SCOPE)
-    })
-}
-
 async fn serve(database: Database) -> io::Result<()> {
-    #[cfg(not(feature = "preview-execution-proof"))]
-    execution_mode()?;
     let auth = Auth::load(
         &required("NABS_IDENTITY_POLICY")?,
         &required("NABS_ISSUER_JWKS")?,
     )?;
-    #[cfg(feature = "preview-execution-proof")]
-    let execution_routes = if let Some(scope) = execution_scope()? {
-        Some(run_release::runtime::router(database.clone(), auth.clone(), scope).await?)
-    } else {
-        None
-    };
-
     let catalogs = database.collection("catalogs");
     let boms = database.collection("bom_revisions");
     let claims = database.collection("bom_pin_claims");
@@ -177,11 +124,6 @@ async fn serve(database: Database) -> io::Result<()> {
             stock_runs,
             measured_runs,
         });
-    #[cfg(feature = "preview-execution-proof")]
-    let router = match execution_routes {
-        Some(routes) => router.merge(routes),
-        None => router,
-    };
 
     // Keep hostname resolution and the existing fallback for non-Unicode values.
     let bind = env::var("NABS_BIND").unwrap_or_else(|_| "127.0.0.1:8090".into());
@@ -381,18 +323,6 @@ mod tests {
         assert_eq!(
             ready(&lifecycle, &ping).await,
             StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
-
-    #[test]
-    fn execution_requires_the_proof_feature_and_exact_runtime_opt_in() {
-        assert!(!execution_setting(Err(&env::VarError::NotPresent)).unwrap());
-        assert!(!execution_setting(Ok("0")).unwrap());
-        assert!(execution_setting(Ok("true")).is_err());
-        assert!(execution_setting(Ok("")).is_err());
-        assert_eq!(
-            execution_setting(Ok("1")).ok(),
-            cfg!(feature = "preview-execution-proof").then_some(true)
         );
     }
 }

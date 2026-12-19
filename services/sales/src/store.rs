@@ -17,8 +17,6 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub(crate) mod directory;
-#[cfg(any(test, feature = "preview-execution-proof"))]
-pub(crate) mod dispatch;
 pub(crate) mod invoice;
 pub(crate) mod invoice_export;
 mod letterhead;
@@ -27,8 +25,6 @@ mod quotation;
 pub(crate) use quotation::{NumberFilter, Pending};
 pub(crate) mod timeline;
 
-/// Sales dispatch intents (execution preview). An order with one cannot change any more.
-const DISPATCHES: &str = "dispatches";
 /// Orders written since multi-line orders keep their state in `draft`.
 const SCHEMA_VERSION: u32 = 2;
 
@@ -1048,9 +1044,7 @@ impl Store {
         if before.revision() != command.expected_revision() {
             return Ok(Mutation::Conflict);
         }
-        if (!order.shipments.is_empty() && !command.after_shipment())
-            || self.dispatched(session, scope, id).await?
-        {
+        if !order.shipments.is_empty() && !command.after_shipment() {
             return Ok(Mutation::Rejected);
         }
         let now = OffsetDateTime::now_utc();
@@ -1199,25 +1193,6 @@ impl Store {
             Some(_) => Ok(MarkedDone::Rejected),
             None => Ok(MarkedDone::Missing),
         }
-    }
-
-    /// Whether a dispatch was requested for any line of the order.
-    async fn dispatched(
-        &self,
-        session: &mut ClientSession,
-        scope: Scope,
-        id: Uuid,
-    ) -> Result<bool, Error> {
-        let mut filter = scoped(scope);
-        filter.insert("order_id", id.to_string());
-        Ok(self
-            .db
-            .collection::<Document>(DISPATCHES)
-            .find_one(filter)
-            .projection(doc! {"_id": 1})
-            .session(session)
-            .await?
-            .is_some())
     }
 
     /// The oldest order with a pending change or cancellation event whose confirmation event

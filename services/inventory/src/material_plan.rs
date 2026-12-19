@@ -35,9 +35,6 @@ pub(super) mod handoff;
 pub(super) mod shortage_notification;
 pub(super) mod shortages;
 
-#[cfg(any(test, feature = "preview-execution-proof"))]
-pub(crate) mod execution_basis;
-
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const READ: &str = "inventory.material-plan.read";
@@ -443,27 +440,6 @@ struct PlanTransaction<'a> {
     created_at: String,
     actor: Uuid,
     notification_scope: Option<Scope>,
-}
-
-#[cfg(test)]
-pub(crate) async fn plan_for_execution_fixture(
-    db: &Database,
-    scope: Scope,
-    order: Uuid,
-    line: Uuid,
-    gross: GrossRequirements,
-) -> Uuid {
-    let id = key(scope, order, line).unwrap();
-    let row = preview::reservations(db)
-        .find_one(doc! {"_id": &id})
-        .await
-        .unwrap()
-        .unwrap();
-    let demand = Demand::read(scope, order, line, &row).unwrap();
-    let tree = netting::checked(gross, &demand.root, demand.pieces).unwrap();
-    let (plan, created) = persist(db, scope, id, &demand, &tree, None).await.unwrap();
-    assert!(created);
-    plan.id
 }
 
 async fn claim_reservation(

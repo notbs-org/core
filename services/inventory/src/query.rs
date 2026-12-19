@@ -19,7 +19,7 @@ use nabs_service_runtime::{
     mongo::{self, Ping},
 };
 use serde::Serialize;
-use std::{env, io, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -168,59 +168,13 @@ async fn lookup(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-fn proof_setting(value: Result<&str, &env::VarError>) -> io::Result<bool> {
-    match value {
-        Err(env::VarError::NotPresent) | Ok("0") => Ok(false),
-        Ok("1") if cfg!(feature = "preview-receiving-proof") => Ok(true),
-        _ => Err(io::Error::other(
-            "Receiving proof requires the dedicated proof build and explicit opt-in",
-        )),
-    }
-}
-
-#[cfg(feature = "preview-receiving-proof")]
-pub(super) fn require_receiving_proof() -> io::Result<()> {
-    if proof_setting(env::var("NABS_INVENTORY_RECEIVING_PROOF").as_deref())? {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            "Inventory receipt relay requires the receiving proof opt-in",
-        ))
-    }
-}
-
-pub(super) async fn serve(
-    execution: Option<preview::Warehouse>,
-    automation: Option<preview::Warehouse>,
-    automation_production: bool,
-) -> io::Result<()> {
-    let receiving_proof = proof_setting(env::var("NABS_INVENTORY_RECEIVING_PROOF").as_deref())?;
+pub(super) async fn serve(automation: Option<preview::Warehouse>) -> io::Result<()> {
     let auth = Auth::load(
         &preview::required("NABS_IDENTITY_POLICY")?,
         &preview::required("NABS_ISSUER_JWKS")?,
     )?;
     let db = preview::open().await?;
     let client = db.client().clone();
-    #[cfg(feature = "preview-execution-proof")]
-    let readiness = execution
-        .or(automation.filter(|_| automation_production))
-        .map(|warehouse| crate::receipt::execution::readiness_router(&db, auth.clone(), warehouse));
-    #[cfg(not(feature = "preview-execution-proof"))]
-    let _ = automation_production;
-    #[cfg(any(
-        feature = "preview-receiving-proof",
-        feature = "preview-execution-proof"
-    ))]
-    let proof = if receiving_proof {
-        Some(crate::receipt::proof_router(&db, auth.clone(), automation).await?)
-    } else {
-        None
-    };
-    #[cfg(not(any(
-        feature = "preview-receiving-proof",
-        feature = "preview-execution-proof"
-    )))]
-    let _ = receiving_proof;
     let lifecycle = Lifecycle::default();
     let probe_lifecycle = lifecycle.clone();
     let ping = Arc::new(Ping::new(db.clone()));
@@ -294,23 +248,8 @@ pub(super) async fn serve(
         .with_state(Inventory {
             db,
             auth,
-            stock_warehouse: automation
-                .or(execution)
-                .or_else(|| preview::Warehouse::load_legacy().ok()),
+            stock_warehouse: automation.or_else(|| preview::Warehouse::load_legacy().ok()),
         });
-    #[cfg(any(
-        feature = "preview-receiving-proof",
-        feature = "preview-execution-proof"
-    ))]
-    let router = match proof {
-        Some(proof) => router.merge(proof),
-        None => router,
-    };
-    #[cfg(feature = "preview-execution-proof")]
-    let router = match readiness {
-        Some(readiness) => router.merge(readiness),
-        None => router,
-    };
     // Keep hostnames as well as numeric bind addresses.
     let bind =
         config::parse_or("NABS_BIND", String::from("127.0.0.1:8093")).map_err(io::Error::other)?;
@@ -332,21 +271,4 @@ pub(super) async fn serve(
         tracing::warn!(%error, "Inventory storage cleanup did not complete");
     }
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_never_enables_receiving_and_only_the_proof_build_accepts_opt_in() {
-        assert!(!proof_setting(Err(&env::VarError::NotPresent)).unwrap());
-        assert!(!proof_setting(Ok("0")).unwrap());
-        assert!(proof_setting(Ok("true")).is_err());
-        if cfg!(feature = "preview-receiving-proof") {
-            assert!(proof_setting(Ok("1")).unwrap());
-        } else {
-            assert!(proof_setting(Ok("1")).is_err());
-        }
-    }
 }

@@ -3,7 +3,7 @@ use crate::material_plan::exact::saved::{Pack, Quantity, frozen_stock};
 use crate::{
     material_plan::{self, READ, exact::saved, handoff},
     preview::Warehouse,
-    receipt::{fixture_auth, fixture_headers},
+    test_auth::{fixture_auth, fixture_headers},
 };
 use axum::{
     body::Bytes,

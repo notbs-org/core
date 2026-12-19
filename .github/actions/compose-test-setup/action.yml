@@ -4,9 +4,6 @@ inputs:
   image-group:
     description: Core (Master Data and Article Delivery) or all default runtimes
     default: runtime
-  automation-images:
-    description: Also load the three opt-in Automation proof images
-    default: 'false'
 outputs:
   attempt:
     description: Run attempt whose artifacts were verified by this lane
@@ -37,16 +34,6 @@ runs:
       env:
         IMAGE_GROUP: ${{ inputs.image-group }}
       run: bash scripts/quality/compose-image-artifact.sh load "$RUNNER_TEMP/compose-images" "$IMAGE_GROUP"
-    - name: Download exact Automation images from this attempt
-      if: inputs.automation-images == 'true'
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-      with:
-        pattern: compose-proof-*-${{ github.sha }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/compose-images
-    - name: Verify and load Automation images
-      if: inputs.automation-images == 'true'
-      shell: bash
-      run: bash scripts/quality/compose-image-artifact.sh load "$RUNNER_TEMP/compose-images" proof
     - id: attempt
       shell: bash
       run: echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"

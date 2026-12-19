@@ -135,7 +135,7 @@ mod tests {
     use crate::{
         material_plan::{PlanPath, READ, get, handoff, key, plans, project},
         query::Inventory,
-        receipt::{fixture_auth, fixture_headers},
+        test_auth::{fixture_auth, fixture_headers},
     };
     use axum::{
         body::Bytes,
