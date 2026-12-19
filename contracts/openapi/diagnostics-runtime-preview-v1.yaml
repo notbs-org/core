@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS runtime diagnostics preview
+  title: Not Another Business System — runtime diagnostics preview
   version: 0.1.0
   description: >
     Read-only observation of one disposable loopback Compose project. The optional host

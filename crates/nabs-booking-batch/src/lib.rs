@@ -1,7 +1,7 @@
 //! The booking-batch CSV that German tax advisors import ("Buchungsstapel", format 700,
 //! category 21), and a ZIP with that file and the invoice documents it refers to.
 //!
-//! NABS keeps no ledger: a batch is generated on demand from invoices and holds one row per
+//! Not Another Business System keeps no ledger: a batch is generated on demand from invoices and holds one row per
 //! invoice and VAT rate with the gross amount. Accounts stay empty unless the company configures
 //! them; the advisor completes the rest in their own software.
 use encoding_rs::WINDOWS_1252;

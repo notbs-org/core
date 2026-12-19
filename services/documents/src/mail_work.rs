@@ -6,7 +6,7 @@
 //! `GET /v1/documents/mail?reference=kind:id`. Every action is recorded in the mail's history
 //! with the actor and emits an event in the same write.
 //!
-//! Delete hides the mail in NABS, moves it to the mailbox's trash folder over IMAP (retried
+//! Delete hides the mail in Not Another Business System, moves it to the mailbox's trash folder over IMAP (retried
 //! on every poll; the error stays visible) and removes its stored attachments unless another
 //! mail holds the same file. A mail that created a record (a supplier invoice from its
 //! e-invoice) can only be marked done.

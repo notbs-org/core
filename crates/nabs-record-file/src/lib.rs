@@ -9,7 +9,7 @@ use uuid::Uuid;
 pub mod stage;
 pub mod task;
 
-/// A record somewhere in NABS, e.g. `sales-order` / id / `SO-00000012`. Kinds use the names
+/// A record somewhere in the system, e.g. `sales-order` / id / `SO-00000012`. Kinds use the names
 /// Documents already uses for links (`sales-order`, `sales-quotation`, `sales-invoice`,
 /// `purchase-order`, ...).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

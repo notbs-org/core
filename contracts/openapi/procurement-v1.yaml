@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS Procurement drafts
+  title: Not Another Business System — Procurement drafts
   version: 1.24.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods.
 security:

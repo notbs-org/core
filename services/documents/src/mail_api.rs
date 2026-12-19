@@ -1422,7 +1422,7 @@ pub(crate) struct ListQuery {
     number: Option<String>,
     /// Received mail whose analysis found this customer order number.
     customer_order: Option<String>,
-    /// Also mail deleted in NABS, for the administrator's full list.
+    /// Also mail deleted in Not Another Business System, for the administrator's full list.
     include_deleted: Option<bool>,
     before: Option<String>,
     limit: Option<i64>,

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS Manufacturing measured material runs
+  title: Not Another Business System — Manufacturing measured material runs
   version: 2.1.0
   description: Immutable KG definitions, planned requirements and actuals for standalone material transformation.
 security:

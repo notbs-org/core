@@ -1,5 +1,5 @@
 //! Receivables for the open-items view and the export of customer invoices for the tax
-//! advisor. NABS keeps no ledger (ROADMAP): open items are read from the invoices and their
+//! advisor. The system keeps no ledger (ROADMAP): open items are read from the invoices and their
 //! recorded payments, and an export is a logged run whose files are generated on demand.
 use crate::{
     Sales, command_rejection,

@@ -101,7 +101,7 @@ COPY --from=assemble /tmp/null/rootfs/ /
 COPY --from=assemble --chown=1000:0 /opt/keycloak /opt/keycloak
 RUN echo "keycloak:x:0:root" >> /etc/group \
     && echo "keycloak:x:1000:0:keycloak user:/opt/keycloak:/sbin/nologin" >> /etc/passwd
-LABEL org.opencontainers.image.title="NABS loopback preview identity" \
+LABEL org.opencontainers.image.title="Not Another Business System loopback preview identity" \
       org.opencontainers.image.source="https://github.com/keycloak/keycloak" \
       org.opencontainers.image.revision="e514445f9dcdabc5bdcf67cab56c1e49655de067" \
       org.opencontainers.image.version="26.8.2-nabs-guava33.8.0"

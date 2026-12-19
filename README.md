@@ -1,8 +1,8 @@
-# NABS
+# Not Another Business System
 
-![NABS](docs/community/nabs-mark.svg)
+![Not Another Business System](docs/community/nabs-mark.svg)
 
-NABS is a self-hosted, open-source ERP for small businesses. Our first use case
+Not Another Business System is a self-hosted, open-source ERP for small businesses. Our first use case
 is a machine builder tracking orders from quotation to shipment. This repository
 contains the Rust services behind the workspace. Ask the assistant what is missing
 for an order, inspect the facts and confirm the next action. Each service checks

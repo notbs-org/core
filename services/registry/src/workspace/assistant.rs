@@ -517,7 +517,7 @@ fn parse_reply(text: &str) -> Option<Reply> {
 
 fn system_prompt(offered: &[Tool], typed: &[Offered], commands: &[Kind], brief: bool) -> String {
     let mut prompt = String::from(
-        "You are the NABS assistant. Use only tool evidence. Return one JSON object:\n\
+        "You are the assistant of Not Another Business System. Use only tool evidence. Return one JSON object:\n\
          {\"action\":\"call_tool\",\"tool\":\"<tool name>\",\"arguments\":{...}}\n\
          {\"action\":\"final\",\"answer\":\"<short answer>\",\"evidence\":[1]}\n\
          {\"action\":\"unsupported\"}\n",

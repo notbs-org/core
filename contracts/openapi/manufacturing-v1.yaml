@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS Manufacturing planning
+  title: Not Another Business System — Manufacturing planning
   version: 1.6.0
   description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0). Manufacturing does not post stock.
 security:

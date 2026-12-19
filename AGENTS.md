@@ -1,6 +1,6 @@
-# Working in NABS
+# Working in Not Another Business System
 
-NABS is a free, self-hostable ERP for small businesses. Instead of menus and tables, an assistant
+Not Another Business System is a free, self-hostable ERP for small businesses. Instead of menus and tables, an assistant
 answers questions and prepares actions; people confirm. Read [ROADMAP.md](ROADMAP.md) for the
 current goal and [docs/architecture.md](docs/architecture.md) for the boundaries.
 

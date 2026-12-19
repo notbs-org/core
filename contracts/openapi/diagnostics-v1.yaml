@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS platform application diagnostics
+  title: Not Another Business System — platform application diagnostics
   version: 1.4.0
 security:
   - AccessToken: []

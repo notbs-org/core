@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS Inventory
+  title: Not Another Business System — Inventory
   version: 1.21.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship.
 security:

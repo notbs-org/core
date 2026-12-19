@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS Inventory measured-run stock
+  title: Not Another Business System — Inventory measured-run stock
   version: 2.0.0
   description: Exact KG pool balances and immutable physical posting evidence for measured runs.
 security:

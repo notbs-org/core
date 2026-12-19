@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS Procurement review API
+  title: Not Another Business System — Procurement review API
   version: 2.3.0
 security:
   - AccessToken: []

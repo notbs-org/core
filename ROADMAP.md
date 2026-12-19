@@ -1,16 +1,16 @@
 # Roadmap
 
-## Goal 1: a machine builder runs their business with NABS
+## Goal 1: a machine builder runs their business with Not Another Business System
 
 A small machine-building company sells machines and spare parts. It buys every part from suppliers
-(no own production) and has at most one small warehouse. It can run the whole process in NABS,
+(no own production) and has at most one small warehouse. It can run the whole process in Not Another Business System,
 mostly by talking to the assistant:
 
 **quotation → order → purchase → goods receipt → shipment**
 
-**No own accounting.** NABS issues invoices, checks supplier invoices against order and receipt,
+**No own accounting.** Not Another Business System issues invoices, checks supplier invoices against order and receipt,
 and shows which invoices are open, due or paid. Bookkeeping stays with the company's tax advisor:
-NABS exports invoices in both directions with their documents in the advisor's import format.
+the system exports invoices in both directions with their documents in the advisor's import format.
 It keeps no ledger, chart of accounts, postings or period close.
 
 | Step | What the user can do | State | Issues |
@@ -26,7 +26,7 @@ It keeps no ledger, chart of accounts, postings or period close.
 | 8. Install | Self-host the whole stack with a few commands | done, including confirmed updates | [Platform #262](https://github.com/notbs-org/platform/issues/262) |
 
 The [Workspace](https://github.com/notbs-org/ui) covers the business process.
-See [Using NABS](https://notbs.org/docs/using-nabs/) for current screens.
+See [Using Not Another Business System](https://notbs.org/docs/using-nabs/) for current screens.
 
 ### Remaining work
 
@@ -42,7 +42,7 @@ All work for this goal is in the milestone **Goal 1: Quotation to shipment** of 
 
 ## Capability map
 
-The long-term scope of NABS: 16 business stages and 4 cross-cutting areas. Each goal is a
+The long-term scope of Not Another Business System: 16 business stages and 4 cross-cutting areas. Each goal is a
 vertical cut through this map that a real business can use end to end. Issues carry a `stage:NN`
 or `area:X0N` label. ● = part of Goal 1.
 

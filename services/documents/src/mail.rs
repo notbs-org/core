@@ -72,7 +72,7 @@ pub(crate) struct Imap {
     pub(crate) password: Secret,
     #[serde(default = "inbox")]
     pub(crate) folder: String,
-    /// Where a mail deleted in NABS is moved; it stays restorable in the mail program.
+    /// Where a mail deleted in Not Another Business System is moved; it stays restorable in the mail program.
     #[serde(default = "trash")]
     pub(crate) trash_folder: String,
 }

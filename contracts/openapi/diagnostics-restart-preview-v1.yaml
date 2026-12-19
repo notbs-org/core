@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: NABS service restart, update and rollback
+  title: Not Another Business System — service restart, update and rollback
   version: 0.4.0
   description: >
     Internal Diagnostics owner contract for restarting, updating and rolling back one

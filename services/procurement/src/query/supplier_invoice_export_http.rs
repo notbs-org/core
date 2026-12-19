@@ -1,5 +1,5 @@
 //! Payables for the open-items view and the export of supplier invoices for the tax advisor.
-//! NABS keeps no ledger (ROADMAP): an approved invoice is open until it is marked paid, and an
+//! Not Another Business System keeps no ledger (ROADMAP): an approved invoice is open until it is marked paid, and an
 //! export is a logged run whose files are generated on demand from the stored invoices.
 use super::{
     Api, LOOKUP_TIMEOUT, SAVE_TIMEOUT, actor_name, authorize, bounded, canonical_identity,

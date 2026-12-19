@@ -1,4 +1,4 @@
-# NABS NATS messaging protocol
+# NATS messaging protocol of Not Another Business System
 
 ## Subjects and versioning
 

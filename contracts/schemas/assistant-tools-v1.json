@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "NABS assistant read tools v1",
+  "title": "Not Another Business System — assistant read tools v1",
   "description": "An owner publishes its typed read tools at GET /v1/assistant/tools (only those the caller may run in the requested scope) and runs one at POST /v1/assistant/tools/{name} with a JSON object of arguments and the caller's own credentials. Implemented by the nabs-assistant-tools crate.",
   "$defs": {
     "Name": {
