@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.21.0
+  version: 1.22.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship.
 security:
   - AccessToken: []
@@ -1049,6 +1049,73 @@ paths:
         '404': { description: No persisted catalog balance evidence for the selected warehouse and unit }
         '422': { description: Candidate set exceeds the supported bound }
         '503': { description: 'Inventory evidence is stale, inconsistent or unavailable' }
+  /v1/inventory/assembly-orders/{assembly_order_id}:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: assembly_order_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getAssemblyStock
+      description: >
+        Requires inventory.reservation.read. The stock side of a Manufacturing assembly order: its components reserved
+        under the Sales order, what is still outstanding, consumed so far, and every completion. A read only.
+      responses:
+        '200': { description: The assembly's stock, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '400': { description: Invalid scope or assembly order reference }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing reservation read grant }
+        '404': { description: No such assembly order in the authorized scope }
+        '503': { description: Inventory storage unavailable }
+    put:
+      operationId: reserveAssemblyComponents
+      description: >
+        Requires inventory.reservation.read and manufacturing.assembly-order.create. Manufacturing calls this when it
+        creates an assembly order. The finished pieces come from assembly instead of purchasing: they count as
+        in_assembly in the order's stock coverage. Each component is reserved for the Sales order like an order line:
+        free stock is taken now, the rest is outstanding and waits for goods receipt. The same body replays with 200.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReserveAssemblyComponents' } } }
+      responses:
+        '201': { description: Components reserved, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '200': { description: Already reserved with the same body, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '400': { description: Invalid scope or reference }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '404': { description: 'No such confirmed, open Sales order line' }
+        '409': { description: 'The line has fewer pieces left to assemble, or the ID is used for other material' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: Invalid quantities or components }
+        '503': { description: Inventory storage unavailable }
+  /v1/inventory/assembly-orders/{assembly_order_id}/completions:
+    post:
+      operationId: completeAssembly
+      description: >
+        Requires inventory.reservation.read and manufacturing.assembly-order.complete. In one transaction: books the
+        components for the finished pieces out, books the finished article in and reserves it for the Sales order line,
+        ready to ship. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
+        next {SKU}-NNNNNN numbers. Too few reserved components is 409 with what is missing; nothing is booked then.
+        The same command_id, quantity, serial numbers and actor replays with 200.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: assembly_order_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CompleteAssembly' } } }
+      responses:
+        '201': { description: Completion booked, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '200': { description: Already booked with the same body, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '400': { description: Invalid scope or reference }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '404': { description: No such assembly order in the authorized scope }
+        '409': { description: 'Components missing, more than open, serial number taken, or command used for other facts' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: Invalid quantity or serial numbers }
+        '503': { description: Inventory storage unavailable }
   /v1/inventory/sales-orders/{order_id}/stock-coverage:
     get:
       operationId: getSalesOrderStockCoverage
@@ -1057,7 +1124,7 @@ paths:
         confirmed Sales order: what it still needs (shipped quantities are no longer needed),
         what is reserved for it and what is still outstanding, next to the warehouse stock of
         its article (physical stock where the pool tracks it, and free stock). Lines released
-        by an order change or cancellation and fully shipped lines are left out. Procurement reads this to show what is missing for the order. A read only.
+        by an order change or cancellation and fully shipped lines are left out. Procurement reads this to show what is missing for the order. in_assembly counts pieces open assembly orders build for the line; components reserved for an assembly order appear as their own lines with assembly_order_id. A read only.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -2051,6 +2118,82 @@ components:
               event_id: { type: string, format: uuid }
               state: { enum: [pending, published] }
   schemas:
+    AssemblyPieces:
+      $ref: '#/components/schemas/CoverageQuantity'
+    AssemblyQuantity:
+      description: Whole pieces, at least one.
+      $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
+      properties:
+        value: { pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
+        unit: { const: EA }
+    ReserveAssemblyComponents:
+      type: object
+      additionalProperties: false
+      required: [sales_order_id, line_id, quantity, components]
+      properties:
+        sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        line_id: { $ref: '#/components/schemas/CanonicalId' }
+        quantity: { $ref: '#/components/schemas/AssemblyQuantity' }
+        components:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity]
+            properties:
+              sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
+              product_revision: { oneOf: [{ type: string, pattern: '^[A-Za-z0-9._-]{1,32}$' }, { type: 'null' }] }
+              quantity: { $ref: '#/components/schemas/AssemblyQuantity', description: For the whole assembly quantity; a whole multiple of it. }
+    CompleteAssembly:
+      type: object
+      additionalProperties: false
+      required: [command_id, quantity]
+      properties:
+        command_id: { $ref: '#/components/schemas/CanonicalId' }
+        quantity: { $ref: '#/components/schemas/AssemblyQuantity' }
+        serial_numbers: { type: array, maxItems: 1000, items: { type: string, minLength: 1, maxLength: 64 } }
+    AssemblyStock:
+      type: object
+      additionalProperties: false
+      required: [assembly_order_id, sales_order_id, line_id, sku, product_revision, quantity, completed, open, components, completions]
+      properties:
+        assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        line_id: { $ref: '#/components/schemas/CanonicalId' }
+        sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
+        product_revision: { oneOf: [{ type: string }, { type: 'null' }] }
+        quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+        completed: { $ref: '#/components/schemas/AssemblyPieces' }
+        open: { $ref: '#/components/schemas/AssemblyPieces' }
+        components:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [line_id, sku, product_revision, per_unit, needed, reserved, outstanding, consumed]
+            properties:
+              line_id: { $ref: '#/components/schemas/CanonicalId', description: The component's line in the order's stock coverage. }
+              sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
+              product_revision: { oneOf: [{ type: string }, { type: 'null' }] }
+              per_unit: { $ref: '#/components/schemas/AssemblyPieces' }
+              needed: { $ref: '#/components/schemas/AssemblyPieces', description: Still to consume. }
+              reserved: { $ref: '#/components/schemas/AssemblyPieces' }
+              outstanding: { $ref: '#/components/schemas/AssemblyPieces', description: Not in stock yet; purchasing brings it. }
+              consumed: { $ref: '#/components/schemas/AssemblyPieces' }
+        completions:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [command_id, quantity, completed_by, completed_at]
+            properties:
+              command_id: { $ref: '#/components/schemas/CanonicalId' }
+              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+              serial_numbers: { type: array, items: { type: string } }
+              completed_by: { $ref: '#/components/schemas/CanonicalId' }
+              completed_at: { type: string, format: date-time }
     SalesOrderStockCoverage:
       type: object
       additionalProperties: false
@@ -2083,6 +2226,8 @@ components:
                 description: Physical stock compatible with this line; null where the pool does not track it.
                 oneOf: [{ $ref: '#/components/schemas/CoverageQuantity' }, { type: 'null' }]
               available: { $ref: '#/components/schemas/CoverageQuantity', description: Free pieces of the offered release or a newer minor of the same article and major. }
+              in_assembly: { $ref: '#/components/schemas/CoverageQuantity', description: Pieces open assembly orders build for the line; they are not bought. }
+              assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: The assembly order this component line feeds; it is no Sales order line. }
     ReceiptQuantity:
       description: Whole pieces in the count unit.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
@@ -2489,6 +2634,10 @@ components:
               ready: { $ref: '#/components/schemas/ReceiptQuantity', description: Reserved for the line; this much can ship now. }
               outstanding: { $ref: '#/components/schemas/ReceiptQuantity', description: Still waiting for stock. }
               serial_numbered: { type: boolean, enum: [true], description: Ship one serial number per unit. }
+              serial_numbers:
+                description: Serial numbers of assembled pieces of the line that have not shipped yet, oldest first; propose them for the shipment.
+                type: array
+                items: { type: string, minLength: 1, maxLength: 64 }
               reserved_versions:
                 description: Versions ready to ship in picking order, when known.
                 type: array

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.6.0
-  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0). Manufacturing does not post stock.
+  version: 1.7.0
+  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0), plus assembly orders that build a Sales order line from its released BOM (additive in 1.7.0). Manufacturing posts no stock itself; Inventory books assembly orders.
 security:
   - AccessToken: []
 paths:
@@ -482,6 +482,116 @@ paths:
         '401': { description: Missing or invalid access token }
         '403': { description: Missing required grant or scope membership }
         '422': { $ref: '#/components/responses/StructureProblem' }
+  /v1/manufacturing/assembly-orders:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listAssemblyOrders
+      description: Requires manufacturing.assembly-order.read. Assembly orders by number, oldest first, 50 per page.
+      parameters:
+        - { in: query, name: sales_order_id, schema: { type: string, format: uuid } }
+        - { in: query, name: number, schema: { type: string, pattern: '^(?:AO-|#)?[0-9]{1,18}$' }, description: 'AO-00000007, 7 or #7' }
+        - { in: query, name: state, schema: { type: string, enum: [open, completed] } }
+        - { in: query, name: after, schema: { type: integer, minimum: 0 }, description: next_after of the previous page }
+      responses:
+        '200':
+          description: One page of assembly orders
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next_after]
+                properties:
+                  items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/AssemblyOrder' } }
+                  next_after: { type: [integer, 'null'] }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing read permission }
+        '503': { description: Assembly orders unavailable }
+    post:
+      operationId: createAssemblyOrder
+      description: >
+        Requires manufacturing.assembly-order.read and manufacturing.assembly-order.create; Inventory independently
+        requires inventory.reservation.read for the same caller. Builds pieces of one Sales order line from the
+        released bill of materials of its article: the revision the line was sold at, otherwise the single revision
+        effective today. Articles without a released BOM are bought, not assembled (422 no_released_bom).
+        Inventory reserves the direct components under the Sales order, so a missing component shows in the order's
+        availability and purchase proposal, and the line itself is no longer missing. The client picks id; the same
+        id, line, quantity and actor replays with 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAssemblyOrder' }
+            example:
+              id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c001
+              sales_order_id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c002
+              line_id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c003
+              quantity: { value: '2', unit: EA }
+      responses:
+        '201': { $ref: '#/components/responses/AssemblyOrder' }
+        '200': { $ref: '#/components/responses/AssemblyOrder' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing Manufacturing or Inventory permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Inventory or assembly orders unavailable; retry with the same id }
+  /v1/manufacturing/assembly-orders/{id}:
+    get:
+      operationId: getAssemblyOrder
+      description: Requires manufacturing.assembly-order.read.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { $ref: '#/components/responses/AssemblyOrder' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing read permission }
+        '404': { description: No such assembly order in the verified scope }
+        '503': { description: Assembly orders unavailable }
+  /v1/manufacturing/assembly-orders/{id}/completions:
+    post:
+      operationId: completeAssemblyOrder
+      description: >
+        Requires manufacturing.assembly-order.read and manufacturing.assembly-order.complete; Inventory independently
+        requires inventory.reservation.read. Reports finished pieces, also part of the order. In one transaction
+        Inventory books the components out, books the finished article in and reserves it for the Sales order line,
+        ready to ship. A serial-numbered article gets one serial number per piece: the given ones, otherwise the next
+        numbers Inventory proposes. Not enough reserved components is 409 with what is missing; more than is open is
+        409 over_completion. The same command_id, quantity, serial numbers and actor replays with 200 and books
+        nothing twice.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompleteAssemblyOrder' }
+            example:
+              command_id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c004
+              quantity: { value: '1', unit: EA }
+      responses:
+        '201': { $ref: '#/components/responses/AssemblyOrder' }
+        '200': { $ref: '#/components/responses/AssemblyOrder' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing Manufacturing or Inventory permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Inventory or assembly orders unavailable; retry with the same command_id }
   /v1/assistant/tools:
     get:
       operationId: listAssistantToolsManufacturing
@@ -593,7 +703,94 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/BomDetail' }
+    AssemblyOrder:
+      description: One assembly order with its components and completions.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/AssemblyOrder' }
   schemas:
+    AssemblyPieces:
+      description: Whole pieces.
+      type: object
+      additionalProperties: false
+      required: [value, unit]
+      properties:
+        value: { type: string, pattern: '^(?:0|[1-9][0-9]{0,6})(?![\s\S])' }
+        unit: { const: EA }
+    PositivePieces:
+      type: object
+      additionalProperties: false
+      required: [value, unit]
+      properties:
+        value: { type: string, pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
+        unit: { const: EA }
+    CreateAssemblyOrder:
+      type: object
+      additionalProperties: false
+      required: [id, sales_order_id, line_id, quantity]
+      properties:
+        id: { type: string, format: uuid, description: Chosen by the client; makes a retry safe. }
+        sales_order_id: { type: string, format: uuid }
+        line_id: { type: string, format: uuid }
+        quantity: { $ref: '#/components/schemas/PositivePieces' }
+        bom_revision: { $ref: '#/components/schemas/BomRevisionCode', description: Defaults to the revision the line was sold at, else the released one effective today. }
+    CompleteAssemblyOrder:
+      type: object
+      additionalProperties: false
+      required: [command_id, quantity]
+      properties:
+        command_id: { type: string, format: uuid }
+        quantity: { $ref: '#/components/schemas/PositivePieces' }
+        serial_numbers:
+          description: One per piece for a serial-numbered article; leave out to take the proposed numbers.
+          type: array
+          maxItems: 1000
+          items: { type: string, minLength: 1, maxLength: 64 }
+    AssemblyOrder:
+      type: object
+      additionalProperties: false
+      required: [id, assembly_order_number, state, sales_order_id, line_id, sku, bom_revision, bom_version, quantity,
+                 completed, open, components, completions, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        assembly_order_number: { type: string, pattern: '^AO-[0-9]{8,}$' }
+        state: { enum: [open, completed] }
+        sales_order_id: { type: string, format: uuid }
+        line_id: { type: string, format: uuid }
+        sku: { $ref: '#/components/schemas/ArticleSku' }
+        bom_revision: { $ref: '#/components/schemas/BomRevisionCode' }
+        bom_version: { type: integer, minimum: 1 }
+        quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+        completed: { $ref: '#/components/schemas/AssemblyPieces' }
+        open: { $ref: '#/components/schemas/AssemblyPieces' }
+        components:
+          description: Direct components of the pinned BOM revision for the whole quantity.
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, revision, name, per_unit, quantity]
+            properties:
+              sku: { $ref: '#/components/schemas/ArticleSku' }
+              revision: { oneOf: [{ $ref: '#/components/schemas/BomRevisionCode' }, { type: 'null' }] }
+              name: { type: string }
+              per_unit: { $ref: '#/components/schemas/AssemblyPieces' }
+              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+        completions:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [command_id, quantity, completed_by, completed_at]
+            properties:
+              command_id: { type: string, format: uuid }
+              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+              serial_numbers: { type: array, items: { type: string } }
+              completed_by: { type: string, format: uuid }
+              completed_at: { type: string, format: date-time }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
     StockRunActuals:
       type: object
       required: [sku, revision, bom_version, warehouse_id, location_id, unit, planned_output, good_output, unexplained_shortfall, inputs]
@@ -835,7 +1032,9 @@ components:
             Examples: stale_revision, revision_released, pin_exists, release_blocked, ambiguous_revision (409);
             cycle, self_reference, article_missing, article_not_usable, missing_assembly, empty_assembly,
             unsupported_unit, invalid_line, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
-            invalid_query, invalid_body, invalid_identifier (400).
+            invalid_query, invalid_body, invalid_identifier (400); for assembly orders sales_order_line_not_found (404),
+            assembly_order_exists, completion_exists, over_completion, inventory_refused (409), no_released_bom,
+            bom_revision_differs, invalid_assembly_order, invalid_completion (422).
         detail: { type: string }
         issues: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
     StructureTotal:

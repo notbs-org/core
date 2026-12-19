@@ -342,6 +342,8 @@ impl Grants {
             Catalog::QuotationMail,
             Catalog::InvoiceMail,
             Catalog::PurchaseOrderMail,
+            Catalog::AssemblyOrder,
+            Catalog::AssemblyCompletion,
             Catalog::ManageUsers,
             Catalog::ConfirmationReview,
             Catalog::SupplierConfirmation,

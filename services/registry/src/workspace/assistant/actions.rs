@@ -4,7 +4,7 @@
 //! tools as an answer. The result is the exact owner request a confirmation will send and a
 //! summary of what it does; nothing is written to an owner here.
 use super::{
-    amount, delivery, mail,
+    amount, assembly, delivery, mail,
     process::{Language, Run, chosen, part, quantity, text},
     stock,
     tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
@@ -54,6 +54,10 @@ pub(in crate::workspace) enum Kind {
     AddUser,
     SetUserRoles,
     SupplierConfirmation,
+    /// Build pieces of a Sales order line from its released bill of materials.
+    AssemblyOrder,
+    /// Report what an assembly order finished.
+    AssemblyCompletion,
 }
 
 impl Kind {
@@ -95,6 +99,8 @@ impl Kind {
             Self::PurchaseOrderMail => Catalog::PurchaseOrderMail,
             Self::AddUser | Self::SetUserRoles => Catalog::ManageUsers,
             Self::SupplierConfirmation => Catalog::SupplierConfirmation,
+            Self::AssemblyOrder => Catalog::AssemblyOrder,
+            Self::AssemblyCompletion => Catalog::AssemblyCompletion,
         }
     }
 
@@ -115,6 +121,7 @@ impl Kind {
             Self::MasterDataImport => Owner::MasterData,
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
             Self::AddUser | Self::SetUserRoles => Owner::Registry,
+            Self::AssemblyOrder | Self::AssemblyCompletion => Owner::Manufacturing,
         }
     }
 
@@ -144,6 +151,8 @@ impl Kind {
             Self::PurchaseOrderMail => &[Owner::Procurement, Owner::MasterData, Owner::Documents],
             Self::AddUser | Self::SetUserRoles => &[],
             Self::SupplierConfirmation => &[Owner::Procurement, Owner::Documents],
+            Self::AssemblyOrder => &[Owner::Sales, Owner::Inventory, Owner::Manufacturing],
+            Self::AssemblyCompletion => &[Owner::Inventory, Owner::Manufacturing],
         };
         needed.iter().all(|owner| owners.serves(*owner))
     }
@@ -167,7 +176,9 @@ impl Kind {
             | Self::OrderRemainderCancellation
             | Self::OrderDeliveryDate
             | Self::ReorderPurchaseOrders
-            | Self::StockPurchaseOrder => "",
+            | Self::StockPurchaseOrder
+            | Self::AssemblyOrder
+            | Self::AssemblyCompletion => "",
         }
     }
 
@@ -206,7 +217,9 @@ impl Kind {
             | Self::OrderRemainderCancellation
             | Self::OrderDeliveryDate
             | Self::ReorderPurchaseOrders
-            | Self::StockPurchaseOrder => "",
+            | Self::StockPurchaseOrder
+            | Self::AssemblyOrder
+            | Self::AssemblyCompletion => "",
         }
     }
 
@@ -246,6 +259,8 @@ impl Kind {
                 "send purchase orders by mail",
                 "Bestellungen per E-Mail senden",
             ),
+            Self::AssemblyOrder => ("create assembly orders", "Montageaufträge anlegen"),
+            Self::AssemblyCompletion => ("report assemblies as finished", "Montagen fertigmelden"),
         }
     }
 }
@@ -326,6 +341,10 @@ pub(super) enum Command {
     InvoiceMail(String),
     /// "Send purchase order PO-7 to the supplier".
     PurchaseOrderMail(String),
+    /// "Create assembly for order 42": the order's line with a bill of materials.
+    Assembly(String),
+    /// "Complete assembly 7": what its reserved components allow.
+    AssemblyCompletion(String),
 }
 
 impl Command {
@@ -346,6 +365,8 @@ impl Command {
             Self::QuotationMail(_) => Kind::QuotationMail,
             Self::InvoiceMail(_) => Kind::InvoiceMail,
             Self::PurchaseOrderMail(_) => Kind::PurchaseOrderMail,
+            Self::Assembly(_) => Kind::AssemblyOrder,
+            Self::AssemblyCompletion(_) => Kind::AssemblyCompletion,
         }
     }
 }
@@ -415,6 +436,10 @@ fn purchase_order_number(text: &str) -> Option<String> {
 
 fn invoice_number(text: &str) -> Option<String> {
     number(text, "INV-")
+}
+
+fn assembly_number(text: &str) -> Option<String> {
+    number(text, "AO-")
 }
 
 pub(super) type Shape = (&'static str, &'static str, Language);
@@ -520,6 +545,33 @@ const SHIPMENT: &[Shape] = &[
     ("lieferung für auftrag ", " buchen", Language::German),
     ("auftrag ", " versenden", Language::German),
     ("auftrag ", " ausliefern", Language::German),
+];
+
+const ASSEMBLY: &[Shape] = &[
+    ("create assembly for order ", "", Language::English),
+    ("create an assembly for order ", "", Language::English),
+    ("create an assembly order for order ", "", Language::English),
+    ("create assembly order for order ", "", Language::English),
+    ("assemble order ", "", Language::English),
+    ("montage für auftrag ", " anlegen", Language::German),
+    ("montageauftrag für auftrag ", " anlegen", Language::German),
+    ("lege montage für auftrag ", " an", Language::German),
+    ("lege montageauftrag für auftrag ", " an", Language::German),
+    ("montage für auftrag ", "", Language::German),
+];
+
+const ASSEMBLY_COMPLETION: &[Shape] = &[
+    ("complete assembly ", "", Language::English),
+    ("complete assembly order ", "", Language::English),
+    ("finish assembly ", "", Language::English),
+    ("report assembly ", " as finished", Language::English),
+    ("assembly ", " is finished", Language::English),
+    ("assembly ", " finished", Language::English),
+    ("montage ", " fertigmelden", Language::German),
+    ("montage ", " fertig melden", Language::German),
+    ("montage ", " ist fertig", Language::German),
+    ("montageauftrag ", " fertigmelden", Language::German),
+    ("melde montage ", " fertig", Language::German),
 ];
 
 const REMAINDER: &[Shape] = &[
@@ -847,6 +899,14 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             return Some(Recognized { command, language });
         }
     }
+    if let Some((token, language)) = shaped(&lower, ASSEMBLY) {
+        let command = Command::Assembly(order_number(token)?);
+        return Some(Recognized { command, language });
+    }
+    if let Some((token, language)) = shaped(&lower, ASSEMBLY_COMPLETION) {
+        let command = Command::AssemblyCompletion(assembly_number(token)?);
+        return Some(Recognized { command, language });
+    }
     if let Some((token, language)) = shaped(&lower, mail::PURCHASE_SHAPES) {
         let command = Command::PurchaseOrderMail(purchase_order_number(token)?);
         return Some(Recognized { command, language });
@@ -902,6 +962,16 @@ const FORMS: &[(Kind, &str, &str)] = &[
         "Goods receipt PO-00000007",
     ),
     (Kind::Shipment, "Auftrag 42 versenden", "Ship order 42"),
+    (
+        Kind::AssemblyOrder,
+        "Montage für Auftrag 42 anlegen",
+        "Create assembly for order 42",
+    ),
+    (
+        Kind::AssemblyCompletion,
+        "Montage 7 fertigmelden",
+        "Complete assembly 7",
+    ),
 ];
 
 /// The fixed command sentences this person may use, in their language: the help when no
@@ -1032,7 +1102,9 @@ pub(super) fn validate(
         | Kind::OrderRemainderCancellation
         | Kind::OrderDeliveryDate
         | Kind::ReorderPurchaseOrders
-        | Kind::StockPurchaseOrder => {
+        | Kind::StockPurchaseOrder
+        | Kind::AssemblyOrder
+        | Kind::AssemblyCompletion => {
             return Err(InvalidArguments);
         }
     })
@@ -1099,6 +1171,8 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::QuotationMail(number) => mail::prepare(run, &number).await,
         Command::InvoiceMail(number) => mail::prepare_invoice(run, &number).await,
         Command::PurchaseOrderMail(number) => mail::prepare_purchase_order(run, &number).await,
+        Command::Assembly(number) => assembly::prepare_order(run, &number).await,
+        Command::AssemblyCompletion(number) => assembly::prepare_completion(run, &number).await,
     }
 }
 
@@ -1574,7 +1648,10 @@ pub(super) async fn order_entry(
     Ok(Some(directory["items"][0]["order"].take()))
 }
 
-async fn sales_order(run: &mut Run<'_>, number: &str) -> Result<Option<Uuid>, StatusCode> {
+pub(super) async fn sales_order(
+    run: &mut Run<'_>,
+    number: &str,
+) -> Result<Option<Uuid>, StatusCode> {
     let Some(order) = order_entry(run, number).await? else {
         return Ok(None);
     };
@@ -1841,7 +1918,19 @@ async fn prepare_shipment(run: &mut Run<'_>, number: &str) -> Result<(), StatusC
         };
         if let Some(now) = quantity(&line["ready"]).filter(|now| now.value.is_positive()) {
             ready.push(format!("{now} {}", part(line)));
-            body_lines.push(json!({"line_id": line_id, "quantity": line["ready"]}));
+            let mut shipped = json!({"line_id": line_id, "quantity": line["ready"]});
+            // Assembled pieces carry their serial numbers: proposed, never typed again.
+            let serials = line["serial_numbers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(count) = pieces(&line["ready"])
+                .and_then(|count| usize::try_from(count).ok())
+                .filter(|count| line["serial_numbered"] == true && *count <= serials.len())
+            {
+                shipped["serial_numbers"] = Value::Array(serials[..count].to_vec());
+            }
+            body_lines.push(shipped);
         }
         if let Some(later) =
             quantity(&line["outstanding"]).filter(|later| later.value.is_positive())
@@ -2531,6 +2620,26 @@ mod tests {
             (
                 "Ship order 42",
                 Command::Shipment("SO-00000042".into()),
+                Language::English,
+            ),
+            (
+                "Montage für Auftrag 42 anlegen",
+                Command::Assembly("SO-00000042".into()),
+                Language::German,
+            ),
+            (
+                "Create assembly for order 42",
+                Command::Assembly("SO-00000042".into()),
+                Language::English,
+            ),
+            (
+                "Montage 7 fertigmelden",
+                Command::AssemblyCompletion("AO-00000007".into()),
+                Language::German,
+            ),
+            (
+                "Complete assembly AO-00000007",
+                Command::AssemblyCompletion("AO-00000007".into()),
                 Language::English,
             ),
         ] {

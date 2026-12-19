@@ -61,6 +61,12 @@ pub(super) enum Tool {
     OrderDeliveryDate,
     /// What is below its minimum stock and the purchase orders that would bring it back up.
     ReorderProposal,
+    /// Assembly orders by number or by Sales order.
+    AssemblyOrders,
+    /// The released bill of materials of an article, if it has one.
+    ReleasedBoms,
+    /// The stock side of an assembly order: components reserved and outstanding.
+    AssemblyStock,
 }
 
 /// User-selected canonical identifiers the model can neither read nor choose.
@@ -78,7 +84,7 @@ pub(in crate::workspace) struct ShortageSelection {
 }
 
 impl Tool {
-    pub(super) const ALL: [Self; 27] = [
+    pub(super) const ALL: [Self; 30] = [
         Self::ArticleSearch,
         Self::ArticleBySku,
         Self::ArticleGet,
@@ -106,6 +112,9 @@ impl Tool {
         Self::DeliveryDate,
         Self::OrderDeliveryDate,
         Self::ReorderProposal,
+        Self::AssemblyOrders,
+        Self::ReleasedBoms,
+        Self::AssemblyStock,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -137,6 +146,9 @@ impl Tool {
             Self::DeliveryDate => "delivery_date",
             Self::OrderDeliveryDate => "order_delivery_date",
             Self::ReorderProposal => "reorder_proposal",
+            Self::AssemblyOrders => "assembly_orders",
+            Self::ReleasedBoms => "released_boms",
+            Self::AssemblyStock => "assembly_stock",
         }
     }
 
@@ -158,6 +170,9 @@ impl Tool {
                 | Self::DeliveryDate
                 | Self::OrderDeliveryDate
                 | Self::ReorderProposal
+                | Self::AssemblyOrders
+                | Self::ReleasedBoms
+                | Self::AssemblyStock
         )
     }
 
@@ -184,6 +199,8 @@ impl Tool {
             Self::SalesOrderById => Catalog::SalesOrder,
             Self::DeliveryDate | Self::OrderDeliveryDate => Catalog::DeliveryDate,
             Self::ReorderProposal => Catalog::Reorder,
+            Self::AssemblyOrders | Self::ReleasedBoms => Catalog::AssemblyOrder,
+            Self::AssemblyStock => Catalog::AssemblyCompletion,
         }
     }
 
@@ -202,7 +219,8 @@ impl Tool {
             | Self::PurchaseOrderReceipts
             | Self::OrderShipments
             | Self::StockCorrectionPreview
-            | Self::StockImportGet => Owner::Inventory,
+            | Self::StockImportGet
+            | Self::AssemblyStock => Owner::Inventory,
             Self::SalesOrderByNumber
             | Self::QuotationByNumber
             | Self::InvoiceByNumber
@@ -215,7 +233,7 @@ impl Tool {
             | Self::DeliveryDate
             | Self::OrderDeliveryDate
             | Self::ReorderProposal => Owner::Procurement,
-            Self::SalesProducts => Owner::Manufacturing,
+            Self::SalesProducts | Self::AssemblyOrders | Self::ReleasedBoms => Owner::Manufacturing,
             Self::SearchDocuments => Owner::Documents,
         }
     }
@@ -274,7 +292,10 @@ impl Tool {
             | Self::SalesOrderById
             | Self::DeliveryDate
             | Self::OrderDeliveryDate
-            | Self::ReorderProposal => "",
+            | Self::ReorderProposal
+            | Self::AssemblyOrders
+            | Self::ReleasedBoms
+            | Self::AssemblyStock => "",
         }
     }
 
@@ -468,7 +489,10 @@ pub(super) fn validate(
         | Tool::SalesOrderById
         | Tool::DeliveryDate
         | Tool::OrderDeliveryDate
-        | Tool::ReorderProposal => return Err(InvalidArguments),
+        | Tool::ReorderProposal
+        | Tool::AssemblyOrders
+        | Tool::ReleasedBoms
+        | Tool::AssemblyStock => return Err(InvalidArguments),
     };
     Ok(Invocation { tool, arguments })
 }
@@ -819,6 +843,50 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
             .into_iter()
             .collect(),
         Tool::PurchaseOrderByNumber => list(data, "items").filter_map(purchase_order).collect(),
+        Tool::AssemblyOrders => list(data, "items")
+            .filter_map(|order| {
+                let id = canonical(&order["id"])?;
+                Some(Citation {
+                    service: Owner::Manufacturing.service(),
+                    resource: "assembly_order",
+                    id: id.to_string(),
+                    label: label(&order["assembly_order_number"]),
+                    api: format!("/v1/manufacturing/assembly-orders/{id}"),
+                    ui: None,
+                    version: None,
+                    page: None,
+                    support: None,
+                    basis: Basis::CurrentFact,
+                })
+            })
+            .collect(),
+        Tool::ReleasedBoms => vec![Citation {
+            service: Owner::Manufacturing.service(),
+            resource: "boms",
+            id: String::new(),
+            label: None,
+            api: evidence(),
+            ui: None,
+            version: None,
+            page: None,
+            support: None,
+            basis: Basis::CurrentFact,
+        }],
+        Tool::AssemblyStock => canonical(&data["assembly_order_id"])
+            .map(|id| Citation {
+                service: Owner::Inventory.service(),
+                resource: "assembly_stock",
+                id: id.to_string(),
+                label: None,
+                api: evidence(),
+                ui: None,
+                version: None,
+                page: None,
+                support: None,
+                basis: Basis::CurrentFact,
+            })
+            .into_iter()
+            .collect(),
         Tool::PurchaseOrderReceipts => canonical(&data["purchase_order_id"])
             .map(|id| Citation {
                 service: Owner::Inventory.service(),
@@ -1200,6 +1268,49 @@ pub(super) async fn execute(
             let evidence = format!(
                 "/v1/inventory/sales-orders/{}/shipments",
                 argument("order_id")
+            );
+            return read(owners, Owner::Inventory, evidence, scope, bearer, |_| true).await;
+        }
+        Tool::AssemblyOrders => {
+            let query = {
+                let mut query = form_urlencoded::Serializer::new(String::new());
+                for key in ["number", "sales_order_id"] {
+                    if let Some(value) = invocation.arguments[key].as_str() {
+                        query.append_pair(key, value);
+                    }
+                }
+                query.finish()
+            };
+            let evidence = format!("/v1/manufacturing/assembly-orders?{query}");
+            return read(
+                owners,
+                Owner::Manufacturing,
+                evidence,
+                scope,
+                bearer,
+                |data| list(data, "items").next().is_some(),
+            )
+            .await;
+        }
+        Tool::ReleasedBoms => {
+            let query = form_urlencoded::Serializer::new(String::new())
+                .append_pair("sku", argument("sku"))
+                .finish();
+            let evidence = format!("/v1/manufacturing/boms?{query}&status=released&limit=1");
+            return read(
+                owners,
+                Owner::Manufacturing,
+                evidence,
+                scope,
+                bearer,
+                |data| list(data, "items").next().is_some(),
+            )
+            .await;
+        }
+        Tool::AssemblyStock => {
+            let evidence = format!(
+                "/v1/inventory/assembly-orders/{}",
+                argument("assembly_order_id")
             );
             return read(owners, Owner::Inventory, evidence, scope, bearer, |_| true).await;
         }

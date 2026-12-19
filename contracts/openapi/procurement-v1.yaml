@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.24.0
+  version: 1.25.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods.
 security:
   - AccessToken: []
@@ -1010,7 +1010,7 @@ paths:
         actor. One row per part (SKU and product revision) of the order: needed, physical stock,
         free stock and reserved for this order from Inventory's stock coverage (read with the
         caller's bearer), and drafted and ordered from this order's own purchase orders.
-        missing = needed - reserved - drafted - ordered, never negative. Released lines of
+        missing = needed - reserved - in_assembly - drafted - ordered, never negative. Released lines of
         changed or cancelled orders are not shown. A read; nothing is written.
       responses:
         '200':
@@ -3266,6 +3266,7 @@ components:
                     oneOf: [{ $ref: '#/components/schemas/CountQuantity' }, { type: 'null' }]
                   available: { $ref: '#/components/schemas/CountQuantity' }
                   reserved: { $ref: '#/components/schemas/CountQuantity' }
+                  in_assembly: { $ref: '#/components/schemas/CountQuantity', description: Built by open assembly orders of this order instead of bought. }
                   drafted: { $ref: '#/components/schemas/CountQuantity' }
                   ordered: { $ref: '#/components/schemas/CountQuantity' }
                   missing: { $ref: '#/components/schemas/CountQuantity' }

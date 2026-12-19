@@ -829,8 +829,10 @@ def check_order_purchasing(procurement, inventory):
         [line] = [lines[line_id] for line_id in part["line_ids"]]
         assert (part["needed"], part["reserved"], part["in_stock"], part["available"]) == (
             line["needed"], line["reserved"], line["in_stock"], line["available"])
-        count = {key: int(part[key]["value"]) for key in ("needed", "reserved", "drafted", "ordered", "missing")}
-        assert count["missing"] == max(0, count["needed"] - count["reserved"] - count["drafted"] - count["ordered"])
+        count = {key: int(part.get(key, {"value": "0"})["value"])
+                 for key in ("needed", "reserved", "in_assembly", "drafted", "ordered", "missing")}
+        assert count["missing"] == max(0, count["needed"] - count["reserved"] - count["in_assembly"]
+                                       - count["drafted"] - count["ordered"])
     missing = {part["sku"]: part["missing"] for part in example["availability"]["parts"]}
     proposed = [line for po in example["proposal"]["purchase_orders"] for line in po["lines"]]
     listed = proposed + example["proposal"]["unresolved"]

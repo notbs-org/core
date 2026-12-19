@@ -73,6 +73,10 @@ pub(super) enum Catalog {
     InvoiceMail,
     /// Prepare sending an issued purchase order to the supplier from the company mailbox.
     PurchaseOrderMail,
+    /// Prepare an assembly order for a Sales order line whose article has a released BOM.
+    AssemblyOrder,
+    /// Prepare reporting an assembly order as finished.
+    AssemblyCompletion,
     ManageUsers,
     ConfirmationReview,
     SupplierConfirmation,
@@ -188,6 +192,18 @@ impl Catalog {
                 "sales.invoice.read",
                 "master-data.partner.read",
             ],
+            Self::AssemblyOrder => &[
+                "manufacturing.assembly-order.create",
+                "manufacturing.assembly-order.read",
+                "manufacturing.plan.read",
+                "sales.order.read",
+                "inventory.reservation.read",
+            ],
+            Self::AssemblyCompletion => &[
+                "manufacturing.assembly-order.complete",
+                "manufacturing.assembly-order.read",
+                "inventory.reservation.read",
+            ],
             Self::OrderDeliveryDate => &[
                 "sales.order.change",
                 "sales.order.read",
@@ -237,7 +253,9 @@ impl Catalog {
             | Self::ConfirmationReview
             | Self::SupplierConfirmation
             | Self::AmendPurchase
-            | Self::PurchaseOrderMail => None,
+            | Self::PurchaseOrderMail
+            | Self::AssemblyOrder
+            | Self::AssemblyCompletion => None,
         }
     }
 }

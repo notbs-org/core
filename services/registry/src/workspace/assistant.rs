@@ -8,6 +8,7 @@
 //! scope, and never reaches a database.
 mod actions;
 mod amount;
+mod assembly;
 pub(super) mod confirmation;
 mod delivery;
 pub(super) mod from_mail;
