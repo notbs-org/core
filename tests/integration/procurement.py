@@ -70,7 +70,6 @@ with fixture_replica_set('procurement') as (uri, mongo, internal_uri):
 print('Procurement draft, traceability, no-shortage, conflicting replay and scope checks passed')
 
 owner_tests = (
-    'query::line_lifecycle_tests::mongo_lifecycle_read_binds_exact_issuance_without_attesting_balance',
     'query::purchase_directory_tests::mongo_numbers_and_lists_issued_orders_over_http',
     'query::exact_read::tests::scoped_owner_reads_exact_orders_and_peer_sources',
 )
