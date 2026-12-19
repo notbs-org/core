@@ -2,7 +2,7 @@ use crate::{
     delivery::{self, OrderCancelled, OrderChanged, OrderConfirmed, Outgoing},
     domain::{
         Actor, CancelOrder, ChangeOrder, CreateDraft, Draft, LegacyCreateDraft, Line, OrderView,
-        Product, ReduceOrder, Rejected, ServiceDone, Shipment, ShipmentTerms, Status, stored,
+        Product, ReduceOrder, Rejected, ServiceDone, Shipment, Status, stored,
     },
 };
 use mongodb::{
@@ -47,8 +47,6 @@ pub(crate) struct SavedOrder {
     /// replays return it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<Draft>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shipment_terms: Option<ShipmentTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmation: Option<Confirmation>,
     /// Change and cancel commands, for exact replays.
@@ -96,8 +94,6 @@ struct Confirmation {
     pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order_number: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shipment_terms: Option<ShipmentTerms>,
     /// The company profile revision the order confirmation and delivery notes print.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     letterhead_revision: Option<u32>,
@@ -158,7 +154,6 @@ impl Confirmation {
                 envelope_json: serde_json::to_string(&event).map_err(Error::custom)?,
                 pending: true,
                 order_number: Some(order_number),
-                shipment_terms: order.shipment_terms,
                 letterhead_revision: input.letterhead_revision,
             },
             confirmed,
@@ -244,13 +239,9 @@ impl PendingChange {
 }
 
 impl SavedOrder {
-    pub(crate) fn new(scope: Scope, mut input: CreateDraft, draft: Draft) -> Self {
-        // Keep the original stored input shape for older readers. The term
-        // applies to this order's single immutable draft line.
-        let shipment_terms = input.shipment_terms.take();
+    pub(crate) fn new(scope: Scope, input: CreateDraft, draft: Draft) -> Self {
         let mut order = Self::converted(scope, draft);
         order.input = Some(input);
-        order.shipment_terms = shipment_terms;
         order
     }
 
@@ -264,7 +255,6 @@ impl SavedOrder {
             input: None,
             draft,
             created: None,
-            shipment_terms: None,
             confirmation: None,
             commands: Vec::new(),
             events: Vec::new(),
@@ -281,11 +271,7 @@ impl SavedOrder {
         if self.draft.has_quotation_source() || self.created_by != scope.actor.to_string() {
             return false;
         }
-        let original = CreateDraft {
-            shipment_terms: self.shipment_terms,
-            ..saved.clone()
-        };
-        &original == input
+        saved == input
     }
 
     pub(crate) fn is_same_command_as(&self, other: &Self) -> bool {
@@ -293,7 +279,6 @@ impl SavedOrder {
             && self.input.is_some()
             && self.created_by == other.created_by
             && self.input == other.input
-            && self.shipment_terms == other.shipment_terms
     }
 
     /// The order's current state. Orders confirmed before multi-line orders kept the draft
@@ -308,22 +293,12 @@ impl SavedOrder {
         }
     }
 
-    fn terms(&self) -> Option<ShipmentTerms> {
-        match &self.confirmation {
-            Some(confirmation) => confirmation.shipment_terms,
-            None => self.shipment_terms,
-        }
-    }
-
     pub(crate) fn view(self) -> OrderView {
         self.current_view()
     }
 
     pub(crate) fn draft_view(self) -> OrderView {
-        self.created
-            .unwrap_or(self.draft)
-            .with_shipment_terms(self.shipment_terms)
-            .into_view()
+        self.created.unwrap_or(self.draft).into_view()
     }
 
     /// The `$set` fields that save `draft` and keep the first saved order.
@@ -415,7 +390,6 @@ impl SavedOrder {
 
     fn current_view(&self) -> OrderView {
         self.current()
-            .with_shipment_terms(self.terms())
             .into_view()
             .with_shipments(&self.shipments, &self.services_done)
     }
@@ -595,7 +569,7 @@ pub(crate) enum Mutation {
     Missing,
     /// Stale revision, or a command ID used for another command.
     Conflict,
-    /// The order is cancelled or has a dispatch, or the change breaks a Sales rule.
+    /// The order is cancelled, or the change breaks a Sales rule.
     Rejected,
 }
 

@@ -325,7 +325,7 @@ fn line_path<E>(sku: &str, revision: &str, component: &str) -> Result<String, Er
     Ok(format!("{path}/lines/{component}"))
 }
 
-/// Scoped BOM and production-run operations over the awaitable owner HTTP adapter.
+/// Scoped BOM and run operations over the awaitable owner HTTP adapter.
 /// The adapter owns identity, routing, deadlines, cancellation and body limits.
 pub struct AsyncClient<T, M = HttpMethod> {
     pub(crate) transport: AsyncScopedTransport<T, HttpRequest<M>>,

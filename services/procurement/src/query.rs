@@ -39,13 +39,10 @@ mod exact_read;
 #[cfg(test)]
 pub(crate) mod exact_write;
 mod expected_supply_http;
-mod line_lifecycle_http;
-mod line_lifecycle_store;
 mod manual_draft_http;
 mod manual_preview_http;
 mod order_purchasing_http;
 mod purchase_directory_http;
-mod receipt_timing;
 mod stock_purchasing_http;
 mod supplier_confirmation_http;
 mod supplier_invoice_export_http;
@@ -627,35 +624,12 @@ async fn printing(
 }
 
 pub(super) async fn serve() -> io::Result<()> {
-    let lifecycle_enabled =
-        line_lifecycle_http::enabled(env::var("NABS_PROCUREMENT_LINE_LIFECYCLE_PROOF").as_deref())?;
-    let receipt_timing_enabled = match env::var("NABS_PROCUREMENT_RECEIPT_TIMING_PROOF").as_deref()
-    {
-        Err(env::VarError::NotPresent) | Ok("0") => false,
-        Ok("1") => true,
-        _ => {
-            return Err(io::Error::other(
-                "Invalid Procurement receipt timing proof setting",
-            ));
-        }
-    };
-    let delivery_explanation_enabled =
-        match env::var("NABS_PROCUREMENT_DELIVERY_EXPLANATION_PROOF").as_deref() {
-            Err(env::VarError::NotPresent) | Ok("0") => false,
-            Ok("1") => true,
-            _ => {
-                return Err(io::Error::other(
-                    "Invalid Procurement delivery explanation proof setting",
-                ));
-            }
-        };
     let auth = Auth::load(
         &required("NABS_IDENTITY_POLICY")?,
         &required("NABS_ISSUER_JWKS")?,
     )?;
     let budget_policy = budget_approvals::load_policy()?.map(Arc::new);
     let store = Store::open().await?;
-    let lifecycle = line_lifecycle_http::routes(lifecycle_enabled, store.database());
     let terms = store.open_terms().await?;
     let approvals = store.open_approvals().await?;
     let manual_drafts = store.open_manual_drafts().await?;
@@ -719,16 +693,11 @@ pub(super) async fn serve() -> io::Result<()> {
                 mail_intake,
             ))
             .merge(supplier_confirmation_http::routes(confirmation_documents))
-            .merge(supplier_confirmation_http::observed_delivery_routes(
-                receipt_timing_enabled,
-                delivery_explanation_enabled,
-            ))
             .merge(expected_supply_http::routes())
             .merge(order_purchasing_http::routes())
             .merge(delivery_date_http::routes())
             .merge(stock_purchasing_http::routes())
             .merge(purchase_directory_http::routes())
-            .merge(lifecycle)
             .route(
                 "/v1/procurement/proposals/by-plan/{plan_id}/terms",
                 get(latest_terms)
@@ -792,10 +761,6 @@ mod receipt_source_tests;
 #[cfg(test)]
 #[path = "query/expected_supply_tests.rs"]
 mod expected_supply_tests;
-
-#[cfg(test)]
-#[path = "query/line_lifecycle_tests.rs"]
-mod line_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "query/purchase_directory_tests.rs"]

@@ -64,7 +64,7 @@ fn each(value: &str) -> Result<Quantity, ValueError> {
     Quantity::parse(value, EACH)
 }
 
-/// The v1 per-line order event (partial-delivery orders) and the dispatch wire carry whole EA
+/// The v1 per-line order event (partial-delivery orders) carries whole EA
 /// as `unit` plus `pieces` text. These two functions are the only conversions between that
 /// shape and [`Quantity`].
 pub(crate) fn v1_pieces(quantity: &Quantity) -> Option<String> {
@@ -151,12 +151,6 @@ pub(crate) struct CreateDraft {
     pub sku: String,
     pub product_revision: String,
     pub quantity: Quantity,
-    #[serde(
-        default,
-        deserialize_with = "explicit_shipment_terms",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub shipment_terms: Option<ShipmentTerms>,
 }
 
 /// A stored order command from before Sales used exact values.
@@ -169,8 +163,6 @@ pub(crate) struct LegacyCreateDraft {
     sku: String,
     product_revision: String,
     pieces: String,
-    #[serde(default)]
-    shipment_terms: Option<ShipmentTerms>,
 }
 
 impl TryFrom<LegacyCreateDraft> for CreateDraft {
@@ -183,22 +175,8 @@ impl TryFrom<LegacyCreateDraft> for CreateDraft {
             sku: old.sku,
             product_revision: old.product_revision,
             quantity: each(&old.pieces)?,
-            shipment_terms: old.shipment_terms,
         })
     }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum ShipmentTerms {
-    ShipComplete,
-}
-
-fn explicit_shipment_terms<'de, D>(value: D) -> Result<Option<ShipmentTerms>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    ShipmentTerms::deserialize(value).map(Some)
 }
 
 impl CreateDraft {
@@ -435,8 +413,6 @@ pub(crate) struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discount_percent: Option<Decimal>,
     net: Money,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shipment_terms: Option<ShipmentTerms>,
     /// Where the catalog price came from a quantity break: the quantity the break starts at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     price_break_from: Option<Quantity>,
@@ -456,8 +432,6 @@ pub(crate) struct LegacyLine {
     unit: Unit,
     pieces: String,
     unit_price: String,
-    #[serde(default)]
-    shipment_terms: Option<ShipmentTerms>,
 }
 
 impl TryFrom<LegacyLine> for Line {
@@ -466,7 +440,7 @@ impl TryFrom<LegacyLine> for Line {
     fn try_from(old: LegacyLine) -> Result<Self, ValueError> {
         let Unit::Each = old.unit;
         let price = price_per_each(&old.unit_price).ok_or(ValueError::Syntax("unit price"))?;
-        let mut line = Self::new(
+        Self::new(
             old.id,
             old.sku,
             Some(old.product_revision),
@@ -474,9 +448,7 @@ impl TryFrom<LegacyLine> for Line {
             each(&old.pieces)?,
             price,
             None,
-        )?;
-        line.shipment_terms = old.shipment_terms;
-        Ok(line)
+        )
     }
 }
 
@@ -631,7 +603,6 @@ impl Line {
             unit_price,
             discount_percent,
             net,
-            shipment_terms: None,
             price_break_from: None,
             manual_price: false,
         })
@@ -853,14 +824,6 @@ impl Draft {
             [line] => Some(line),
             _ => None,
         }
-    }
-
-    pub(crate) fn with_shipment_terms(mut self, terms: Option<ShipmentTerms>) -> Self {
-        // Terms exist only for the single-line preview order created with them.
-        if let [line] = self.offer.lines_mut() {
-            line.shipment_terms = terms;
-        }
-        self
     }
 
     pub(crate) fn confirmed(mut self, timestamp: String, message_id: Uuid) -> Self {
@@ -1115,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn draft_input_uses_quantity_and_requires_explicit_terms_when_present() {
+    fn draft_input_uses_quantity() {
         let mut body = json!({
             "id": Uuid::new_v4(),
             "customer_id": Uuid::new_v4(),
@@ -1125,18 +1088,9 @@ mod tests {
         });
         let draft: CreateDraft = serde_json::from_value(body.clone()).unwrap();
         assert!(draft.is_valid());
-        assert_eq!(draft.shipment_terms, None);
         assert_eq!(serde_json::to_value(draft).unwrap(), body);
-
         body["shipment_terms"] = "ship-complete".into();
-        let draft: CreateDraft = serde_json::from_value(body.clone()).unwrap();
-        assert_eq!(draft.shipment_terms, Some(ShipmentTerms::ShipComplete));
-        assert_eq!(serde_json::to_value(draft).unwrap(), body);
-
-        for invalid in [serde_json::Value::Null, "partial".into(), true.into()] {
-            body["shipment_terms"] = invalid;
-            assert!(serde_json::from_value::<CreateDraft>(body.clone()).is_err());
-        }
+        assert!(serde_json::from_value::<CreateDraft>(body.clone()).is_err());
         body.as_object_mut().unwrap().remove("shipment_terms");
         for quantity in [
             json!("10"),
@@ -1257,7 +1211,6 @@ mod tests {
                     "unit": "EA",
                     "pieces": "10",
                     "unit_price": "2490.00",
-                    "shipment_terms": "ship-complete",
                 },
                 "currency": "EUR",
                 "total": "24900.00",
@@ -1280,7 +1233,6 @@ mod tests {
                 "quantity": {"value": "10", "unit": "EA"},
                 "unit_price": {"amount": "2490", "currency": "EUR", "per": {"value": "1", "unit": "EA"}},
                 "net": {"amount": "24900.00", "currency": "EUR"},
-                "shipment_terms": "ship-complete",
             })
         );
         assert_eq!(view["currency"], "EUR");

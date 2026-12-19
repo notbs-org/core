@@ -2675,17 +2675,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nabs-procurement"
-version = "0.2.0"
-dependencies = [
- "nabs-owner-http",
- "serde",
- "serde_json",
- "time",
- "uuid",
-]
-
-[[package]]
 name = "nabs-record-file"
 version = "0.1.0"
 dependencies = [

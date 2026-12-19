@@ -301,7 +301,6 @@ pub(crate) mod tests {
             sku: "NM-1000".into(),
             product_revision: "A".into(),
             quantity: nabs_values::Quantity::parse("2", "EA").unwrap(),
-            shipment_terms: None,
         };
         let address = json!({
             "street": "Example 1", "postal_code": "12345", "city": "Example", "country": "DE"
@@ -332,7 +331,6 @@ pub(crate) mod tests {
             envelope_json: String::new(),
             pending: false,
             order_number: Some("SO-00000012".into()),
-            shipment_terms: None,
             letterhead_revision: None,
         });
         let mut value = serde_json::to_value(&order).unwrap();
@@ -352,7 +350,6 @@ pub(crate) mod tests {
             envelope_json: String::new(),
             pending: false,
             order_number: Some("SO-00000012".into()),
-            shipment_terms: None,
             letterhead_revision: None,
         });
         let line = order.draft.offer().lines()[0].id;

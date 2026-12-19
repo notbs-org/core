@@ -1,8 +1,8 @@
 # nabs-sales
 
 Transport-independent client for the Sales HTTP v1 API: orders (draft, confirm, read), the order
-directory and business-number lookup, quotations (create, issue, decide, convert), partial-delivery
-orders and the ship-complete dispatch preview. Pieces and EUR amounts stay exact wire strings.
+directory and business-number lookup, quotations (create, issue, decide, convert) and
+partial-delivery orders. Pieces and EUR amounts stay exact wire strings.
 
 ```rust
 use nabs_sales::{AsyncClient, AsyncScopedTransport, CombinedDirectoryQuery, DirectoryFilter, OrderNumber};
@@ -25,11 +25,8 @@ quotations. No feature flags.
 - Each call invokes the adapter once; there are no automatic retries. Writes take caller-generated
   IDs so an uncertain result can be replayed deliberately with the identical command.
 - After a timeout or unusable write response, read the current state before acting again.
-  `Error::DispatchOutcomeUnknown` marks this for dispatch requests.
-- `409` responses are typed: `Error::AmbiguousOrderNumber`, `Error::DispatchConflict`, or a
-  revision conflict on quotations (reload and show current owner data).
-- Responses are size-capped (`ORDER_READ_MAX_BYTES`, `COMBINED_DIRECTORY_MAX_BYTES`,
-  `DISPATCH_MAX_BYTES`); async routes require `application/json` and `Cache-Control: no-store`.
+- `409` responses are typed: `Error::AmbiguousOrderNumber` or a revision conflict on quotations
+  (reload and show current owner data).
+- Responses are size-capped (`ORDER_READ_MAX_BYTES`, `COMBINED_DIRECTORY_MAX_BYTES`); async routes require `application/json` and `Cache-Control: no-store`.
 - `Sales-Order-Number` header occurrences are kept in `SalesResponse::order_number_headers`.
 - Scope headers grant nothing; Sales authorizes every call. Directory pages are live.
-- `DispatchState::Shipped` attests stock posting only, not carrier handoff or customer receipt.

@@ -185,7 +185,6 @@ impl TryFrom<OrderBody> for PartialOrder {
         if !(2..=8).contains(&body.lines.len())
             || !body.lines.iter().all(|line| {
                 line_ids.insert(line.id)
-                    && line.shipment_terms.is_none()
                     && validate_product(&line.sku, &line.product_revision).is_ok()
             })
         {

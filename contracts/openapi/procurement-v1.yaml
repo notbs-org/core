@@ -967,38 +967,6 @@ paths:
         '403': { description: Missing scoped purchase order read grant }
         '404': { description: No issued batch for this plan in the authorized scope }
         '503': { description: Owner data cannot be read or verified within the operation limit }
-  /v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/lifecycle:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - $ref: '#/components/parameters/ReceiptPlan'
-      - $ref: '#/components/parameters/ReceiptPurchaseOrder'
-      - $ref: '#/components/parameters/ReceiptPurchaseLine'
-    get:
-      operationId: getPreviewPurchaseLineLifecycle
-      description: >
-        Local proof enabled explicitly by the Procurement operator. Requires
-        procurement.purchase-order.read in the verified tenant and organization.
-        Identifies exactly one immutable issued line under the selected plan.
-        May include an explicit synthetic Procurement fixture attestation.
-        Absent, expired or future-dated attestations are omitted. Operational
-        lifecycle and outstanding quantity remain unavailable. Issuance
-        observation time does not establish lifecycle or receipt freshness.
-        No receipt projection or Inventory checkpoint is consulted and no
-        transition is exposed.
-      responses:
-        '200':
-          description: Exact issued line with explicit unavailable lifecycle and balance
-          headers:
-            Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PurchaseLineLifecycleEvidence' }
-        '400': { description: Invalid scope selectors or plan/purchase order/purchase line identifiers }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Missing scoped purchase order read grant }
-        '404': { description: Proof disabled or no matching visible issued line in the selected plan and scope }
-        '503': { description: Procurement cannot read or verify the proof data within the operation limit }
   /v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/receipt-source:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -2761,60 +2729,6 @@ components:
               revision: { $ref: '#/components/schemas/OptionalRevision' }
               unit: { type: string, const: EA }
               ordered_pieces: { $ref: '#/components/schemas/Pieces' }
-    PurchaseLineLifecycleEvidence:
-      type: object
-      additionalProperties: false
-      required: [tenant_id, organization_id, plan_id, order_id, line_id, batch_id, purchase_order_id, purchase_line_id, sku, revision, unit, ordered_pieces, issued_at, issuance_observed_at, lifecycle_status, balance_status, outstanding_pieces]
-      properties:
-        tenant_id: { $ref: '#/components/schemas/CanonicalId' }
-        organization_id: { $ref: '#/components/schemas/CanonicalId' }
-        plan_id: { $ref: '#/components/schemas/CanonicalId' }
-        order_id:
-          $ref: '#/components/schemas/CanonicalId'
-          description: Source Sales order ID from issuance.
-        line_id:
-          $ref: '#/components/schemas/CanonicalId'
-          description: Source Sales line ID from issuance.
-        batch_id: { $ref: '#/components/schemas/CanonicalId' }
-        purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
-        purchase_line_id: { $ref: '#/components/schemas/CanonicalId' }
-        sku: { $ref: '#/components/schemas/Sku' }
-        revision: { $ref: '#/components/schemas/OptionalRevision' }
-        unit: { const: EA }
-        ordered_pieces:
-          $ref: '#/components/schemas/Pieces'
-          description: Original immutable issued quantity.
-        issued_at: { type: string, format: date-time }
-        issuance_observed_at:
-          type: string
-          format: date-time
-          description: UTC time after reading issuance; no lifecycle revision, receipt watermark, or shared snapshot.
-        lifecycle_status: { const: unavailable }
-        lifecycle_attestation:
-          $ref: '#/components/schemas/SyntheticPurchaseLineLifecycleAttestation'
-        balance_status: { const: unavailable }
-        outstanding_pieces: { type: 'null' }
-    SyntheticPurchaseLineLifecycleAttestation:
-      type: object
-      additionalProperties: false
-      description: >
-        Immutable synthetic assertion bound to the enclosing tenant,
-        organization, plan, batch, purchase order and line. Revision 1 is local
-        to this fixture fact and conveys no compatibility with an Inventory
-        checkpoint. This is not operational closure or cancellation.
-      required: [state, revision, source, source_id, recorded_at, valid_until]
-      properties:
-        state: { type: string, enum: [closed, cancelled] }
-        revision: { type: integer, const: 1 }
-        source: { const: synthetic_procurement_fixture }
-        source_id:
-          $ref: '#/components/schemas/CanonicalId'
-          description: Stable fixture assertion reference scoped to the enclosing issued line.
-        recorded_at: { type: string, format: date-time }
-        valid_until:
-          type: string
-          format: date-time
-          description: Exclusive end of fixture visibility, not a balance freshness guarantee.
     Proposal:
       type: object
       required: [proposal_id, plan_id, order_id, line_id, status, bom, lines]

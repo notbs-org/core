@@ -791,7 +791,7 @@ paths:
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
         '413': { description: 'Command body over 32 KiB' }
         '415': { description: Unsupported command media type }
-        '422': { description: 'The order is a draft or cancelled, a line is unknown, below what shipped or not reduced, nothing is open, every line would go (cancel the order instead), or it has a dispatch' }
+        '422': { description: 'The order is a draft or cancelled, a line is unknown, below what shipped or not reduced, nothing is open, or every line would go (cancel the order instead)' }
         '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/service-lines/{line_id}/done:
     parameters:
@@ -1115,63 +1115,6 @@ paths:
                 properties:
                   code: { const: ambiguous_order_number }
         '503': { description: Storage unavailable }
-  /v1/sales/orders/{order_id}/lines/{line_id}/dispatch:
-    parameters:
-      - $ref: '#/components/parameters/Tenant'
-      - $ref: '#/components/parameters/Organization'
-      - { in: path, name: order_id, required: true, schema: { $ref: '#/components/schemas/DispatchUuid' } }
-      - { in: path, name: line_id, required: true, schema: { $ref: '#/components/schemas/DispatchUuid' } }
-    get:
-      operationId: getPreviewSalesDispatch
-      x-contract-status: proposed
-      description: >
-        Requires sales.order.read in the verified tenant and organization. Recover the saved dispatch by exact
-        order and line, including after a new sign-in. A pending dispatch attests only to a saved request.
-        Sales reports shipped only after accepting the matching committed Inventory stock result.
-      responses:
-        '200': { $ref: '#/components/responses/DispatchStatus' }
-        '400': { description: Invalid scope or selector }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing required scoped grant }
-        '404':
-          description: No dispatch visible for this order and line in the authorized scope
-          headers:
-            Cache-Control: { $ref: '#/components/headers/DispatchNoStore' }
-        '503': { description: Dispatch state cannot be safely verified }
-    post:
-      operationId: requestPreviewShipCompleteDispatch
-      x-contract-status: proposed
-      description: >
-        Requires sales.order.read and the proposed sales.order.dispatch grant in the verified tenant and
-        organization. This explicit action is only for the synthetic line with persisted ship-complete terms.
-        Require the exact confirmed order revision and all outstanding pieces; a request for six against ten
-        outstanding is a conflict and saves no intent. Sales saves one dispatch, its actor and its pending
-        Inventory command atomically. Acceptance does not verify current stock or ship any goods.
-        The same currently authorized actor's exact retry returns the saved dispatch with its current state.
-        A different command for the same line, or reuse of a scoped command ID with changed input or actor,
-        cannot replace or duplicate it.
-      externalDocs:
-        url: ../dispatch-preview-v1.md
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RequestShipCompleteDispatch' }
-      responses:
-        '202': { $ref: '#/components/responses/DispatchRequested' }
-        '200': { $ref: '#/components/responses/DispatchStatus' }
-        '400': { description: 'Invalid scope, selector or command shape' }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing required scoped grant }
-        '404': { description: No matching order and line in the authorized scope }
-        '409':
-          description: Order revision changed, line ineligible, quantity not ship-complete, or conflicting command
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/DispatchConflict' }
-        '413': { description: Command body exceeds the 1024 byte limit }
-        '415': { description: Unsupported command media type }
-        '503': { description: Safe validation or a confirmed write outcome is unavailable; reopen or retry exactly }
   /v1/assistant/tools:
     get:
       operationId: listAssistantToolsSales
@@ -1239,8 +1182,6 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/QuotationDecisionCommand' }
-  headers:
-    DispatchNoStore: { required: true, schema: { type: string, const: no-store } }
   responses:
     Invoice:
       description: Issued invoice as saved, including on an exact replay.
@@ -1277,20 +1218,6 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Order' }
-    DispatchRequested:
-      description: Durable Sales intent awaiting matching committed Inventory evidence
-      headers:
-        Cache-Control: { $ref: '#/components/headers/DispatchNoStore' }
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/PendingDispatch' }
-    DispatchStatus:
-      description: Sales dispatch status; shipped includes the reference to Inventory's committed stock posting
-      headers:
-        Cache-Control: { $ref: '#/components/headers/DispatchNoStore' }
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Dispatch' }
   schemas:
     InvoiceItem:
       type: object
@@ -1572,7 +1499,7 @@ components:
         sku: { $ref: '#/components/schemas/PartialLineInput/properties/sku' }
         product_revision: { $ref: '#/components/schemas/PartialLineInput/properties/product_revision' }
         unit: { const: EA }
-        pieces: { $ref: '#/components/schemas/DispatchPieces' }
+        pieces: { $ref: '#/components/schemas/WholePieces' }
         shipment_terms: { const: partial-delivery }
     QuotationNumber:
       type: string
@@ -1814,9 +1741,6 @@ components:
         sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
         product_revision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}$' }
         quantity: { $ref: '#/components/schemas/LineQuantity' }
-        shipment_terms:
-          const: ship-complete
-          description: Explicit term accepted only for the authorized synthetic execution preview line. Omission does not authorize dispatch; confirmation freezes the term.
     LineQuantity:
       description: >-
         Sales rule for one line: whole EA from 1 through 1000 for goods, or hours (H) above 0
@@ -1845,65 +1769,10 @@ components:
       properties:
         amount: { pattern: '^(?:0|[1-9][0-9]{0,17})\.[0-9]{2}(?![\s\S])' }
         currency: { const: EUR }
-    DispatchUuid:
-      type: string
-      format: uuid
-      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])'
-      not: { const: '00000000-0000-0000-0000-000000000000' }
-    DispatchPieces:
+    WholePieces:
       description: Exact whole EA in canonical decimal notation, from 1 through 1000.
       type: string
       pattern: '^(?:[1-9][0-9]{0,2}|1000)(?![\s\S])'
-    RequestShipCompleteDispatch:
-      type: object
-      additionalProperties: false
-      required: [command_id, expected_revision, pieces]
-      properties:
-        command_id: { $ref: '#/components/schemas/DispatchUuid' }
-        expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
-        pieces: { $ref: '#/components/schemas/DispatchPieces' }
-    DispatchConflict:
-      type: object
-      additionalProperties: false
-      required: [code]
-      properties:
-        code: { enum: [order_changed, dispatch_ineligible, ship_complete_required, dispatch_conflict] }
-    DispatchSnapshot:
-      type: object
-      required: [dispatch_id, order_id, line_id, order_revision, terms, sku, product_revision, unit, pieces, requested_at]
-      properties:
-        dispatch_id: { $ref: '#/components/schemas/DispatchUuid' }
-        order_id: { $ref: '#/components/schemas/DispatchUuid' }
-        line_id: { $ref: '#/components/schemas/DispatchUuid' }
-        order_revision: { type: integer, minimum: 1, maximum: 4294967295 }
-        terms: { const: ship-complete }
-        sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
-        product_revision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])' }
-        unit: { const: EA }
-        pieces: { $ref: '#/components/schemas/DispatchPieces' }
-        requested_at: { type: string, format: date-time }
-    PendingDispatch:
-      description: Pieces requested but no matched stock-posting evidence is recorded.
-      allOf:
-        - $ref: '#/components/schemas/DispatchSnapshot'
-      unevaluatedProperties: false
-      required: [state]
-      properties:
-        state: { const: pending }
-    ShippedDispatch:
-      description: The same quantity was physically posted by Inventory; this is not proof of carrier or customer acceptance.
-      allOf:
-        - $ref: '#/components/schemas/DispatchSnapshot'
-      unevaluatedProperties: false
-      required: [state, posting_id, posted_at]
-      properties:
-        state: { const: shipped }
-        posting_id: { $ref: '#/components/schemas/DispatchUuid' }
-        posted_at: { type: string, format: date-time }
-    Dispatch:
-      oneOf:
-        - $ref: '#/components/schemas/PendingDispatch'
-        - $ref: '#/components/schemas/ShippedDispatch'
     Draft:
       allOf:
         - $ref: '#/components/schemas/Snapshot'
@@ -2086,9 +1955,6 @@ components:
         net:
           description: 'quantity × unit_price / per × (1 − discount_percent / 100), rounded once (half-up, ties away from zero) to the currency''s minor digits.'
           $ref: '#/components/schemas/Money'
-        shipment_terms:
-          const: ship-complete
-          description: Explicit terms saved for this preview line, from the frozen snapshot after confirmation. Omitted on lines without reviewed terms.
         price_break_from:
           description: The catalog price came from the article's quantity break starting at this quantity (#803). Absent for the single price, a manual price and older lines.
           $ref: '#/components/schemas/LineQuantity'

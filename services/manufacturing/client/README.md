@@ -1,7 +1,7 @@
 # nabs-manufacturing
 
 Scoped client for the Manufacturing HTTP API: BOM directory, detail, explosion and where-used reads,
-BOM draft authoring and release, production runs, standalone stock runs and measured KG runs
+BOM draft authoring and release, standalone stock runs and measured KG runs
 (including planned yield and gross requirement previews). Quantities are exact decimal strings
 (`WholeEa`, `KgQuantity`).
 
@@ -31,6 +31,6 @@ No feature flags. `Peer` comes from `nabs-owner-http` with `hyper-transport`.
 - Draft edits, discard and release carry the expected version. Run writes take caller-generated
   IDs; `RunWriteOutcome` separates new from replayed replies.
 - Transport failure, `503` or an unusable success reply is uncertain
-  (`ProductionRunError::Uncertain`): read back before deciding. The client never retries or reads
+  (`RunError::Uncertain`): read back before deciding. The client never retries or reads
   back automatically, and a `404` after an interrupted write does not prove it did not commit.
 - Recording a run does not post stock; Inventory does that separately.

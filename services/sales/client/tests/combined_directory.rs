@@ -2,7 +2,7 @@ use nabs_owner_http::{ResponseMetadata, ResponseWithMetadata};
 use nabs_sales::{
     AsyncClient, AsyncScopedTransport, COMBINED_DIRECTORY_MAX_BYTES, COMBINED_DIRECTORY_PATH,
     CombinedDirectoryEntry, CombinedDirectoryQuery, DirectoryFilter, Error, Method, OrderState,
-    PartialOrderState, Request, Response, Scope, ShipmentTerms, ValidationError,
+    PartialOrderState, Request, Response, Scope, ValidationError,
 };
 use serde_json::{Value, json};
 use std::{
@@ -92,7 +92,6 @@ fn overlapping_uuids_paginate_with_the_same_scope_filter_and_limit() {
     };
     assert_eq!(*order_number, None);
     assert!(matches!(order.state, OrderState::Confirmed { .. }));
-    assert_eq!(order.line.shipment_terms, Some(ShipmentTerms::ShipComplete));
     assert_eq!(order.id, ORDER);
     assert_eq!(order.total.as_str(), "12.50");
 

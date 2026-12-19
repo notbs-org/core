@@ -462,13 +462,6 @@ impl Batch {
         }
     }
 
-    pub(super) fn source_sales_line(&self) -> Result<(Uuid, Uuid), IssueFailure> {
-        if self.source_order_id.is_nil() || self.source_line_id.is_nil() {
-            return Err(IssueFailure::Unavailable);
-        }
-        Ok((self.source_order_id, self.source_line_id))
-    }
-
     pub(super) fn confirmation_line(
         &self,
         supplier_code: &str,

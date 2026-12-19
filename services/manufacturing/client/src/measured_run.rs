@@ -1,10 +1,9 @@
 //! Manufacturing's v2 measured-material contract, also referenced by Inventory v2.
 
 use crate::{
-    AsyncClient, Error, InputError, ProblemCode, ProductionRunError, RunConflict, RunWriteOutcome,
-    Scope,
+    AsyncClient, Error, InputError, ProblemCode, RunConflict, RunError, RunWriteOutcome, Scope,
     client::{check_revision, check_scope, check_sku},
-    production_run::{decode_bounded, run_id},
+    run::{decode_bounded, run_id},
 };
 use nabs_owner_http::{Method, Request, ResponseWithMetadata, Uuid};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
@@ -411,13 +410,13 @@ where
         sku: &str,
         revision: &str,
         intent: &ReleaseMeasuredDefinition,
-    ) -> Result<RunWriteOutcome<MeasuredDefinition>, ProductionRunError<E>> {
-        let path = definition_path(sku, revision).map_err(ProductionRunError::Request)?;
+    ) -> Result<RunWriteOutcome<MeasuredDefinition>, RunError<E>> {
+        let path = definition_path(sku, revision).map_err(RunError::Request)?;
         intent
             .validate(sku)
-            .map_err(|error| ProductionRunError::Request(Error::InvalidInput(error)))?;
+            .map_err(|error| RunError::Request(Error::InvalidInput(error)))?;
         let request = measured_request(self.transport.scope(), Method::Put, path, Some(intent))
-            .map_err(ProductionRunError::Request)?;
+            .map_err(RunError::Request)?;
         self.write_measured(request, |saved: &MeasuredDefinition| {
             saved.valid_for(sku, revision) && intent.matches(&saved.materials)
         })
@@ -446,24 +445,22 @@ where
         run: Uuid,
         definition: &MeasuredDefinition,
         actuals: &MeasuredRunActuals,
-    ) -> Result<RunWriteOutcome<MeasuredRunCompletion>, ProductionRunError<E>> {
+    ) -> Result<RunWriteOutcome<MeasuredRunCompletion>, RunError<E>> {
         let scope = self.transport.scope();
-        let path = completion_path(run).map_err(ProductionRunError::Request)?;
+        let path = completion_path(run).map_err(RunError::Request)?;
         let expected = actuals
             .pinned_materials(definition)
-            .map_err(|error| ProductionRunError::Request(Error::InvalidInput(error)))?;
+            .map_err(|error| RunError::Request(Error::InvalidInput(error)))?;
         if !MeasuredMaterialActual::reconciles(
             &definition.sku,
             &definition.revision,
             expected.iter(),
             actuals.unexplained_variance,
         ) {
-            return Err(ProductionRunError::Request(Error::InvalidInput(
-                InputError::Quantity,
-            )));
+            return Err(RunError::Request(Error::InvalidInput(InputError::Quantity)));
         }
         let request = measured_request(scope, Method::Post, path, Some(actuals))
-            .map_err(ProductionRunError::Request)?;
+            .map_err(RunError::Request)?;
         self.write_measured(request, |saved: &MeasuredRunCompletion| {
             saved.valid_for(run, scope)
                 && saved.definition_sku == definition.sku
@@ -496,12 +493,12 @@ where
         &self,
         request: Request<M>,
         matches: impl FnOnce(&R) -> bool,
-    ) -> Result<RunWriteOutcome<R>, ProductionRunError<E>> {
+    ) -> Result<RunWriteOutcome<R>, RunError<E>> {
         let reply = self
             .transport
             .send(request, MAX_REPLY_BYTES)
             .await
-            .map_err(|error| ProductionRunError::Uncertain(Error::Transport(error)))?;
+            .map_err(|error| RunError::Uncertain(Error::Transport(error)))?;
         match reply.response.status {
             200 => decode_bounded(reply, MAX_REPLY_BYTES, matches).map(RunWriteOutcome::Replayed),
             201 => decode_bounded(reply, MAX_REPLY_BYTES, matches).map(RunWriteOutcome::Created),
@@ -513,16 +510,16 @@ where
                         }
                         _ => RunConflict::Other,
                     });
-                    return Err(ProductionRunError::Conflict(code));
+                    return Err(RunError::Conflict(code));
                 }
                 error => Err(error),
             },
             400 | 401 | 403 | 404 | 413 | 415 | 422 => {
-                return Err(ProductionRunError::Request(measured_error(&reply)));
+                return Err(RunError::Request(measured_error(&reply)));
             }
             _ => Err(measured_error(&reply)),
         }
-        .map_err(ProductionRunError::Uncertain)
+        .map_err(RunError::Uncertain)
     }
 }
 

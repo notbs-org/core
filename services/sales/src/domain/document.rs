@@ -369,7 +369,6 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             unit_price: item.unit_price.clone(),
             discount_percent: item.discount_percent,
             net: item.net,
-            shipment_terms: None,
             price_break_from: None,
             manual_price: false,
         };

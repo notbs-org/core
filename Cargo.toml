@@ -12,7 +12,6 @@ members = [
     "services/article-delivery",
     "services/inventory",
     "services/procurement",
-    "services/procurement/client",
     "services/registry",
     "services/manufacturing",
     "services/manufacturing/client",

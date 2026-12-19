@@ -3,31 +3,24 @@
 mod client;
 mod combined_directory;
 mod directory;
-mod dispatch;
 mod order;
 mod partial;
 mod quotation;
 mod values;
 
-pub use client::{
-    AsyncClient, Client, DISPATCH_MAX_BYTES, Error, ORDER_READ_MAX_BYTES, SalesResponse,
-};
+pub use client::{AsyncClient, Client, Error, ORDER_READ_MAX_BYTES, SalesResponse};
 pub use combined_directory::{
     COMBINED_DIRECTORY_MAX_BYTES, COMBINED_DIRECTORY_PATH, CombinedDirectoryEntry,
     CombinedDirectoryPage, CombinedDirectoryQuery,
 };
 pub use directory::{DirectoryEntry, DirectoryFilter, DirectoryPage, DirectoryQuery};
-pub use dispatch::{
-    Dispatch, DispatchConflict, DispatchRequestOutcome, DispatchSnapshot, DispatchState,
-    RequestDispatch,
-};
 pub use nabs_owner_http::{
     AsyncScopedTransport, Method, Request, Response, Scope, ScopedTransport,
 };
 pub use nabs_partner_catalog::Profile;
 pub use order::{
     ConfirmOrder, Confirmation, CreateDraft, Currency, CustomerSnapshot, LineSnapshot, Order,
-    OrderState, ShipmentTerms, Unit,
+    OrderState, Unit,
 };
 pub use partial::{
     ConfirmedPartialLine, CreatePartialOrder, PartialDelivery, PartialLineInput, PartialOrder,

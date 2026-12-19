@@ -17,12 +17,6 @@ pub struct CreateDraft {
     pub sku: String,
     pub product_revision: String,
     pub pieces: Pieces,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub shipment_terms: Option<ShipmentTerms>,
 }
 
 impl CreateDraft {
@@ -38,7 +32,6 @@ impl CreateDraft {
             && order.line.sku == self.sku
             && order.line.product_revision == self.product_revision
             && order.line.pieces == self.pieces
-            && order.line.shipment_terms == self.shipment_terms
             && order.source_quotation.is_none()
     }
 }
@@ -191,12 +184,6 @@ pub struct LineSnapshot {
     pub unit: Unit,
     pub pieces: Pieces,
     pub unit_price: Money,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub shipment_terms: Option<ShipmentTerms>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -209,12 +196,6 @@ pub enum Unit {
 pub enum Currency {
     #[serde(rename = "EUR")]
     Eur,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ShipmentTerms {
-    ShipComplete,
 }
 
 pub(crate) fn validate_offer(

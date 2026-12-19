@@ -16,9 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / ".nabs-preview"
 ISSUER = "https://127.0.0.1:9443/realms/nabs-preview"
 ORIGIN = "http://127.0.0.1:4200"
-EXECUTION_REALM = "nabs-execution"
-EXECUTION_ISSUER = f"https://127.0.0.1:19443/realms/{EXECUTION_REALM}"
-EXECUTION_ORIGIN = "http://127.0.0.1:14200"
 SCOPED_DEMO_REALM = "nabs-alpha3-demo"
 SCOPED_DEMO_ISSUER = f"https://127.0.0.1:9443/realms/{SCOPED_DEMO_REALM}"
 SCOPED_DEMO_PROFILE = ROOT / "contracts/examples/identity/alpha3-scoped-demo-principal.json"
@@ -39,7 +36,6 @@ BUDGET_PREVIEW = os.getenv("NABS_PREVIEW_BUDGET_APPROVALS") == "1"
 ISSUANCE_PREVIEW = os.getenv("NABS_PREVIEW_PURCHASE_ISSUANCE") == "1"
 RECEIVING_PREVIEW = os.getenv("NABS_PREVIEW_RECEIVING") == "1"
 SUPPLIER_QUOTE_PROOF = os.getenv("NABS_PREVIEW_SUPPLIER_QUOTE_PROOF") == "1"
-MATERIAL_EVIDENCE_PROOF = os.getenv("NABS_PREVIEW_MATERIAL_EVIDENCE_PROOF") == "1"
 PURCHASE_READ = "procurement.purchase-order.read"
 PURCHASE_ISSUE = "procurement.purchase-order.issue"
 PACK_READ = "master-data.article-pack-rule.read"
@@ -47,25 +43,6 @@ PACK_WRITE = "master-data.article-pack-rule.write"
 QUOTE_READ = "procurement.supplier-quote-draft.read"
 QUOTE_WRITE = "procurement.supplier-quote-draft.write"
 CATALOG_STEWARD = ("catalog-steward", "bcd39949-bac3-4fdb-ae0c-18af79e2b9d1")
-EXECUTION_ROLES = {
-    "manufacturing-releaser": ("a14f4575-645d-464d-b761-e934a411ce34", [
-        "sales.order.read", "inventory.material-plan.read", "inventory.production-readiness.read",
-        "manufacturing.production-run.read", "manufacturing.production-run.release",
-    ]),
-    "manufacturing-completer": ("77fdd437-656f-4696-9dbb-fc948592ee30", [
-        "sales.order.read", "manufacturing.production-run.read", "manufacturing.production-run.complete",
-    ]),
-    "sales-dispatcher": ("e10bb4e1-669c-46c9-94c9-a5b00b6d6851", [
-        "sales.order.read", "inventory.reservation.read", "sales.order.dispatch",
-    ]),
-}
-MATERIAL_EVIDENCE_ROLE = {
-    "material-evidence-planner": ("1d227475-9d43-46db-af55-58a20d8b15ce", [
-        "inventory.material-plan.read",
-        "manufacturing.plan.read",
-        "inventory.production-readiness.read",
-    ]),
-}
 if BUDGET_PREVIEW:
     USERS.update({name: subject for name, (subject, _) in APPROVERS.items()})
 if BUDGET_PREVIEW and ISSUANCE_PREVIEW:
@@ -85,13 +62,7 @@ def grant(scope, permissions):
     return {"tenant_id": scope[0], "organization_id": scope[1], "permissions": permissions}
 
 
-def execution_roles(issuer):
-    if issuer == EXECUTION_ISSUER and MATERIAL_EVIDENCE_PROOF:
-        return EXECUTION_ROLES | MATERIAL_EVIDENCE_ROLE
-    return EXECUTION_ROLES
-
-
-def identity_policy(issuer=ISSUER, *, execution=False):
+def identity_policy(issuer=ISSUER):
     principals = {
         USERS["production"]: {"actor_id": USERS["production"], "grants": [grant(NOVA, [
             "manufacturing.plan.read", "master-data.article.read", "master-data.article.register",
@@ -130,7 +101,7 @@ def identity_policy(issuer=ISSUER, *, execution=False):
             "procurement.purchase-order.receipt-source.read",
             "inventory.purchase-receipt.read", "inventory.purchase-receipt.post",
         ])]}
-    if issuer == ISSUER and not execution and SUPPLIER_QUOTE_PROOF:
+    if issuer == ISSUER and SUPPLIER_QUOTE_PROOF:
         principals[USERS["production"]]["grants"][0]["permissions"].extend([
             PACK_READ, QUOTE_READ, QUOTE_WRITE,
         ])
@@ -138,17 +109,12 @@ def identity_policy(issuer=ISSUER, *, execution=False):
         principals[steward] = {"actor_id": steward, "grants": [grant(NOVA, [
             PACK_READ, PACK_WRITE, "master-data.unit.register",
         ])]}
-    if execution:
-        for subject, permissions in execution_roles(issuer).values():
-            principals[subject] = {"actor_id": subject, "grants": [grant(NOVA, permissions)]}
     return {"issuer": issuer, "audience": AUDIENCE, "principals": principals}
 
 
-def preview_accounts(execution):
+def preview_accounts():
     users = dict(USERS)
-    if execution:
-        users.update((name, subject) for name, (subject, _) in execution_roles(EXECUTION_ISSUER).items())
-    elif SUPPLIER_QUOTE_PROOF:
+    if SUPPLIER_QUOTE_PROOF:
         username, subject = CATALOG_STEWARD
         users[username] = subject
     return users
@@ -166,7 +132,7 @@ def seed_client(users):
                                   }}]}]
 
 
-def prepare(demo=DEMO, *, execution=False, scoped_demo=False):
+def prepare(demo=DEMO, *, scoped_demo=False):
     if scoped_demo:
         realm, origin = SCOPED_DEMO_REALM, ORIGIN
         principal = json.loads(SCOPED_DEMO_PROFILE.read_text())
@@ -178,15 +144,11 @@ def prepare(demo=DEMO, *, execution=False, scoped_demo=False):
             raise SystemExit("The receiving test realm requires both the budget and purchase issuance preview options")
         if ISSUANCE_PREVIEW and not BUDGET_PREVIEW:
             raise SystemExit("The purchase issuance preview requires NABS_PREVIEW_BUDGET_APPROVALS=1")
-        if execution and not RECEIVING_PREVIEW:
-            raise SystemExit("The isolated execution realm requires the receiving proof")
-        issuer = EXECUTION_ISSUER if execution else ISSUER
-        origin = EXECUTION_ORIGIN if execution else ORIGIN
-        realm = EXECUTION_REALM if execution else "nabs-preview"
-        users = preview_accounts(execution)
-        policy = identity_policy(issuer, execution=execution)
+        origin, realm = ORIGIN, "nabs-preview"
+        users = preview_accounts()
+        policy = identity_policy()
     if demo.exists():
-        if execution or scoped_demo:
+        if scoped_demo:
             raise SystemExit("The isolated realm must start in a fresh directory")
         if not (demo / "credentials.json").is_file():
             raise SystemExit("Incomplete preview identity directory; inspect it before retrying")
@@ -249,10 +211,8 @@ def seed_token(demo=DEMO):
         return json.load(response)["access_token"]
 
 
-def configure(demo=DEMO, *, execution=False, scoped_demo=False):
-    issuer = EXECUTION_ISSUER if execution else ISSUER
-    if scoped_demo:
-        issuer = SCOPED_DEMO_ISSUER
+def configure(demo=DEMO, *, scoped_demo=False):
+    issuer = SCOPED_DEMO_ISSUER if scoped_demo else ISSUER
     if json.loads((demo / "identity-policy.json").read_text())["issuer"] != issuer:
         raise SystemExit("The identity directory belongs to another preview")
     provider = opener(demo)
@@ -266,8 +226,6 @@ def configure(demo=DEMO, *, execution=False, scoped_demo=False):
                 config = {"issuer": issuer, "clientId": CLIENT}
                 if scoped_demo:
                     save(demo / "demo-oidc.json", config)
-                elif execution:
-                    save(demo / "demo-oidc.json", dict(config, executionPreview=True))
                 else:
                     save(demo / "demo-oidc.json", config, 0o644)
                 return
@@ -284,16 +242,13 @@ if __name__ == "__main__":
         configure()
     elif sys.argv[1:] == ["seed-token"]:
         print(seed_token())
-    elif len(sys.argv) == 3 and sys.argv[1] in (
-        "prepare-execution", "configure-execution", "prepare-scoped-demo", "configure-scoped-demo",
-    ):
+    elif len(sys.argv) == 3 and sys.argv[1] in ("prepare-scoped-demo", "configure-scoped-demo"):
         command = sys.argv[1]
         directory = Path(sys.argv[2]).resolve()
         if (directory.is_relative_to(DEMO.resolve()) or not directory.parent.is_dir()
                 or directory.parent.stat().st_mode & 0o077):
             raise SystemExit("Use a separate identity directory under a private temporary directory")
         action = prepare if command.startswith("prepare-") else configure
-        action(directory, execution=command.endswith("-execution"),
-               scoped_demo=command.endswith("-scoped-demo"))
+        action(directory, scoped_demo=True)
     else:
-        raise SystemExit("Usage: preview-identity.py prepare|configure|seed-token|{prepare,configure}-{execution,scoped-demo} DIR")
+        raise SystemExit("Usage: preview-identity.py prepare|configure|seed-token|{prepare,configure}-scoped-demo DIR")

@@ -1,12 +1,12 @@
-//! Scoped Rust client for Manufacturing BOM structure, requirements and production runs.
+//! Scoped Rust client for Manufacturing BOM structure, requirements, stock runs and measured runs.
 
 mod authoring;
 mod client;
 mod error;
 mod measured_run;
 mod preview;
-mod production_run;
 mod read;
+mod run;
 mod stock_run;
 mod values;
 
@@ -22,11 +22,7 @@ pub use nabs_owner_http::{AsyncScopedTransport, Response, Scope, ScopedTransport
 pub use preview::{
     GROSS_REQUIREMENTS_PATH, GrossMaterial, GrossNode, GrossRequirements, GrossRequirementsDemand,
 };
-pub use production_run::{
-    MeasuredPieces, ProductionRun, ProductionRunError, ProductionRunInput, ProductionRunKey,
-    RecordProductionRunCompletion, RecordedProductionRunCompletion, ReleaseProductionRun,
-    ReleasedProductionRun, RunConflict, RunWriteOutcome,
-};
 pub use read::*;
+pub use run::{MeasuredPieces, RunConflict, RunError, RunWriteOutcome};
 pub use stock_run::{StockRunActuals, StockRunCompletion, StockRunInput, StockRunUnitRolePin};
 pub use values::{Unit, WholeEa};

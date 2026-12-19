@@ -1,10 +1,8 @@
 use crate::{
     ConfirmOrder, Confirmation, ConvertQuotation, CreateDraft, CreateQuotation, DIRECTORY_PATH,
-    Decision, DirectoryPage, DirectoryQuery, Dispatch, DispatchConflict, DispatchRequestOutcome,
-    DispatchState, IssueQuotation, Method, ORDERS_PATH, Order, OrderState, QUOTATIONS_PATH,
-    Quotation, QuotationPage, QuotationQuery, QuotationState, Request, RequestDispatch, Response,
-    Scope, ScopedTransport, UpdateQuotation, ValidationError, check_id,
-    dispatch::{ConflictBody, DispatchBody},
+    Decision, DirectoryPage, DirectoryQuery, IssueQuotation, Method, ORDERS_PATH, Order,
+    OrderState, QUOTATIONS_PATH, Quotation, QuotationPage, QuotationQuery, QuotationState, Request,
+    Response, Scope, ScopedTransport, UpdateQuotation, ValidationError, check_id,
 };
 use nabs_owner_http::{
     AsyncScopedTransport, ExchangeError, MetadataError, ResponseWithMetadata, check_exchange,
@@ -26,8 +24,6 @@ pub struct SalesResponse {
 /// Inventory's collected-body ceiling for a v1 order read. The adapter applies
 /// the same limit while reading from the network.
 pub const ORDER_READ_MAX_BYTES: usize = 32 * 1024;
-/// Collected-body ceiling for the dispatch snapshot and typed conflict.
-pub const DISPATCH_MAX_BYTES: usize = 4 * 1024;
 
 #[non_exhaustive]
 pub enum Error<E> {
@@ -43,10 +39,6 @@ pub enum Error<E> {
     Conflict,
     /// More than one visible Sales order has the exact business number.
     AmbiguousOrderNumber,
-    DispatchConflict(DispatchConflict),
-    /// Sales may already have saved the intent. Read back the exact line or
-    /// deliberately replay the original command, scope and verified actor.
-    DispatchOutcomeUnknown(Box<Error<E>>),
     /// Sales may already have saved the partial-order command.
     PartialOrderOutcomeUnknown(Box<Error<E>>),
     PayloadTooLarge,
@@ -90,10 +82,6 @@ impl<E> fmt::Display for Error<E> {
             Self::NotFound => "Sales resource not found in the selected scope",
             Self::Conflict => "Sales command conflicts with saved state",
             Self::AmbiguousOrderNumber => "multiple Sales orders have this business number",
-            Self::DispatchConflict(_) => "Sales dispatch was rejected",
-            Self::DispatchOutcomeUnknown(error) => {
-                return write!(f, "Sales dispatch outcome uncertain: {error}");
-            }
             Self::PartialOrderOutcomeUnknown(error) => {
                 return write!(f, "Sales partial-order outcome uncertain: {error}");
             }
@@ -479,120 +467,6 @@ where
                 .decode_bounded(ORDER_READ_MAX_BYTES)
                 .map_err(|_| Error::InvalidResponse)?,
         )
-    }
-
-    /// Reopen the dispatch for the exact order and line, including after an
-    /// uncertain command. The owner verifies `sales.order.read` in scope.
-    pub async fn dispatch(&self, order_id: Uuid, line_id: Uuid) -> Result<Dispatch, Error<E>> {
-        let path = dispatch_path(self.transport.scope(), order_id, line_id)?;
-        let request = Request::encode(Method::Get, path, None::<&()>).map_err(|_| Error::Encode)?;
-        let response = check_exchange(
-            self.transport.send(request, DISPATCH_MAX_BYTES).await,
-            |reply| reply.response.status,
-            &[200, 404],
-        )
-        .map_err(Error::from_exchange)?;
-        if response.response.status == 404 {
-            response
-                .metadata
-                .require_no_store()
-                .map_err(Error::ResponseMetadata)?;
-            return Err(Error::NotFound);
-        }
-        decode_dispatch(response, order_id, line_id)
-    }
-
-    /// Send once. The owner verifies both `sales.order.read` and
-    /// `sales.order.dispatch` in scope, and decides ship-complete eligibility.
-    pub async fn request_dispatch(
-        &self,
-        order_id: Uuid,
-        line_id: Uuid,
-        command: &RequestDispatch,
-    ) -> Result<DispatchRequestOutcome, Error<E>> {
-        let path = dispatch_path(self.transport.scope(), order_id, line_id)?;
-        check_id(command.command_id).map_err(Error::InvalidInput)?;
-        let request =
-            Request::encode(Method::Post, path, Some(command)).map_err(|_| Error::Encode)?;
-        let result = check_exchange(
-            self.transport.send(request, DISPATCH_MAX_BYTES).await,
-            |reply| reply.response.status,
-            &[200, 202, 409],
-        )
-        .map_err(|error| match error {
-            ExchangeError::Status(400 | 401 | 403 | 404 | 413 | 415 | 503)
-            | ExchangeError::Transport(_) => Error::from_exchange(error),
-            ExchangeError::Status(status) => Error::UnexpectedStatus(status),
-        })
-        .and_then(|response| dispatch_outcome(response, order_id, line_id, command));
-        result.map_err(|error| match error {
-            Error::Transport(_)
-            | Error::Unavailable
-            | Error::UnexpectedStatus(_)
-            | Error::ResponseMetadata(_)
-            | Error::InvalidResponse => Error::DispatchOutcomeUnknown(Box::new(error)),
-            _ => error,
-        })
-    }
-}
-
-fn dispatch_path<E>(scope: Scope, order_id: Uuid, line_id: Uuid) -> Result<String, Error<E>> {
-    check_scope(scope)?;
-    check_id(order_id)
-        .and_then(|()| check_id(line_id))
-        .map_err(Error::InvalidInput)?;
-    Ok(format!("{ORDERS_PATH}/{order_id}/lines/{line_id}/dispatch"))
-}
-
-fn decode_dispatch<E>(
-    reply: ResponseWithMetadata,
-    order_id: Uuid,
-    line_id: Uuid,
-) -> Result<Dispatch, Error<E>> {
-    reply
-        .metadata
-        .require_no_store()
-        .map_err(Error::ResponseMetadata)?;
-    reply
-        .metadata
-        .require_json()
-        .map_err(Error::ResponseMetadata)?;
-    reply
-        .response
-        .decode_bounded::<DispatchBody>(DISPATCH_MAX_BYTES)
-        .ok()
-        .and_then(|body| body.for_line(order_id, line_id))
-        .ok_or(Error::InvalidResponse)
-}
-
-fn dispatch_outcome<E>(
-    reply: ResponseWithMetadata,
-    order_id: Uuid,
-    line_id: Uuid,
-    command: &RequestDispatch,
-) -> Result<DispatchRequestOutcome, Error<E>> {
-    let status = reply.response.status;
-    if status == 409 {
-        reply
-            .metadata
-            .require_json()
-            .map_err(Error::ResponseMetadata)?;
-        let body: ConflictBody = reply
-            .response
-            .decode_bounded(DISPATCH_MAX_BYTES)
-            .map_err(|_| Error::InvalidResponse)?;
-        return Err(Error::DispatchConflict(body.code));
-    }
-    let dispatch = decode_dispatch(reply, order_id, line_id)?;
-    if dispatch.snapshot.order_revision != command.expected_revision
-        || dispatch.snapshot.pieces != command.pieces
-    {
-        return Err(Error::InvalidResponse);
-    }
-    match (status, &dispatch.state) {
-        (202, DispatchState::Pending) => Ok(DispatchRequestOutcome::Accepted(dispatch.snapshot)),
-        (200, _) => Ok(DispatchRequestOutcome::Replayed(dispatch)),
-        _ => Err(Error::InvalidResponse),
     }
 }
 

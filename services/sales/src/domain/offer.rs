@@ -320,6 +320,7 @@ impl Offer {
         &self.lines
     }
 
+    #[cfg(test)]
     pub(super) fn lines_mut(&mut self) -> &mut [Line] {
         &mut self.lines
     }

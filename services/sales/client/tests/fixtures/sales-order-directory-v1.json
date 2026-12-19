@@ -25,7 +25,7 @@
               "language": "de"
             }
           },
-          "line": {"id": "22000000-0000-4000-8000-000000000001", "sku": "FIXTURE-1", "product_revision": "A", "name": "Fixture one", "unit": "EA", "pieces": "10", "unit_price": "1.25", "shipment_terms": "ship-complete"},
+          "line": {"id": "22000000-0000-4000-8000-000000000001", "sku": "FIXTURE-1", "product_revision": "A", "name": "Fixture one", "unit": "EA", "pieces": "10", "unit_price": "1.25"},
           "currency": "EUR",
           "total": "12.50"
         }

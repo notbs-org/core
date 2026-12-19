@@ -1,6 +1,4 @@
-use super::{
-    Api, LOOKUP_TIMEOUT, SAVE_TIMEOUT, authorize, bounded, purchase_identity, receipt_timing,
-};
+use super::{Api, LOOKUP_TIMEOUT, SAVE_TIMEOUT, authorize, bounded, purchase_identity};
 use crate::{
     Scope,
     budget_policy::JsonObject,
@@ -17,17 +15,13 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{
-        DefaultBodyLimit, FromRequest, Path, Query, RawQuery, Request, State,
-        rejection::QueryRejection,
-    },
+    extract::{DefaultBodyLimit, FromRequest, Path, RawQuery, Request, State},
     http::{HeaderMap, StatusCode, header},
     routing::{get, post},
 };
-use receipt_timing::assessment::{self, Assessment};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::{sync::Semaphore, time::Instant};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 const BODY_LIMIT: usize = 8 * 1024;
@@ -57,25 +51,6 @@ pub(super) fn routes(documents: Option<Arc<DocumentsOwner>>) -> Router<Api> {
             "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/delivery-reliability",
             get(delivery_reliability),
         )
-}
-
-pub(super) fn observed_delivery_routes(timing: bool, explanation: bool) -> Router<Api> {
-    let mut router = Router::new();
-    let slots = Arc::new(Semaphore::new(super::MAX_OPERATIONS));
-    if timing {
-        let slots = slots.clone();
-        router = router.route(
-            "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/delivery-reliability/receipt-timing",
-            get(move |state, headers, path, query| reliability_with_timing(state, headers, path, query, slots)),
-        );
-    }
-    if explanation {
-        router = router.route(
-            "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/delivery-reliability/explanation",
-            get(move |state, headers, path, query| observed_delivery(state, headers, path, query, slots)),
-        );
-    }
-    router
 }
 
 #[derive(Deserialize)]
@@ -214,122 +189,18 @@ async fn delivery_reliability(
         &api.operations.clone(),
         Instant::now() + LOOKUP_TIMEOUT,
         async move {
-            let (evidence, _) = reliability_evidence(&api, scope, target).await?;
+            let evidence = reliability_evidence(&api, scope, target).await?;
             Ok(Json(evidence))
         },
     )
     .await
 }
 
-#[derive(Serialize)]
-struct ReliabilityWithTiming {
-    commitment_evidence: DeliveryReliability,
-    receipt_timing: Option<receipt_timing::Timing>,
-}
-
-async fn reliability_with_timing(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    Path(path): Path<LinePath>,
-    RawQuery(query): RawQuery,
-    slots: Arc<Semaphore>,
-) -> Result<Json<ReliabilityWithTiming>, StatusCode> {
-    let scope = purchase_identity(&api.auth, &headers, false)?.into();
-    let target = path.target()?;
-    if query.is_some() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    Ok(Json(
-        timing_evidence(api, &headers, scope, target, slots).await?,
-    ))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeliveryQuery {
-    business_zone: String,
-}
-
-#[derive(Serialize)]
-struct ObservedDelivery {
-    tenant_id: Uuid,
-    organization_id: Uuid,
-    evidence: ReliabilityWithTiming,
-    assessment: Assessment,
-}
-
-async fn observed_delivery(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    Path(path): Path<LinePath>,
-    query: Result<Query<DeliveryQuery>, QueryRejection>,
-    slots: Arc<Semaphore>,
-) -> Result<Json<ObservedDelivery>, StatusCode> {
-    let scope: Scope = purchase_identity(&api.auth, &headers, false)?.into();
-    let target = path.target()?;
-    let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
-    let zone = assessment::business_zone(&query.business_zone).ok_or(StatusCode::BAD_REQUEST)?;
-    let evidence = timing_evidence(api, &headers, scope, target, slots).await?;
-    let commitment = &evidence.commitment_evidence;
-    let assessment = Assessment::observe(
-        evidence.receipt_timing.as_ref(),
-        &commitment.line.ordered_pieces,
-        commitment
-            .original_confirmation
-            .as_ref()
-            .map(CommitmentEvidence::confirmed_delivery_date),
-        query.business_zone,
-        &zone,
-    );
-    Ok(Json(ObservedDelivery {
-        tenant_id: scope.tenant_id,
-        organization_id: scope.organization_id,
-        evidence,
-        assessment,
-    }))
-}
-
-async fn timing_evidence(
-    api: Api,
-    headers: &HeaderMap,
-    scope: Scope,
-    target: Target,
-    slots: Arc<Semaphore>,
-) -> Result<ReliabilityWithTiming, StatusCode> {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let deadline = Instant::now() + LOOKUP_TIMEOUT;
-    let (commitment_evidence, issued) = bounded(&api.operations.clone(), deadline, async move {
-        reliability_evidence(&api, scope, target).await
-    })
-    .await?;
-    // Inventory re-enters Procurement to authorize the source. Do not retain a
-    // local database operation slot while waiting on that owner round trip.
-    let receipt_timing = match slots.try_acquire() {
-        Ok(_permit) => {
-            receipt_timing::read(
-                bearer,
-                scope,
-                issued.batch(),
-                &commitment_evidence.line,
-                deadline,
-            )
-            .await
-        }
-        Err(_) => None,
-    };
-    Ok(ReliabilityWithTiming {
-        commitment_evidence,
-        receipt_timing,
-    })
-}
-
 async fn reliability_evidence(
     api: &Api,
     scope: Scope,
     target: Target,
-) -> Result<(DeliveryReliability, purchase_store::Record), StatusCode> {
+) -> Result<DeliveryReliability, StatusCode> {
     let issued = api
         .terms
         .purchases()
@@ -349,7 +220,7 @@ async fn reliability_evidence(
         Some((original, latest)) => (Some(original), Some(latest)),
         None => (None, None),
     };
-    let evidence = DeliveryReliability {
+    Ok(DeliveryReliability {
         plan_id: target.plan_id,
         batch_id: batch.batch_id(),
         line,
@@ -362,8 +233,7 @@ async fn reliability_evidence(
             "accepted_receipt_timeline_at_cutoff",
             "business_date_cutoff",
         ],
-    };
-    Ok((evidence, issued))
+    })
 }
 
 async fn apply(

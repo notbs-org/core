@@ -1,7 +1,7 @@
 use crate::{
-    AsyncClient, Error, InputError, MeasuredPieces, ProblemCode, ProductionRunError, RunConflict,
+    AsyncClient, Error, InputError, MeasuredPieces, ProblemCode, RunConflict, RunError,
     RunWriteOutcome, Scope, Unit, WholeEa, client,
-    production_run::{MAX_INPUTS, MAX_PIECES, MAX_RESPONSE_BYTES, decode, run_id},
+    run::{MAX_INPUTS, MAX_PIECES, MAX_RESPONSE_BYTES, decode, run_id},
 };
 use nabs_owner_http::{Method, Request, ResponseWithMetadata, Uuid};
 use serde::{Deserialize, Serialize};
@@ -147,9 +147,9 @@ where
         &self,
         run: Uuid,
         actuals: &StockRunActuals,
-    ) -> Result<RunWriteOutcome<StockRunCompletion>, ProductionRunError<E>> {
+    ) -> Result<RunWriteOutcome<StockRunCompletion>, RunError<E>> {
         if !(1..=MAX_INPUTS).contains(&actuals.inputs.len()) {
-            return Err(ProductionRunError::Request(Error::InvalidInput(
+            return Err(RunError::Request(Error::InvalidInput(
                 InputError::RunInputs,
             )));
         }
@@ -157,15 +157,15 @@ where
         actuals.inputs.sort_unstable_by(|a, b| a.sku.cmp(&b.sku));
         actuals
             .validate()
-            .map_err(|error| ProductionRunError::Request(Error::InvalidInput(error)))?;
+            .map_err(|error| RunError::Request(Error::InvalidInput(error)))?;
         let scope = self.transport.scope();
         let request = completion_request(scope, Method::Post, run, Some(&actuals))
-            .map_err(ProductionRunError::Request)?;
+            .map_err(RunError::Request)?;
         let reply = self
             .transport
             .send(request, MAX_RESPONSE_BYTES)
             .await
-            .map_err(|error| ProductionRunError::Uncertain(Error::Transport(error)))?;
+            .map_err(|error| RunError::Uncertain(Error::Transport(error)))?;
         let matches =
             |saved: &StockRunCompletion| saved.valid_for(run, scope) && saved.actuals == actuals;
         match reply.response.status {
@@ -185,14 +185,14 @@ where
                     }),
                     _ => None,
                 };
-                return Err(ProductionRunError::Conflict(code));
+                return Err(RunError::Conflict(code));
             }
             400 | 401 | 403 | 404 | 413 | 415 | 422 => {
-                return Err(ProductionRunError::Request(completion_error(&reply)));
+                return Err(RunError::Request(completion_error(&reply)));
             }
             _ => Err(completion_error(&reply)),
         }
-        .map_err(ProductionRunError::Uncertain)
+        .map_err(RunError::Uncertain)
     }
 }
 

@@ -1,7 +1,7 @@
 use super::{
     AsyncClient, Error, InputError, KgQuantity, MICRO, MeasuredDefinition, MeasuredMaterialPin,
-    MeasuredMaterialRole, Method, ProductionRunError, Request, ResponseWithMetadata,
-    RunWriteOutcome, Scope, definition_path, format_decimal, measured_request, parse_decimal,
+    MeasuredMaterialRole, Method, Request, ResponseWithMetadata, RunError, RunWriteOutcome, Scope,
+    definition_path, format_decimal, measured_request, parse_decimal,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::future::Future;
@@ -103,8 +103,8 @@ where
         sku: &str,
         revision: &str,
         planned_yield: PlannedYield,
-    ) -> Result<RunWriteOutcome<PlannedYield>, ProductionRunError<E>> {
-        let path = definition_path(sku, revision).map_err(ProductionRunError::Request)?;
+    ) -> Result<RunWriteOutcome<PlannedYield>, RunError<E>> {
+        let path = definition_path(sku, revision).map_err(RunError::Request)?;
         let intent = PlannedYieldBody { planned_yield };
         let request = measured_request(
             self.transport.scope(),
@@ -112,7 +112,7 @@ where
             format!("{path}/planned-yield"),
             Some(&intent),
         )
-        .map_err(ProductionRunError::Request)?;
+        .map_err(RunError::Request)?;
         match self
             .write_measured(request, |saved: &PlannedYieldBody| {
                 saved.planned_yield == planned_yield

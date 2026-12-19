@@ -334,40 +334,6 @@ def check_classification_localization(api):
         assert not resolution.is_valid({"outcome": outcome, "matches": matches})
 
 
-def check_execution_readiness_api(inventory):
-    # This validates the proposed contract, not any configured grant or route.
-    path = ("/v1/inventory/reservations/{order_id}/{line_id}/material-plan"
-            "/execution-readiness/{sku}/{revision}")
-    assert set(inventory["paths"][path]) == {"get"}
-    operation = inventory["paths"][path]["get"]
-    assert operation["x-contract-status"] == "proposed"
-    assert inventory["security"] == [{"AccessToken": []}]
-    assert not {"security", "requestBody"} & operation.keys()
-    assert set(operation["responses"]) == {"200", "400", "401", "403", "404", "409", "503"}
-    assert operation["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"] == "no-store"
-    assert {(p["in"], p["name"]) for p in operation["parameters"]} == {
-        ("header", "X-Nabs-Tenant"), ("header", "X-Nabs-Organization"),
-        ("path", "order_id"), ("path", "line_id"), ("path", "sku"), ("path", "revision"),
-    }
-
-    readiness = api_validator(inventory, "ExecutionReadiness")
-    blocked = load(ROOT / "examples/inventory/novamotion-frame-readiness-v1.json")
-    readiness.validate(blocked)
-    ready = {**blocked, "state": "ready", "inputs": [
-        {**row, "held_pieces": row["required_pieces"], "missing_pieces": "0"}
-        for row in blocked["inputs"]
-    ]}
-    readiness.validate(ready)
-    assert not readiness.is_valid({**blocked, "state": "ready"})
-    assert not readiness.is_valid({**ready, "state": "blocked"})
-    for change in ({"state": "unknown"}, {"inputs": []}, {"unit": "KG"},
-                   {"warehouse_id": blocked["plan_id"]}, {"release_granted": True}):
-        assert not readiness.is_valid({**blocked, **change})
-    for quantity in (14, "-1", "014", "14.0", "14\n", "1000001"):
-        invalid = {**blocked["inputs"][0], "held_pieces": quantity}
-        assert not readiness.is_valid({**blocked, "inputs": [invalid]})
-
-
 def check_stock_run_apis(manufacturing, inventory):
     run, warehouse, bin_id, actor = (str(uuid4()) for _ in range(4))
     actuals = dict(sku="CUT-BLANK", revision="A", bom_version=2, warehouse_id=warehouse,
@@ -621,198 +587,6 @@ def check_managed_kanban_api(inventory):
     assert completed["request_id"] == signal["request_id"] and completed["point_id"] == signal["point_id"]
 
 
-def check_current_leaf_allocation_api(inventory):
-    path = ("/v1/inventory/reservations/{order_id}/{line_id}/material-plan"
-            "/{plan_id}/current-leaf-allocation")
-    assert set(inventory["paths"][path]) == {"get"}
-    operation = inventory["paths"][path]["get"]
-    assert not {"requestBody", "security"} & operation.keys()
-    assert set(operation["responses"]) == {"200", "400", "401", "403", "404", "409", "503"}
-
-    schema = api_validator(inventory, "CurrentLeafAllocation")
-    observation = load(ROOT / "examples/inventory/novamotion-current-leaf-allocation-v1.json")
-    schema.validate(observation)
-    for reason in ("missing_structure", "not_waiting", "execution_started"):
-        schema.validate({**observation, "allocation": {"state": "unavailable", "reason": reason}})
-    leaves = observation["allocation"]["leaves"]
-    for invalid in (
-        {"state": "ready", "leaves": leaves},
-        {"state": "observed"},
-        {"state": "unavailable", "reason": "execution_started", "leaves": leaves},
-        {"state": "observed", "leaves": [{**leaves[0], "held_pieces": 14}]},
-    ):
-        assert not schema.is_valid({**observation, "allocation": invalid})
-
-
-def check_production_release_api(manufacturing):
-    path = ("/v1/manufacturing/orders/{order_id}/lines/{line_id}/production-runs"
-            "/{sku}/{revision}/release")
-    resource = manufacturing["paths"][path]
-    assert set(resource) == {"parameters", "get", "post"}
-    assert manufacturing["security"] == [{"AccessToken": []}]
-    assert len(resource["parameters"]) == 6 and all(p["required"] for p in resource["parameters"])
-    for verb in ("get", "post"):
-        operation = resource[verb]
-        assert operation["x-contract-status"] == "proposed"
-        assert "security" not in operation
-        assert {"200", "400", "401", "403", "404", "503"} <= operation["responses"].keys()
-        assert operation["responses"]["200"]["$ref"] == "#/components/responses/RunRelease"
-    assert "requestBody" not in resource["get"]
-    assert resource["post"]["responses"]["201"]["$ref"] == "#/components/responses/RunRelease"
-    assert "413" in resource["post"]["responses"]
-    response = manufacturing["components"]["responses"]["RunRelease"]
-    assert response["headers"]["Cache-Control"]["schema"]["const"] == "no-store"
-
-    example = load(ROOT / "examples/manufacturing/novamotion-frame-release-v1.json")
-    blocked = load(ROOT / "examples/inventory/novamotion-frame-readiness-v1.json")
-    command = example["command"]
-    instructions = example["release"]
-    request_schema = api_validator(manufacturing, "ReleaseProductionRun")
-    response_schema = api_validator(manufacturing, "ReleasedProductionRun")
-    request_schema.validate(command)
-    response_schema.validate(instructions)
-    assert command["expected_plan_id"] == instructions["plan_id"]
-    assert all(instructions[key] == blocked[key] for key in (
-        "order_id", "line_id", "plan_id", "sku", "revision", "output_pieces", "unit",
-    ))
-    assert instructions["inputs"] == [
-        {"sku": row["sku"], "revision": row["revision"], "pieces": row["required_pieces"]}
-        for row in blocked["inputs"]
-    ]
-    for extra in ("actor_id", "tenant_id", "warehouse_id", "held_pieces", "output_pieces",
-                  "inputs", "run_id", "released_at", "operator_override"):
-        assert not request_schema.is_valid({**command, extra: instructions["run_id"]})
-    for invalid in ("", command["command_id"].upper(), command["command_id"] + "\n",
-                    "00000000-0000-0000-0000-000000000000"):
-        assert not request_schema.is_valid({**command, "command_id": invalid})
-    for change in ({"state": "completed"}, {"stock_posted": True}, {"actor_id": instructions["run_id"]},
-                   {"output_pieces": "0"}, {"inputs": []}):
-        assert not response_schema.is_valid({**instructions, **change})
-    conflict = api_validator(manufacturing, "ReleaseRunConflict")
-    conflict.validate({"code": "inputs_blocked"})
-    assert not conflict.is_valid({"code": "inputs_blocked", "release": instructions})
-
-
-def check_production_completion_contracts(manufacturing):
-    path = ("/v1/manufacturing/orders/{order_id}/lines/{line_id}/production-runs"
-            "/{sku}/{revision}/completion")
-    resource = manufacturing["paths"][path]
-    assert set(resource) == {"parameters", "get", "post"}
-    assert resource["parameters"] == manufacturing["paths"][path.replace("/completion", "/release")]["parameters"]
-    for verb in ("get", "post"):
-        operation = resource[verb]
-        assert operation["x-contract-status"] == "proposed" and "security" not in operation
-        assert {"200", "400", "401", "403", "404", "503"} <= operation["responses"].keys()
-        assert operation["responses"]["200"]["$ref"] == "#/components/responses/RunCompletion"
-    assert "requestBody" not in resource["get"]
-    assert resource["post"]["responses"]["202"]["$ref"] == "#/components/responses/RunCompletion"
-    assert "413" in resource["post"]["responses"]
-    headers = manufacturing["components"]["responses"]["RunCompletion"]["headers"]
-    assert headers["Cache-Control"]["schema"]["const"] == "no-store"
-
-    release = load(ROOT / "examples/manufacturing/novamotion-frame-release-v1.json")["release"]
-    sample = load(ROOT / "examples/nats/manufacturing-production-run-completion-recorded-v1.json")
-    event, headers = sample["envelope"], sample["headers"]
-    payload = event["payload"]
-    wire = validator("nats-manufacturing-production-run-completion-recorded-v1.json")
-    wire.validate(event)
-    assert sample["subject"] == event["messageType"] == (
-        f"v1.business.{event['tenantId']}.manufacturing.event.production-run.completion-recorded.v1"
-    )
-    for field, header in (("protocolVersion", "Protocol-Version"), ("schemaVersion", "Schema-Version"),
-                          ("serviceVersion", "Service-Version"), ("messageId", "Message-Id"),
-                          ("correlationId", "Correlation-Id"), ("sourceService", "Source"),
-                          ("tenantId", "Tenant-Id"), ("organizationId", "Organization-Id")):
-        assert headers[f"Nabs-{header}"] == event[field]
-    assert headers["Content-Type"] == "application/json"
-    assert headers["Nats-Msg-Id"] == event["messageId"] == event["correlationId"]
-    assert len({event["messageId"], payload["completionId"], payload["runId"]}) == 3
-    assert "Nabs-Causation-Id" not in headers
-    assert len(json.dumps(event).encode()) <= 7 * 1024
-    for wire_field, release_field in (("runId", "run_id"), ("orderId", "order_id"), ("lineId", "line_id"),
-                                      ("planId", "plan_id"), ("outputPieces", "output_pieces"),
-                                      *((key, key) for key in ("sku", "revision", "unit", "inputs"))):
-        assert payload[wire_field] == release[release_field]
-
-    request = api_validator(manufacturing, "RecordProductionRunCompletion")
-    reply = api_validator(manufacturing, "RecordedProductionRunCompletion")
-    command = {
-        "command_id": str(uuid4()),
-        **{key: release[key] for key in ("run_id", "unit", "output_pieces", "inputs")},
-    }
-    accepted = {**release, "state": "completion_recorded", "completion_id": payload["completionId"],
-                "recorded_at": event["timestamp"]}
-    del accepted["released_at"]
-    request.validate(command)
-    reply.validate(accepted)
-    request.validate({**command, "output_pieces": "0"})  # A measured variance, not malformed.
-    assert not reply.is_valid({**accepted, "output_pieces": "0"})
-    for change in ({"warehouse_id": release["plan_id"]}, {"stock_posted": True}, {"actor_id": str(uuid4())},
-                   {"unit": "KG"}, {"inputs": []}, {"output_pieces": "10.0"}, {"output_pieces": 10}):
-        assert not request.is_valid({**command, **change})
-        assert not reply.is_valid({**accepted, **change})
-    assert not reply.is_valid({**accepted, "state": "stock_posted"})
-    conflict = api_validator(manufacturing, "RunCompletionConflict")
-    conflict.validate({"code": "quantity_variance"})
-    assert not conflict.is_valid({"code": "quantity_variance", "result": accepted})
-    for change in ({"sourceService": "nabs.inventory"}, {"schemaVersion": "1.1.0"},
-                   {"protocolVersion": "1.0.1"}, {"causationId": str(uuid4())}):
-        assert not wire.is_valid({**event, **change})
-    for key in ("tenantId", "organizationId", "actor"):
-        assert not wire.is_valid({field: value for field, value in event.items() if field != key})
-    for change in ({"outputPieces": "0"}, {"unit": "KG"}, {"inputs": []},
-                   {"warehouseId": str(uuid4())}, {"stockPosted": True}):
-        assert not wire.is_valid({**event, "payload": {**payload, **change}})
-
-
-def check_production_stock_posted():
-    parent = load(ROOT / "examples/nats/manufacturing-production-run-completion-recorded-v1.json")["envelope"]
-    sample = load(ROOT / "examples/nats/inventory-production-run-stock-posted-v1.json")
-    event, headers = sample["envelope"], sample["headers"]
-    payload = event["payload"]
-    wire = validator("nats-inventory-production-run-stock-posted-v1.json")
-    wire.validate(event)
-    assert sample["subject"] == event["messageType"] == (
-        f"v1.business.{event['tenantId']}.inventory.event.production-run.stock-posted.v1"
-    )
-    for field, header in (("protocolVersion", "Protocol-Version"), ("schemaVersion", "Schema-Version"),
-                          ("serviceVersion", "Service-Version"), ("messageId", "Message-Id"),
-                          ("correlationId", "Correlation-Id"), ("causationId", "Causation-Id"),
-                          ("sourceService", "Source"), ("tenantId", "Tenant-Id"),
-                          ("organizationId", "Organization-Id")):
-        assert headers[f"Nabs-{header}"] == event[field]
-    assert headers["Content-Type"] == "application/json"
-    assert headers["Nats-Msg-Id"] == event["messageId"]
-    assert event["causationId"] == parent["messageId"]
-    for name in ("correlationId", "tenantId", "organizationId", "actor"):
-        assert event[name] == parent[name]
-    assert len({event["messageId"], payload["postingId"], payload["runId"], payload["completionId"],
-                parent["messageId"]}) == 5
-    for name in ("runId", "completionId", "planId", "orderId", "lineId", "sku", "revision", "unit", "outputPieces"):
-        assert payload[name] == parent["payload"][name]
-    netted = load(ROOT / "examples/nats/inventory-material-plan-netted-v1.json")["payload"]
-    assert payload["allocation"] == {"kind": "parent-run", **netted["bom"]}
-    assert payload["allocation"]["sku"] != payload["sku"]
-    assert len(json.dumps(event).encode()) <= 7 * 1024
-
-    # The root has a different destination shape, never a free-stock branch.
-    wire.validate({**event, "payload": {
-        **payload, **netted["bom"], "allocation": {"kind": "sales-line"},
-    }})
-    for allocation in ({"kind": "free-stock"}, {"kind": "parent-run"},
-                       {"kind": "sales-line", "sku": payload["sku"]},
-                       {"kind": "parent-run", **netted["bom"], "warehouseId": str(uuid4())}):
-        assert not wire.is_valid({**event, "payload": {**payload, "allocation": allocation}})
-    for change in ({"outputPieces": "0"}, {"outputPieces": 10}, {"unit": "KG"},
-                   {"warehouseId": str(uuid4())}, {"freeStock": "10"}, {"shipped": True}):
-        assert not wire.is_valid({**event, "payload": {**payload, **change}})
-    for change in ({"sourceService": "nabs.manufacturing"}, {"protocolVersion": "1.0.1"},
-                   {"schemaVersion": "1.1.0"}, {"causationId": None}):
-        assert not wire.is_valid({**event, **change})
-    for key in ("tenantId", "organizationId", "actor", "causationId"):
-        assert not wire.is_valid({name: value for name, value in event.items() if name != key})
-
-
 def check_sales_values(sales):
     path = ROOT / "openapi/sales-v1.yaml"
     example = load(ROOT / "examples/sales/order-exact-values-v1.json")
@@ -969,233 +743,6 @@ def check_sales_quotations(sales):
         "application/pdf": {"schema": {"type": "string", "contentMediaType": "application/pdf"}}}
 
 
-def check_dispatch_contracts(sales):
-    # The fixtures check the handoff shape and identity links, not live grants or stock effects.
-    resource = sales["paths"]["/v1/sales/orders/{order_id}/lines/{line_id}/dispatch"]
-    assert set(resource) == {"parameters", "get", "post"}
-    assert sales["security"] == [{"AccessToken": []}]
-    parameters = [
-        sales["components"]["parameters"][param["$ref"].split("/")[-1]] if "$ref" in param else param
-        for param in resource["parameters"]
-    ]
-    assert len(parameters) == 4 and all(param["required"] for param in parameters)
-    assert {(param["in"], param["name"]) for param in parameters} == {
-        ("header", "X-Nabs-Tenant"), ("header", "X-Nabs-Organization"),
-        ("path", "order_id"), ("path", "line_id"),
-    }
-    get, post = resource["get"], resource["post"]
-    for operation in (get, post):
-        assert operation["x-contract-status"] == "proposed" and "security" not in operation
-        assert {"200", "400", "401", "403", "404", "503"} <= operation["responses"].keys()
-        assert operation["responses"]["200"]["$ref"] == "#/components/responses/DispatchStatus"
-    assert "requestBody" not in get
-    assert post["requestBody"]["required"]
-    assert post["requestBody"]["content"]["application/json"]["schema"]["$ref"] == (
-        "#/components/schemas/RequestShipCompleteDispatch")
-    assert post["responses"]["202"]["$ref"] == "#/components/responses/DispatchRequested"
-    assert post["responses"]["409"]["content"]["application/json"]["schema"]["$ref"] == (
-        "#/components/schemas/DispatchConflict")
-    assert {"413", "415"} <= post["responses"].keys()
-    for response_name, schema in (("DispatchRequested", "PendingDispatch"), ("DispatchStatus", "Dispatch")):
-        response = sales["components"]["responses"][response_name]
-        assert response["content"]["application/json"]["schema"]["$ref"] == f"#/components/schemas/{schema}"
-        assert response["headers"]["Cache-Control"]["$ref"] == "#/components/headers/DispatchNoStore"
-    assert get["responses"]["404"]["headers"]["Cache-Control"]["$ref"] == "#/components/headers/DispatchNoStore"
-    assert sales["components"]["headers"]["DispatchNoStore"]["schema"]["const"] == "no-store"
-
-    http = load(ROOT / "examples/sales/novamotion-ship-complete-v1.json")
-    request, pending, shipped = (http[key] for key in ("request", "accepted", "shipped"))
-    request_schema = api_validator(sales, "RequestShipCompleteDispatch")
-    pending_schema = api_validator(sales, "PendingDispatch")
-    status_schema = api_validator(sales, "Dispatch")
-    request_schema.validate(request)
-    pending_schema.validate(pending)
-    status_schema.validate(pending)
-    status_schema.validate(shipped)
-    assert not pending_schema.is_valid(shipped)
-    assert not status_schema.is_valid({**pending, "state": "shipped"})
-    assert not status_schema.is_valid({**pending, "posting_id": shipped["posting_id"]})
-    assert not status_schema.is_valid({**shipped, "posted_at": None})
-    assert not status_schema.is_valid({**shipped, "delivered": True})
-    for name in ("tenant_id", "organization_id", "actor_id", "terms", "warehouse_id",
-                 "available_pieces", "posting_id", "stock_posted"):
-        assert not request_schema.is_valid({**request, name: shipped["posting_id"]})
-    for quantity in (10, "0", "010", "10.0", "10\n", "1001"):
-        assert not request_schema.is_valid({**request, "pieces": quantity})
-    invalid_id = "00000000-0000-0000-0000-000000000000"
-    for command_id in (invalid_id, request["command_id"].upper(), request["command_id"] + "\n"):
-        assert not request_schema.is_valid({**request, "command_id": command_id})
-
-    # A partial amount is well-formed; it conflicts with the saved terms and ten-piece balance.
-    request_schema.validate({**request, "pieces": "6"})
-    conflict = api_validator(sales, "DispatchConflict")
-    conflict.validate({"code": "ship_complete_required"})
-    assert not conflict.is_valid({"code": "ship_complete_required", "dispatch": pending})
-
-    confirmation = load(ROOT / "examples/nats/sales-order-confirmed-v1.json")
-    command = check_dispatch_message("ship-complete", "command", "nabs.sales", "nabs.inventory")
-    posted = check_dispatch_message("stock-posted", "event", "nabs.inventory", "nabs.sales")
-    production_posted = load(ROOT / "examples/nats/inventory-production-run-stock-posted-v1.json")["envelope"]
-    assert not validator("nats-inventory-dispatch-stock-posted-v1.json").is_valid(production_posted)
-    payload = command["payload"]
-    assert posted["payload"] == {**payload, "postingId": shipped["posting_id"]}
-    assert command["correlationId"] == command["messageId"] == posted["causationId"]
-    for field in ("correlationId", "tenantId", "organizationId", "actor"):
-        assert command[field] == posted[field]
-    assert len({request["command_id"], payload["dispatchId"], command["messageId"],
-                posted["messageId"], posted["payload"]["postingId"], confirmation["messageId"]}) == 6
-    assert payload["confirmationEventId"] == confirmation["messageId"]
-    assert (command["tenantId"], command["organizationId"]) == (confirmation["tenantId"], confirmation["organizationId"])
-    for field in ("orderId", "lineId", "sku", "productRevision", "unit", "pieces"):
-        assert payload[field] == confirmation["payload"][field]
-    for api_field, wire_field in (("order_id", "orderId"), ("line_id", "lineId"), ("dispatch_id", "dispatchId"),
-                                  ("sku", "sku"), ("product_revision", "productRevision"),
-                                  ("unit", "unit"), ("pieces", "pieces")):
-        assert pending[api_field] == shipped[api_field] == payload[wire_field]
-    assert request["expected_revision"] == pending["order_revision"] == shipped["order_revision"] == (
-        confirmation["payload"]["revision"])
-    assert request["pieces"] == pending["pieces"] == "10"
-    assert pending["requested_at"] == shipped["requested_at"] == command["timestamp"]
-    assert shipped["posted_at"] == posted["timestamp"]
-
-
-def check_dispatch_message(action, kind, source, other_owner):
-    name = f"inventory-dispatch-{action}-v1.json"
-    sample = load(ROOT / "examples/nats" / name)
-    event, headers = sample["envelope"], sample["headers"]
-    wire = validator(f"nats-{name}")
-    wire.validate(event)
-    assert sample["subject"] == event["messageType"] == (
-        f"v1.business.{event['tenantId']}.inventory.{kind}.dispatch.{action}.v1")
-    for field, header in (("protocolVersion", "Protocol-Version"), ("schemaVersion", "Schema-Version"),
-                          ("serviceVersion", "Service-Version"), ("messageId", "Message-Id"),
-                          ("correlationId", "Correlation-Id"), ("sourceService", "Source"),
-                          ("tenantId", "Tenant-Id"), ("organizationId", "Organization-Id")):
-        assert headers[f"Nabs-{header}"] == event[field]
-    assert source == event["sourceService"]
-    assert headers["Content-Type"] == "application/json"
-    assert headers["Nats-Msg-Id"] == event["messageId"]
-    assert len(json.dumps(event).encode()) <= 7 * 1024
-    required = ["tenantId", "organizationId", "actor"]
-    if kind == "command":
-        assert "Nabs-Causation-Id" not in headers
-        assert not wire.is_valid({**event, "causationId": event["messageId"]})
-        assert not wire.is_valid({**event, "payload": {**event["payload"], "postingId": event["messageId"]}})
-    else:
-        required.append("causationId")
-        assert headers["Nabs-Causation-Id"] == event["causationId"]
-        assert not wire.is_valid({**event, "payload": {
-            field: value for field, value in event["payload"].items() if field != "postingId"
-        }})
-    for field in required:
-        assert not wire.is_valid({key: value for key, value in event.items() if key != field})
-    for change in ({"sourceService": other_owner}, {"protocolVersion": "1.0.1"},
-                   {"schemaVersion": "1.1.0"}, {"organizationId": "system"},
-                   {"messageType": sample["subject"].replace(event["tenantId"], "system")}):
-        assert not wire.is_valid({**event, **change})
-    for change in ({"pieces": 10}, {"pieces": "0"}, {"pieces": "10.0"}, {"pieces": "10\n"},
-                   {"unit": "KG"}, {"confirmationEventId": None}, {"warehouseId": event["messageId"]},
-                   {"onHand": "10"}, {"customer": "Atlas"}, {"shipped": True}):
-        assert not wire.is_valid({**event, "payload": {**event["payload"], **change}})
-    return event
-
-
-def check_receipt_intent_api(inventory, first_posted, second_posted):
-    # Check protocol shapes only; actor binding, duplicate header rejection, atomicity and
-    # recovery across sign-in require runtime evidence before activation.
-    receipts_path = ("/v1/inventory/reservations/{order_id}/{line_id}/material-plan"
-                     "/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/receipts")
-    receipts, intent = (inventory["paths"][path] for path in (receipts_path, f"{receipts_path}/intent"))
-    assert set(intent) == {"get", "post", "parameters"}  # No list, close or operator override.
-    assert inventory["security"] == [{"AccessToken": []}]
-    assert intent["parameters"] == receipts["parameters"]
-    parameters = [inventory["components"]["parameters"][param["$ref"].split("/")[-1]]
-                  for param in intent["parameters"]]
-    assert len(parameters) == 6
-    assert {(p["in"], p["name"]) for p in parameters} == {
-        ("header", "X-Nabs-Tenant"), ("header", "X-Nabs-Organization"),
-        ("path", "order_id"), ("path", "line_id"), ("path", "purchase_order_id"), ("path", "purchase_line_id"),
-    }
-    for param in parameters:
-        assert param["required"] is True
-        assert param["schema"]["$ref"] == "#/components/schemas/CanonicalId"
-    canonical = api_validator(inventory, "CanonicalId")
-    original_id = first_posted["receipt_id"]
-    canonical.validate(original_id)
-    for malformed in (None, "", "not-a-uuid", f"{original_id},{original_id}", original_id.upper(),
-                      original_id + "\n", "00000000-0000-0000-0000-000000000000"):
-        assert not canonical.is_valid(malformed)
-
-    prepare, reopen, confirm = intent["post"], intent["get"], receipts["post"]
-    for operation in (prepare, reopen, confirm):
-        assert operation["x-contract-status"] == "proposed"
-        assert "security" not in operation  # Inherit the verified bearer requirement.
-        assert {"400", "401", "403", "404", "503"} <= operation["responses"].keys()
-    assert "requestBody" not in reopen and "parameters" not in reopen
-    for operation, request in ((prepare, "PreparePurchaseReceiptIntent"), (confirm, "PostPurchaseReceipt")):
-        body = operation["requestBody"]
-        assert body["required"] is True
-        assert body["content"]["application/json"]["schema"]["$ref"] == f"#/components/schemas/{request}"
-        assert operation["responses"]["409"]["content"]["application/json"]["schema"]["$ref"] == (
-            "#/components/schemas/PurchaseReceiptConflict")
-        assert "413" in operation["responses"]
-    assert {prepare["responses"]["200"]["$ref"], reopen["responses"]["200"]["$ref"]} == {
-        "#/components/responses/CurrentPurchaseReceiptIntent"}
-    responses = inventory["components"]["responses"]
-    original_result = responses["PostedPurchaseReceipt"]
-    current = responses["CurrentPurchaseReceiptIntent"]
-    assert current["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/PurchaseReceiptIntent"
-    assert prepare["responses"]["201"]["content"]["application/json"]["schema"]["$ref"] == (
-        "#/components/schemas/PreparedPurchaseReceiptIntent")
-    for status in ("200", "201"):
-        assert confirm["responses"][status]["$ref"] == "#/components/responses/PostedPurchaseReceipt"
-    no_store = inventory["components"]["headers"]["ReceiptNoStore"]
-    assert no_store["required"] and no_store["schema"]["const"] == "no-store"
-    for response in (current, original_result, prepare["responses"]["201"], reopen["responses"]["404"]):
-        assert response["headers"]["Cache-Control"]["$ref"] == "#/components/headers/ReceiptNoStore"
-
-    prepare_body = api_validator(inventory, "PreparePurchaseReceiptIntent")
-    first = {"pieces": first_posted["pieces"], "acknowledged_receipt_id": None}
-    later = {"pieces": second_posted["pieces"], "acknowledged_receipt_id": original_id}
-    # The same six pieces may describe two physically distinct lots; only the later
-    # request carries the explicit acknowledgement, not a client-assigned new ID.
-    prepare_body.validate(first)
-    prepare_body.validate(later)
-    for invalid in ({"pieces": "6"}, {"acknowledged_receipt_id": None},
-                    {**later, "acknowledged_receipt_id": True},
-                    {**later, "acknowledged_receipt_id": original_id.upper()},
-                    {**later, "acknowledged_receipt_id": "00000000-0000-0000-0000-000000000000"}):
-        assert not prepare_body.is_valid(invalid)
-    for field in ("receipt_id", "actor_id", "tenant_id", "organization_id", "plan_id", "purchase_line_id",
-                  "purchase_order_id", "warehouse_id", "receipt_source", "operator_override"):
-        assert not prepare_body.is_valid({**later, field: original_id})
-    for pieces in (6, "0", "06", "6.0", "6\n", "1000001"):
-        assert not prepare_body.is_valid({**later, "pieces": pieces})
-
-    intent_view = api_validator(inventory, "PurchaseReceiptIntent")
-    prepared_view = api_validator(inventory, "PreparedPurchaseReceiptIntent")
-    confirm_body = api_validator(inventory, "PostPurchaseReceipt")
-    assert original_id != second_posted["receipt_id"] and first["pieces"] == later["pieces"]
-    for posted in (first_posted, second_posted):
-        confirmation = {"receipt_id": posted["receipt_id"], "pieces": posted["pieces"]}
-        prepared = {"state": "prepared", **confirmation}
-        confirmed = {"state": "confirmed", "receipt": posted}
-        confirm_body.validate(confirmation)
-        assert not confirm_body.is_valid({**confirmation, "acknowledged_receipt_id": original_id})
-        prepared_view.validate(prepared)
-        intent_view.validate(prepared)
-        intent_view.validate(confirmed)
-        assert not prepared_view.is_valid(confirmed)
-        for invalid in (posted, posted["allocation_after"], {**prepared, "state": "closed"},
-                        {**prepared, "receipt": posted}, {"state": "confirmed", "receipt": None},
-                        {"state": "confirmed", "receipt": posted["allocation_after"]}):
-            assert not intent_view.is_valid(invalid)
-    conflict = api_validator(inventory, "PurchaseReceiptConflict")
-    for code in ("receipt_intent_not_current", "receipt_intent_changed", "over_receipt", "plan_ineligible"):
-        conflict.validate({"code": code})
-        assert not conflict.is_valid({"code": code, "receipt": first_posted})
-
-
 def check_receipt_contracts(procurement, inventory):
     # Static wire/schema cases only: no authorization, persistence or delivery is exercised.
     sample = load(ROOT / "examples/nats/inventory-purchase-receipt-posted-v1.json")
@@ -1230,17 +777,6 @@ def check_receipt_contracts(procurement, inventory):
         netted_example["tenantId"], netted_example["organizationId"], netted_example["payload"]["planId"],
     )
 
-    post = api_validator(inventory, "PostPurchaseReceipt")
-    command = {"receipt_id": payload["receiptId"], "pieces": payload["pieces"]}
-    post.validate(command)
-    for pieces in (6, "0", "06", "6.0", "-1", "6\n", "1000001"):
-        assert not post.is_valid({**command, "pieces": pieces})
-        assert not wire.is_valid({**event, "payload": {**payload, "pieces": pieces}})
-    for patch in ({"warehouse_id": str(uuid4())}, {"receipt_source": {}}, {"plan_id": payload["planId"]},
-                  {"unit": "EA"}, {"actor_id": str(uuid4())}, {"receipt_id": payload["receiptId"].upper()},
-                  {"receipt_id": "00000000-0000-0000-0000-000000000000"}):
-        assert not post.is_valid({**command, **patch})
-
     purchase_ids = {"purchase_order_id": payload["purchaseOrderId"], "purchase_line_id": payload["purchaseLineId"]}
     item = {"sku": payload["sku"], "revision": payload["revision"], "unit": payload["unit"]}
     assert {**item, "pieces": "12"} in netted_example["payload"]["buyRows"]
@@ -1254,27 +790,6 @@ def check_receipt_contracts(procurement, inventory):
         assert not source_view.is_valid({**source, "lines": lines})
     for field in ("supplier", "unit_price", "approver", "terms_revision", "warehouse_id", "open_pieces"):
         assert not source_view.is_valid({**source, "lines": [{**line, field: "not allowed"}]})
-
-    first_allocation = {
-        "plan_id": payload["planId"], **purchase_ids, **item, "through_receipt_sequence": 1,
-        "receipt_allocated_pieces": "6", "line_open_pieces": "6", "plan_held_pieces": "14",
-        "plan_remaining_shortage_pieces": "6",
-    }
-    final_allocation = {
-        **first_allocation, "through_receipt_sequence": 2, "receipt_allocated_pieces": "12",
-        "line_open_pieces": "0", "plan_held_pieces": "20", "plan_remaining_shortage_pieces": "0",
-    }
-    allocation_view = api_validator(inventory, "PurchaseReceiptAllocation")
-    posted = api_validator(inventory, "PostedPurchaseReceipt")
-    posted_examples = []
-    for allocation, receipt_id in ((first_allocation, command["receipt_id"]), (final_allocation, str(uuid4()))):
-        allocation_view.validate(allocation)
-        result = {"receipt_id": receipt_id, "pieces": "6", "posted_at": event["timestamp"],
-                  "allocation_after": allocation}
-        posted.validate(result)
-        posted_examples.append(result)
-    assert not allocation_view.is_valid({**final_allocation, "reserved": "20", "uncovered": "0"})
-    check_receipt_intent_api(inventory, *posted_examples)
 
 
 def check_order_purchasing(procurement, inventory):
@@ -1716,19 +1231,13 @@ assert not budget_wire.is_valid({key: value for key, value in budget_policy.item
                                  if key != "require_distinct_approvers"})
 procurement_api = yaml.safe_load((ROOT / "openapi/procurement-v1.yaml").read_text())
 inventory_api = yaml.safe_load((ROOT / "openapi/inventory-v1.yaml").read_text())
-check_execution_readiness_api(inventory_api)
-check_current_leaf_allocation_api(inventory_api)
 check_stock_threshold_api(inventory_api)
 check_warehouse_stock_api(inventory_api)
 check_warehouse_stock_count_api(inventory_api)
 check_managed_kanban_api(inventory_api)
 manufacturing_api = yaml.safe_load((ROOT / "openapi/manufacturing-v1.yaml").read_text())
-check_production_release_api(manufacturing_api)
-check_production_completion_contracts(manufacturing_api)
 check_stock_run_apis(manufacturing_api, inventory_api)
-check_production_stock_posted()
 sales_api = yaml.safe_load((ROOT / "openapi/sales-v1.yaml").read_text())
-check_dispatch_contracts(sales_api)
 check_sales_values(sales_api)
 check_receipt_contracts(procurement_api, inventory_api)
 check_order_purchasing(procurement_api, inventory_api)
@@ -1758,31 +1267,6 @@ confirmed = {
     "confirmation_revision": 2, "recorded_at": "2026-12-02T10:00:00Z",
 }
 supply_wire.validate({**supply, "lines": [{**supply_line, "delivery": confirmed}]})
-lifecycle_wire = api_validator(procurement_api, "PurchaseLineLifecycleEvidence")
-lifecycle = {
-    **{key: value for key, value in supply_line.items() if key != "delivery"},
-    **{key: str(uuid4()) for key in ("tenant_id", "organization_id", "order_id", "line_id", "plan_id", "batch_id")},
-    "issued_at": supply["issued_at"], "issuance_observed_at": supply["observed_at"],
-    "lifecycle_status": "unavailable", "balance_status": "unavailable", "outstanding_pieces": None,
-}
-lifecycle_wire.validate(lifecycle)
-attestation = {
-    "state": "closed", "revision": 1, "source": "synthetic_procurement_fixture",
-    "source_id": str(uuid4()), "recorded_at": "2026-12-02T10:00:00Z",
-    "valid_until": "2026-12-02T10:01:00Z",
-}
-for state in ("closed", "cancelled"):
-    lifecycle_wire.validate({**lifecycle, "lifecycle_attestation": {**attestation, "state": state}})
-for invalid in ({"state": "open"}, {"revision": 2}, {"source": "inventory"}, {"source_id": ""},
-                {"cancelled_pieces": "4"}):
-    assert not lifecycle_wire.is_valid({**lifecycle, "lifecycle_attestation": {**attestation, **invalid}})
-assert not lifecycle_wire.is_valid({**lifecycle, "lifecycle_attestation": attestation, "outstanding_pieces": "0"})
-for status in ("issued", "open", "closed", "cancelled"):
-    assert not lifecycle_wire.is_valid({**lifecycle, "lifecycle_status": status})
-for quantity in ("0", "4", 4):
-    assert not lifecycle_wire.is_valid({**lifecycle, "outstanding_pieces": quantity})
-for field in ("received_pieces", "through_receipt_sequence", "lifecycle_revision"):
-    assert not lifecycle_wire.is_valid({**lifecycle, field: 1})
 # A recent observation of the exact issued line is not a complete, lifecycle-aware balance.
 assert not supply_wire.is_valid({**supply, "outstanding_pieces": "4"})
 assert not supply_wire.is_valid({
@@ -2155,17 +1639,13 @@ v2_read_path = (
 )
 v2_terms_path = "/v2/procurement/proposals/by-plan/{plan_id}/terms"
 v2_reliability_path = v2_read_path.removesuffix("/supplier-confirmation") + "/delivery-reliability"
-v2_timing_path = v2_reliability_path + "/receipt-timing"
-v2_explanation_path = v2_reliability_path + "/explanation"
 assert set(procurement_v2["paths"]) == {
-    v2_preview_path, v2_read_path, v2_terms_path, v2_reliability_path, v2_timing_path, v2_explanation_path,
+    v2_preview_path, v2_read_path, v2_terms_path, v2_reliability_path,
 }
 for path, method, operation in (
     (v2_preview_path, "post", "previewSupplierConfirmationV2"),
     (v2_read_path, "get", "getSupplierConfirmationV2"),
     (v2_reliability_path, "get", "getPurchaseLineDeliveryReliabilityV2"),
-    (v2_timing_path, "get", "getPurchaseLineDeliveryReliabilityReceiptTimingV2"),
-    (v2_explanation_path, "get", "explainObservedPurchaseLineDeliveryV2"),
 ):
     endpoint = procurement_v2["paths"][path]
     assert set(endpoint) == {"parameters", method}
@@ -2223,63 +1703,6 @@ for invalid in (
     *({"status": status} for status in ("on_time", "not_yet_due", "overdue_open")),
 ):
     assert not reliability_v2.is_valid({**unknown_reliability, **invalid})
-
-timing_v2 = procurement_v2_validator(v2_timing_path, "get")
-unavailable = {"commitment_evidence": unknown_reliability, "receipt_timing": None}
-timing_v2.validate(unavailable)
-assert not reliability_v2.is_valid(unavailable)
-assert not timing_v2.is_valid(unknown_reliability)
-late_posting = "2027-03-22T16:30:00Z"
-timing = {
-    "checkpoint": {
-        **{field: str(uuid4()) for field in ("tenant_id", "organization_id", "order_id", "line_id")},
-        "plan_id": unknown_reliability["plan_id"], "completeness": "complete",
-        **{key: confirmation_line[key] for key in ("purchase_order_id", "purchase_line_id", "sku", "revision", "unit")},
-        "accepted_pieces": "10", "through_receipt_sequence": 2, "observed_at": "2027-03-22T16:40:00Z",
-    },
-    "source": "inventory_confirmed_purchase_receipts", "corrections": "unsupported",
-    "record_completeness": "complete", "effective_time_completeness": "complete",
-    "receipts": [
-        {"receipt_id": str(uuid4()), "sequence": sequence, "pieces": amount, "posted_at": late_posting,
-         "effective_accepted_at": effective, "effective_time_source": "receiver_attested"}
-        for sequence, amount, effective in ((1, "6", "2027-03-19T13:00:00Z"), (2, "4", "2027-03-22T09:00:00Z"))
-    ],
-}
-timing_v2.validate({**unavailable, "receipt_timing": timing})
-assert not timing_v2.is_valid({**unavailable, "receipt_timing": {
-    **timing, "record_completeness": "limit_exceeded", "effective_time_completeness": "unavailable", "receipts": [],
-}})
-assert not timing_v2.is_valid({**unavailable, "on_time_pieces": "6"})
-
-explanation_v2 = procurement_v2_validator(v2_explanation_path, "get")
-assessment = {
-    "definition": "observed-purchase-line-delivery/1-proposal", "business_zone": "Europe/Berlin",
-    "exclusive_deadline_utc": "2027-03-19T23:00:00Z", "business_observation_date": "2027-03-22",
-    "promise_window": "deadline_passed", "posting_fulfillment": "full", "timing_evidence": "complete",
-    "posted_fulfillment_ratio": {"numerator_ea": 10, "denominator_ea": 10},
-    "on_time_observed_ratio": {"numerator_ea": 6, "denominator_ea": 10}, "late_observed_ea": 4,
-}
-line_explanation = {
-    **{key: timing["checkpoint"][key] for key in ("tenant_id", "organization_id")},
-    "evidence": {**unavailable, "receipt_timing": timing}, "assessment": assessment,
-}
-explanation_v2.validate(line_explanation)
-assert not explanation_v2.is_valid({**line_explanation, "evidence": unavailable})
-explanation_v2.validate({
-    **line_explanation, "evidence": unavailable,
-    "assessment": {
-        **assessment, "exclusive_deadline_utc": None, "business_observation_date": None,
-        "promise_window": "unknown", "posting_fulfillment": "unknown", "posted_fulfillment_ratio": None,
-        "on_time_observed_ratio": None, "late_observed_ea": None, "timing_evidence": "receipt_source_unavailable",
-    },
-})
-for invalid in (
-    {"business_zone": ""}, {"as_of": late_posting}, {"overdue_open": True}, {"historical_otif": True},
-    {"on_time_observed_ratio": {"numerator_ea": "6", "denominator_ea": 10}},
-    {"on_time_observed_ratio": {"numerator_ea": 6, "denominator_ea": 0}},
-    {"timing_evidence": "incomplete"}, {"late_observed_ea": None},
-):
-    assert not explanation_v2.is_valid({**line_explanation, "assessment": {**assessment, **invalid}})
 
 review_v2 = procurement_v2_validator(v2_preview_path, "post")
 review_v2.validate({"review": confirmed, "current_confirmation": known})

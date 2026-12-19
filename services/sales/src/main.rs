@@ -92,9 +92,6 @@ async fn create(
 ) -> Result<(StatusCode, Json<OrderView>), StatusCode> {
     let scope = scope(&app.auth, &headers, CREATE)?;
     let Json(input) = input.map_err(command_rejection)?;
-    if input.shipment_terms.is_some() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     if !input.is_valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
