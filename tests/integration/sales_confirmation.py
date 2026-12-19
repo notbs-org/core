@@ -82,7 +82,7 @@ def main():
         assert number.startswith("SO-") and second[1]["Sales-Order-Number"] == number
         confirmed = first[2]
         assert confirmed == second[2]
-        assert "order_number" not in confirmed  # The v1 response body stays compatible.
+        assert confirmed["order_number"] == number
         assert confirmed["status"] == "confirmed" and confirmed["revision"] == 2
         assert confirmed["customer"] == draft["customer"] and confirmed["line"] == draft["line"]
         assert confirmed["total"] == draft["total"]

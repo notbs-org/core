@@ -128,11 +128,11 @@ pub(crate) enum CombinedRead {
 }
 
 impl SavedOrder {
-    pub(super) fn directory_entry(mut self) -> Entry {
+    pub(super) fn directory_entry(self) -> Entry {
         let order_number = self
             .confirmation
-            .as_mut()
-            .and_then(|confirmation| confirmation.order_number.take());
+            .as_ref()
+            .and_then(|confirmation| confirmation.order_number.clone());
         Entry {
             order_number,
             order: self.view(),
