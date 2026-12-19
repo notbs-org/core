@@ -13,6 +13,11 @@ preview slices or demo-only code paths.
 
 ## Rules that matter
 
+- **API first.** Every capability starts as a published contract in `contracts/` and an HTTP
+  endpoint of the owning service. The UI, the assistant, nabsctl and integrations are clients of
+  that same API. Nothing works only in the UI or only for the assistant.
+- **Keep it simple.** Before adding a check, flag, script, test lane, field or approval, ask whether
+  it can be left out. Code that is not shipped gets deleted, not hidden behind a flag.
 - **Services own their data.** Each service has its own database and talks to others only through
   its published HTTP API or NATS events. No cross-service DB access.
 - **Scope comes from the verified token.** Tenant, organization and actor are taken from verified
