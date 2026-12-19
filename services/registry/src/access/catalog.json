@@ -89,6 +89,9 @@
     {"id": "manufacturing.measured-run.read", "area": "production", "label": "View measured runs"},
     {"id": "manufacturing.measured-run.release", "area": "production", "label": "Release measured runs"},
     {"id": "manufacturing.measured-run.complete", "area": "production", "label": "Complete measured runs"},
+    {"id": "manufacturing.assembly-order.read", "area": "production", "label": "View assembly orders"},
+    {"id": "manufacturing.assembly-order.create", "area": "production", "label": "Create assembly orders for Sales order lines"},
+    {"id": "manufacturing.assembly-order.complete", "area": "production", "label": "Report assembly orders as finished"},
 
     {"id": "master-data.article.read", "area": "master_data", "label": "View articles"},
     {"id": "master-data.article.register", "area": "master_data", "label": "Create articles"},
@@ -168,7 +171,8 @@
       "master-data.company-profile.read",
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
       "documents.metadata.write", "documents.link.write", "documents.mail.read", "documents.mail.send",
-      "documents.mail.process"
+      "documents.mail.process",
+      "manufacturing.assembly-order.read"
     ]},
     {"id": "purchasing", "name": "Purchasing", "permissions": [
       "procurement.proposal.read", "procurement.proposal.terms.write", "procurement.manual-draft.read",
@@ -187,7 +191,8 @@
       "master-data.supplier-catalog.read", "master-data.supplier-catalog.import", "master-data.company-profile.read",
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
       "documents.metadata.write", "documents.link.write", "documents.mail.read", "documents.mail.send",
-      "documents.mail.process"
+      "documents.mail.process",
+      "manufacturing.assembly-order.read"
     ]},
     {"id": "warehouse", "name": "Warehouse", "permissions": [
       "inventory.warehouse.read", "inventory.warehouse-stock.read", "inventory.warehouse-stock.directory.read",
@@ -203,7 +208,8 @@
       "master-data.article.read", "master-data.article-image.read", "master-data.article-pack-rule.read",
       "master-data.article-unit-roles.read", "master-data.unit.read", "master-data.partner.read",
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
-      "documents.link.write"
+      "documents.link.write",
+      "manufacturing.plan.read", "manufacturing.assembly-order.read", "manufacturing.assembly-order.create", "manufacturing.assembly-order.complete"
     ]}
   ]
 }

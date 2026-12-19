@@ -111,6 +111,9 @@ pub(super) struct CoverageLine {
     pub outstanding: Pieces,
     pub in_stock: Option<Pieces>,
     pub available: Pieces,
+    /// Pieces open assembly orders build for the line: assembled, not bought.
+    #[serde(default)]
+    pub in_assembly: Pieces,
 }
 
 /// Inventory's stock coverage of a Sales order.
@@ -162,9 +165,11 @@ pub(super) struct PartAvailability {
     pub available: Pieces,
     /// Reserved for this order.
     pub reserved: Pieces,
+    /// Built by open assembly orders of this order instead of bought.
+    pub in_assembly: Pieces,
     pub drafted: Pieces,
     pub ordered: Pieces,
-    /// Needed, minus reserved, minus drafted and ordered for this order; never negative.
+    /// Needed, minus reserved, in assembly, drafted and ordered for this order; never negative.
     pub missing: Pieces,
 }
 
@@ -203,6 +208,7 @@ pub(super) fn availability(
                     in_stock: line.in_stock,
                     available: line.available,
                     reserved: Pieces(0),
+                    in_assembly: Pieces(0),
                     drafted: Pieces(0),
                     ordered: Pieces(0),
                     missing: Pieces(0),
@@ -215,6 +221,10 @@ pub(super) fn availability(
         row.reserved = row
             .reserved
             .checked_add(line.reserved)
+            .ok_or(Inconsistent)?;
+        row.in_assembly = row
+            .in_assembly
+            .checked_add(line.in_assembly)
             .ok_or(Inconsistent)?;
     }
     let mut rows: Vec<_> = parts.into_values().collect();
@@ -229,6 +239,7 @@ pub(super) fn availability(
             row.missing = row
                 .needed
                 .less(row.reserved)
+                .less(row.in_assembly)
                 .less(open.drafted)
                 .less(open.ordered);
             row
@@ -811,6 +822,7 @@ pub(super) mod tests {
             outstanding: Pieces(needed - reserved),
             in_stock: Some(Pieces(reserved + 1)),
             available: Pieces(1),
+            in_assembly: Pieces(0),
         }
     }
 
@@ -1049,6 +1061,15 @@ pub(super) mod tests {
         let json = serde_json::to_value(&view.parts[0]).unwrap();
         assert_eq!(json["needed"], json!({"value": "6", "unit": "EA"}));
         assert_eq!(json["sku"], "MB-GUIDE");
+        // What an assembly order builds is not bought.
+        let mut assembled = coverage();
+        assembled.lines[1].in_assembly = Pieces(2);
+        let before = availability(&coverage(), &HashMap::new()).unwrap().parts[1].missing;
+        let after = availability(&assembled, &HashMap::new()).unwrap().parts[1].clone();
+        assert_eq!(
+            (after.in_assembly, after.missing),
+            (Pieces(2), before.less(Pieces(2)))
+        );
         let mut broken = coverage();
         broken.lines[0].outstanding = Pieces(9);
         assert_eq!(availability(&broken, &HashMap::new()), Err(Inconsistent));

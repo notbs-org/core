@@ -169,7 +169,7 @@ impl Pool {
 
     /// Books a receipt. `initial` is the article's first release when the caller had to
     /// look it up. Returns the booked version and the release unversioned stock became.
-    pub(super) fn receive(
+    pub(crate) fn receive(
         &mut self,
         ordered: Option<&ArticleVersion>,
         quantity: i32,

@@ -179,7 +179,10 @@ pub(super) async fn serve() -> io::Result<()> {
                 .post(material_plan::create)
                 .layer(Extension(shortage_notifications)),
         );
-    let router = crate::shipment::http::routes(crate::order_receipt::http::routes(router)).route(
+    let router = crate::assembly::routes(crate::shipment::http::routes(
+        crate::order_receipt::http::routes(router),
+    ))
+    .route(
         "/v1/inventory/reservations/{order_id}/{line_id}/material-plan/procurement-handoff",
         get(material_plan::handoff::get).post(material_plan::handoff::send),
     );

@@ -28,7 +28,7 @@ use uuid::Uuid;
 const ACTOR: &str = "inventory.sales-order";
 
 /// Reservation fields of a line no warehouse step has touched yet.
-const PLAIN_LINE: [&str; 14] = [
+const PLAIN_LINE: [&str; 15] = [
     "_id",
     "stock",
     "articleVersion",
@@ -43,6 +43,8 @@ const PLAIN_LINE: [&str; 14] = [
     "sourceEventId",
     "salesRevision",
     "updatedAt",
+    // A component row of an assembly order (see `assembly`).
+    "assemblyOrderId",
 ];
 
 /// What applying one event did.
@@ -294,6 +296,8 @@ async fn apply_once(
                 "_id.tenantId": scope.get_str("tenantId").map_err(Error::custom)?,
                 "_id.organizationId": scope.get_str("organizationId").map_err(Error::custom)?,
                 "_id.orderId": fact.order_id.to_string(),
+                // Assembly components belong to the assembly order, not to a Sales line.
+                "assemblyOrderId": {"$exists": false},
             })
             .session(&mut *session)
             .await?

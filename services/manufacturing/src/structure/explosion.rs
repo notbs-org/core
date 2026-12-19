@@ -11,6 +11,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode, Uri},
 };
+use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
 
 const MAX_QUANTITY: u64 = 1_000_000;
@@ -85,47 +86,7 @@ pub(super) async fn explode_revision(
         path_key(&params.sku, revision)?;
     }
     within(async {
-        let mut candidates: Vec<BomDoc> = recipes(&app, scope, Vec::new())
-            .await?
-            .into_values()
-            .filter(|document| document.sku == params.sku)
-            .collect();
-        let mut filter = store::base(scope);
-        filter.insert("sku", &params.sku);
-        filter.insert("status", Status::Released.name());
-        candidates.extend(store::collect(&app.boms, filter).await?);
-        let root = match &params.revision {
-            Some(revision) => candidates
-                .into_iter()
-                .find(|document| document.revision == *revision)
-                .ok_or_else(|| Api::not_found("No such released BOM revision"))?,
-            None => {
-                candidates.retain(|document| document.applicable(as_of));
-                match candidates.len() {
-                    0 => return Err(Api::not_found("No applicable released BOM revision")),
-                    1 => candidates.remove(0),
-                    _ => {
-                        let issues = candidates
-                            .iter()
-                            .map(|document| {
-                                let mut issue = Issue::error(
-                                    "candidate_revision",
-                                    Some(&document.sku),
-                                    format!("{} is applicable", label(&document.key())),
-                                );
-                                issue.revision = Some(document.revision.clone());
-                                issue
-                            })
-                            .collect();
-                        return Err(Api::conflict(
-                            "ambiguous_revision",
-                            "Several released revisions apply; choose one with the revision parameter",
-                        )
-                        .with_issues(issues));
-                    }
-                }
-            }
-        };
+        let root = released(&app, scope, &params.sku, params.revision.as_deref(), as_of).await?;
         let all = recipes(&app, scope, root.pinned().collect()).await?;
         let result = explode(&all, &root, quantity, as_of)?;
         Ok(Json(Explosion {
@@ -148,4 +109,56 @@ pub(super) async fn explode_revision(
         }))
     })
     .await
+}
+
+/// The released revision of `sku`: the named one, else the one that applies on `as_of`.
+/// Several applicable revisions are a conflict; the caller names one.
+pub(crate) async fn released(
+    app: &App,
+    scope: Scope,
+    sku: &str,
+    revision: Option<&str>,
+    as_of: Option<&str>,
+) -> Reply<BomDoc> {
+    let mut candidates: Vec<BomDoc> = recipes(app, scope, Vec::new())
+        .await?
+        .into_values()
+        .filter(|document| document.sku == sku)
+        .collect();
+    let mut filter = store::base(scope);
+    filter.insert("sku", sku);
+    filter.insert("status", Status::Released.name());
+    candidates.extend(store::collect(&app.boms, filter).await?);
+    match revision {
+        Some(revision) => candidates
+            .into_iter()
+            .find(|document| document.revision == revision)
+            .ok_or_else(|| Api::not_found("No such released BOM revision")),
+        None => {
+            candidates.retain(|document| document.applicable(as_of));
+            match candidates.len() {
+                0 => Err(Api::not_found("No applicable released BOM revision")),
+                1 => Ok(candidates.remove(0)),
+                _ => {
+                    let issues = candidates
+                        .iter()
+                        .map(|document| {
+                            let mut issue = Issue::error(
+                                "candidate_revision",
+                                Some(&document.sku),
+                                format!("{} is applicable", label(&document.key())),
+                            );
+                            issue.revision = Some(document.revision.clone());
+                            issue
+                        })
+                        .collect();
+                    Err(Api::conflict(
+                        "ambiguous_revision",
+                        "Several released revisions apply; choose one with the revision parameter",
+                    )
+                    .with_issues(issues))
+                }
+            }
+        }
+    }
 }

@@ -335,6 +335,9 @@ struct LineView {
     /// Master Data marks the article serial-numbered: ship one serial number per unit.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     serial_numbered: bool,
+    /// Serial numbers of assembled units of the line that have not shipped yet, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    serial_numbers: Vec<String>,
 }
 
 /// What an order's lines can ship and what they shipped.
@@ -365,6 +368,7 @@ fn line_view(line: &OpenLine, serial_numbered: &BTreeSet<String>) -> Option<Line
         ready: pieces(line.reserved)?,
         outstanding: pieces(line.outstanding)?,
         serial_numbered: serial_numbered.contains(&line.sku),
+        serial_numbers: Vec::new(),
     })
 }
 
@@ -376,15 +380,21 @@ async fn read_order(
     let scope = authorize(&state.auth, &headers, READ)?;
     let order_id = id(&order_id)?;
     let db = &state.db;
-    let (rows, recorded) = bounded(async {
+    let (rows, recorded, mut assembled) = bounded(async {
         let rows = super::order_rows(db, scope.tenant, scope.organization, order_id, None).await?;
+        let mut assembled = crate::assembly::serial_numbers_by_line(db, scope, order_id).await?;
         let mut recorded = Vec::new();
         for shipment in super::of_order(db, scope, order_id).await? {
+            for line in &shipment.lines {
+                if let Some(numbers) = assembled.get_mut(&line.line_id) {
+                    numbers.retain(|n| !line.serials.iter().any(|s| &s.serial_number == n));
+                }
+            }
             let view =
                 ShipmentView::of(&shipment).ok_or_else(|| super::reject(Rejected::Inconsistent))?;
             recorded.push(view.with_instances(db, scope).await?);
         }
-        Ok((rows, recorded))
+        Ok((rows, recorded, assembled))
     })
     .await?;
     if rows.is_empty() {
@@ -409,7 +419,12 @@ async fn read_order(
         .unwrap_or_default();
     let lines = open
         .iter()
-        .map(|line| line_view(line, &serial_numbered))
+        .map(|line| {
+            line_view(line, &serial_numbered).map(|mut view| {
+                view.serial_numbers = assembled.remove(&line.line_id).unwrap_or_default();
+                view
+            })
+        })
         .collect::<Option<Vec<_>>>()
         .ok_or(broken)?;
     Ok(Json(OrderShipments {

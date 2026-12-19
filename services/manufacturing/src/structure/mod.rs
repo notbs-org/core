@@ -7,7 +7,7 @@ mod assistant_tools;
 mod directory;
 mod drafts;
 pub(crate) mod engine;
-mod explosion;
+pub(crate) mod explosion;
 mod graph;
 pub(crate) mod model;
 pub(crate) mod store;
@@ -149,6 +149,10 @@ impl Api {
 
     pub(crate) fn not_found(detail: &'static str) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", detail)
+    }
+
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
     }
 
     pub(crate) fn with_issues(mut self, issues: Vec<Issue>) -> Self {

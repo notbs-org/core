@@ -36,7 +36,7 @@ struct Commercial {
 }
 
 /// The SKUs among `skus` whose units ship with serial numbers.
-pub(super) async fn serial_numbered(
+pub(crate) async fn serial_numbered(
     headers: &HeaderMap,
     scope: Scope,
     skus: BTreeSet<String>,

@@ -14,6 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod assembly;
 mod cancellation;
 mod consumer;
 #[cfg(test)]

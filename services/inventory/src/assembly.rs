@@ -1,0 +1,1129 @@
+//! Assembly to order in the warehouse. Manufacturing decides what is built from which released
+//! BOM; Inventory keeps the stock effects. Reserving an assembly order adds one reservation row
+//! per component to the Sales order, so the components show up in the order's stock coverage
+//! and in what Procurement proposes to buy, and goods receipts serve them like any waiting line.
+//! A completion consumes the reserved components and books the finished article into the
+//! stock of its Sales order line, reserved for that line. Both are idempotent commands.
+use crate::{
+    order_receipt::{self, ArticleVersion, MAX_PIECES, pieces, stock::Pool},
+    preview,
+    query::{Inventory, authorize},
+    sales_order,
+    shipment::{self, OpenLine},
+    stock_admission,
+    stock_identity::CatalogStock,
+    values::counted,
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{FutureExt, TryStreamExt};
+use mongodb::{
+    ClientSession, Collection, Database,
+    bson::{self, DateTime, Document, doc},
+    error::{Error, Result},
+    options::ReturnDocument,
+};
+use nabs_identity::Scope;
+use nabs_owner_http::problem::Problem;
+use nabs_values::Quantity;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Duration,
+};
+use uuid::Uuid;
+
+pub(crate) const PATH: &str = "/v1/inventory/assembly-orders/{assembly_order_id}";
+const COMPLETIONS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/completions";
+const READ: &str = "inventory.reservation.read";
+const CREATE: &str = "manufacturing.assembly-order.create";
+const COMPLETE: &str = "manufacturing.assembly-order.complete";
+const RECORDS: &str = "assembly_orders";
+const SERIAL_NUMBERS: &str = "assembled_serial_numbers";
+const SEQUENCES: &str = "serial_number_sequences";
+const MAX_COMPONENTS: usize = 100;
+const SCHEMA_VERSION: i32 = 1;
+const ACTOR: &str = "inventory.assembly-order";
+/// Up to 100 components or 200 serial numbers.
+const BODY_LIMIT: usize = 32 * 1024;
+const DB_TIME: Duration = Duration::from_secs(8);
+/// A Sales order line has at most this many open assembly orders.
+const MAX_PER_LINE: i64 = 50;
+
+#[derive(Debug)]
+pub(crate) enum Rejected {
+    NotFound,
+    Conflict(String),
+    Invalid(String),
+    Inconsistent,
+}
+
+fn reject(rule: Rejected) -> Error {
+    Error::custom(rule)
+}
+
+fn inconsistent() -> Error {
+    reject(Rejected::Inconsistent)
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Key {
+    tenant_id: String,
+    organization_id: String,
+    assembly_order_id: String,
+}
+
+impl Key {
+    fn new(scope: Scope, id: Uuid) -> Self {
+        Self {
+            tenant_id: scope.tenant.to_string(),
+            organization_id: scope.organization.to_string(),
+            assembly_order_id: id.to_string(),
+        }
+    }
+
+    fn bson(&self) -> Result<bson::Bson> {
+        bson::to_bson(self).map_err(Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Component {
+    #[serde(with = "uuid::serde::hyphenated")]
+    line_id: Uuid,
+    sku: String,
+    product_revision: Option<String>,
+    per_unit: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Completion {
+    #[serde(with = "uuid::serde::hyphenated")]
+    command_id: Uuid,
+    quantity: i32,
+    /// What the request named; empty when Inventory assigned the numbers.
+    requested_serial_numbers: Vec<String>,
+    serial_numbers: Vec<String>,
+    #[serde(with = "uuid::serde::hyphenated")]
+    actor_id: Uuid,
+    completed_at: DateTime,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    #[serde(rename = "_id")]
+    key: Key,
+    schema_version: i32,
+    #[serde(with = "uuid::serde::hyphenated")]
+    sales_order_id: Uuid,
+    #[serde(with = "uuid::serde::hyphenated")]
+    line_id: Uuid,
+    sku: String,
+    product_revision: Option<String>,
+    quantity: i32,
+    completed: i32,
+    components: Vec<Component>,
+    completions: Vec<Completion>,
+    #[serde(with = "uuid::serde::hyphenated")]
+    actor_id: Uuid,
+    created_at: DateTime,
+}
+
+impl Record {
+    fn open(&self) -> i32 {
+        self.quantity - self.completed
+    }
+
+    fn same_material(&self, reserve: &Reserve) -> bool {
+        self.sales_order_id == reserve.sales_order_id
+            && self.line_id == reserve.line_id
+            && self.quantity == reserve.quantity
+            && self.components.len() == reserve.components.len()
+            && self
+                .components
+                .iter()
+                .zip(&reserve.components)
+                .all(|(a, b)| {
+                    a.sku == b.sku
+                        && a.product_revision == b.product_revision
+                        && a.per_unit == b.per_unit
+                })
+    }
+}
+
+fn records(db: &Database) -> Collection<Record> {
+    db.collection(RECORDS)
+}
+
+/// One component as the reservation request names it, validated.
+#[derive(Debug, PartialEq)]
+struct Wanted {
+    sku: String,
+    product_revision: Option<String>,
+    per_unit: i32,
+}
+
+#[derive(Debug, PartialEq)]
+struct Reserve {
+    sales_order_id: Uuid,
+    line_id: Uuid,
+    quantity: i32,
+    components: Vec<Wanted>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReserveBody {
+    sales_order_id: Uuid,
+    line_id: Uuid,
+    quantity: Quantity,
+    components: Vec<ComponentBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentBody {
+    sku: String,
+    #[serde(default)]
+    product_revision: Option<String>,
+    quantity: Quantity,
+}
+
+fn valid_revision(revision: &str) -> bool {
+    (1..=32).contains(&revision.len())
+        && revision
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+impl ReserveBody {
+    fn validate(self) -> std::result::Result<Reserve, String> {
+        let quantity = counted(&self.quantity, MAX_PIECES)
+            .ok_or("The quantity must be whole pieces in the count unit")?;
+        if self.sales_order_id.is_nil() || self.line_id.is_nil() {
+            return Err("Name the Sales order and its line".into());
+        }
+        if !(1..=MAX_COMPONENTS).contains(&self.components.len()) {
+            return Err(format!(
+                "An assembly needs 1 to {MAX_COMPONENTS} components"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        let mut components = Vec::with_capacity(self.components.len());
+        for component in self.components {
+            if !nabs_article_code::is_valid(&component.sku)
+                || component
+                    .product_revision
+                    .as_deref()
+                    .is_some_and(|revision| !valid_revision(revision))
+                || !seen.insert((component.sku.clone(), component.product_revision.clone()))
+            {
+                return Err("Each component is one valid SKU and revision".into());
+            }
+            let total = counted(&component.quantity, MAX_PIECES)
+                .filter(|total| total % quantity == 0)
+                .ok_or_else(|| {
+                    format!(
+                        "{} needs whole pieces per assembled unit in the count unit",
+                        component.sku
+                    )
+                })?;
+            components.push(Wanted {
+                sku: component.sku,
+                product_revision: component.product_revision,
+                per_unit: total / quantity,
+            });
+        }
+        Ok(Reserve {
+            sales_order_id: self.sales_order_id,
+            line_id: self.line_id,
+            quantity,
+            components,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompleteBody {
+    command_id: Uuid,
+    quantity: Quantity,
+    #[serde(default)]
+    serial_numbers: Vec<String>,
+}
+
+struct Complete {
+    command_id: Uuid,
+    quantity: i32,
+    serial_numbers: Vec<String>,
+}
+
+impl CompleteBody {
+    fn validate(self) -> std::result::Result<Complete, String> {
+        let quantity = counted(&self.quantity, MAX_PIECES)
+            .ok_or("The quantity must be whole pieces in the count unit")?;
+        if self.command_id.is_nil() {
+            return Err("A completion needs a command ID".into());
+        }
+        let serial_numbers: Vec<String> = self
+            .serial_numbers
+            .iter()
+            .map(|value| shipment::serial_number(value))
+            .collect::<Option<_>>()
+            .ok_or("A serial number is 1 to 64 characters")?;
+        if serial_numbers.iter().collect::<BTreeSet<_>>().len() != serial_numbers.len()
+            || serial_numbers.len() > shipment::MAX_SERIAL_NUMBERS
+        {
+            return Err("Each serial number once".into());
+        }
+        Ok(Complete {
+            command_id: self.command_id,
+            quantity,
+            serial_numbers,
+        })
+    }
+}
+
+/// The Sales order line an assembly order builds for: a confirmed line of the order.
+struct OrderLine {
+    row: Document,
+    stock: Document,
+    warehouse: Uuid,
+    sku: String,
+    product_revision: Option<String>,
+}
+
+async fn order_line(
+    session: &mut ClientSession,
+    db: &Database,
+    scope: Scope,
+    order: Uuid,
+    line: Uuid,
+) -> Result<OrderLine> {
+    let key = crate::line_key(
+        &preview::scoped(scope.tenant, scope.organization),
+        order,
+        line,
+    );
+    let row = preview::reservations(db)
+        .find_one(doc! {"_id": key, "sourceEventId": {"$exists": true}})
+        .session(&mut *session)
+        .await?
+        .filter(|row| !row.contains_key("cancellation") && !row.contains_key("assemblyOrderId"))
+        .ok_or_else(|| reject(Rejected::NotFound))?;
+    let stock = row
+        .get_document("stock")
+        .map_err(|_| inconsistent())?
+        .clone();
+    let warehouse = stock
+        .get_str("warehouseId")
+        .ok()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(inconsistent)?;
+    let sku = stock
+        .get_str("catalogSku")
+        .map_err(|_| inconsistent())?
+        .to_owned();
+    let product_revision = stock.get_str("productRevision").ok().map(str::to_owned);
+    Ok(OrderLine {
+        row,
+        stock,
+        warehouse,
+        sku,
+        product_revision,
+    })
+}
+
+/// What other assembly orders still have to build for the line.
+async fn in_assembly(
+    session: &mut ClientSession,
+    db: &Database,
+    scope: Scope,
+    order: Uuid,
+    line: Uuid,
+) -> Result<i32> {
+    let open: Vec<Record> = records(db)
+        .find(doc! {
+            "_id.tenantId": scope.tenant.to_string(),
+            "_id.organizationId": scope.organization.to_string(),
+            "salesOrderId": order.to_string(), "lineId": line.to_string(),
+        })
+        .limit(MAX_PER_LINE)
+        .session(&mut *session)
+        .await?
+        .stream(&mut *session)
+        .try_collect()
+        .await?;
+    open.iter()
+        .try_fold(0_i32, |sum, record| sum.checked_add(record.open()))
+        .ok_or_else(inconsistent)
+}
+
+/// Reserve what the pool has free for a new demand row and write the row.
+async fn demand_row(
+    session: &mut ClientSession,
+    db: &Database,
+    mut record: Document,
+    stock: &Document,
+    requested: i32,
+) -> Result<()> {
+    stock_admission::legacy(db, stock, session).await?;
+    let balance = db
+        .collection::<Document>("balances")
+        .find_one(doc! {"_id": stock})
+        .session(&mut *session)
+        .await?;
+    let mut reserved = 0;
+    if let Some(balance) = balance {
+        let mut pool = Pool::read(&balance)?;
+        let hold = pool.resize(&record, requested)?;
+        reserved = hold.reserved;
+        if reserved > 0 {
+            pool.save(session, db, &balance).await?;
+        }
+        hold.write(&mut record)?;
+    } else {
+        record.insert("reserved", 0);
+    }
+    record.insert("outstanding", requested - reserved);
+    preview::reservations(db)
+        .insert_one(record)
+        .session(session)
+        .await
+        .map_err(stock_admission::retry_first_write)?;
+    Ok(())
+}
+
+async fn reserve_once(
+    session: &mut ClientSession,
+    db: &Database,
+    (scope, id, reserve): (Scope, Uuid, &Reserve),
+) -> Result<(Record, bool)> {
+    let key = Key::new(scope, id);
+    if let Some(record) = records(db)
+        .find_one(doc! {"_id": key.bson()?})
+        .session(&mut *session)
+        .await?
+    {
+        if !record.same_material(reserve) {
+            return Err(reject(Rejected::Conflict(
+                "This assembly order ID already reserved other material".into(),
+            )));
+        }
+        return Ok((record, false));
+    }
+    let line = order_line(session, db, scope, reserve.sales_order_id, reserve.line_id).await?;
+    if reserve
+        .components
+        .iter()
+        .any(|component| component.sku == line.sku)
+    {
+        return Err(reject(Rejected::Invalid(
+            "An article cannot be its own component".into(),
+        )));
+    }
+    let outstanding = line
+        .row
+        .get_i32("outstanding")
+        .map_err(|_| inconsistent())?;
+    let building = in_assembly(session, db, scope, reserve.sales_order_id, reserve.line_id).await?;
+    let left = (outstanding - building).max(0);
+    if reserve.quantity > left {
+        return Err(reject(Rejected::Conflict(format!(
+            "The order line has {left} pieces left to assemble; the rest is reserved or already in assembly"
+        ))));
+    }
+    let scope_key = preview::scoped(scope.tenant, scope.organization);
+    let now = DateTime::now();
+    let mut components = Vec::with_capacity(reserve.components.len());
+    for wanted in &reserve.components {
+        let line_id = Uuid::new_v4();
+        let stock = CatalogStock {
+            tenant: scope.tenant,
+            organization: scope.organization,
+            warehouse: line.warehouse,
+            sku: &wanted.sku,
+            revision: wanted.product_revision.as_deref(),
+        }
+        .balance_id();
+        let requested = wanted
+            .per_unit
+            .checked_mul(reserve.quantity)
+            .filter(|n| *n <= MAX_PIECES)
+            .ok_or_else(|| reject(Rejected::Invalid("Too many components".into())))?;
+        let row = doc! {
+            "_id": crate::line_key(&scope_key, reserve.sales_order_id, line_id),
+            "stock": &stock, "requested": requested, "schemaVersion": 1,
+            "createdAt": now, "actor": ACTOR, "sourceEventId": id.to_string(),
+            "assemblyOrderId": id.to_string(),
+        };
+        demand_row(session, db, row, &stock, requested).await?;
+        components.push(Component {
+            line_id,
+            sku: wanted.sku.clone(),
+            product_revision: wanted.product_revision.clone(),
+            per_unit: wanted.per_unit,
+        });
+    }
+    let record = Record {
+        key,
+        schema_version: SCHEMA_VERSION,
+        sales_order_id: reserve.sales_order_id,
+        line_id: reserve.line_id,
+        sku: line.sku,
+        product_revision: line.product_revision,
+        quantity: reserve.quantity,
+        completed: 0,
+        components,
+        completions: Vec::new(),
+        actor_id: scope.actor,
+        created_at: now,
+    };
+    records(db)
+        .insert_one(&record)
+        .session(session)
+        .await
+        .map_err(stock_admission::retry_first_write)?;
+    Ok((record, true))
+}
+
+fn component_row_key(scope: Scope, record: &Record, line: Uuid) -> Document {
+    crate::line_key(
+        &preview::scoped(scope.tenant, scope.organization),
+        record.sales_order_id,
+        line,
+    )
+}
+
+/// Serial numbers for `quantity` units: the ones named, or the next ones of the article.
+async fn serial_numbers(
+    session: &mut ClientSession,
+    db: &Database,
+    scope: Scope,
+    record: &Record,
+    complete: &Complete,
+    numbered: bool,
+) -> Result<Vec<String>> {
+    if !numbered {
+        if !complete.serial_numbers.is_empty() {
+            return Err(reject(Rejected::Invalid(
+                "This article has no serial numbers".into(),
+            )));
+        }
+        return Ok(Vec::new());
+    }
+    let numbers = if complete.serial_numbers.is_empty() {
+        let sequence = db
+            .collection::<Document>(SEQUENCES)
+            .find_one_and_update(
+                doc! {"_id": sequence_key(scope, &record.sku), "last": {"$gte": 0_i64}},
+                doc! {"$inc": {"last": i64::from(complete.quantity)}},
+            )
+            .return_document(ReturnDocument::After)
+            .session(&mut *session)
+            .await?
+            .ok_or_else(inconsistent)?;
+        let last = sequence.get_i64("last").map_err(|_| inconsistent())?;
+        (last - i64::from(complete.quantity) + 1..=last)
+            .map(|n| format!("{}-{n:06}", record.sku))
+            .collect()
+    } else if usize::try_from(complete.quantity).ok() == Some(complete.serial_numbers.len()) {
+        complete.serial_numbers.clone()
+    } else {
+        return Err(reject(Rejected::Invalid(
+            "Enter one serial number per unit, or none to have them assigned".into(),
+        )));
+    };
+    let claims = db.collection::<Document>(SERIAL_NUMBERS);
+    for serial in &numbers {
+        let mut key = preview::scoped(scope.tenant, scope.organization);
+        key.insert("sku", &record.sku);
+        key.insert("serialNumber", serial);
+        let claimed = claims
+            .insert_one(doc! {
+                "_id": key,
+                "salesOrderId": record.sales_order_id.to_string(),
+                "lineId": record.line_id.to_string(),
+                "assemblyOrderId": &record.key.assembly_order_id,
+                "commandId": complete.command_id.to_string(),
+            })
+            .session(&mut *session)
+            .await;
+        match claimed {
+            Ok(_) => {}
+            Err(error) if duplicate(&error) => {
+                return Err(reject(Rejected::Conflict(format!(
+                    "Serial number {serial} is already used for this article"
+                ))));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(numbers)
+}
+
+fn sequence_key(scope: Scope, sku: &str) -> Document {
+    let mut key = preview::scoped(scope.tenant, scope.organization);
+    key.insert("sku", sku);
+    key
+}
+
+fn duplicate(error: &Error) -> bool {
+    use mongodb::error::{ErrorKind, WriteFailure};
+    !error.contains_label("TransientTransactionError")
+        && match &*error.kind {
+            ErrorKind::Command(error) => error.code == 11000,
+            ErrorKind::Write(WriteFailure::WriteError(error)) => error.code == 11000,
+            _ => false,
+        }
+}
+
+/// Book the finished units into the stock of the Sales order line and reserve them for it;
+/// what the line no longer needs goes to the next waiting orders, as after a goods receipt.
+async fn book_finished(
+    session: &mut ClientSession,
+    db: &Database,
+    scope: Scope,
+    line: &OrderLine,
+    quantity: i32,
+) -> Result<()> {
+    let stock = &line.stock;
+    stock_admission::legacy(db, stock, session).await?;
+    let balances = db.collection::<Document>("balances");
+    let balance = match balances
+        .find_one(doc! {"_id": stock})
+        .session(&mut *session)
+        .await?
+    {
+        Some(balance) => balance,
+        None => {
+            let balance = doc! {
+                "_id": stock, "available": 0, "expected": 0, "onHand": 0,
+                "schemaVersion": SCHEMA_VERSION,
+            };
+            balances
+                .insert_one(&balance)
+                .session(&mut *session)
+                .await
+                .map_err(stock_admission::retry_first_write)?;
+            balance
+        }
+    };
+    let mut pool = Pool::read(&balance)?;
+    let offered = ArticleVersion::read(&line.row, "offeredVersion")?;
+    pool.receive(offered.as_ref(), quantity, None)?;
+    let row = &line.row;
+    if sales_order::plain_or_shipped(row) {
+        let (requested, reserved, outstanding) = (
+            row.get_i32("requested").map_err(|_| inconsistent())?,
+            row.get_i32("reserved").map_err(|_| inconsistent())?,
+            row.get_i32("outstanding").map_err(|_| inconsistent())?,
+        );
+        let hold = pool.resize(row, requested)?;
+        let mut filter = doc! {"_id": row.get("_id")};
+        for (field, value) in [
+            ("requested", requested),
+            ("reserved", reserved),
+            ("outstanding", outstanding),
+        ] {
+            filter.insert(field, value);
+        }
+        let set = doc! {"outstanding": requested - hold.reserved, "updatedAt": DateTime::now()};
+        let result = preview::reservations(db)
+            .update_one(filter, hold.update(set)?)
+            .session(&mut *session)
+            .await?;
+        if result.matched_count != 1 {
+            return Err(Error::custom("reservation changed during the completion"));
+        }
+    }
+    order_receipt::serve(
+        session,
+        db,
+        (scope.tenant, scope.organization),
+        &balance,
+        pool,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn complete_once(
+    session: &mut ClientSession,
+    db: &Database,
+    (scope, id, complete, numbered): (Scope, Uuid, &Complete, bool),
+) -> Result<(Record, bool)> {
+    let key = Key::new(scope, id);
+    let mut record = records(db)
+        .find_one(doc! {"_id": key.bson()?})
+        .session(&mut *session)
+        .await?
+        .ok_or_else(|| reject(Rejected::NotFound))?;
+    if let Some(done) = record
+        .completions
+        .iter()
+        .find(|done| done.command_id == complete.command_id)
+    {
+        if done.quantity != complete.quantity
+            || done.requested_serial_numbers != complete.serial_numbers
+            || done.actor_id != scope.actor
+        {
+            return Err(reject(Rejected::Conflict(
+                "This completion was already recorded with other facts".into(),
+            )));
+        }
+        return Ok((record, false));
+    }
+    let open = record.open();
+    if complete.quantity > open {
+        return Err(reject(Rejected::Conflict(format!(
+            "Only {open} of {} pieces are left to complete",
+            record.quantity
+        ))));
+    }
+    // Every component first: a shortage refuses the completion before anything is booked.
+    let mut rows = Vec::with_capacity(record.components.len());
+    let mut missing = Vec::new();
+    for component in &record.components {
+        let row = preview::reservations(db)
+            .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
+            .session(&mut *session)
+            .await?
+            .ok_or_else(inconsistent)?;
+        let line = OpenLine::of(&row).ok_or_else(inconsistent)?;
+        let needed = component
+            .per_unit
+            .checked_mul(complete.quantity)
+            .ok_or_else(inconsistent)?;
+        if line.reserved < needed {
+            missing.push(format!("{} {}", needed - line.reserved, component.sku));
+        }
+        rows.push((row, line, needed));
+    }
+    if !missing.is_empty() {
+        return Err(reject(Rejected::Conflict(format!(
+            "Not enough components reserved for {} pieces: missing {}",
+            complete.quantity,
+            missing.join(", ")
+        ))));
+    }
+    for (row, line, needed) in &rows {
+        shipment::book_out(session, db, scope, row, line, *needed).await?;
+    }
+    let line = order_line(session, db, scope, record.sales_order_id, record.line_id).await?;
+    if line.sku != record.sku {
+        return Err(inconsistent());
+    }
+    book_finished(session, db, scope, &line, complete.quantity).await?;
+    let serials = serial_numbers(session, db, scope, &record, complete, numbered).await?;
+    let completion = Completion {
+        command_id: complete.command_id,
+        quantity: complete.quantity,
+        requested_serial_numbers: complete.serial_numbers.clone(),
+        serial_numbers: serials,
+        actor_id: scope.actor,
+        completed_at: DateTime::now(),
+    };
+    let result = records(db)
+        .update_one(
+            doc! {"_id": key.bson()?, "completed": record.completed},
+            doc! {
+                "$inc": {"completed": complete.quantity},
+                "$push": {"completions": bson::to_bson(&completion).map_err(Error::custom)?},
+            },
+        )
+        .session(&mut *session)
+        .await?;
+    if result.matched_count != 1 {
+        return Err(Error::custom(
+            "assembly order changed during the completion",
+        ));
+    }
+    record.completed += complete.quantity;
+    record.completions.push(completion);
+    Ok((record, true))
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct ComponentView {
+    line_id: Uuid,
+    sku: String,
+    product_revision: Option<String>,
+    per_unit: Quantity,
+    /// Still to consume: reserved plus outstanding.
+    needed: Quantity,
+    reserved: Quantity,
+    /// Not in stock for this assembly yet: what purchasing still has to bring.
+    outstanding: Quantity,
+    consumed: Quantity,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct CompletionView {
+    command_id: Uuid,
+    quantity: Quantity,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    serial_numbers: Vec<String>,
+    completed_by: Uuid,
+    completed_at: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct AssemblyView {
+    assembly_order_id: Uuid,
+    sales_order_id: Uuid,
+    line_id: Uuid,
+    sku: String,
+    product_revision: Option<String>,
+    quantity: Quantity,
+    completed: Quantity,
+    open: Quantity,
+    components: Vec<ComponentView>,
+    completions: Vec<CompletionView>,
+}
+
+async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyView> {
+    let mut components = Vec::with_capacity(record.components.len());
+    for component in &record.components {
+        let row = preview::reservations(db)
+            .find_one(doc! {"_id": component_row_key(scope, record, component.line_id)})
+            .await?
+            .ok_or_else(inconsistent)?;
+        let line = OpenLine::of(&row).ok_or_else(inconsistent)?;
+        let count = |n: i32| pieces(n).ok_or_else(inconsistent);
+        components.push(ComponentView {
+            line_id: component.line_id,
+            sku: component.sku.clone(),
+            product_revision: component.product_revision.clone(),
+            per_unit: count(component.per_unit)?,
+            needed: count(line.requested)?,
+            reserved: count(line.reserved)?,
+            outstanding: count(line.outstanding)?,
+            consumed: count(line.shipped)?,
+        });
+    }
+    let count = |n: i32| pieces(n).ok_or_else(inconsistent);
+    Ok(AssemblyView {
+        assembly_order_id: Uuid::parse_str(&record.key.assembly_order_id)
+            .map_err(|_| inconsistent())?,
+        sales_order_id: record.sales_order_id,
+        line_id: record.line_id,
+        sku: record.sku.clone(),
+        product_revision: record.product_revision.clone(),
+        quantity: count(record.quantity)?,
+        completed: count(record.completed)?,
+        open: count(record.open())?,
+        components,
+        completions: record
+            .completions
+            .iter()
+            .map(|done| {
+                Ok(CompletionView {
+                    command_id: done.command_id,
+                    quantity: count(done.quantity)?,
+                    serial_numbers: done.serial_numbers.clone(),
+                    completed_by: done.actor_id,
+                    completed_at: done
+                        .completed_at
+                        .try_to_rfc3339_string()
+                        .map_err(|_| inconsistent())?,
+                })
+            })
+            .collect::<Result<_>>()?,
+    })
+}
+
+/// Units the Sales order lines of `order` have in open assembly orders, per line.
+pub(crate) async fn in_assembly_by_line(
+    db: &Database,
+    scope: Scope,
+    order: Uuid,
+) -> Result<HashMap<Uuid, i32>> {
+    let open: Vec<Record> = records(db)
+        .find(doc! {
+            "_id.tenantId": scope.tenant.to_string(),
+            "_id.organizationId": scope.organization.to_string(),
+            "salesOrderId": order.to_string(),
+        })
+        .limit(MAX_PER_LINE * 25)
+        .await?
+        .try_collect()
+        .await?;
+    let mut lines = HashMap::new();
+    for record in open {
+        let sum: &mut i32 = lines.entry(record.line_id).or_default();
+        *sum = sum.checked_add(record.open()).ok_or_else(inconsistent)?;
+    }
+    Ok(lines)
+}
+
+/// Serial numbers assembled for the lines of `order`, oldest first, per line.
+pub(crate) async fn serial_numbers_by_line(
+    db: &Database,
+    scope: Scope,
+    order: Uuid,
+) -> Result<HashMap<Uuid, Vec<String>>> {
+    let records: Vec<Record> = records(db)
+        .find(doc! {
+            "_id.tenantId": scope.tenant.to_string(),
+            "_id.organizationId": scope.organization.to_string(),
+            "salesOrderId": order.to_string(),
+            "completions.serialNumbers.0": {"$exists": true},
+        })
+        .sort(doc! {"createdAt": 1})
+        .limit(MAX_PER_LINE * 25)
+        .await?
+        .try_collect()
+        .await?;
+    let mut lines: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for record in records {
+        let numbers = lines.entry(record.line_id).or_default();
+        for done in record.completions {
+            numbers.extend(done.serial_numbers);
+        }
+    }
+    Ok(lines)
+}
+
+pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
+    router
+        .route(
+            PATH,
+            get(read)
+                .put(reserve)
+                .layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+        .route(
+            COMPLETIONS,
+            post(complete).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+}
+
+fn id(value: &str) -> std::result::Result<Uuid, StatusCode> {
+    Uuid::try_parse(value)
+        .ok()
+        .filter(|id| !id.is_nil() && id.hyphenated().to_string() == value)
+        .ok_or(StatusCode::BAD_REQUEST)
+}
+
+fn refusal(error: &Error) -> Response {
+    let (status, detail) = match error.get_custom::<Rejected>() {
+        Some(Rejected::NotFound) => (
+            StatusCode::NOT_FOUND,
+            "No such assembly order or confirmed Sales order line".to_owned(),
+        ),
+        Some(Rejected::Conflict(detail)) => (StatusCode::CONFLICT, detail.clone()),
+        Some(Rejected::Invalid(detail)) => (StatusCode::UNPROCESSABLE_ENTITY, detail.clone()),
+        _ => return shipment_status(error).into_response(),
+    };
+    Problem::new(status).with_detail(&detail).into_response()
+}
+
+fn shipment_status(error: &Error) -> StatusCode {
+    match error.get_custom::<shipment::Rejected>() {
+        Some(_) => StatusCode::CONFLICT,
+        None => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+fn invalid(detail: String) -> Response {
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY)
+        .with_detail(&detail)
+        .into_response()
+}
+
+async fn bounded<T>(
+    operation: impl Future<Output = Result<T>>,
+) -> std::result::Result<T, Response> {
+    match tokio::time::timeout(DB_TIME, operation).await {
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        Ok(Err(error)) => Err(refusal(&error)),
+        Ok(Ok(value)) => Ok(value),
+    }
+}
+
+async fn read(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(assembly): Path<String>,
+) -> std::result::Result<Json<AssemblyView>, Response> {
+    let scope = authorize(&state.auth, &headers, READ).map_err(IntoResponse::into_response)?;
+    let assembly = id(&assembly).map_err(IntoResponse::into_response)?;
+    let db = &state.db;
+    bounded(async {
+        let record = records(db)
+            .find_one(doc! {"_id": Key::new(scope, assembly).bson()?})
+            .await?
+            .ok_or_else(|| reject(Rejected::NotFound))?;
+        view(db, scope, &record).await
+    })
+    .await
+    .map(Json)
+}
+
+async fn reserve(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(assembly): Path<String>,
+    payload: std::result::Result<Json<ReserveBody>, JsonRejection>,
+) -> std::result::Result<(StatusCode, Json<AssemblyView>), Response> {
+    authorize(&state.auth, &headers, READ).map_err(IntoResponse::into_response)?;
+    let scope = authorize(&state.auth, &headers, CREATE).map_err(IntoResponse::into_response)?;
+    let assembly = id(&assembly).map_err(IntoResponse::into_response)?;
+    let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let command = body.validate().map_err(invalid)?;
+    let db = &state.db;
+    let (record, created) = bounded(stock_admission::transaction(
+        db,
+        (db, (scope, assembly, &command)),
+        |session, (db, command)| reserve_once(session, db, *command).boxed(),
+    ))
+    .await?;
+    let view = bounded(view(db, scope, &record)).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(view)))
+}
+
+async fn complete(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(assembly): Path<String>,
+    payload: std::result::Result<Json<CompleteBody>, JsonRejection>,
+) -> std::result::Result<(StatusCode, Json<AssemblyView>), Response> {
+    authorize(&state.auth, &headers, READ).map_err(IntoResponse::into_response)?;
+    let scope = authorize(&state.auth, &headers, COMPLETE).map_err(IntoResponse::into_response)?;
+    let assembly = id(&assembly).map_err(IntoResponse::into_response)?;
+    let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let command = body.validate().map_err(invalid)?;
+    let db = &state.db;
+    let record = bounded(async {
+        records(db)
+            .find_one(doc! {"_id": Key::new(scope, assembly).bson()?})
+            .await?
+            .ok_or_else(|| reject(Rejected::NotFound))
+    })
+    .await?;
+    // Ask Master Data before the transaction whether the article ships with serial numbers.
+    let numbered =
+        shipment::articles::serial_numbered(&headers, scope, BTreeSet::from([record.sku.clone()]))
+            .await
+            .map_err(IntoResponse::into_response)?
+            .contains(&record.sku);
+    if numbered && command.serial_numbers.is_empty() {
+        // Create the counter outside the transaction so concurrent first completions share it.
+        bounded(async {
+            db.collection::<Document>(SEQUENCES)
+                .update_one(
+                    doc! {"_id": sequence_key(scope, &record.sku)},
+                    doc! {"$setOnInsert": {"last": 0_i64}},
+                )
+                .upsert(true)
+                .await
+        })
+        .await?;
+    }
+    let (record, created) = bounded(stock_admission::transaction(
+        db,
+        (db, (scope, assembly, &command, numbered)),
+        |session, (db, command)| complete_once(session, db, *command).boxed(),
+    ))
+    .await?;
+    let view = bounded(view(db, scope, &record)).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(view)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reserve(components: serde_json::Value) -> std::result::Result<Reserve, String> {
+        serde_json::from_value::<ReserveBody>(json!({
+            "sales_order_id": Uuid::from_u128(1), "line_id": Uuid::from_u128(2),
+            "quantity": {"value": "2", "unit": "EA"}, "components": components,
+        }))
+        .map_err(|error| error.to_string())?
+        .validate()
+    }
+
+    #[test]
+    fn components_are_whole_pieces_per_assembled_unit() {
+        let reserved = reserve(json!([
+            {"sku": "PRT-1", "quantity": {"value": "4", "unit": "EA"}},
+            {"sku": "SUB-1", "product_revision": "A", "quantity": {"value": "2", "unit": "EA"}},
+        ]))
+        .unwrap();
+        assert_eq!(reserved.quantity, 2);
+        assert_eq!(
+            reserved
+                .components
+                .iter()
+                .map(|c| (c.sku.as_str(), c.product_revision.as_deref(), c.per_unit))
+                .collect::<Vec<_>>(),
+            [("PRT-1", None, 2), ("SUB-1", Some("A"), 1)]
+        );
+        for bad in [
+            json!([]),
+            json!([{"sku": "PRT-1", "quantity": {"value": "3", "unit": "EA"}}]),
+            json!([{"sku": "PRT-1", "quantity": {"value": "4", "unit": "KG"}}]),
+            json!([{"sku": "PRT-1", "quantity": {"value": "0", "unit": "EA"}}]),
+            json!([{"sku": "PRT-1", "quantity": {"value": "2", "unit": "EA"}},
+                   {"sku": "PRT-1", "quantity": {"value": "2", "unit": "EA"}}]),
+            json!([{"sku": "PRT-1", "product_revision": "", "quantity": {"value": "2", "unit": "EA"}}]),
+        ] {
+            assert!(reserve(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_completion_names_whole_pieces_and_each_serial_number_once() {
+        let parse = |body: serde_json::Value| {
+            serde_json::from_value::<CompleteBody>(body)
+                .map_err(|error| error.to_string())
+                .and_then(CompleteBody::validate)
+        };
+        let id = Uuid::from_u128(5);
+        let ok = parse(
+            json!({"command_id": id, "quantity": {"value": "2", "unit": "EA"},
+            "serial_numbers": [" M-1 ", "M-2"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            (ok.quantity, ok.serial_numbers),
+            (2, vec!["M-1".into(), "M-2".into()])
+        );
+        assert!(
+            parse(json!({"command_id": id, "quantity": {"value": "1", "unit": "EA"}}))
+                .unwrap()
+                .serial_numbers
+                .is_empty()
+        );
+        for bad in [
+            json!({"command_id": Uuid::nil(), "quantity": {"value": "1", "unit": "EA"}}),
+            json!({"command_id": id, "quantity": {"value": "1.5", "unit": "EA"}}),
+            json!({"command_id": id, "quantity": {"value": "2", "unit": "EA"}, "serial_numbers": ["M-1", "M-1 "]}),
+            json!({"command_id": id, "quantity": {"value": "1", "unit": "EA"}, "serial_numbers": [""]}),
+            json!({"command_id": id, "quantity": {"value": "1", "unit": "EA"}, "warehouse_id": id}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+}

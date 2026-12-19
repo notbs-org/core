@@ -1,3 +1,4 @@
+mod assembly;
 mod bom;
 mod domain;
 mod measured_run;
@@ -48,6 +49,7 @@ struct App {
     claims: Collection<Document>,
     stock_runs: Collection<stock_run::Saved>,
     measured_runs: measured_run::Records,
+    assembly: assembly::Records,
 }
 
 #[tokio::main]
@@ -81,6 +83,8 @@ async fn serve(database: Database) -> io::Result<()> {
     let claims = database.collection("bom_pin_claims");
     let stock_runs = stock_run::records(&database);
     let measured_runs = measured_run::Records::new(&database);
+    let assembly = assembly::Records::new(&database);
+    assembly.ensure_indexes().await.map_err(storage_failure)?;
     structure::store::ensure_indexes(&boms)
         .await
         .map_err(storage_failure)?;
@@ -103,6 +107,7 @@ async fn serve(database: Database) -> io::Result<()> {
         .merge(structure::routes())
         .merge(stock_run::routes())
         .merge(measured_run::routes())
+        .merge(assembly::routes())
         .layer(middleware::from_fn(
             |request: Request, next: Next| async move {
                 let mut response: Response = next.run(request).await;
@@ -118,6 +123,7 @@ async fn serve(database: Database) -> io::Result<()> {
             claims,
             stock_runs,
             measured_runs,
+            assembly,
         });
 
     // Keep hostname resolution and the existing fallback for non-Unicode values.

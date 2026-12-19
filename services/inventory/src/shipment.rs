@@ -15,7 +15,7 @@
 //! A reservation row keeps `requested` as what is still to ship, so reserved plus outstanding
 //! stays equal to it; the line ordered `requested + shipped`. A line held by other warehouse
 //! work (admission, material plan, fulfillment) does not ship here.
-mod articles;
+pub(crate) mod articles;
 pub(crate) mod changes;
 pub(crate) mod components;
 pub(crate) mod events;
@@ -280,6 +280,8 @@ pub(crate) async fn order_rows(
         "_id.organizationId": organization.to_string(),
         "_id.orderId": order_id.to_string(),
         "sourceEventId": {"$exists": true},
+        // Assembly components are consumed, never shipped.
+        "assemblyOrderId": {"$exists": false},
     };
     let sort = doc! {"createdAt": 1, "_id.lineId": 1};
     let reservations = preview::reservations(db);
@@ -395,7 +397,7 @@ async fn next_number(
 }
 
 /// Books out `quantity` of one line: the reservation and the physical stock shrink.
-async fn book_out(
+pub(crate) async fn book_out(
     session: &mut ClientSession,
     db: &Database,
     scope: nabs_identity::Scope,

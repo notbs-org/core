@@ -54,6 +54,12 @@ struct Line {
     in_stock: Option<Quantity>,
     /// Stock nobody has reserved yet.
     available: Quantity,
+    /// Pieces of the line that open assembly orders build; nobody needs to buy them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_assembly: Option<Quantity>,
+    /// The assembly order that consumes this component; the line is no Sales order line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assembly_order_id: Option<Uuid>,
 }
 
 fn pieces(value: i32) -> Option<Quantity> {
@@ -114,6 +120,12 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
         outstanding: pieces(outstanding).ok_or(())?,
         in_stock: in_stock.map(pieces).map(|q| q.ok_or(())).transpose()?,
         available: pieces(available).ok_or(())?,
+        in_assembly: None,
+        assembly_order_id: row
+            .get_str("assemblyOrderId")
+            .ok()
+            .map(|id| Uuid::parse_str(id).map_err(|_| ()))
+            .transpose()?,
     }))
 }
 
@@ -170,6 +182,13 @@ pub(crate) async fn get(
         .max_time(DB_TIME)
         .await
         .map_err(unavailable)?;
+    let assembling = tokio::time::timeout(
+        DB_TIME,
+        crate::assembly::in_assembly_by_line(&state.db, scope, order_id),
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(unavailable)?;
     let balances = state.db.collection::<Document>("balances");
     let mut lines = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -189,9 +208,12 @@ pub(crate) async fn get(
             .max_time(DB_TIME)
             .await
             .map_err(unavailable)?;
-        if let Some(line) =
+        if let Some(mut line) =
             line(row, balance.as_ref()).map_err(|()| StatusCode::SERVICE_UNAVAILABLE)?
         {
+            if let Some(n) = assembling.get(&line.line_id).filter(|n| **n > 0) {
+                line.in_assembly = Some(pieces(*n).ok_or(StatusCode::SERVICE_UNAVAILABLE)?);
+            }
             lines.push(line);
         }
     }
