@@ -381,7 +381,8 @@ def initialize():
             "actor_id": "37bdb3b5-31a4-4e07-9c20-54a479e86145",
             "grants": [
                 {"tenant_id": tenant, "organization_id": organization,
-                 "permissions": [*quote_permissions, "sales.order.read", "sales.order.draft.create"]}
+                 "permissions": [*quote_permissions, "sales.order.read", "sales.order.draft.create",
+                                 "sales.order.confirm"]}
                 for tenant, organization in ((TENANT, ORGANIZATION), (TENANT, OTHER_ORGANIZATION),
                                              (OTHER_TENANT, ORGANIZATION))
             ],
