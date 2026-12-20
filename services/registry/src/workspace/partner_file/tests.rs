@@ -291,3 +291,127 @@ fn a_part_that_cannot_be_read_is_named_in_plain_words() {
         ]
     );
 }
+
+#[test]
+fn every_reason_of_a_blocked_order_shows_with_the_date_risk() {
+    let board = json!({"items": [
+        {"record": {"kind": "sales-order", "id": A, "number": "SO-00000015"}, "stage": "procurement",
+         "severity": "blocked", "due": "2027-02-15",
+         "reasons": [
+            {"severity": "blocked", "key": "sales-order.reason.missing-parts", "params": {"parts": "4"},
+             "text": "4 parts are neither in stock nor ordered"},
+            {"severity": "at_risk", "key": "sales-order.reason.supply-after-due",
+             "params": {"purchase_order": "PO-00000030", "supply_date": "2027-02-18", "due_date": "2027-02-15"},
+             "text": "Purchase order PO-00000030 arrives 2027-02-18 after the delivery date 2027-02-15"}],
+         "next_step": {"key": "sales-order.next.set-supplier", "params": {"sku": "BG-4001"}, "text": "Set the supplier"}}
+    ]});
+    let mut parts = Parts::default();
+    order_exceptions(&board, &mut parts);
+    let shown: Vec<_> = parts
+        .exceptions
+        .iter()
+        .map(|e| (e.severity, e.title.key.as_str(), e.next.is_some()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (Severity::Problem, "sales-order.reason.missing-parts", true),
+            (
+                Severity::Warning,
+                "sales-order.reason.supply-after-due",
+                false
+            )
+        ]
+    );
+    assert_eq!(
+        parts.exceptions[1].title.params["purchase_order"],
+        "PO-00000030"
+    );
+    assert_eq!(
+        parts.exceptions[1].record.number.as_deref(),
+        Some("SO-00000015")
+    );
+}
+
+#[test]
+fn a_decided_quotation_shows_its_number_and_state() {
+    let mut parts = Parts::default();
+    quotations(
+        &[
+            json!({"id": A, "status": "accepted", "quotation_number": "SQ-00000023",
+                   "issued_at": "2026-12-20T09:00:00Z", "valid_until": "2027-01-19T23:00:00Z",
+                   "created_at": "2026-12-20T08:00:00Z", "offer": {"total": eur("72179.10")}}),
+            json!({"id": B, "status": "draft", "created_at": "2026-12-20T08:00:00Z",
+                   "offer": {"total": eur("10.00")}}),
+        ],
+        &mut parts,
+    );
+    let accepted = &parts.entries[0].title;
+    assert_eq!(
+        (
+            accepted.params["number"].as_str(),
+            accepted.params["state"].as_str()
+        ),
+        ("SQ-00000023", "accepted")
+    );
+    assert_eq!(parts.entries[0].at, "2026-12-20T09:00:00Z");
+    assert!(!parts.entries[1].title.params.contains_key("number"));
+    assert_eq!(figure(&parts, "open_quotations").count, Some(0));
+}
+
+#[test]
+fn open_purchase_orders_tell_ordered_from_outstanding_and_name_announced_delays() {
+    let line = |sku: Option<&str>, quantity: &str, received: &str, net: &str| {
+        let mut line = json!({"quantity": {"value": quantity, "unit": "EA"},
+                              "received": {"value": received, "unit": "EA"}, "net": eur(net)});
+        if let Some(sku) = sku {
+            line["sku"] = json!(sku);
+        }
+        line
+    };
+    let items = [
+        json!({"purchase_order_id": A, "purchase_order_number": "PO-00000005", "state": "partly_received",
+               "sales_order_id": null, "expected_date": "2026-12-28", "confirmation": null,
+               "overdue": false, "total": eur("65.00"),
+               "lines": [line(Some("BUCH-1007"), "4", "2", "60.00"), line(None, "1", "0", "5.00")]}),
+        json!({"purchase_order_id": B, "purchase_order_number": "PO-00000030", "state": "issued",
+               "sales_order_id": C, "expected_date": "2026-12-30",
+               "confirmation": {"delivery_date": "2027-02-18"}, "overdue": false,
+               "total": eur("737.96"), "lines": [line(Some("PRT-3170"), "4", "0", "737.96")]}),
+    ];
+    let mut parts = Parts::default();
+    purchase_orders(&items, &mut parts);
+    let open = figure(&parts, "open_purchase_orders");
+    assert_eq!(amounts(open), vec!["802.96 EUR"]);
+    let outstanding: Vec<String> = open.outstanding.iter().map(ToString::to_string).collect();
+    assert_eq!(outstanding, vec!["767.96 EUR"]);
+    assert_eq!(delayed_orders(&items), vec![Uuid::parse_str(C).unwrap()]);
+
+    let order = json!({"order_number": "SO-00000015", "delivery_date": "2027-02-15"});
+    let orders = BTreeMap::from([(Uuid::parse_str(C).unwrap(), order)]);
+    delays(&items, &orders, &mut parts);
+    let delay = parts.exceptions.last().unwrap();
+    assert_eq!(delay.title.key, "partner-file.purchase-delays-order");
+    assert_eq!(
+        (
+            delay.title.params["order"].as_str(),
+            delay.title.params["expected_date"].as_str()
+        ),
+        ("SO-00000015", "2026-12-30")
+    );
+    // A delay that still meets the customer's date is no exception; one whose order cannot be
+    // read is named without it.
+    let mut parts = Parts::default();
+    let early = json!({"order_number": "SO-00000015", "delivery_date": "2027-03-01"});
+    delays(
+        &items,
+        &BTreeMap::from([(Uuid::parse_str(C).unwrap(), early)]),
+        &mut parts,
+    );
+    assert!(parts.exceptions.is_empty());
+    delays(&items, &BTreeMap::new(), &mut parts);
+    assert_eq!(
+        parts.exceptions[0].title.key,
+        "partner-file.purchase-delayed"
+    );
+}

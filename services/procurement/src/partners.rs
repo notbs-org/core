@@ -100,6 +100,8 @@ struct Postal {
 struct PostalProfile {
     #[serde(default)]
     contact: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
     address: PostalLines,
 }
 
@@ -120,6 +122,7 @@ fn decode_address(body: &[u8], id: Uuid, scope: Scope) -> Result<Option<PostalAd
         postal_code: profile.address.postal_code,
         city: profile.address.city,
         country: profile.address.country,
+        language: profile.language,
     }))
 }
 
@@ -220,8 +223,12 @@ mod tests {
         });
         let address = decode(&partner).unwrap().unwrap();
         assert_eq!(
-            (address.contact.as_deref(), address.street.as_str()),
-            (Some("Erika Muster"), "Lieferweg 1")
+            (
+                address.contact.as_deref(),
+                address.street.as_str(),
+                address.language.as_deref()
+            ),
+            (Some("Erika Muster"), "Lieferweg 1", Some("de"))
         );
         partner["roles"] = json!(["customer"]);
         assert_eq!(decode(&partner), Err(Failure::Invalid));

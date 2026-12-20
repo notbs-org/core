@@ -41,6 +41,7 @@ pub(super) fn spec() -> Spec {
             Column::new("of", "Of", ColumnType::Number),
             Column::new("percent", "Percent", ColumnType::Number),
             Column::new("amount", "Amount", ColumnType::Money),
+            Column::new("outstanding", "Outstanding", ColumnType::Money),
             Column::new("overdue", "Overdue", ColumnType::Number),
             Column::new("record", "Number", ColumnType::Text),
             Column::new("due", "Due", ColumnType::Date),
@@ -116,6 +117,7 @@ fn rows_of(parts: &Parts) -> Vec<Map<String, Value>> {
             "of": figure.of,
             "percent": figure.percent,
             "amount": figure.amounts.first(),
+            "outstanding": figure.outstanding.first(),
             "overdue": figure.overdue,
         })));
     }
@@ -132,6 +134,8 @@ fn rows_of(parts: &Parts) -> Vec<Map<String, Value>> {
             "due": exception.due,
             "next": exception.next.as_ref().map(|next| next.text.clone()),
             "key": exception.title.key,
+            // The facts of the exception, for the answer in German.
+            "params": exception.title.params,
         })));
     }
     for omitted in &parts.omitted {
@@ -351,6 +355,23 @@ pub(super) fn answer(table: &Table, code: &str, reliability: bool, english: bool
             let worth = sum(row, english)
                 .map(|value| pick(english, format!(" worth {value}"), format!(" über {value}")))
                 .unwrap_or_default();
+            // Partly received purchase orders: what is still to come.
+            let language = if english {
+                super::process::Language::English
+            } else {
+                super::process::Language::German
+            };
+            let rest = cell(row, "outstanding")
+                .filter(|rest| cell(row, "amount") != Some(*rest))
+                .map(|rest| amount::of_value(rest, language))
+                .map(|rest| {
+                    pick(
+                        english,
+                        format!(" ({rest} still to come)"),
+                        format!(" (davon noch ausstehend {rest})"),
+                    )
+                })
+                .unwrap_or_default();
             let overdue = number(row, "overdue");
             let late = if overdue > 0 {
                 pick(
@@ -362,8 +383,8 @@ pub(super) fn answer(table: &Table, code: &str, reliability: bool, english: bool
                 String::new()
             };
             say(
-                format!("{count} {en}{worth}{late}."),
-                format!("{count} {de}{worth}{late}."),
+                format!("{count} {en}{worth}{rest}{late}."),
+                format!("{count} {de}{worth}{rest}{late}."),
             );
         }
         if let Some(row) = by("delivery_reliability")
@@ -461,6 +482,12 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
     }
     let record = cell(row, "record").and_then(Value::as_str).unwrap_or("?");
     let due = date(cell(row, "due"), false);
+    let param = |name: &str| {
+        row.get("params")
+            .and_then(|params| params.get(name))
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+    };
     let key = cell(row, "key").and_then(Value::as_str).unwrap_or_default();
     match key {
         "partner-file.invoice-overdue" => {
@@ -476,6 +503,24 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
             format!("Rechnung {record} passt nicht zur Bestellung – prüfen")
         }
         "partner-file.mail-unanswered" => format!("Mail „{record}“ ist noch nicht beantwortet"),
+        "partner-file.purchase-delays-order" => format!(
+            "Bestellung {record} kommt erst am {} statt am {}, nach dem Liefertermin {} von Auftrag {} – früher liefern lassen oder neuen Termin mit dem Kunden abstimmen",
+            de_date(param("confirmed_date")),
+            de_date(param("expected_date")),
+            de_date(param("due_date")),
+            param("order"),
+        ),
+        "partner-file.purchase-delayed" => format!(
+            "Bestellung {record} kommt erst am {} statt am {} – früher liefern lassen oder den Kundenauftrag prüfen",
+            de_date(param("confirmed_date")),
+            de_date(param("expected_date")),
+        ),
+        "sales-order.reason.supply-after-due" => format!(
+            "Auftrag {record} ist gefährdet: Bestellung {} kommt erst am {}, nach dem Liefertermin {}",
+            param("purchase_order"),
+            de_date(param("supply_date")),
+            de_date(param("due_date")),
+        ),
         _ if row["fact"] == "problem" => format!("Auftrag {record} ist blockiert"),
         _ if row.contains_key("due") => {
             format!("Auftrag {record} ist gefährdet (Liefertermin {due})")
@@ -562,6 +607,40 @@ mod tests {
              Zu tun: Rechnung RE-00000001 ist seit 01.12.2026 fällig – Kunden erinnern; \
              Auftrag SO-00000002 ist gefährdet (Liefertermin 10.12.2026). \
              Nicht enthalten, weil du sie nicht lesen kannst oder sie gerade nicht erreichbar sind: Angebote."
+        );
+    }
+
+    #[test]
+    fn the_answer_names_the_date_risk_of_an_order_and_a_delayed_purchase() {
+        let mut parts = Parts::default();
+        let reason = |key: &str, params: &[(&str, &str)]| Title {
+            key: key.into(),
+            params: params
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            text: "x".into(),
+        };
+        parts.exceptions.push(partner_file::Exception {
+            severity: Severity::Warning,
+            record: RecordRef::new("sales-order", Uuid::from_u128(2), Some("SO-00000015")),
+            title: reason(
+                "sales-order.reason.supply-after-due",
+                &[
+                    ("purchase_order", "PO-00000030"),
+                    ("supply_date", "2027-02-18"),
+                    ("due_date", "2027-02-15"),
+                ],
+            ),
+            next: None,
+            due: Some("2027-02-15".into()),
+        });
+        let text = answer(&table(&parts), "K-10001", false, false);
+        assert!(
+            text.contains(
+                "Auftrag SO-00000015 ist gefährdet: Bestellung PO-00000030 kommt erst am 18.02.2027, nach dem Liefertermin 15.02.2027"
+            ),
+            "{text}"
         );
     }
 

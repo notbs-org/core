@@ -36,6 +36,8 @@ const DEFAULT_LIMIT: usize = 30;
 const MAX_LIMIT: usize = 100;
 /// Unanswered mails named as exceptions at most.
 const MAX_UNANSWERED: usize = 5;
+/// Customer orders read for delayed purchase orders at most.
+const MAX_DELAYED: usize = 5;
 
 #[derive(Debug, Serialize)]
 pub(super) struct Partner {
@@ -55,6 +57,9 @@ pub(super) struct Figure {
     pub(super) count: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) amounts: Vec<Money>,
+    /// With `amounts` of open purchase orders: the part still to come, per currency.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) outstanding: Vec<Money>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) overdue: Option<u64>,
     /// With `count`: how many of these (e.g. delivered purchase orders came on time of `of`).
@@ -364,27 +369,51 @@ pub(super) fn order_exceptions(board: &Value, parts: &mut Parts) {
         else {
             continue;
         };
-        let reason = card
-            .pointer("/reasons/0")
-            .and_then(|reason| serde_json::from_value::<Title>(reason.clone()).ok());
+        let reasons: Vec<(Severity, Title)> = card
+            .get("reasons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|reason| {
+                let level = match reason.get("severity").and_then(Value::as_str) {
+                    Some("blocked") => Severity::Problem,
+                    Some("at_risk") => Severity::Warning,
+                    _ => severity,
+                };
+                Some((level, serde_json::from_value(reason.clone()).ok()?))
+            })
+            .collect();
         let number = record.number.clone().unwrap_or_default();
-        let title = reason.unwrap_or_else(|| {
-            title(
-                "partner-file.order-at-risk",
-                format!("Order {number} is at risk"),
-                &[("order", &number)],
-            )
-        });
         let next = card
             .get("next_step")
             .and_then(|step| serde_json::from_value::<Title>(step.clone()).ok());
-        parts.exceptions.push(Exception {
-            severity,
-            record,
-            title,
-            next,
-            due: text(card, "/due"),
-        });
+        let due = text(card, "/due");
+        if reasons.is_empty() {
+            parts.exceptions.push(Exception {
+                severity,
+                record,
+                title: title(
+                    "partner-file.order-at-risk",
+                    format!("Order {number} is at risk"),
+                    &[("order", &number)],
+                ),
+                next,
+                due,
+            });
+            continue;
+        }
+        // Every reason shows, so a date risk is not hidden behind a missing part; Sales' next
+        // step goes with the first.
+        let mut next = next;
+        for (level, reason) in reasons {
+            parts.exceptions.push(Exception {
+                severity: level,
+                record: record.clone(),
+                title: reason,
+                next: next.take(),
+                due: due.clone(),
+            });
+        }
     }
 }
 
@@ -396,7 +425,7 @@ pub(super) fn quotations(items: &[Value], parts: &mut Parts) {
         let Some(quotation_id) = id(quotation, "/id") else {
             continue;
         };
-        let number = text(quotation, "/issuance/quotation_number");
+        let number = text(quotation, "/quotation_number");
         let record = RecordRef::new("sales-quotation", quotation_id, number.as_deref());
         let state = text(quotation, "/status").unwrap_or_default();
         let total = money(&quotation["offer"]["total"]);
@@ -406,7 +435,7 @@ pub(super) fn quotations(items: &[Value], parts: &mut Parts) {
                 value.add(total);
             }
         }
-        let at = text(quotation, "/issuance/issued_at")
+        let at = text(quotation, "/issued_at")
             .or_else(|| text(quotation, "/created_at"))
             .unwrap_or_default();
         let shown = number.clone().unwrap_or_else(|| "draft".to_owned());
@@ -426,7 +455,7 @@ pub(super) fn quotations(items: &[Value], parts: &mut Parts) {
                 .param("total", total.amount())
                 .param("currency", total.currency().to_string());
         }
-        if let Some(until) = text(quotation, "/issuance/valid_until") {
+        if let Some(until) = text(quotation, "/valid_until") {
             item = item.param("valid_until", until);
         }
         parts.entries.push(item);
@@ -546,6 +575,7 @@ pub(super) fn purchase_orders(items: &[Value], parts: &mut Parts) {
     let mut open = 0;
     let mut overdue = 0;
     let mut value = Sums::default();
+    let mut outstanding = Sums::default();
     for order in items {
         let Some(order_id) = id(order, "/purchase_order_id") else {
             continue;
@@ -560,6 +590,15 @@ pub(super) fn purchase_orders(items: &[Value], parts: &mut Parts) {
             open += 1;
             if let Some(total) = total {
                 value.add(total);
+            }
+            for rest in order
+                .get("lines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(still_to_come)
+            {
+                outstanding.add(rest);
             }
         }
         let at = text(order, "/issued_at")
@@ -608,9 +647,122 @@ pub(super) fn purchase_orders(items: &[Value], parts: &mut Parts) {
         key: "open_purchase_orders",
         count: Some(open),
         amounts: value.list(),
+        outstanding: outstanding.list(),
         overdue: Some(overdue),
         ..Figure::default()
     });
+}
+
+/// The net value of an article line not received yet: its net times the share still to come,
+/// rounded half up to the currency's minor unit. Text lines are never received; they count
+/// with the order value only.
+fn still_to_come(line: &Value) -> Option<Money> {
+    line.get("sku")?;
+    let count = |pointer: &str| -> Option<i128> { text(line, pointer)?.parse().ok() };
+    let (ordered, received) = (count("/quantity/value")?, count("/received/value")?);
+    let net = money(&line["net"])?;
+    if ordered <= 0 {
+        return None;
+    }
+    let rest = (ordered - received).max(0);
+    let minor = (net.minor_units() * rest * 2 + ordered) / (2 * ordered);
+    Money::from_minor(minor, net.currency()).ok()
+}
+
+/// A supplier's confirmed date later than the date the purchase order first expected, for a
+/// customer order: an announced delay, apart from the history the reliability counts. `orders`
+/// are Sales' orders of these purchase orders as far as the caller may read them; a delay
+/// shows when it lands after the customer's date, or when the order cannot be read.
+pub(super) fn delays(items: &[Value], orders: &BTreeMap<Uuid, Value>, parts: &mut Parts) {
+    for order in items {
+        let state = text(order, "/state").unwrap_or_default();
+        let (Some(order_id), Some(sales_order), Some(expected), Some(confirmed)) = (
+            id(order, "/purchase_order_id"),
+            id(order, "/sales_order_id"),
+            text(order, "/expected_date"),
+            text(order, "/confirmation/delivery_date"),
+        ) else {
+            continue;
+        };
+        if !matches!(state.as_str(), "issued" | "partly_received") || confirmed <= expected {
+            continue;
+        }
+        let number = text(order, "/purchase_order_number").unwrap_or_default();
+        let record = RecordRef::new("order-purchase-order", order_id, Some(&number));
+        let customer = orders.get(&sales_order);
+        let customer_number = customer.and_then(|found| text(found, "/order_number"));
+        let customer_due = customer.and_then(|found| text(found, "/delivery_date"));
+        if customer.is_some() && customer_due.as_ref().is_none_or(|due| confirmed <= *due) {
+            continue;
+        }
+        let (title_of, next) = match (&customer_number, &customer_due) {
+            (Some(sales), Some(due)) => (
+                title(
+                    "partner-file.purchase-delays-order",
+                    format!(
+                        "Purchase order {number} comes on {confirmed} instead of {expected}, after the delivery date {due} of order {sales}"
+                    ),
+                    &[
+                        ("purchase_order", &number),
+                        ("confirmed_date", &confirmed),
+                        ("expected_date", &expected),
+                        ("order", sales),
+                        ("due_date", due),
+                    ],
+                ),
+                title(
+                    "partner-file.next.expedite-purchase-order",
+                    format!(
+                        "Ask the supplier to deliver {number} earlier, or agree a new date for {sales} with the customer."
+                    ),
+                    &[("purchase_order", &number), ("order", sales)],
+                ),
+            ),
+            _ => (
+                title(
+                    "partner-file.purchase-delayed",
+                    format!("Purchase order {number} comes on {confirmed} instead of {expected}"),
+                    &[
+                        ("purchase_order", &number),
+                        ("confirmed_date", &confirmed),
+                        ("expected_date", &expected),
+                    ],
+                ),
+                title(
+                    "partner-file.next.check-customer-order",
+                    format!(
+                        "Ask the supplier to deliver {number} earlier, or check the date of the customer order."
+                    ),
+                    &[("purchase_order", &number)],
+                ),
+            ),
+        };
+        parts.exceptions.push(Exception {
+            severity: Severity::Warning,
+            record,
+            title: title_of,
+            next: Some(next),
+            due: customer_due.or(Some(confirmed)),
+        });
+    }
+}
+
+/// The customer orders of open purchase orders the supplier confirmed later than expected.
+fn delayed_orders(items: &[Value]) -> Vec<Uuid> {
+    let mut found: Vec<Uuid> = items
+        .iter()
+        .filter(|order| {
+            matches!(
+                order.get("state").and_then(Value::as_str),
+                Some("issued" | "partly_received")
+            ) && text(order, "/confirmation/delivery_date") > text(order, "/expected_date")
+        })
+        .filter_map(|order| id(order, "/sales_order_id"))
+        .collect();
+    found.sort();
+    found.dedup();
+    found.truncate(MAX_DELAYED);
+    found
 }
 
 /// The received purchase orders whose receipts tell how reliably the supplier delivers: the
@@ -1077,6 +1229,18 @@ pub(super) async fn collect(
         match orders {
             Ok(items) => {
                 purchase_orders(&items, &mut parts);
+                let delayed = delayed_orders(&items);
+                let read =
+                    join_all(delayed.iter().map(|order| {
+                        get(o, Owner::Sales, format!("/v1/sales/orders/{order}"), s, b)
+                    }))
+                    .await;
+                let orders: BTreeMap<Uuid, Value> = delayed
+                    .into_iter()
+                    .zip(read)
+                    .filter_map(|(order, found)| Some((order, found.ok()??)))
+                    .collect();
+                delays(&items, &orders, &mut parts);
                 let wanted = received(&items);
                 let read = join_all(wanted.iter().map(|(order, _)| {
                     get(

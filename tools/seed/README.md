@@ -51,7 +51,8 @@ With Procurement as well (`demo_history.py`):
   phased out with its preferred successor, a blocked contactor, the first machine version kept only for
   spare parts. With `--manufacturing-url`: the first machine's four-level bill of materials (frame, drive
   unit with drive module and gearbox unit, control cabinet, safety guard, bought parts; screws and a
-  sensor in several assemblies), revision B with the valve replaced and the frame changed, and a draft
+  sensor in several assemblies; frame, drive unit, cabinet and guard also have a preferred supplier, so
+  an assembly order of the machine can buy them), revision B with the valve replaced and the frame changed, and a draft
   revision C of the frame.
 - **Prices:** six parts bought four times each at rising or falling prices; five articles with a changed
   sales price.

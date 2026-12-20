@@ -1427,7 +1427,8 @@ paths:
         issued or cancelled order: supplier address, number, date, delivery date, lines with
         the ordered article version (NM-PLATE-12 v1.1), quantity, unit price, total and the supplier's article number, and the company's
         address for delivery, with the letterhead of the company profile revision it was issued
-        with. The bytes are the same on every read while the order is unchanged. Drafts have no
+        with, in the supplier's document language taken at issue (German for de, else English).
+        The bytes are the same on every read while the order is unchanged. Drafts have no
         document (409).
       responses:
         '200':

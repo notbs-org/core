@@ -92,9 +92,23 @@ pub(crate) struct Supply {
     missing: u32,
     /// Those parts: SKU and missing pieces, in the order of the Sales lines.
     missing_parts: Vec<(String, i64)>,
+    /// How the first missing part can come: bought, assembled or not yet at all.
+    first_missing: Source,
     purchases: Vec<Purchase>,
     /// Open assembly orders of the order with the day they are ready.
     assemblies: Vec<Assembly>,
+}
+
+/// How a missing part can come in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// Bought with the purchase proposal.
+    #[default]
+    Buy,
+    /// An order line with a released bill of materials: an assembly order builds it.
+    Assemble,
+    /// The purchase proposal cannot buy it: the article has no preferred supplier or price.
+    NoSupplier,
 }
 
 /// An open assembly order and when it can be finished, as Procurement dates it.
@@ -179,11 +193,29 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
             } else {
                 format!(" ({others} more parts missing)")
             };
-            return Some(step(
-                "sales-order.next.order-part",
-                format!(
-                    "Order {missing} x {sku}: nobody reserved or ordered it yet; create the purchase order from the purchase proposal{more}"
+            // The step names what is possible: assemble the line, set the article's supplier,
+            // or order it from the purchase proposal.
+            let (key, what) = match supply.first_missing {
+                Source::Assemble => (
+                    "sales-order.next.assemble-part",
+                    format!("Create the assembly order for {missing} x {sku}"),
                 ),
+                Source::NoSupplier => (
+                    "sales-order.next.set-supplier",
+                    format!(
+                        "Set the preferred supplier and purchase price of {sku}: the purchase proposal cannot order the {missing} missing yet"
+                    ),
+                ),
+                Source::Buy => (
+                    "sales-order.next.order-part",
+                    format!(
+                        "Order {missing} x {sku}: nobody reserved or ordered it yet; create the purchase order from the purchase proposal"
+                    ),
+                ),
+            };
+            return Some(step(
+                key,
+                format!("{what}{more}"),
                 &[("sku", sku), ("missing", &missing), ("more_parts", &others)],
                 None,
             ));
@@ -726,8 +758,72 @@ async fn fetch_from<T: serde::de::DeserializeOwned>(
     check_no_store_json_response(result, MAX_RESPONSE_BYTES, &[200]).ok()
 }
 
-/// Procurement's view of one order's supply, or `None` when it cannot be read.
-async fn supply(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Option<Supply> {
+#[derive(Deserialize)]
+struct UnresolvedPart {
+    sku: String,
+}
+
+#[derive(Deserialize)]
+struct PurchaseProposal {
+    unresolved: Vec<UnresolvedPart>,
+}
+
+#[derive(Deserialize)]
+struct Assemblable {
+    sku: String,
+    assemblable: bool,
+}
+
+#[derive(Deserialize)]
+struct AssemblablePage {
+    items: Vec<Assemblable>,
+}
+
+/// How a missing part can come in: an order line Manufacturing can assemble is assembled; a
+/// part the purchase proposal leaves unresolved needs its purchasing data first. Without either
+/// read the part is bought, as before.
+async fn source(
+    order: Uuid,
+    sku: &str,
+    line: bool,
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Source {
+    if line {
+        let page = fetch_from::<AssemblablePage>(
+            MANUFACTURING,
+            "/v1/manufacturing/assemblable-articles".to_owned(),
+            Some(serde_json::json!({"skus": sku})),
+            bearer,
+            scope,
+        )
+        .await;
+        if page.is_some_and(|page| page.items.iter().any(|a| a.sku == sku && a.assemblable)) {
+            return Source::Assemble;
+        }
+    }
+    let proposal = fetch::<PurchaseProposal>(
+        format!("/v1/procurement/sales-orders/{order}/purchase-proposal"),
+        None,
+        bearer,
+        scope,
+    )
+    .await;
+    if proposal.is_some_and(|proposal| proposal.unresolved.iter().any(|part| part.sku == sku)) {
+        Source::NoSupplier
+    } else {
+        Source::Buy
+    }
+}
+
+/// Procurement's view of one order's supply, or `None` when it cannot be read. `lines` are the
+/// SKUs of the order's lines.
+async fn supply(
+    order: Uuid,
+    lines: &[String],
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Option<Supply> {
     let (availability, purchases) = tokio::join!(
         fetch::<Availability>(
             format!("/v1/procurement/sales-orders/{order}/availability"),
@@ -770,6 +866,10 @@ async fn supply(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Option<
             missing_parts.push((part.sku.clone(), short));
         }
     }
+    let first_missing = match missing_parts.first() {
+        Some((sku, _)) => source(order, sku, lines.contains(sku), bearer, scope).await,
+        None => Source::Buy,
+    };
     let purchases = purchases
         .items
         .into_iter()
@@ -794,6 +894,7 @@ async fn supply(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Option<
         parts: Some(parts),
         missing,
         missing_parts,
+        first_missing,
         purchases,
         assemblies,
     })
@@ -924,15 +1025,26 @@ async fn cards(
     incomplete: &mut Vec<String>,
 ) -> Vec<RecordStage> {
     let scope = owner(reader.scope);
-    let wanted: Vec<Option<Uuid>> = orders
+    let wanted: Vec<Option<(Uuid, Vec<String>)>> = orders
         .iter()
-        .map(|order| needs_supply(order).then_some(order.draft.id))
+        .map(|order| {
+            needs_supply(order).then(|| {
+                let lines = order.current();
+                let skus = lines
+                    .offer()
+                    .lines()
+                    .iter()
+                    .map(|line| line.sku().to_owned())
+                    .collect();
+                (order.draft.id, skus)
+            })
+        })
         .collect();
     let lookups = wanted.into_iter().map(|id| {
         let bearer = reader.bearer.clone();
         async move {
             match id {
-                Some(id) => supply(id, &bearer, scope).await,
+                Some((id, lines)) => supply(id, &lines, &bearer, scope).await,
                 None => None,
             }
         }
@@ -1149,6 +1261,7 @@ mod tests {
             parts: Some((8, 12)),
             missing: 1,
             missing_parts: vec![("BRG-6204".into(), 4)],
+            first_missing: Source::Buy,
             purchases: vec![purchase("2027-01-10", false)],
             assemblies: Vec::new(),
         };
@@ -1173,6 +1286,7 @@ mod tests {
             parts: Some((12, 12)),
             missing: 0,
             missing_parts: Vec::new(),
+            first_missing: Source::Buy,
             purchases: Vec::new(),
             assemblies: Vec::new(),
         };
@@ -1202,6 +1316,7 @@ mod tests {
             parts: Some((8, 12)),
             missing: 1,
             missing_parts: vec![("BRG-6204".into(), 4)],
+            first_missing: Source::Buy,
             purchases: vec![purchase("2027-01-10", false)],
             assemblies: Vec::new(),
         };
@@ -1211,6 +1326,13 @@ mod tests {
         assert_eq!(params["sku"], "BRG-6204");
         assert_eq!(params["missing"], "4");
         assert_eq!(params["more_parts"], "0");
+        // The step names what is possible for the part.
+        supply.first_missing = Source::NoSupplier;
+        let card = derive(&order, &[], Some(&supply), today()).unwrap();
+        assert_eq!(next(&card).0, "sales-order.next.set-supplier");
+        supply.first_missing = Source::Assemble;
+        let card = derive(&order, &[], Some(&supply), today()).unwrap();
+        assert_eq!(next(&card).0, "sales-order.next.assemble-part");
 
         supply.missing = 0;
         supply.missing_parts.clear();

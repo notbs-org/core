@@ -138,6 +138,9 @@ pub(crate) struct PostalAddress {
     pub postal_code: String,
     pub city: String,
     pub country: String,
+    /// The supplier's document language when the order was issued, e.g. `de`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1761,6 +1764,7 @@ mod tests {
                 postal_code: "12345".into(),
                 city: "Musterstadt".into(),
                 country: "DE".into(),
+                language: None,
             });
         }
         let back: Record = bson::from_document(bson::to_document(&issued).unwrap()).unwrap();
@@ -1783,6 +1787,24 @@ mod tests {
             assert!(text.contains(expected), "{expected}");
         }
         assert_eq!(super::super::document::render(&order, None).unwrap(), pdf);
+        // A German supplier gets a German purchase order.
+        let mut german = order.clone();
+        if let Some(address) = german.supplier_address.as_mut() {
+            address.language = Some("de".into());
+        }
+        let pdf = super::super::document::render(&german, None).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        for expected in [
+            "Bestellung PO-00000042",
+            "z. Hd. Erika Muster",
+            "Ihre Art.-Nr. SUP-4711",
+            "36,25 EUR",
+            "Summe (netto)",
+            "Seite 1 von 1",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
+        assert!(!text.contains("Purchase order") && !text.contains("Total (net)"));
         assert!(
             super::super::document::render(&record(State::Draft).view(today).unwrap(), None)
                 .is_none()

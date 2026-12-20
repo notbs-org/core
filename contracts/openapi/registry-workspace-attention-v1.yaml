@@ -67,10 +67,14 @@ paths:
         the caller may not read, or that cannot be read right now, is left out and named in
         omitted, never read another way. Figures: revenue (net invoiced, per year, current and
         previous), open_items, open_orders, open_quotations, open_purchase_orders (with
-        overdue), delivery_reliability (received purchase orders whose last goods receipt came
+        overdue, and outstanding: the net value of article lines not received yet),
+        delivery_reliability (received purchase orders whose last goods receipt came
         on or before the confirmed or expected date: count of of, percent) and
         open_supplier_invoices. Exceptions come first, most severe first, each with the record
-        and the next step. Entries are newest first and paged with before.
+        and the next step; a customer order shows each reason the order board names for it. An
+        open purchase order the supplier confirmed later than first expected, for a customer
+        order whose delivery date it misses (the order read with sales.order.read; named
+        without it when that read fails), is an announced delay. Entries are newest first and paged with before.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -116,6 +120,10 @@ paths:
                           type: array
                           items: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
                         overdue: { type: integer, minimum: 0 }
+                        outstanding:
+                          description: Open purchase orders only, one sum per currency.
+                          type: array
+                          items: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
                         of: { type: integer, minimum: 0 }
                         percent: { type: integer, minimum: 0, maximum: 100 }
                   exceptions:

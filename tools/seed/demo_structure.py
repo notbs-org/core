@@ -215,6 +215,11 @@ class Structure:
             self.article(sku, self.text[key])
             assemblies[key] = sku
         a = assemblies
+        # The machine's own assemblies are bought ready-made: an assembly order of the machine
+        # reserves them, and the purchase proposal orders the missing ones from this supplier.
+        supplier = self.history.ids[roles["machine_supplier"]]
+        for key, cost in (("frame", "1450"), ("drive_unit", "2380"), ("cabinet", "1960"), ("guard", "640")):
+            self.commercial(a[key], Decimal(cost), "EA", supplier)
         self.bom(a["drive_module"], "A", [(motor, 1, None), (drive, 1, None), (screw, 8, None)])
         self.bom(a["gearbox"], "A", [(gearbox, 1, None), (coupling, 1, None), (screw, 4, None)])
         self.bom(a["drive_unit"], "A", [(a["drive_module"], 1, "A"), (a["gearbox"], 1, "A")])

@@ -13,7 +13,6 @@ use crate::{
     terms::{Currency, Eur, MAX_LINES, RequestedDelivery, Saved, StoredLine, Supplier},
 };
 use mongodb::bson::DateTime;
-use nabs_letter::amount;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
@@ -277,12 +276,13 @@ impl IssuedOrder {
                     references: revision
                         .map(|revision| vec![format!("{sku} rev. {revision}")])
                         .unwrap_or_default(),
+                    supplier_number: None,
                     quantity: format!(
                         "{} {}",
                         line.row.whole_pieces()?,
                         procurement::values::count_unit()
                     ),
-                    unit_price: amount(&line.unit_price.money().amount()),
+                    unit_price: line.unit_price.money().amount(),
                     basis: None,
                     net: line.line_total.money(),
                 })
@@ -941,6 +941,7 @@ pub(super) mod tests {
             postal_code: "12345".into(),
             city: "Example City".into(),
             country: "DE".into(),
+            language: None,
         };
         let mut printing = Printing {
             letterhead_revision: Some(3),

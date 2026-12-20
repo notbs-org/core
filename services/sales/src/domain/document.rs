@@ -148,6 +148,19 @@ impl Heading {
                 Language::English => format!("Requested delivery date: {day}."),
                 Language::German => format!("Gewünschter Liefertermin: {day}."),
             });
+        } else {
+            // Whoever forwards only the PDF still sees that the date is open.
+            facts.push((
+                say("Delivery date", "Liefertermin"),
+                say("to be clarified", "noch zu klären").to_owned(),
+            ));
+            terms.push(
+                say(
+                    "The delivery date is still to be clarified.",
+                    "Der Liefertermin ist noch zu klären.",
+                )
+                .to_owned(),
+            );
         }
         Self {
             language,
@@ -300,6 +313,10 @@ impl Heading {
             number: self.number.clone(),
             facts,
             notice: self.notice.clone(),
+            language: match self.language {
+                Language::English => nabs_letter::Language::English,
+                Language::German => nabs_letter::Language::German,
+            },
             recipient: Recipient {
                 label: label.to_owned(),
                 name: customer.name.clone(),
@@ -1114,6 +1131,14 @@ mod tests {
         let text =
             String::from_utf8_lossy(&render(&quotation(&english), &english, None)).into_owned();
         assert!(text.contains("(Requested delivery date: 2027-02-15.)"));
+        assert!(!text.contains("to be clarified"));
+        // Without a requested date the PDF says the date is still open, apart from validity.
+        let open = offer_in(1, "de", None);
+        let text = String::from_utf8_lossy(&render(&quotation(&open), &open, None)).into_owned();
+        for expected in ["noch zu klären", "Der Liefertermin ist noch zu klären."] {
+            assert!(shows(&text, &win_ansi(expected)), "{expected}");
+        }
+        assert!(text.contains("Seite 1 von 1)"));
 
         let order = Draft::from_quotation(
             Uuid::from_u128(2),

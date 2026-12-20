@@ -1,13 +1,15 @@
 //! The printable purchase order: an A4 business letter to the supplier, built only from the
 //! issued order and the letterhead and supplier address taken at issue, so every print of the
 //! same order renders the same bytes. The letter layout is shared with Sales (`nabs-letter`).
+//! The order speaks the supplier's document language taken with the address: German for `de`,
+//! English otherwise.
 use super::{
     ArticleVersion, Part,
     store::{PostalAddress, PurchaseOrder},
 };
 use crate::terms::Supplier;
 use nabs_letter::{
-    BOLD, Document, LEFT, Letter, Letterhead, REGULAR, RIGHT, Recipient, amount, date, fit,
+    BOLD, Document, LEFT, Language, Letter, Letterhead, REGULAR, RIGHT, Recipient, fit,
 };
 use nabs_values::{Money, UnitPrice};
 
@@ -17,14 +19,14 @@ const ARTICLE: f32 = 96.0;
 const QUANTITY: f32 = 380.0;
 const UNIT_PRICE: f32 = 460.0;
 
-fn money(value: &Money) -> String {
-    format!("{} {}", amount(&value.amount()), value.currency())
+fn money(language: Language, value: &Money) -> String {
+    format!("{} {}", language.amount(&value.amount()), value.currency())
 }
 
-/// `per 100 EA` for a price per more than one unit; nothing for a price per one.
+/// `100 EA` for a price per more than one unit; nothing for a price per one.
 fn basis(value: &UnitPrice) -> Option<String> {
     let one = value.per.value.units() == 10i128.pow(u32::from(value.per.value.scale()));
-    (!one).then(|| format!("per {}", value.per))
+    (!one).then(|| value.per.to_string())
 }
 
 /// What a purchase order prints, whichever way it was raised.
@@ -46,34 +48,56 @@ pub(crate) struct Printable<'a> {
 
 pub(crate) struct PrintLine {
     pub name: String,
-    /// SKU and revision, the supplier's article number.
+    /// SKU and revision.
     pub references: Vec<String>,
+    /// The supplier's own article number.
+    pub supplier_number: Option<String>,
     pub quantity: String,
+    /// The unit price as a decimal, e.g. `184.49`.
     pub unit_price: String,
-    /// `per 100 EA` for a price per more than one unit.
+    /// `100 EA` for a price per more than one unit.
     pub basis: Option<String>,
     pub net: Money,
 }
 
+impl Printable<'_> {
+    fn language(&self) -> Language {
+        Language::of(
+            self.supplier_address
+                .and_then(|address| address.language.as_deref())
+                .unwrap_or_default(),
+        )
+    }
+}
+
 fn letter(order: &Printable) -> Letter {
+    let language = order.language();
+    let say = |english: &str, german: &str| language.say(english, german).to_owned();
     let mut facts = vec![
-        ("Number".to_owned(), order.number.to_owned()),
-        ("Date".to_owned(), date(order.issued_at, false)),
+        (say("Number", "Nummer"), order.number.to_owned()),
+        (say("Date", "Datum"), language.date(order.issued_at, false)),
     ];
     if let Some(delivery) = order.delivery_date {
-        facts.push(("Delivery date".to_owned(), delivery.to_owned()));
+        facts.push((
+            say("Delivery date", "Liefertermin"),
+            language.date(delivery, false),
+        ));
     }
-    facts.push(("Supplier no.".to_owned(), order.supplier.code.clone()));
+    facts.push((
+        say("Supplier no.", "Lieferanten-Nr."),
+        order.supplier.code.clone(),
+    ));
     if let Some(reference) = order.supplier_reference {
-        facts.push(("Your reference".to_owned(), reference.to_owned()));
+        facts.push((say("Your reference", "Ihre Referenz"), reference.to_owned()));
     }
+    let attention = say("Attn.", "z. Hd.");
     let lines = order
         .supplier_address
         .map(|address| {
             address
                 .contact
                 .iter()
-                .map(|contact| format!("Attn. {contact}"))
+                .map(|contact| format!("{attention} {contact}"))
                 .chain([
                     address.street.clone(),
                     format!("{} {}", address.postal_code, address.city),
@@ -83,14 +107,15 @@ fn letter(order: &Printable) -> Letter {
         })
         .unwrap_or_default();
     Letter {
-        title: "Purchase order".to_owned(),
+        title: say("Purchase order", "Bestellung"),
         number: order.number.to_owned(),
         facts,
         notice: order
             .cancellation
-            .map(|reason| format!("Cancelled: {reason}")),
+            .map(|reason| format!("{}: {reason}", say("Cancelled", "Storniert"))),
+        language,
         recipient: Recipient {
-            label: "Supplier".to_owned(),
+            label: say("Supplier", "Lieferant"),
             name: order.supplier.name.clone(),
             lines,
         },
@@ -107,24 +132,32 @@ fn delivery_date(order: &PurchaseOrder) -> &str {
         })
 }
 
-fn table_head(pages: &mut Document) {
+fn table_head(pages: &mut Document, language: Language) {
+    let say = |english, german| language.say(english, german);
     let y = pages.y;
     pages.left(BOLD, 9.0, POSITION, y, "Pos.");
-    pages.left(BOLD, 9.0, ARTICLE, y, "Article");
-    pages.right(BOLD, 9.0, QUANTITY, y, "Quantity");
-    pages.right(BOLD, 9.0, UNIT_PRICE, y, "Unit price");
-    pages.right(BOLD, 9.0, RIGHT, y, "Total");
+    pages.left(BOLD, 9.0, ARTICLE, y, say("Article", "Artikel"));
+    pages.right(BOLD, 9.0, QUANTITY, y, say("Quantity", "Menge"));
+    pages.right(BOLD, 9.0, UNIT_PRICE, y, say("Unit price", "Einzelpreis"));
+    pages.right(BOLD, 9.0, RIGHT, y, say("Total", "Gesamt"));
     pages.accent(true);
     pages.rule(y - 6.0, 0.8);
     pages.accent(false);
     pages.y = y - 20.0;
 }
 
-fn row(pages: &mut Document, position: usize, line: &PrintLine) {
-    let references = &line.references;
+fn row(pages: &mut Document, language: Language, position: usize, line: &PrintLine) {
+    let mut references = line.references.clone();
+    if let Some(number) = &line.supplier_number {
+        references.push(format!(
+            "{} {number}",
+            language.say("Your art. no.", "Ihre Art.-Nr.")
+        ));
+    }
+    let references = &references;
     let height = ROW + 10.0 * references.len().saturating_sub(1) as f32;
     if pages.reserve(height) {
-        table_head(pages);
+        table_head(pages, language);
     }
     let y = pages.y;
     pages.left(REGULAR, 9.0, POSITION, y, &position.to_string());
@@ -141,33 +174,52 @@ fn row(pages: &mut Document, position: usize, line: &PrintLine) {
         );
     }
     if let Some(basis) = &line.basis {
-        pages.right(REGULAR, 7.5, UNIT_PRICE, y - 10.0, basis);
+        let basis = format!(
+            "{} {}",
+            language.say("per", "je"),
+            language.say(basis, &basis.replace('.', ","))
+        );
+        pages.right(REGULAR, 7.5, UNIT_PRICE, y - 10.0, &basis);
     }
     pages.grey(false);
     pages.right(REGULAR, 9.0, QUANTITY, y, &line.quantity);
-    pages.right(REGULAR, 9.0, UNIT_PRICE, y, &line.unit_price);
-    pages.right(REGULAR, 9.0, RIGHT, y, &money(&line.net));
+    pages.right(
+        REGULAR,
+        9.0,
+        UNIT_PRICE,
+        y,
+        &language.amount(&line.unit_price),
+    );
+    pages.right(REGULAR, 9.0, RIGHT, y, &money(language, &line.net));
     pages.y = y - height;
 }
 
 fn closing(pages: &mut Document, order: &Printable, letterhead: Option<&Letterhead>) {
+    let language = order.language();
+    let say = |english, german| language.say(english, german);
     pages.reserve(140.0);
     pages.rule(pages.y + ROW - 14.0, 0.5);
     let mut y = pages.y - 4.0;
-    pages.left(BOLD, 10.0, 330.0, y, "Total (net)");
-    pages.right(BOLD, 10.0, RIGHT, y, &money(&order.total));
+    pages.left(BOLD, 10.0, 330.0, y, say("Total (net)", "Summe (netto)"));
+    pages.right(BOLD, 10.0, RIGHT, y, &money(language, &order.total));
     y -= 35.0;
-    let mut texts = vec![match order.delivery_date {
-        Some(delivery) => format!(
-            "Please deliver by {delivery}. All amounts in {}, excluding taxes.",
-            order.currency
+    let currency = &order.currency;
+    let mut texts = vec![match (language, order.delivery_date) {
+        (Language::English, Some(delivery)) => {
+            format!("Please deliver by {delivery}. All amounts in {currency}, excluding taxes.")
+        }
+        (Language::German, Some(delivery)) => format!(
+            "Bitte liefern Sie bis {}. Alle Beträge in {currency}, zuzüglich Steuern.",
+            language.date(delivery, false)
         ),
-        None => format!("All amounts in {}, excluding taxes.", order.currency),
+        (Language::English, None) => format!("All amounts in {currency}, excluding taxes."),
+        (Language::German, None) => format!("Alle Beträge in {currency}, zuzüglich Steuern."),
     }];
     if let Some(letterhead) = letterhead {
         let address = &letterhead.address;
         texts.push(format!(
-            "Delivery address: {}, {}, {} {}, {}",
+            "{}: {}, {}, {} {}, {}",
+            say("Delivery address", "Lieferanschrift"),
             letterhead.legal_name,
             address.street,
             address.postal_code,
@@ -175,7 +227,13 @@ fn closing(pages: &mut Document, order: &Printable, letterhead: Option<&Letterhe
             address.country
         ));
     }
-    texts.push("Please confirm this order with your delivery date.".to_owned());
+    texts.push(
+        say(
+            "Please confirm this order with your delivery date.",
+            "Bitte bestätigen Sie diese Bestellung mit Ihrem Liefertermin.",
+        )
+        .to_owned(),
+    );
     for text in &texts {
         let bytes = fit(text, REGULAR, 9.0, RIGHT - LEFT);
         pages.text(REGULAR, 9.0, LEFT, y, &bytes);
@@ -185,10 +243,11 @@ fn closing(pages: &mut Document, order: &Printable, letterhead: Option<&Letterhe
 
 /// Renders a purchase order as PDF bytes.
 pub(crate) fn print(order: &Printable, letterhead: Option<&Letterhead>) -> Vec<u8> {
+    let language = order.language();
     let mut pages = Document::new(letter(order), letterhead);
-    table_head(&mut pages);
+    table_head(&mut pages, language);
     for (index, line) in order.lines.iter().enumerate() {
-        row(&mut pages, index + 1, line);
+        row(&mut pages, language, index + 1, line);
     }
     closing(&mut pages, order, letterhead);
     pages.finish()
@@ -231,18 +290,16 @@ pub(crate) fn render(order: &PurchaseOrder, letterhead: Option<&Letterhead>) -> 
             .iter()
             .map(|line| {
                 let line = &line.line;
-                let mut references = Vec::new();
-                if let Some(part) = &line.part {
-                    references.push(reference(part, line.article_version.as_ref()));
-                }
-                if let Some(number) = &line.supplier_article_number {
-                    references.push(format!("Your art. no. {number}"));
-                }
                 PrintLine {
                     name: line.name.clone(),
-                    references,
+                    references: line
+                        .part
+                        .iter()
+                        .map(|part| reference(part, line.article_version.as_ref()))
+                        .collect(),
+                    supplier_number: line.supplier_article_number.clone(),
                     quantity: format!("{} EA", line.quantity.0),
-                    unit_price: amount(&line.unit_price.amount.to_string()),
+                    unit_price: line.unit_price.amount.to_string(),
                     basis: basis(&line.unit_price),
                     net: line.net,
                 }

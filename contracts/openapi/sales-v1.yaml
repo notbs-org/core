@@ -503,7 +503,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     get:
       operationId: getSalesQuotationPdf
-      description: Requires sales.quotation.read. The printable quotation (A4 PDF) of an issued quotation, rendered from the frozen issued snapshot and its number, date, validity and requested delivery date, in the customer's document language (German for de, else English), with the letterhead (logo, sender line, company footer) of the company profile revision it was issued with. The bytes are the same on every read, also after the profile changed. Drafts have no document (409). Not stored in Documents.
+      description: Requires sales.quotation.read. The printable quotation (A4 PDF) of an issued quotation, rendered from the frozen issued snapshot and its number, date, validity and requested delivery date (without one, the delivery date is printed as still to be clarified), in the customer's document language (German for de, else English), with the letterhead (logo, sender line, company footer) of the company profile revision it was issued with. The bytes are the same on every read, also after the profile changed. Drafts have no document (409). Not stored in Documents.
       responses:
         '200':
           description: The quotation document
@@ -935,7 +935,11 @@ paths:
         holding the part up and refs the assembly order. That purchase order adds no second
         reason. The severity starts with the order's confirmation, so a repeated supplier
         confirmation is the same exception. Facts that cannot be read are named in incomplete. next_step is a short hint derived from the same facts, most
-        pressing first: confirm a draft, order a part nobody ordered (sku, missing), send a
+        pressing first: confirm a draft, for a part nobody ordered (sku, missing) the step that
+        is possible: assemble an order line Manufacturing can assemble
+        (sales-order.next.assemble-part, manufacturing.assembly-order.read), set the preferred
+        supplier of a part Procurement's purchase proposal cannot buy
+        (sales-order.next.set-supplier), else order it (sales-order.next.order-part), send a
         drafted purchase order (supplier), ask the supplier of a purchase order due after the
         delivery date or overdue (purchase_order, supplier, supply_date, due_date), propose
         the ready date of a late assembly as the new delivery date (sales-order.next.propose-date:
