@@ -860,6 +860,7 @@ pub(crate) async fn run(app: &App, mailbox: &Mailbox) {
         .mail
         .messages
         .find(filter)
+        .projection(crate::mail_search::without_search())
         .sort(doc! { "created_at": 1 })
         .limit(BATCH)
         .await

@@ -66,6 +66,7 @@ pub(crate) async fn timeline(
         .mail
         .messages
         .find(filter)
+        .projection(crate::mail_search::without_search())
         .sort(doc! { "created_at": -1, "_id": -1 })
         .limit(MAX_MAIL)
         .max_time(Duration::from_secs(5))

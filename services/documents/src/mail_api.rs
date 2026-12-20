@@ -956,6 +956,7 @@ async fn known(
     app.mail
         .messages
         .find_one(filter)
+        .projection(crate::mail_search::without_search())
         .await
         .map(|found| found.is_some())
         .map_err(|_| STORAGE_DOWN)
@@ -995,6 +996,7 @@ impl Mail {
         let earlier: Vec<MailRecord> = self
             .messages
             .find(filter)
+            .projection(crate::mail_search::without_search())
             .limit(20)
             .await?
             .try_collect()
@@ -1031,6 +1033,7 @@ impl Mail {
         let found = self
             .messages
             .find_one(filter)
+            .projection(crate::mail_search::without_search())
             .sort(doc! { "created_at": -1 })
             .await?;
         Ok(found.and_then(|record| {
@@ -1069,7 +1072,14 @@ impl Mail {
         let mut filter = scoped(scope.0, scope.1);
         filter.insert("addresses", address);
         filter.insert("direction", OUTBOUND);
-        Ok((None, self.messages.find_one(filter).await?.is_some()))
+        Ok((
+            None,
+            self.messages
+                .find_one(filter)
+                .projection(crate::mail_search::without_search())
+                .await?
+                .is_some(),
+        ))
     }
 
     /// Ties a recipient's or sender's address to a partner for later mail.
@@ -1553,6 +1563,7 @@ pub(crate) async fn list(
         .mail
         .messages
         .find(filter)
+        .projection(crate::mail_search::without_search())
         .sort(doc! { "created_at": -1, "_id": -1 })
         .limit(limit)
         .max_time(Duration::from_secs(5))
@@ -1589,6 +1600,7 @@ pub(crate) async fn record(app: &App, scope: Scope, id: &str) -> Reply<MailRecor
     app.mail
         .messages
         .find_one(filter)
+        .projection(crate::mail_search::without_search())
         .await
         .map_err(db_error)?
         .ok_or_else(not_found)
@@ -2209,7 +2221,12 @@ async fn attachment(
 async fn by_command(app: &App, scope: Scope, command_id: &str) -> Reply<Option<MailRecord>> {
     let mut filter = scoped(scope.tenant, scope.organization);
     filter.insert("command_id", command_id);
-    app.mail.messages.find_one(filter).await.map_err(db_error)
+    app.mail
+        .messages
+        .find_one(filter)
+        .projection(crate::mail_search::without_search())
+        .await
+        .map_err(db_error)
 }
 
 /// The same command again: a sent mail is returned as it is; only a failed one is sent again.

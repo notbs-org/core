@@ -285,6 +285,7 @@ pub(crate) async fn list(
         .mail
         .messages
         .find(filter)
+        .projection(crate::mail_search::without_search())
         .sort(doc! { "created_at": 1 })
         .limit(500)
         .max_time(Duration::from_secs(5))
@@ -720,6 +721,7 @@ async fn remove_attachments(
             .mail
             .messages
             .find_one(others)
+            .projection(crate::mail_search::without_search())
             .await
             .map_err(db_error)?
             .is_none()
@@ -910,6 +912,7 @@ async fn move_deleted(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> 
         .mail
         .messages
         .find(filter)
+        .projection(crate::mail_search::without_search())
         .limit(BACKGROUND_BATCH)
         .await
         .map_err(|_| "store")?
@@ -978,7 +981,14 @@ async fn hand_over_invoices(app: &App, mailbox: &Mailbox, intake: &Intake) {
     let mut filter = scoped(mailbox.tenant_id, mailbox.organization_id);
     filter.insert("mailbox_id", &mailbox.id);
     filter.insert("handoffs.state", "pending");
-    let Ok(cursor) = app.mail.messages.find(filter).limit(BACKGROUND_BATCH).await else {
+    let Ok(cursor) = app
+        .mail
+        .messages
+        .find(filter)
+        .projection(crate::mail_search::without_search())
+        .limit(BACKGROUND_BATCH)
+        .await
+    else {
         return;
     };
     let Ok(pending) = cursor.try_collect::<Vec<MailRecord>>().await else {

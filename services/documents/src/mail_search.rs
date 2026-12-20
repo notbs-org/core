@@ -21,6 +21,12 @@ pub(crate) struct Section {
     pub(crate) text: String,
 }
 
+/// Reads of mail leave the search text out: it is up to 40,000 characters a mail and only
+/// the search needs it.
+pub(crate) fn without_search() -> mongodb::bson::Document {
+    doc! { "search": 0, "search_terms": 0 }
+}
+
 /// Lowercase words, references with their hyphens kept whole: `SIM-663AD5F5,` → `sim-663ad5f5`.
 pub(crate) fn words(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
@@ -147,6 +153,8 @@ pub(crate) async fn find(
         .mail
         .messages
         .find(filter)
+        // The words matched already; the sections give the snippet.
+        .projection(doc! { "search_terms": 0 })
         .sort(doc! { "created_at": -1 })
         .limit(limit as i64)
         .await?;
