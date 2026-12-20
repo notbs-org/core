@@ -373,6 +373,13 @@ struct AssignInput {
     /// The partner who sent it; later mail from this address is tied to the partner.
     #[serde(default)]
     partner: Option<Uuid>,
+    /// With `partner`: false links only this mail and leaves the sender untied.
+    #[serde(default = "remember")]
+    remember_sender: bool,
+}
+
+const fn remember() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -538,14 +545,19 @@ pub(crate) async fn assign(
                 confidence: Confidence::High,
             },
         );
-        app.mail
-            .learn_sender(
-                (scope.tenant, scope.organization),
-                &before.from,
-                partner,
-                Some(&scope.actor.to_string()),
-            )
-            .await;
+        after
+            .candidates
+            .retain(|candidate| candidate.kind != "partner" || candidate.id != Some(partner));
+        if input.remember_sender {
+            app.mail
+                .learn_sender(
+                    (scope.tenant, scope.organization),
+                    &before.from,
+                    partner,
+                    Some(&scope.actor.to_string()),
+                )
+                .await;
+        }
     }
     work.purpose = input.purpose.unwrap_or_else(|| {
         after

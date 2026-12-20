@@ -2063,7 +2063,9 @@ paths:
         whole name, code prefix, and name token/prefix matches. Name matching uses Unicode
         lowercase, ß as ss and NFC; name tokens are alphanumeric runs. All query tokens
         must match for the name token/prefix rank. Partial prefixes require at least two
-        characters. Ties are ordered by ascending business code; each partner appears once.
+        characters. A query of digits alone also finds codes ending in a hyphen and those
+        digits ("10001" finds K-10001), ranked last. Ties are ordered by ascending business
+        code; each partner appears once.
         Each of up to four ranked queries reads at most limit + 1 eligible candidates.
         A truncated result is incomplete; refine the query. There is no cursor, total,
         fuzzy matching or cross-scope suggestion. The response is not cacheable.

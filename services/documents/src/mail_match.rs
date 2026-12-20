@@ -20,6 +20,8 @@ pub(crate) enum Source {
     Number,
     /// The sender's address is known for a partner.
     Sender,
+    /// The only partner tied to addresses of the sender's domain: a candidate.
+    Domain,
     /// A person assigned it.
     Person,
     /// Created from the mail's e-invoice attachment.

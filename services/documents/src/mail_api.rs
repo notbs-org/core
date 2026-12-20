@@ -1146,6 +1146,41 @@ impl Mail {
         ))
     }
 
+    /// The one partner tied to addresses of this sender's domain, as a candidate a person
+    /// confirms; none when the domain belongs to several partners or to none.
+    async fn domain_partner(
+        &self,
+        scope: (Uuid, Uuid),
+        address: &str,
+    ) -> mongodb::error::Result<Option<Uuid>> {
+        let address = address.to_lowercase();
+        let Some((_, domain)) = address.rsplit_once('@') else {
+            return Ok(None);
+        };
+        if domain.is_empty() || domain.len() > 253 {
+            return Ok(None);
+        }
+        let partners: Vec<String> = self
+            .senders
+            .distinct(
+                "partner_id",
+                doc! {
+                    "tenant_id": scope.0.to_string(),
+                    "organization_id": scope.1.to_string(),
+                    "address": { "$regex": format!("@{}$", regex_escape(domain)) },
+                },
+            )
+            .await?
+            .into_iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .take(2)
+            .collect();
+        Ok(match partners.as_slice() {
+            [only] => Uuid::try_parse(only).ok(),
+            _ => None,
+        })
+    }
+
     /// Ties a recipient's or sender's address to a partner for later mail.
     pub(crate) async fn learn_sender(
         &self,
@@ -1240,6 +1275,17 @@ impl Mail {
                     confidence: Confidence::Medium,
                 },
             );
+        } else if let Some(partner) = self.domain_partner(scope, &headers.from).await? {
+            mail_match::add(
+                &mut candidates,
+                MailReference {
+                    kind: "partner".into(),
+                    id: Some(partner),
+                    number: None,
+                    source: Source::Domain,
+                    confidence: Confidence::Low,
+                },
+            );
         }
         Ok(Matched {
             references,
@@ -1247,6 +1293,16 @@ impl Mail {
             sender_known,
         })
     }
+}
+
+/// A literal for a regular expression: every character but letters and digits escaped.
+fn regex_escape(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escape = !c.is_ascii_alphanumeric();
+            escape.then_some('\\').into_iter().chain(std::iter::once(c))
+        })
+        .collect()
 }
 
 fn sender_key(tenant: Uuid, organization: Uuid, address: &str) -> String {
@@ -2387,6 +2443,12 @@ async fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_domain_is_matched_literally() {
+        assert_eq!(regex_escape("example.com"), "example\\.com");
+        assert_eq!(regex_escape("a-b.de"), "a\\-b\\.de");
+    }
 
     #[tokio::test]
     async fn an_older_stored_mail_gets_its_search_words_from_the_message() {

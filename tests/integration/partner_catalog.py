@@ -156,6 +156,10 @@ def verify_catalog():
     assert call("/v1/partners:search", body={"query": edit["name"], "role": "supplier"}) == {
         "matches": [{key: edited[key] for key in ("id", "code", "name", "roles")}], "truncated": False,
     }
+    # The number without its prefix finds the partner too.
+    digits = edited["code"].rsplit("-", 1)[1]
+    found = call("/v1/partners:search", body={"query": digits, "role": "supplier", "limit": 20})
+    assert edited["id"] in [match["id"] for match in found["matches"]], found
 
     old_name_page = call(old_name)
     compose = [os.environ["COMPOSE_BIN"]] if "COMPOSE_BIN" in os.environ else ["docker", "compose"]

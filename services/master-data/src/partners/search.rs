@@ -188,6 +188,32 @@ async fn lookup(
             }
         }
     }
+    // A number without its prefix, "10001", finds "K-10001": the code's part after its last
+    // hyphen. Partner lists per company are small; the scope's code index bounds the scan.
+    let query = request.query.trim();
+    if (2..=31).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_digit()) {
+        filter.remove(KEY_FIELD);
+        filter.insert("code", doc! { "$regex": format!("-{query}$") });
+        let mut cursor = partners
+            .find(filter)
+            .projection(doc! { "_id": 1, "code": 1, "name": 1, "roles": 1 })
+            .sort(doc! { "code": 1 })
+            .max_time(MAX_TIME)
+            .limit(i64::from(request.limit) + 1)
+            .await?;
+        while cursor.advance().await? {
+            let row = cursor.deserialize_current()?;
+            if seen.insert(row.id) {
+                if matches.len() == limit {
+                    return Ok(Results {
+                        matches,
+                        truncated: true,
+                    });
+                }
+                matches.push(row);
+            }
+        }
+    }
     Ok(Results {
         matches,
         truncated: false,

@@ -676,7 +676,7 @@ paths:
       - $ref: '#/components/parameters/Id'
     post:
       operationId: assignMail
-      description: Requires documents.mail.process. Ties a received mail to records (source person, high confidence; a matching candidate is dropped), to the purpose that works it, and/or to the partner who sent it (later mail from the address is tied to the partner). A new mail becomes assigned. Without a purpose, the purpose follows the first named record.
+      description: Requires documents.mail.process. Ties a received mail to records (source person, high confidence; a matching candidate is dropped), to the purpose that works it, and/or to the partner who sent it (later mail from the address is tied to the partner unless remember_sender is false). A new mail becomes assigned. Without a purpose, the purpose follows the first named record.
       requestBody:
         required: true
         content:
@@ -898,7 +898,7 @@ components:
         kind: { type: string, description: 'Record kind, e.g. order-purchase-order, sales-quotation, sales-order, sales-invoice, supplier-invoice, partner, serial-number' }
         id: { oneOf: [{ type: string, format: uuid }, { type: 'null' }], description: Unknown for a number that is not tied to a record yet }
         number: { type: string }
-        source: { type: string, enum: [thread, number, sender, person, e_invoice, sent], description: 'thread: the mail answers a stored mail; number: our record number is in the subject or text; sender: the address is tied to a partner; person: a person assigned it; e_invoice: created from its e-invoice; sent: named when sending' }
+        source: { type: string, enum: [thread, number, sender, domain, person, e_invoice, sent], description: 'thread: the mail answers a stored mail; number: our record number is in the subject or text; sender: the address is tied to a partner; domain: a candidate partner, the only one tied to addresses of the sender''s domain; person: a person assigned it; e_invoice: created from its e-invoice; sent: named when sending' }
         confidence: { type: string, enum: [high, medium, low] }
     MailWork:
       type: object
@@ -1124,6 +1124,7 @@ components:
               number: { type: string, maxLength: 40 }
         purpose: { $ref: '#/components/schemas/MailPurpose' }
         partner: { type: string, format: uuid }
+        remember_sender: { type: boolean, default: true, description: 'With partner: whether later mail from this sender is tied to the partner too. false links only this mail.' }
     MailPriority:
       type: object
       required: [priority]
