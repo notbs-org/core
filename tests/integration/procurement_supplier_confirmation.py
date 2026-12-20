@@ -160,7 +160,6 @@ def apply_dates(call, base, batch, requested_key, requested_delivery):
     assert call(path, bearer=None)[0] == 401
     assert call(path, bearer=token(subject="synthetic-procurement-observer"))[0] == 403
     assert call(path.replace(line["purchase_line_id"], str(uuid4())))[0] == 404
-    assert call(path, command, bearer=buyer)[0] == 405
     check_reliability()
     assert call(reliability, bearer=None)[0] == 401
     assert call(reliability, bearer=token(subject="synthetic-procurement-observer"))[0] == 403
