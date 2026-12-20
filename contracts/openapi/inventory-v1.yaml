@@ -1303,8 +1303,9 @@ paths:
     get:
       operationId: getWarehouseShelves
       description: >
-        Requires inventory.warehouse-stock.read. Every active shelf (location) of the warehouse
-        in code order with the pieces of each article on it. A read only.
+        Requires inventory.warehouse-stock.read. Every shelf of the warehouse in code order with
+        the pieces of each article on it. A shelf is an active layout location with no active
+        locations below it; the root and other groups are not shelves. A read only.
       responses:
         '200':
           description: The shelves and what lies on them.

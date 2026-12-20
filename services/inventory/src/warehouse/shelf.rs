@@ -226,11 +226,24 @@ async fn save(
     Ok(())
 }
 
+/// A shelf is an active location nothing else lies in: the root and other groups are not.
+fn is_shelf(layout: &Layout, location: &super::Location) -> bool {
+    location.active
+        && !layout
+            .locations
+            .iter()
+            .any(|child| child.active && child.parent_id == Some(location.id))
+}
+
 fn shelf_of(layout: Option<&Layout>, location: Uuid) -> Result<(String, String)> {
     layout
         .filter(|layout| layout.warehouse.active)
-        .and_then(|layout| layout.location(location).ok())
-        .filter(|location| location.active)
+        .and_then(|layout| {
+            layout
+                .location(location)
+                .ok()
+                .filter(|found| is_shelf(layout, found))
+        })
         .map(|location| (location.code.clone(), location.name.clone()))
         .ok_or_else(|| refused(ShelfRefused::UnknownShelf))
 }
@@ -394,7 +407,7 @@ pub(crate) async fn of_warehouse(
     let mut locations: Vec<_> = layout
         .locations
         .iter()
-        .filter(|location| location.active)
+        .filter(|location| is_shelf(&layout, location))
         .collect();
     locations.sort_by(|a, b| a.code.cmp(&b.code));
     let mut contents: Vec<ShelfContents> = locations
