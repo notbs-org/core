@@ -285,43 +285,8 @@ pub(crate) fn cancelled(
     envelope(scope, actor, payload)
 }
 
-// The relay must publish pending events with their original declared schema.
-#[derive(Deserialize, Serialize)]
-#[serde(transparent)]
-struct Legacy<T>(T);
-
-contract!(
-    Legacy<PurchaseOrderIssued>,
-    "procurement",
-    "purchase-order",
-    "issued",
-    "1.0.0",
-    |event| event.0.validate().is_ok()
-        && event
-            .0
-            .lines
-            .iter()
-            .all(|line| line.article_version.is_none())
-);
-contract!(
-    Legacy<PurchaseOrderAmended>,
-    "procurement",
-    "purchase-order",
-    "amended",
-    "1.0.0",
-    |event| event.0.validate().is_ok()
-        && event
-            .0
-            .0
-            .lines
-            .iter()
-            .all(|line| line.article_version.is_none())
-);
-
 /// A stored outbox envelope.
 enum Outgoing {
-    LegacyIssued(Envelope<Legacy<PurchaseOrderIssued>>),
-    LegacyAmended(Envelope<Legacy<PurchaseOrderAmended>>),
     Issued(Envelope<PurchaseOrderIssued>),
     Amended(Envelope<PurchaseOrderAmended>),
     Cancelled(Envelope<PurchaseOrderCancelled>),
@@ -331,7 +296,6 @@ enum Outgoing {
 #[serde(rename_all = "camelCase")]
 struct MessageType {
     message_type: String,
-    schema_version: String,
 }
 
 fn decode<T: Contract>(json: &str) -> Result<Envelope<T>, Error> {
@@ -349,12 +313,6 @@ impl Outgoing {
             subject.action.as_str(),
             subject.schema_major,
         ) {
-            ("purchase-order", "issued", 1) if probe.schema_version == "1.0.0" => {
-                decode(json).map(Self::LegacyIssued)
-            }
-            ("purchase-order", "amended", 1) if probe.schema_version == "1.0.0" => {
-                decode(json).map(Self::LegacyAmended)
-            }
             ("purchase-order", "issued", 1) => decode(json).map(Self::Issued),
             ("purchase-order", "amended", 1) => decode(json).map(Self::Amended),
             ("purchase-order", "cancelled", 1) => decode(json).map(Self::Cancelled),
@@ -365,18 +323,6 @@ impl Outgoing {
     /// Message ID, tenant, organization and purchase order of the event.
     fn identity(&self) -> (Uuid, Option<Uuid>, Option<Uuid>, Uuid) {
         match self {
-            Self::LegacyIssued(event) => (
-                event.message_id,
-                event.tenant_id,
-                event.organization_id,
-                event.payload.0.purchase_order_id,
-            ),
-            Self::LegacyAmended(event) => (
-                event.message_id,
-                event.tenant_id,
-                event.organization_id,
-                event.payload.0.0.purchase_order_id,
-            ),
             Self::Amended(event) => (
                 event.message_id,
                 event.tenant_id,
@@ -400,8 +346,6 @@ impl Outgoing {
 
     async fn publish(&self, jetstream: &JetStream) -> Result<(), Error> {
         match self {
-            Self::LegacyIssued(event) => jetstream.publish(event).await.map(drop),
-            Self::LegacyAmended(event) => jetstream.publish(event).await.map(drop),
             Self::Issued(event) => jetstream.publish(event).await.map(drop),
             Self::Amended(event) => jetstream.publish(event).await.map(drop),
             Self::Cancelled(event) => jetstream.publish(event).await.map(drop),
@@ -757,22 +701,9 @@ mod tests {
             Ok(Outgoing::Issued(_))
         ));
         assert!(Outgoing::decode(&versioned.replace("1.1.0", "1.0.0")).is_err());
-        let issued = include_str!(
-            "../../../../contracts/examples/nats/procurement-purchase-order-issued-v1.json"
-        );
         let cancelled = include_str!(
             "../../../../contracts/examples/nats/procurement-purchase-order-cancelled-v1.json"
         );
-        assert!(matches!(
-            Outgoing::decode(issued),
-            Ok(Outgoing::LegacyIssued(_))
-        ));
-        assert!(matches!(
-            Outgoing::decode(include_str!(
-                "../../../../contracts/examples/nats/procurement-purchase-order-amended-v1.json"
-            )),
-            Ok(Outgoing::LegacyAmended(_))
-        ));
         assert!(matches!(
             Outgoing::decode(cancelled),
             Ok(Outgoing::Cancelled(_))

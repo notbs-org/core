@@ -5,7 +5,7 @@ use mongodb::{
 };
 use nabs_messaging::{
     AckKind, ConnectOptions, Connection, Contract, Delivery, Envelope, Error, JetStream, Kind,
-    Layer, Route, Scope, consumer, stream,
+    Layer, Route, consumer, stream,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 mod settings;
 
-const LEGACY_SUBJECT: &str = "business.master-data.article.registered.v1";
 const STREAM: &str = "NABS_BUSINESS_EVENTS_V1";
 const CONSUMER: &str = "article-receipts";
 const PAUSE: Duration = Duration::from_secs(1);
@@ -98,24 +97,7 @@ impl Event {
     }
 }
 
-fn from_outbox(mut document: Document) -> Result<Event> {
-    if document.get_str("messageType")? == LEGACY_SUBJECT {
-        if document.get_i32("schemaVersion")? != 1
-            || document.contains_key("protocolVersion")
-            || document.contains_key("serviceVersion")
-        {
-            return Err(Error::InvalidEnvelope("unrecognized legacy Article outbox format").into());
-        }
-        let tenant = Uuid::parse_str(document.get_str("tenantId")?)?;
-        document.insert(
-            "messageType",
-            Payload::ROUTE.subject(1, Scope::Tenant(tenant), 1)?,
-        );
-        document.insert("protocolVersion", "1.0.0");
-        document.insert("schemaVersion", Payload::SCHEMA_VERSION);
-        // The historical writer did not persist a version; 0.1.0 is the legacy release.
-        document.insert("serviceVersion", "0.1.0");
-    }
+fn from_outbox(document: Document) -> Result<Event> {
     let event = serde_json::from_value::<Envelope<Payload>>(serde_json::to_value(document)?)?;
     event.validate()?;
     Ok(Event::new(event)?)
@@ -368,24 +350,6 @@ async fn replay(js: &JetStream, db: &mongodb::Database, sequence: u64) -> Result
 }
 async fn provision(js: &JetStream) -> Result<()> {
     let js = js.operations();
-    match js.get_stream("ARTICLES").await {
-        Ok(legacy) if legacy.cached_info().state.messages > 0 => {
-            let consumer: consumer::PullConsumer = legacy.get_consumer(CONSUMER).await
-                .map_err(|_| ReplayDenied("Legacy ARTICLES has messages but its durable could not be inspected; see NATS cutover runbook"))?;
-            let info = consumer.cached_info();
-            if info.num_pending != 0 || info.num_ack_pending != 0 {
-                return Err(ReplayDenied(
-                    "Legacy ARTICLES durable is not drained; see NATS cutover runbook",
-                )
-                .into());
-            }
-        }
-        Ok(_) => {}
-        Err(error)
-            if matches!(error.kind(), nabs_messaging::GetStreamErrorKind::JetStream(err)
-            if err.error_code() == nabs_messaging::ErrorCode::STREAM_NOT_FOUND) => {}
-        Err(error) => return Err(error.into()),
-    }
     let policies = [
         (STREAM, "v1.business.*.*.event.*.*.*", 32, 30),
         (
@@ -601,19 +565,21 @@ async fn persist(collection: &Collection<Document>, key: Document, data: Documen
 
 #[cfg(test)]
 mod tests {
-    use super::{LEGACY_SUBJECT, from_outbox};
+    use super::from_outbox;
     use mongodb::bson::doc;
     use nabs_messaging::valid_traceparent;
 
     #[test]
-    fn projects_legacy_pending_rows_without_changing_their_identity() {
+    fn reads_pending_rows_of_the_current_envelope_only() {
         let id = "0fdcdca2-08d9-46e4-9978-d4d0bd381c01";
         let tenant = "ddcae139-c1e8-47d2-8b48-349cb6f30ce5";
-        let legacy = doc! {
-            "messageType": LEGACY_SUBJECT,
+        let mut row = doc! {
+            "messageType": format!("v1.business.{tenant}.master-data.event.article.registered.v1"),
             "messageId": id,
             "correlationId": id,
-            "schemaVersion": 1,
+            "protocolVersion": "1.0.0",
+            "schemaVersion": "1.0.0",
+            "serviceVersion": "0.1.0",
             "timestamp": "2026-11-25T19:00:00Z",
             "sourceService": "nabs.master-data",
             "tenantId": tenant,
@@ -621,19 +587,12 @@ mod tests {
             "actor": {"id": "demo-user", "kind": "user"},
             "payload": {"articleId": "2d7c9149-7fbc-4b58-9d4f-e05c23ab42dd", "revision": 1},
         };
-        let event = from_outbox(legacy.clone()).unwrap();
+        let event = from_outbox(row.clone()).unwrap();
         assert_eq!(event.envelope.message_id.to_string(), id);
-        assert_eq!(event.envelope.correlation_id.to_string(), id);
-        assert_eq!(
-            event.envelope.message_type,
-            format!("v1.business.{tenant}.master-data.event.article.registered.v1")
-        );
-        let mut current: mongodb::bson::Document =
-            serde_json::from_value(serde_json::to_value(&event.envelope).unwrap()).unwrap();
-        assert!(from_outbox(current.clone()).is_ok());
-        current.insert("protocolVersion", "2.0.0");
-        assert!(from_outbox(current).is_err());
-        assert_eq!(legacy.get_str("messageType").unwrap(), LEGACY_SUBJECT);
+        row.insert("messageType", "business.master-data.article.registered.v1");
+        assert!(from_outbox(row.clone()).is_err());
+        row.insert("protocolVersion", "2.0.0");
+        assert!(from_outbox(row).is_err());
     }
 
     #[test]

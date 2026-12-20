@@ -153,7 +153,7 @@ pub(crate) fn valid_purposes(purposes: &[Purpose]) -> Option<Vec<Purpose>> {
 pub(crate) struct Mailbox {
     pub(crate) tenant_id: Uuid,
     pub(crate) organization_id: Uuid,
-    /// Stable within the company; `default` for the migrated single mailbox.
+    /// Stable within the company; `default` for the mailbox set in the mail file.
     pub(crate) id: String,
     pub(crate) name: Option<String>,
     pub(crate) purposes: Vec<Purpose>,

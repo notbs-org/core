@@ -152,32 +152,6 @@ impl Store {
         Ok(())
     }
 
-    /// Enqueue versions released before search existed. Idempotent.
-    pub(crate) async fn backfill_index_jobs(&self, limit: i64) -> mongodb::error::Result<usize> {
-        let cursor = self
-            .versions
-            .aggregate([
-                doc! { "$lookup": {
-                    "from": "document_index_jobs", "localField": "_id",
-                    "foreignField": "_id", "as": "job",
-                } },
-                doc! { "$match": { "job": { "$size": 0 } } },
-                doc! { "$project": { "job": 0 } },
-                doc! { "$limit": limit },
-            ])
-            .with_type::<VersionRecord>()
-            .await?;
-        let versions = collect(cursor).await?;
-        for version in &versions {
-            let job = mongodb::bson::to_document(&IndexJob::for_version(version))?;
-            self.index_jobs
-                .update_one(doc! { "_id": &version.id }, doc! { "$setOnInsert": job })
-                .upsert(true)
-                .await?;
-        }
-        Ok(versions.len())
-    }
-
     /// Take one due job, or one whose claim lapsed after a crash.
     pub(crate) async fn claim_index_job(
         &self,

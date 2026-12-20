@@ -60,11 +60,6 @@ impl From<mongodb::error::Error> for Retry {
 }
 
 pub(crate) async fn run_forever(app: App, interval: Duration) {
-    match app.store.backfill_index_jobs(10_000).await {
-        Ok(0) => {}
-        Ok(count) => tracing::info!(count, "Queued existing document versions for search"),
-        Err(_) => tracing::warn!("Existing document versions could not be queued for search"),
-    }
     let mut embed_after = Instant::now();
     loop {
         let mut busy = match index_once(&app).await {

@@ -847,7 +847,7 @@ impl Store {
         limit: i64,
     ) -> mongodb::error::Result<Vec<UploadRecord>> {
         // A full batch of unsuccessful deletes must not starve other candidates.
-        // Legacy rows without an attempt timestamp sort before previously tried rows.
+        // Rows not tried yet have no attempt timestamp and sort first.
         let mut cursor = self
             .uploads
             .find(filter)

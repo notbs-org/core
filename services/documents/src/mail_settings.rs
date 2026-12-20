@@ -15,7 +15,6 @@ use crate::{
     },
     mail_api::Check,
     model::rfc3339,
-    store::is_duplicate,
 };
 use axum::{
     Extension,
@@ -49,7 +48,6 @@ const MAX_MAILBOXES: u64 = 20;
 #[derive(Clone)]
 pub(crate) struct Panel {
     key: Arc<LessSafeKey>,
-    legacy: Collection<Legacy>,
     mailboxes: Collection<Stored>,
 }
 
@@ -75,21 +73,6 @@ struct StoredSmtp {
     password: String,
 }
 
-/// The earlier single mailbox of a company, sealed with the first binding.
-#[derive(Serialize, Deserialize)]
-struct Legacy {
-    #[serde(rename = "_id")]
-    id: String,
-    tenant_id: String,
-    organization_id: String,
-    imap: StoredImap,
-    smtp: StoredSmtp,
-    updated_at: DateTime,
-    updated_by: String,
-    #[serde(default)]
-    migrated: bool,
-}
-
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Stored {
     #[serde(rename = "_id")]
@@ -110,11 +93,6 @@ pub(crate) struct Stored {
 
 fn stored_key(tenant: Uuid, organization: Uuid, id: &str) -> String {
     format!("{tenant}:{organization}:{id}")
-}
-
-/// Binds a sealed password to its company and side, so a copied value does not open elsewhere.
-fn legacy_aad(tenant: Uuid, organization: Uuid, side: &str) -> String {
-    format!("nabs-documents-mail-v1:{tenant}:{organization}:{side}")
 }
 
 /// Binds a sealed password to its company, mailbox and side.
@@ -182,13 +160,11 @@ impl Panel {
             .map_err(|_| io::Error::other("Cannot read the Documents mail key file"))?;
         Ok(Some(Self {
             key: Arc::new(parse_key(&bytes)?),
-            legacy: database.collection("mail_settings"),
             mailboxes: database.collection("mailboxes"),
         }))
     }
 
-    /// Indexes, and the earlier single mailbox of each company taken over as `default` with
-    /// every purpose. A legacy entry whose passwords no longer open stays where it is.
+    /// Indexes the mailboxes.
     pub(crate) async fn prepare(&self) -> mongodb::error::Result<()> {
         self.mailboxes
             .create_index(
@@ -202,79 +178,6 @@ impl Panel {
                     .build(),
             )
             .await?;
-        let legacy: Vec<Legacy> = self
-            .legacy
-            .find(doc! { "migrated": { "$ne": true } })
-            .await?
-            .try_collect()
-            .await?;
-        for old in legacy {
-            let (Ok(tenant), Ok(organization)) = (
-                Uuid::try_parse(&old.tenant_id),
-                Uuid::try_parse(&old.organization_id),
-            ) else {
-                continue;
-            };
-            let opened = open(
-                &self.key,
-                &legacy_aad(tenant, organization, "imap"),
-                &old.imap.password,
-            )
-            .zip(open(
-                &self.key,
-                &legacy_aad(tenant, organization, "smtp"),
-                &old.smtp.password,
-            ));
-            let Some((imap_password, smtp_password)) = opened else {
-                tracing::warn!("A stored mailbox password cannot be read; it was not taken over");
-                continue;
-            };
-            let reseal = |side: &str, secret: &Secret| {
-                seal(
-                    &self.key,
-                    &aad(tenant, organization, DEFAULT_ID, side),
-                    secret.expose(),
-                )
-            };
-            let (Some(imap), Some(smtp)) = (
-                reseal("imap", &imap_password),
-                reseal("smtp", &smtp_password),
-            ) else {
-                continue;
-            };
-            let stored = Stored {
-                key: stored_key(tenant, organization, DEFAULT_ID),
-                id: DEFAULT_ID.into(),
-                tenant_id: old.tenant_id.clone(),
-                organization_id: old.organization_id.clone(),
-                name: None,
-                purposes: Purpose::ALL.to_vec(),
-                enabled: true,
-                imap: StoredImap {
-                    password: imap,
-                    ..old.imap
-                },
-                smtp: StoredSmtp {
-                    password: smtp,
-                    ..old.smtp
-                },
-                created_at: old.updated_at,
-                updated_at: old.updated_at,
-                updated_by: old.updated_by,
-            };
-            match self.mailboxes.insert_one(&stored).await {
-                Ok(_) => {}
-                Err(error) if is_duplicate(&error) => {}
-                Err(error) => return Err(error),
-            }
-            self.legacy
-                .update_one(
-                    doc! { "_id": &old.id },
-                    doc! { "$set": { "migrated": true } },
-                )
-                .await?;
-            tracing::info!("A single company mailbox was taken over with every purpose");
-        }
         Ok(())
     }
 
@@ -1034,7 +937,6 @@ mod tests {
             )
             .is_none()
         );
-        assert!(open(&key(7), &legacy_aad(tenant, organization, "imap"), &sealed).is_none());
         assert!(open(&key(7), &imap, "AAAA").is_none());
     }
 
