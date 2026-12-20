@@ -82,11 +82,10 @@ struct Confirmation {
     confirmed_at: String,
     #[serde(with = "uuid::serde::hyphenated")]
     message_id: Uuid,
-    /// The confirmation event: `order.confirmed.v2`, or v1 for orders confirmed before.
+    /// The confirmation event, `order.confirmed.v2`.
     envelope_json: String,
     pending: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    order_number: Option<String>,
+    order_number: String,
     /// The company profile revision the order confirmation and delivery notes print.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     letterhead_revision: Option<u32>,
@@ -146,7 +145,7 @@ impl Confirmation {
                 message_id: event.message_id,
                 envelope_json: serde_json::to_string(&event).map_err(Error::custom)?,
                 pending: true,
-                order_number: Some(order_number),
+                order_number,
                 letterhead_revision: input.letterhead_revision,
             },
             confirmed,
@@ -368,15 +367,9 @@ impl SavedOrder {
         skus
     }
 
-    /// The order number, or the order ID for confirmations from before numbering.
+    /// The order number once the order is confirmed.
     pub(crate) fn document_number(&self) -> Option<String> {
-        let confirmation = self.confirmation.as_ref()?;
-        Some(
-            confirmation
-                .order_number
-                .clone()
-                .unwrap_or_else(|| self.draft.id.to_string()),
-        )
+        Some(self.confirmation.as_ref()?.order_number.clone())
     }
 
     /// The company profile revision the order's documents print their letterhead from.
@@ -426,7 +419,7 @@ impl SavedOrder {
             .with_number(
                 self.confirmation
                     .as_ref()
-                    .and_then(|confirmation| confirmation.order_number.clone()),
+                    .map(|confirmation| confirmation.order_number.clone()),
             )
             .with_shipments(&self.shipments, &self.services_done)
     }

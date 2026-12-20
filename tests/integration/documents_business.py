@@ -120,6 +120,10 @@ def seed(mongo, uri, collection, record, dates=()):
           f"if (!db.getCollection({json.dumps(collection)}).insertOne(row).acknowledged) throw Error('seed failed');")
 
 
+EACH = dict(value="1", unit="EA")
+EUR25 = dict(amount="25.00", currency="EUR")
+
+
 def seed_sales(mongo, uri, partner):
     scope = dict(tenant_id=SCOPE[0], organization_id=SCOPE[1])
     address = dict(street="Fixture Road 1", postal_code="12345", city="Example", country="DE")
@@ -128,20 +132,20 @@ def seed_sales(mongo, uri, partner):
             contact="Fixture buyer", address=address, delivery_address=address,
             payment_days=30, currency="EUR", language="en",
         )),
-        line=dict(id=str(uuid4()), sku="MOTOR", product_revision="A", name="Motor",
-                  unit="EA", pieces="1", unit_price="25.00"),
-        currency="EUR", total="25.00",
+        lines=[dict(id=str(uuid4()), sku="MOTOR", product_revision="A", name="Motor",
+                    quantity=EACH, unit_price=dict(**EUR25, per=EACH), net=EUR25)],
+        currency="EUR", subtotal=EUR25, total=EUR25,
     )
-    fields = dict(customer_id=partner["id"], sku="MOTOR", product_revision="A", pieces="1")
+    line = dict(sku="MOTOR", product_revision="A", quantity=EACH)
     order, quote = str(uuid4()), str(uuid4())
-    base = dict(**scope, schema_version=1, created_by=identity.ACTOR)
+    base = dict(**scope, schema_version=2, created_by=identity.ACTOR)
     seed(mongo, uri, "orders", dict(
-        **base, input=dict(id=order, **fields),
+        **base, input=dict(id=order, customer_id=partner["id"], **line),
         draft=dict(id=order, status="draft", revision=1, created_at=DATE, **offer),
     ))
     seed(mongo, uri, "quotations", dict(
         **base, id=quote, revision=1, created_at=DATE, updated_at=DATE,
-        original_input=fields, original_offer=offer, offer=offer,
+        original_input=dict(customer_id=partner["id"], lines=[line]), original_offer=offer, offer=offer,
     ))
     return order, quote
 

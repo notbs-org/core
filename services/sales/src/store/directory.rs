@@ -164,7 +164,7 @@ impl SavedOrder {
         let order_number = self
             .confirmation
             .as_ref()
-            .and_then(|confirmation| confirmation.order_number.clone());
+            .map(|confirmation| confirmation.order_number.clone());
         let billed = self.billed_shipments().to_vec();
         Entry {
             order_number,

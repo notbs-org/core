@@ -330,7 +330,7 @@ pub(crate) mod tests {
             message_id: Uuid::from_u128(8),
             envelope_json: String::new(),
             pending: false,
-            order_number: Some("SO-00000012".into()),
+            order_number: "SO-00000012".into(),
             letterhead_revision: None,
         });
         let mut value = serde_json::to_value(&order).unwrap();
@@ -376,7 +376,7 @@ pub(crate) mod tests {
             message_id: Uuid::from_u128(8),
             envelope_json: String::new(),
             pending: false,
-            order_number: Some("SO-00000012".into()),
+            order_number: "SO-00000012".into(),
             letterhead_revision: None,
         });
         let line = order.draft.offer().lines()[0].id;
