@@ -452,18 +452,20 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
     assert_eq!(body["usage"]["model_calls"], 0);
     let answer = body["answer"].as_str().unwrap();
     assert!(
-        answer.starts_with("Nein. Auftrag SO-00000042 kann frühestens am 2099-01-08 geliefert werden, nach Freitag "),
-        "{answer}"
-    );
-    assert!(
-        answer.contains(
-            "1 EA NM-1000 A Machine NM: 2099-01-08 (1 EA montiert in AO-00000012 bis 2099-01-08: \
-             SPR-2005 auf PO-00000007 bestätigt für 2099-01-06, plus 2 Tage Montage)"
+        answer.starts_with(
+            "Nein. Auftrag SO-00000042 kann frühestens am 08.01.2099 geliefert werden, nach Fr., "
         ),
         "{answer}"
     );
     assert!(
-        answer.contains("Vereinbart ist der 2099-01-07."),
+        answer.contains(
+            "1 EA NM-1000 A Machine NM: 08.01.2099 (1 EA montiert in AO-00000012 bis 08.01.2099: \
+             SPR-2005 auf PO-00000007 bestätigt für 06.01.2099, plus 2 Tage Montage)"
+        ),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("Vereinbart ist der 07.01.2099."),
         "{answer}"
     );
     assert!(

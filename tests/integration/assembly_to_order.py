@@ -2,7 +2,8 @@
 of materials; its parts are bought for the order. Quotation → order → assembly order → missing
 parts bought → goods receipt → partial and final completion → shipment with the proposed serial
 numbers → invoice, through the public APIs of the running owners, each step as the person whose
-job it is. Stock numbers are checked at every step.
+job it is. Stock numbers are checked at every step. Assembly is switched on per company; until
+then nothing is assemblable. A cancelled order releases its open assembly orders and their parts.
 
 Runs after machine_builder.py on the same stack; it uses its own machine and parts of the
 synthetic machine-builder data set."""
@@ -23,6 +24,8 @@ from smoke import is_problem, wait_until_ready
 
 MANUFACTURING = f"http://127.0.0.1:{os.getenv('NABS_MANUFACTURING_PORT', '8090')}"
 ASSEMBLER = "synthetic-assembler"
+ADMIN = "synthetic-writer"
+SETTINGS = "/v1/manufacturing/settings"
 MACHINE, FILTER, FRAME, SPARE = "MCH-1002", "SPR-2003", "SPR-2005", "SPR-2004"
 FILTERS_PER_MACHINE, FRAMES_PER_MACHINE = 4, 1
 ASSEMBLY = "/v1/manufacturing/assembly-orders"
@@ -68,6 +71,83 @@ def released_bom():
         status, _, bom = manufacturing(path + "/release", {"expected_version": bom["version"]})
     assert status == 200 and bom["status"] == "released", (status, bom)
     return bom
+
+
+def switch_assembly(on):
+    """The company setting, as the administrator switches it; repeated runs start from off."""
+    status, _, settings = manufacturing(SETTINGS, subject=ADMIN)
+    assert status == 200 and settings["released_boms"], (status, settings)
+    if settings["assembly"] != on:
+        body = {"expected_revision": settings["revision"], "assembly": on}
+        assert call(SETTINGS, body, origin=MANUFACTURING, subject=ASSEMBLER, method="PUT")[0] == 403
+        status, _, settings = call(SETTINGS, body, origin=MANUFACTURING, subject=ADMIN, method="PUT")
+        assert status == 200 and settings["assembly"] is on, (status, settings)
+        stale = call(SETTINGS, body, origin=MANUFACTURING, subject=ADMIN, method="PUT")
+        assert stale[0] == 409 and stale[2]["code"] == "settings_changed", stale
+    status, _, read = manufacturing(SETTINGS)
+    assert status == 200 and read["assembly"] is on, read
+
+
+def confirmed_order(customer, lines, due):
+    """A quotation accepted and converted, the order confirmed: (order, number)."""
+    quote_id = str(uuid4())
+    status, _, quote = sales("/v1/sales/quotations", {"id": quote_id, "offer": {
+        "customer_id": customer["id"], "lines": lines}})
+    assert status == 201, (status, quote)
+    path = f"/v1/sales/quotations/{quote_id}"
+    valid_until = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
+    assert sales(path + "/issue", {"expected_revision": 1, "valid_until": valid_until})[0] == 200
+    assert sales(path + "/accept", {"expected_revision": 2})[0] == 200
+    status, _, order = sales(path + "/conversion", command(expected_revision=3, order_id=str(uuid4()),
+                                                           delivery_date=due))
+    assert status == 201, (status, order)
+    status, headers, order = sales(f"{ORDERS}/{order['id']}/confirmation", command(expected_revision=1))
+    assert status == 200 and order["status"] == "confirmed", order
+    return order, headers["Sales-Order-Number"]
+
+
+def cancelled_order_releases_its_assembly(customer):
+    """Cancelling an order cancels its open assembly order and releases the reserved parts, once."""
+    before = {sku: stock(sku) for sku in (FILTER, FRAME)}
+    order, order_number = confirmed_order(customer, [{"sku": MACHINE, "quantity": each(1)}],
+                                          (date.today() + timedelta(days=20)).isoformat())
+    [line] = order["lines"]
+    eventually(lambda: in_coverage(order["id"]), "order reserved in Inventory")
+    assembly_id = str(uuid4())
+    body = {"id": assembly_id, "sales_order_id": order["id"], "line_id": line["id"], "quantity": each(1)}
+    status, _, created = manufacturing(ASSEMBLY, body)
+    assert status == 201 and created["sales_order_number"] == order_number, (status, created)
+    reserved = stock(FILTER)["reserved"] - before[FILTER]["reserved"]
+    assert reserved == min(4, before[FILTER]["available"]), (before, stock(FILTER))
+    status, _, cancelled = sales(f"{ORDERS}/{order['id']}/cancellation",
+                                 command(expected_revision=order["revision"], reason="Customer withdrew"))
+    assert status == 200 and cancelled["status"] == "cancelled", (status, cancelled)
+
+    def gone():
+        status, _, read = manufacturing(f"{ASSEMBLY}/{assembly_id}")
+        return read if status == 200 and read["state"] == "cancelled" else None
+    read = eventually(gone, "assembly order cancelled with its Sales order")
+    assert read["open"] == each(0) and read["sales_order_number"] == order_number, read
+    assert {sku: stock(sku) for sku in (FILTER, FRAME)} == before
+    status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'sales_order_id': order['id'], 'state': 'open'})}")
+    assert status == 200 and listed["items"] == [], listed
+    status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'sales_order_id': order['id'], 'state': 'cancelled'})}")
+    assert status == 200 and [item["id"] for item in listed["items"]] == [assembly_id], listed
+    status, _, problem = manufacturing(f"{ASSEMBLY}/{assembly_id}/completions",
+                                       {"command_id": str(uuid4()), "quantity": each(1)})
+    assert status == 409 and "cancelled" in problem["detail"], (status, problem)
+    # Cancelling again changes nothing: the same state, the same stock.
+    assert sales(f"{ORDERS}/{order['id']}/cancellation", command(
+        expected_revision=cancelled["revision"], reason="Customer withdrew"))[0] in (200, 409, 422)
+    assert manufacturing(f"{ASSEMBLY}/{assembly_id}")[2] == read
+    assert {sku: stock(sku) for sku in (FILTER, FRAME)} == before
+    print(f"Cancellation passed: {order_number} cancelled → {read['assembly_order_number']} cancelled,"
+          " parts released")
+
+
+def in_coverage(order_id):
+    status, _, body = inventory(f"/v1/inventory/sales-orders/{order_id}/stock-coverage", subject=SHIPPER)
+    return status == 200 and body["lines"]
 
 
 def order_card(order_id):
@@ -188,22 +268,10 @@ def main():
     assert start[MACHINE]["available"] == 0, start
 
     # 2. Quotation for two machines and one spare part; accepted and confirmed as an order.
-    quote_id = str(uuid4())
-    offer = {"customer_id": customer["id"], "lines": [
-        {"sku": MACHINE, "quantity": each(2)}, {"sku": SPARE, "quantity": each(1)}]}
-    status, _, quote = sales("/v1/sales/quotations", {"id": quote_id, "offer": offer})
-    assert status == 201, (status, quote)
-    path = f"/v1/sales/quotations/{quote_id}"
-    valid_until = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
-    assert sales(path + "/issue", {"expected_revision": 1, "valid_until": valid_until})[0] == 200
-    assert sales(path + "/accept", {"expected_revision": 2})[0] == 200
     due = (date.today() + timedelta(days=10)).isoformat()
-    status, _, order = sales(path + "/conversion", command(expected_revision=3, order_id=str(uuid4()),
-                                                           delivery_date=due))
-    assert status == 201, (status, order)
-    status, headers, order = sales(f"{ORDERS}/{order['id']}/confirmation", command(expected_revision=1))
-    assert status == 200 and order["status"] == "confirmed", order
-    order_id, order_number = order["id"], headers["Sales-Order-Number"]
+    order, order_number = confirmed_order(customer, [
+        {"sku": MACHINE, "quantity": each(2)}, {"sku": SPARE, "quantity": each(1)}], due)
+    order_id = order["id"]
     machine_line, spare_line = (line["id"] for line in order["lines"])
 
     def reserved():
@@ -219,6 +287,13 @@ def main():
         body = {"id": id or str(uuid4()), "sales_order_id": order_id, "line_id": line, "quantity": each(quantity)}
         return manufacturing(ASSEMBLY, body, subject=subject)
 
+    # Until the company switches assembly on, the machine is bought like any article.
+    switch_assembly(False)
+    status, _, answer = manufacturing(f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': MACHINE})}")
+    assert status == 200 and answer["items"] == [{"sku": MACHINE, "assemblable": False}], answer
+    status, _, problem = assemble(machine_line, 2)
+    assert status == 409 and problem["code"] == "assembly_off", (status, problem)
+    switch_assembly(True)
     status, _, answer = manufacturing(f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': f'{MACHINE},{SPARE},{MACHINE}'})}")
     assert status == 200 and answer["items"] == [
         {"sku": MACHINE, "assemblable": True}, {"sku": SPARE, "assemblable": False}], answer
@@ -232,6 +307,7 @@ def main():
     status, _, created = assemble(machine_line, 2, assembly_id)
     assert status == 201, (status, created)
     number = created["assembly_order_number"]
+    assert created["sales_order_number"] == order_number, created
     assert number.startswith("AO-") and created["state"] == "open" and created["bom_revision"] == "A", created
     assert isinstance(created["article_name"], str) and created["article_name"].strip(), created
     assert (created["quantity"], created["completed"], created["open"]) == (each(2), each(0), each(2)), created
@@ -371,6 +447,7 @@ def main():
     assert status == 201 and invoice["final_invoice"], (status, invoice)
     net = 2 * Decimal(machine["sales_price"]["amount"]) + Decimal(spare["sales_price"]["amount"])
     assert invoice["net"] == eur(cents(net)), invoice
+    cancelled_order_releases_its_assembly(customer)
     print(f"Assembly to order passed: {order_number} → {number} (2 × {MACHINE}, components bought and"
           f" received, completed 1 + 1) → {shipped['delivery_note_number']} → {invoice['invoice_number']}")
 

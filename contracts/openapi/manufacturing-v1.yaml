@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.8.0
-  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0), plus assembly orders that build a Sales order line from its released BOM (additive in 1.7.0), with the article name, which articles are assemblable, and structured refusal facts (additive in 1.8.0). Manufacturing posts no stock itself; Inventory books assembly orders.
+  version: 1.9.0
+  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0), plus assembly orders that build a Sales order line from its released BOM (additive in 1.7.0), with the article name, which articles are assemblable, and structured refusal facts (additive in 1.8.0), plus the company's assembly setting, the Sales order number on assembly orders and assembly orders cancelled with their Sales order (additive in 1.9.0). Manufacturing posts no stock itself; Inventory books assembly orders.
 security:
   - AccessToken: []
 paths:
@@ -488,11 +488,14 @@ paths:
       - $ref: '#/components/parameters/Organization'
     get:
       operationId: listAssemblyOrders
-      description: Requires manufacturing.assembly-order.read. Assembly orders by number, oldest first, 50 per page.
+      description: >
+        Requires manufacturing.assembly-order.read. Assembly orders by number, oldest first, 50 per page. Whether an
+        open order's Sales order was cancelled is Inventory's answer, read with the caller's credentials, so a page
+        filtered by state may hold fewer than 50 items while next_after is set.
       parameters:
         - { in: query, name: sales_order_id, schema: { type: string, format: uuid } }
         - { in: query, name: number, schema: { type: string, pattern: '^(?:AO-|#)?[0-9]{1,18}$' }, description: 'AO-00000007, 7 or #7' }
-        - { in: query, name: state, schema: { type: string, enum: [open, completed] } }
+        - { in: query, name: state, schema: { type: string, enum: [open, completed, cancelled] } }
         - { in: query, name: after, schema: { type: integer, minimum: 0 }, description: next_after of the previous page }
       responses:
         '200':
@@ -516,7 +519,9 @@ paths:
         Requires manufacturing.assembly-order.read and manufacturing.assembly-order.create; Inventory independently
         requires inventory.reservation.read for the same caller. Builds pieces of one Sales order line from the
         released bill of materials of its article: the revision the line was sold at, otherwise the single revision
-        effective today. Articles without a released BOM are bought, not assembled (422 no_released_bom).
+        effective today. Articles without a released BOM are bought, not assembled (422 no_released_bom). A company
+        that has not switched assembly on gets 409 assembly_off. Sales independently requires sales.order.read: the
+        assembly order keeps the Sales order number once.
         Inventory reserves the direct components under the Sales order, so a missing component shows in the order's
         availability and purchase proposal, and the line itself is no longer missing. The client picks id; the same
         id, line, quantity and actor replays with 200. More pieces than the line has left to assemble is 409 inventory_refused
@@ -549,7 +554,8 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read. For up to 50 SKUs, typically the lines of one Sales order:
         whether the article has a released bill of materials, so it is assembled, not bought, and an assembly order
-        can be created for its line. Answers in the order asked, each SKU once.
+        can be created for its line. Answers in the order asked, each SKU once. While the company has not switched
+        assembly on, no article is assemblable.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -582,6 +588,48 @@ paths:
         '401': { description: Missing or invalid access token }
         '403': { description: Missing read permission }
         '503': { description: Bills of materials unavailable }
+  /v1/manufacturing/settings:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getManufacturingSettings
+      description: >
+        Requires manufacturing.assembly-order.read or manufacturing.settings.write. Whether the company assembles to
+        order (off until switched on, revision 0) and whether any bill of materials is released. Clients show
+        assembly only when both are true.
+      responses:
+        '200': { $ref: '#/components/responses/ManufacturingSettings' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '503': { description: Settings unavailable }
+    put:
+      operationId: putManufacturingSettings
+      description: >
+        Requires manufacturing.settings.write. Switches assembly to order on or off. expected_revision is the
+        revision read (0 before the first write); another one is 409 settings_changed. Switching off keeps existing
+        assembly orders; no new ones are created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, assembly]
+              properties:
+                expected_revision: { type: integer, minimum: 0 }
+                assembly: { type: boolean }
+            example: { expected_revision: 0, assembly: true }
+      responses:
+        '200': { $ref: '#/components/responses/ManufacturingSettings' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing manufacturing.settings.write }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Settings unavailable }
   /v1/manufacturing/assembly-orders/{id}:
     get:
       operationId: getAssemblyOrder
@@ -685,6 +733,21 @@ components:
     Tenant: { name: X-Nabs-Tenant, in: header, required: true, schema: { type: string, format: uuid } }
     Organization: { name: X-Nabs-Organization, in: header, required: true, schema: { type: string, format: uuid } }
   responses:
+    ManufacturingSettings:
+      description: The company's Manufacturing settings
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [revision, assembly, released_boms]
+            properties:
+              revision: { type: integer, minimum: 0 }
+              assembly: { type: boolean, description: The company assembles to order. }
+              released_boms: { type: boolean, description: At least one bill of materials is released. }
+              updated_at: { type: string, format: date-time }
+              updated_by: { type: string, format: uuid }
+          example: { revision: 1, assembly: true, released_boms: true, updated_at: '2026-12-20T09:00:00Z', updated_by: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c004 }
     StockRunCompletion:
       description: Immutable scoped completion evidence
       content:
@@ -789,13 +852,19 @@ components:
     AssemblyOrder:
       type: object
       additionalProperties: false
-      required: [id, assembly_order_number, state, sales_order_id, line_id, sku, article_name, bom_revision, bom_version, quantity,
+      required: [id, assembly_order_number, state, sales_order_id, sales_order_number, line_id, sku, article_name, bom_revision, bom_version, quantity,
                  completed, open, components, completions, created_by, created_at]
       properties:
         id: { type: string, format: uuid }
         assembly_order_number: { type: string, pattern: '^AO-[0-9]{8,}$' }
-        state: { enum: [open, completed] }
+        state:
+          description: cancelled once Inventory released the order with its cancelled Sales order; open is then 0.
+          enum: [open, completed, cancelled]
         sales_order_id: { type: string, format: uuid }
+        sales_order_number:
+          description: The Sales order's number as Sales gave it; null for orders created before 1.9.0.
+          type: [string, 'null']
+          example: SO-00000042
         line_id: { type: string, format: uuid }
         sku: { $ref: '#/components/schemas/ArticleSku' }
         article_name: { type: string, description: The finished article's name from the pinned BOM revision. }
@@ -1074,7 +1143,8 @@ components:
             cycle, self_reference, article_missing, article_not_usable, missing_assembly, empty_assembly,
             unsupported_unit, invalid_line, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
             invalid_query, invalid_body, invalid_identifier (400); for assembly orders sales_order_line_not_found (404),
-            assembly_order_exists, completion_exists, over_completion, inventory_refused (409), no_released_bom,
+            assembly_order_exists, completion_exists, over_completion, inventory_refused, assembly_off,
+            settings_changed (409), no_released_bom,
             bom_revision_differs, invalid_assembly_order, invalid_completion (422).
         detail: { type: string }
         issues: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }

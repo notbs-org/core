@@ -335,6 +335,30 @@ fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Option<Quantity> {
     total
 }
 
+/// A date as people in Germany write it: `2026-12-31` (or a time on that day) as `31.12.2026`.
+/// Anything else is kept as it is.
+pub(super) fn de_date(text: &str) -> String {
+    let day = text.get(..10).unwrap_or(text);
+    match day.as_bytes() {
+        [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2]
+            if [y1, y2, y3, y4, m1, m2, d1, d2]
+                .iter()
+                .all(|b| b.is_ascii_digit())
+                && (text.len() == 10 || text.as_bytes()[10] == b'T') =>
+        {
+            format!("{}.{}.{}", &day[8..10], &day[5..7], &day[..4])
+        }
+        _ => text.to_owned(),
+    }
+}
+
+/// A day of this or next week as `Do., 31.12.`.
+pub(super) fn de_day(day: time::Date) -> String {
+    let weekday = ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."]
+        [usize::from(day.weekday().number_days_from_monday())];
+    format!("{weekday}, {:02}.{:02}.", day.day(), u8::from(day.month()))
+}
+
 pub(super) fn text(value: &Value) -> Option<&str> {
     value
         .as_str()
@@ -730,7 +754,8 @@ fn order_purchases(run: &mut Run<'_>, page: &Value) {
                     if late { ", late" } else { "" }
                 ),
                 format!(
-                    "{number} ({state}, fällig {due}{})",
+                    "{number} ({state}, fällig {}{})",
+                    de_date(due),
                     if late { ", überfällig" } else { "" }
                 ),
             )
@@ -776,7 +801,8 @@ async fn late_purchase_orders(run: &mut Run<'_>) -> Result<(), StatusCode> {
         let open = open.join(", ");
         english.push(format!("{number} from {supplier}, due {due}, open {open}"));
         german.push(format!(
-            "{number} von {supplier}, fällig {due}, offen {open}"
+            "{number} von {supplier}, fällig {}, offen {open}",
+            de_date(due)
         ));
     }
     let count = orders.len();
@@ -930,6 +956,16 @@ mod tests {
 
     fn question(text: &str) -> Option<Question> {
         recognize(text).map(|recognized| recognized.question)
+    }
+
+    #[test]
+    fn dates_read_as_german_dates() {
+        assert_eq!(de_date("2026-12-31"), "31.12.2026");
+        assert_eq!(de_date("2026-12-31T09:00:00Z"), "31.12.2026");
+        assert_eq!(de_date("?"), "?");
+        assert_eq!(de_date("2026-12-31 or later"), "2026-12-31 or later");
+        let day = time::Date::from_calendar_date(2026, time::Month::December, 31).unwrap();
+        assert_eq!(de_day(day), "Do., 31.12.");
     }
 
     #[test]

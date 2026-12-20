@@ -328,11 +328,41 @@ async fn apply_once(
                     .await?;
                 Outcome::Blocked(reason)
             }
-            Ok(steps) => {
+            Ok(mut steps) => {
                 if fact.intent == Intent::Confirmed
                     && steps.iter().any(|step| !matches!(step, Step::Allocate(_)))
                 {
                     return Err(Error::custom(Rule::ConflictingLine));
+                }
+                let mut rows = rows;
+                if fact.intent == Intent::Cancelled {
+                    // The order's open assembly orders build nothing more: their components
+                    // still reserved or awaited are released with the order's lines.
+                    let tenant = scope.get_str("tenantId").map_err(Error::custom)?;
+                    let organization = scope.get_str("organizationId").map_err(Error::custom)?;
+                    let parts: Vec<Document> = reservations(db)
+                        .find(doc! {
+                            "_id.tenantId": tenant, "_id.organizationId": organization,
+                            "_id.orderId": fact.order_id.to_string(),
+                            "assemblyOrderId": {"$exists": true},
+                            "cancellation": {"$exists": false},
+                        })
+                        .session(&mut *session)
+                        .await?
+                        .stream(&mut *session)
+                        .try_collect()
+                        .await?;
+                    for part in parts {
+                        steps.push(Step::Release(rows.len()));
+                        rows.push(part);
+                    }
+                    crate::assembly::cancel_with_order(
+                        session,
+                        db,
+                        (tenant, organization),
+                        fact.order_id,
+                    )
+                    .await?;
                 }
                 let mut released: Vec<Document> = Vec::new();
                 for step in steps {
@@ -448,7 +478,10 @@ async fn run(
             let row = &rows[row];
             let released = row.get_i32("reserved").map_err(Error::custom)?;
             let withdrawn = row.get_i32("outstanding").map_err(Error::custom)?;
-            rebalance(session, db, warehouse, row, 0).await?;
+            // Nothing held, nothing to return: an awaited part may have no stock pool yet.
+            if released > 0 {
+                rebalance(session, db, warehouse, row, 0).await?;
+            }
             guarded(
                 session,
                 db,

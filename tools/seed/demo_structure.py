@@ -9,7 +9,8 @@ data, so every run produces the same records, in the company's language:
   for spare parts;
 - with Manufacturing: a machine with a four-level bill of materials (machine, assemblies, a drive
   module and a gearbox unit, bought parts), parts used in several assemblies, a second released
-  revision with a part replaced and a quantity changed, and a draft revision of an assembly.
+  revision with a part replaced and a quantity changed, and a draft revision of an assembly;
+  assembly to order is switched on.
 """
 import re
 from decimal import Decimal
@@ -50,6 +51,7 @@ TEXTS = {
 # Codes are the same in both languages; units are registered once per company.
 UNITS = ("M", "KG", "L", "BOX", "KW", "V")
 BOMS = "/v1/manufacturing/boms"
+SETTINGS = "/v1/manufacturing/settings"
 
 
 def number(text):
@@ -228,6 +230,10 @@ class Structure:
         self.bom(a["frame"], "C", [(profile, 6, None), (screw, 24, None)], release=False)
         self.master.call("POST", f"/v1/articles/{self.article(a['frame'])['id']}/versions",
                          {"reason": self.text["draft"]}, expect=(201, 409))
+        # The machine is assembled to order: the company switches assembly on.
+        _, settings = self.manufacturing.call("GET", SETTINGS)
+        if not settings["assembly"]:
+            self.manufacturing.call("PUT", SETTINGS, {"expected_revision": settings["revision"], "assembly": True})
 
     def run(self, roles):
         self.units(roles)

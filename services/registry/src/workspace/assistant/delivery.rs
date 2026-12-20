@@ -7,7 +7,7 @@
 //! waiting for its last part. Asking reserves and orders nothing.
 use super::{
     actions::{Kind, Prepared, Shape, order_entry, quotation_number},
-    process::{Article, Language, Run, chosen, part, quantity, text},
+    process::{Article, Language, Run, chosen, de_date, de_day, part, quantity, text},
     tools::{Outcome, Tool},
 };
 use crate::workspace::intent;
@@ -164,6 +164,7 @@ type Names = HashMap<String, String>;
 fn source(row: &Value, names: &Names) -> Option<(String, String)> {
     let amount = quantity(&row["quantity"])?;
     let date = text(&row["date"])?;
+    let de = de_date(date);
     Some(match text(&row["source"])? {
         "reserved" => (format!("{amount} reserved"), format!("{amount} reserviert")),
         "stock" => (
@@ -179,7 +180,7 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             };
             (
                 format!("{amount} on {number} ({english} {date})"),
-                format!("{amount} aus {number} ({german} {date})"),
+                format!("{amount} aus {number} ({german} {de})"),
             )
         }
         "assembly" => {
@@ -191,25 +192,26 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
                 .map_or("einem Montageauftrag", String::as_str);
             let days = row["lead_time_days"].as_u64()?;
             let parts = text(&row["parts_date"])?;
+            let parts_de = de_date(parts);
             let latest = &row["latest_part"];
             let sku = text(&latest["sku"]).unwrap_or("?");
             let (english, german) = match text(&latest["purchase_order_number"]) {
                 Some(number) if latest["date_basis"] == "confirmed" => (
                     format!("confirmed on {number} for {parts}"),
-                    format!("auf {number} bestätigt für {parts}"),
+                    format!("auf {number} bestätigt für {parts_de}"),
                 ),
                 Some(number) => (
                     format!("expected on {number} on {parts}"),
-                    format!("auf {number} erwartet am {parts}"),
+                    format!("auf {number} erwartet am {parts_de}"),
                 ),
-                None => (format!("there on {parts}"), format!("da am {parts}")),
+                None => (format!("there on {parts}"), format!("da am {parts_de}")),
             };
             (
                 format!(
                     "{amount} assembled in {order} by {date}: {sku} {english}, plus {days} days of assembly"
                 ),
                 format!(
-                    "{amount} montiert in {order_de} bis {date}: {sku} {german}, plus {days} Tage Montage"
+                    "{amount} montiert in {order_de} bis {de}: {sku} {german}, plus {days} Tage Montage"
                 ),
             )
         }
@@ -218,7 +220,7 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             let days = row["lead_time_days"].as_u64()?;
             (
                 format!("{amount} bought new from {supplier} ({days} days lead time, {date})"),
-                format!("{amount} neu bestellt bei {supplier} ({days} Tage Lieferzeit, {date})"),
+                format!("{amount} neu bestellt bei {supplier} ({days} Tage Lieferzeit, {de})"),
             )
         }
         _ => return None,
@@ -263,7 +265,7 @@ fn say_lines(run: &mut Run<'_>, proposal: &Value, names: &Names) {
                     .filter_map(|row| source(row, names))
                     .unzip();
                 english.push(format!("{name}: {date} ({})", en.join(", ")));
-                german.push(format!("{name}: {date} ({})", de.join(", ")));
+                german.push(format!("{name}: {} ({})", de_date(date), de.join(", ")));
             }
             None => {
                 let (en, de) = reason(text(&line["unknown"]));
@@ -288,7 +290,8 @@ fn say_dates(run: &mut Run<'_>, proposal: &Value) -> Option<String> {
         Some(date) => run.say(
             format!("Earliest delivery date: {date}. Asking reserved and ordered nothing."),
             format!(
-                "Frühester Liefertermin: {date}. Die Frage hat nichts reserviert oder bestellt."
+                "Frühester Liefertermin: {}. Die Frage hat nichts reserviert oder bestellt.",
+                de_date(date)
             ),
         ),
         None => run.say(
@@ -692,17 +695,17 @@ pub(super) async fn order_on_day(
     let names = assembly_names(run, &proposal, id).await?;
     let (en_day, de_day) = (
         format!("{} {asked}", weekday_name(asked, Language::English)),
-        format!("{} {asked}", weekday_name(asked, Language::German)),
+        de_day(asked),
     );
     let earliest = text(&proposal["delivery_date"]);
     match earliest {
         Some(date) if date <= asked.to_string().as_str() => run.say(
             format!("Yes. Order {number} can be delivered on {en_day}: everything is there by {date}."),
-            format!("Ja. Auftrag {number} kann am {de_day} geliefert werden: alles ist bis {date} da."),
+            format!("Ja. Auftrag {number} kann am {de_day} geliefert werden: alles ist bis {} da.", de_date(date)),
         ),
         Some(date) => run.say(
             format!("No. Order {number} can be delivered on {date} at the earliest, after {en_day}."),
-            format!("Nein. Auftrag {number} kann frühestens am {date} geliefert werden, nach {de_day}."),
+            format!("Nein. Auftrag {number} kann frühestens am {} geliefert werden, nach {de_day}.", de_date(date)),
         ),
         None => run.say(
             format!("Order {number} cannot be dated yet, so {en_day} cannot be promised."),
@@ -713,7 +716,7 @@ pub(super) async fn order_on_day(
     if let Some(agreed) = text(&order["delivery_date"]) {
         run.say(
             format!("The agreed delivery date is {agreed}."),
-            format!("Vereinbart ist der {agreed}."),
+            format!("Vereinbart ist der {}.", de_date(agreed)),
         );
     }
     if let Some(date) = earliest.filter(|date| *date > asked.to_string().as_str()) {
@@ -722,7 +725,8 @@ pub(super) async fn order_on_day(
                 "Next: propose {date} to the customer (\"Propose a delivery date for order {number}\") or ask the supplier to deliver earlier. Asking changed nothing."
             ),
             format!(
-                "Nächster Schritt: dem Kunden den {date} vorschlagen („Liefertermin für Auftrag {number} vorschlagen“) oder den Lieferanten um frühere Lieferung bitten. Die Frage hat nichts geändert."
+                "Nächster Schritt: dem Kunden den {} vorschlagen („Liefertermin für Auftrag {number} vorschlagen“) oder den Lieferanten um frühere Lieferung bitten. Die Frage hat nichts geändert.",
+                de_date(date)
             ),
         );
     }
@@ -792,13 +796,14 @@ pub(super) async fn prepare_order(
         return Ok(());
     }
     let was = current.unwrap_or("none");
-    let was_de = current.unwrap_or("keiner");
+    let was_de = current.map_or_else(|| "keiner".to_owned(), de_date);
+    let date_de = de_date(&date);
     run.say(
         format!(
             "Set the delivery date of order {number} to {date} (now: {was}). Sales applies it only if the order is still at revision {revision} when you confirm."
         ),
         format!(
-            "Liefertermin von Auftrag {number} auf {date} setzen (bisher: {was_de}). Sales übernimmt das nur, wenn der Auftrag beim Bestätigen noch auf Revision {revision} steht."
+            "Liefertermin von Auftrag {number} auf {date_de} setzen (bisher: {was_de}). Sales übernimmt das nur, wenn der Auftrag beim Bestätigen noch auf Revision {revision} steht."
         ),
     );
     run.prepared = Some(Prepared {

@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -39,6 +39,11 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) const PATH: &str = "/v1/inventory/assembly-orders/{assembly_order_id}";
+const LIST: &str = "/v1/inventory/assembly-orders";
+/// Manufacturing reads the state of the assembly orders it lists with this permission.
+const ASSEMBLY_READ: &str = "manufacturing.assembly-order.read";
+/// The assembly orders of one Manufacturing page.
+const MAX_STATES: usize = 50;
 const COMPLETIONS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/completions";
 const READ: &str = "inventory.reservation.read";
 const CREATE: &str = "manufacturing.assembly-order.create";
@@ -140,11 +145,27 @@ struct Record {
     #[serde(with = "uuid::serde::hyphenated")]
     actor_id: Uuid,
     created_at: DateTime,
+    /// When the Sales order was cancelled: the components still reserved were released and
+    /// nothing more is assembled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cancelled_at: Option<DateTime>,
 }
 
 impl Record {
     fn open(&self) -> i32 {
-        self.quantity - self.completed
+        if self.cancelled_at.is_some() {
+            0
+        } else {
+            self.quantity - self.completed
+        }
+    }
+
+    fn state(&self) -> &'static str {
+        match (self.cancelled_at, self.open()) {
+            (Some(_), _) => "cancelled",
+            (None, 0) => "completed",
+            (None, _) => "open",
+        }
     }
 
     fn same_material(&self, reserve: &Reserve) -> bool {
@@ -494,6 +515,7 @@ async fn reserve_once(
         completions: Vec::new(),
         actor_id: scope.actor,
         created_at: now,
+        cancelled_at: None,
     };
     records(db)
         .insert_one(&record)
@@ -690,6 +712,11 @@ async fn complete_once(
         }
         return Ok((record, false));
     }
+    if record.cancelled_at.is_some() {
+        return Err(reject(Rejected::Conflict(
+            "The Sales order was cancelled; this assembly order builds nothing more".into(),
+        )));
+    }
     let open = record.open();
     if complete.quantity > open {
         return Err(reject(Rejected::Left(
@@ -797,6 +824,8 @@ struct CompletionView {
 #[derive(Debug, PartialEq, Serialize)]
 struct AssemblyView {
     assembly_order_id: Uuid,
+    /// `open`, `completed`, or `cancelled` with the Sales order.
+    state: &'static str,
     sales_order_id: Uuid,
     line_id: Uuid,
     sku: String,
@@ -815,23 +844,36 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
             .find_one(doc! {"_id": component_row_key(scope, record, component.line_id)})
             .await?
             .ok_or_else(inconsistent)?;
-        let line = OpenLine::of(&row).ok_or_else(inconsistent)?;
         let count = |n: i32| pieces(n).ok_or_else(inconsistent);
+        // (needed, reserved, outstanding, consumed); a row released with the cancelled Sales
+        // order keeps only what was consumed.
+        let (needed, reserved, outstanding, consumed) = if row.contains_key("cancellation") {
+            (0, 0, 0, row.get_i32("shipped").unwrap_or(0))
+        } else {
+            let line = OpenLine::of(&row).ok_or_else(inconsistent)?;
+            (
+                line.requested,
+                line.reserved,
+                line.outstanding,
+                line.shipped,
+            )
+        };
         components.push(ComponentView {
             line_id: component.line_id,
             sku: component.sku.clone(),
             product_revision: component.product_revision.clone(),
             per_unit: count(component.per_unit)?,
-            needed: count(line.requested)?,
-            reserved: count(line.reserved)?,
-            outstanding: count(line.outstanding)?,
-            consumed: count(line.shipped)?,
+            needed: count(needed)?,
+            reserved: count(reserved)?,
+            outstanding: count(outstanding)?,
+            consumed: count(consumed)?,
         });
     }
     let count = |n: i32| pieces(n).ok_or_else(inconsistent);
     Ok(AssemblyView {
         assembly_order_id: Uuid::parse_str(&record.key.assembly_order_id)
             .map_err(|_| inconsistent())?,
+        state: record.state(),
         sales_order_id: record.sales_order_id,
         line_id: record.line_id,
         sku: record.sku.clone(),
@@ -922,8 +964,31 @@ pub(crate) async fn serial_numbers_by_line(
     Ok(lines)
 }
 
+/// Marks the open assembly orders of a cancelled Sales order cancelled, in the transaction that
+/// releases the order's reservations; the caller releases their component rows with it.
+pub(crate) async fn cancel_with_order(
+    session: &mut ClientSession,
+    db: &Database,
+    (tenant, organization): (&str, &str),
+    order: Uuid,
+) -> Result<()> {
+    records(db)
+        .update_many(
+            doc! {
+                "_id.tenantId": tenant, "_id.organizationId": organization,
+                "salesOrderId": order.to_string(), "cancelledAt": {"$exists": false},
+                "$expr": {"$lt": ["$completed", "$quantity"]},
+            },
+            doc! {"$set": {"cancelledAt": DateTime::now()}},
+        )
+        .session(session)
+        .await?;
+    Ok(())
+}
+
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     router
+        .route(LIST, get(states))
         .route(
             PATH,
             get(read)
@@ -1033,6 +1098,53 @@ async fn read(
     })
     .await
     .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatesQuery {
+    ids: String,
+}
+
+/// The state of each named assembly order: `open`, `completed` or `cancelled`. Unknown IDs
+/// are left out.
+async fn states(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Query(query): Query<StatesQuery>,
+) -> std::result::Result<Json<serde_json::Value>, Refusal> {
+    let scope = authorize(&state.auth, &headers, ASSEMBLY_READ)
+        .or_else(|_| authorize(&state.auth, &headers, READ))
+        .map_err(refuse)?;
+    let ids = query
+        .ids
+        .split(',')
+        .map(id)
+        .collect::<std::result::Result<BTreeSet<_>, _>>()
+        .map_err(refuse)?;
+    if ids.len() > MAX_STATES {
+        return Err(refuse(StatusCode::BAD_REQUEST));
+    }
+    let keys = ids
+        .iter()
+        .map(|assembly| Key::new(scope, *assembly).bson())
+        .collect::<Result<Vec<_>>>()
+        .map_err(|_| refuse(StatusCode::SERVICE_UNAVAILABLE))?;
+    let found: Vec<Record> = bounded(async {
+        records(&state.db)
+            .find(doc! {"_id": {"$in": keys}})
+            .await?
+            .try_collect()
+            .await
+    })
+    .await?;
+    let items = found
+        .iter()
+        .map(|record| {
+            serde_json::json!({"assembly_order_id": record.key.assembly_order_id, "state": record.state()})
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({"items": items})))
 }
 
 async fn reserve(

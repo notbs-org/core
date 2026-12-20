@@ -6,7 +6,7 @@
 //! only those in stock.
 use super::{
     Answer, Grounding, Step, Usage, amount, invoices,
-    process::Language,
+    process::{Language, de_date},
     tools::{self, Outcome, compact},
     typed::{self, Offered},
 };
@@ -1510,7 +1510,7 @@ fn open_quotations(table: &Table, english: bool) -> String {
                 details.push(pick(
                     english,
                     format!("valid until {until}"),
-                    format!("gültig bis {until}"),
+                    format!("gültig bis {}", de_date(&until)),
                 ));
             }
             if !details.is_empty() {
@@ -1610,7 +1610,10 @@ fn overdue_orders_text(table: &Table, english: bool) -> String {
             let details = pick(
                 english,
                 format!("due {date}, {days} days late, {shipping}"),
-                format!("Liefertermin {date}, {days} Tage überfällig, {shipping}"),
+                format!(
+                    "Liefertermin {}, {days} Tage überfällig, {shipping}",
+                    de_date(&date)
+                ),
             );
             format!(
                 "{} ({}, {details})",
@@ -1653,12 +1656,14 @@ fn supplier_invoices_text(table: &Table, to_check: bool, english: bool) -> Strin
         let state = row.get("status").and_then(Value::as_str);
         details.push(match (state, english) {
             (Some("overdue"), true) => format!("overdue since {}", text_of(row, "due_date")),
-            (Some("overdue"), false) => format!("überfällig seit {}", text_of(row, "due_date")),
+            (Some("overdue"), false) => {
+                format!("überfällig seit {}", de_date(&text_of(row, "due_date")))
+            }
             (Some("open"), true) if row.contains_key("due_date") => {
                 format!("due {}", text_of(row, "due_date"))
             }
             (Some("open"), false) if row.contains_key("due_date") => {
-                format!("fällig am {}", text_of(row, "due_date"))
+                format!("fällig am {}", de_date(&text_of(row, "due_date")))
             }
             (Some("open"), true) => "no due date".to_owned(),
             (Some("open"), false) => "ohne Fälligkeit".to_owned(),
@@ -1710,12 +1715,13 @@ fn overdue_items_text(table: &Table, english: bool) -> String {
                     }
                     (Some("overdue"), false) => {
                         format!(
-                            "fällig am {due}, {} Tage überfällig",
+                            "fällig am {}, {} Tage überfällig",
+                            de_date(&due),
                             text_of(row, "days_overdue")
                         )
                     }
                     (_, true) => format!("due {due}"),
-                    (_, false) => format!("fällig am {due}"),
+                    (_, false) => format!("fällig am {}", de_date(&due)),
                 };
                 format!(
                     "{} ({}, {}, {state})",

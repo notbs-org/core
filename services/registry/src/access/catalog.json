@@ -92,6 +92,7 @@
     {"id": "manufacturing.assembly-order.read", "area": "production", "label": "View assembly orders", "de": "Montageaufträge ansehen"},
     {"id": "manufacturing.assembly-order.create", "area": "production", "label": "Create assembly orders for Sales order lines", "de": "Montageaufträge für Auftragspositionen anlegen"},
     {"id": "manufacturing.assembly-order.complete", "area": "production", "label": "Report assembly orders as finished", "de": "Montageaufträge als fertig melden"},
+    {"id": "manufacturing.settings.write", "area": "production", "label": "Switch own assembly on and off", "de": "Eigene Montage ein- und ausschalten"},
 
     {"id": "master-data.article.read", "area": "master_data", "label": "View articles", "de": "Artikel ansehen"},
     {"id": "master-data.article.register", "area": "master_data", "label": "Create articles", "de": "Artikel anlegen"},

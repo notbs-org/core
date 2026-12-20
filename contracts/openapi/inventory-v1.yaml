@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.24.0
+  version: 1.25.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -1049,6 +1049,43 @@ paths:
         '404': { description: No persisted catalog balance evidence for the selected warehouse and unit }
         '422': { description: Candidate set exceeds the supported bound }
         '503': { description: 'Inventory evidence is stale, inconsistent or unavailable' }
+  /v1/inventory/assembly-orders:
+    get:
+      operationId: listAssemblyStates
+      description: >
+        Requires manufacturing.assembly-order.read or inventory.reservation.read. The state of up to 50 assembly
+        orders, so Manufacturing can say which ones were cancelled with their Sales order. When Inventory applies a
+        Sales order cancellation it also releases the components still reserved or outstanding for the order's open
+        assembly orders and marks them cancelled, in the same transaction; a redelivered cancellation changes
+        nothing. Unknown IDs are left out. A read only.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: ids, required: true, schema: { type: string, minLength: 36 }, description: 'Assembly order IDs separated by commas, at most 50' }
+      responses:
+        '200':
+          description: The states
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [assembly_order_id, state]
+                      properties:
+                        assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
+                        state: { enum: [open, completed, cancelled] }
+        '400': { description: Invalid scope or IDs }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '503': { description: Inventory storage unavailable }
   /v1/inventory/assembly-orders/{assembly_order_id}:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
@@ -1111,7 +1148,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing grant }
         '404': { description: No such assembly order in the authorized scope }
-        '409': { description: 'Components missing (missing lists each component as {sku, quantity} with the integer pieces short), more than open (pieces_left, an integer), serial number taken, or command used for other facts' }
+        '409': { description: 'Components missing (missing lists each component as {sku, quantity} with the integer pieces short), more than open (pieces_left, an integer), serial number taken, the Sales order was cancelled, or command used for other facts' }
         '413': { description: Body too large }
         '415': { description: Expected application/json }
         '422': { description: Invalid quantity or serial numbers }
@@ -2159,9 +2196,12 @@ components:
     AssemblyStock:
       type: object
       additionalProperties: false
-      required: [assembly_order_id, sales_order_id, line_id, sku, product_revision, quantity, completed, open, components, completions]
+      required: [assembly_order_id, state, sales_order_id, line_id, sku, product_revision, quantity, completed, open, components, completions]
       properties:
         assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        state:
+          description: cancelled once the Sales order was cancelled; its components were released then and open is 0.
+          enum: [open, completed, cancelled]
         sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
         line_id: { $ref: '#/components/schemas/CanonicalId' }
         sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }

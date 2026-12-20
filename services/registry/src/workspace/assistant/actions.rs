@@ -5,7 +5,7 @@
 //! summary of what it does; nothing is written to an owner here.
 use super::{
     amount, assembly, delivery, mail,
-    process::{Language, Run, chosen, part, quantity, text},
+    process::{Language, Run, chosen, de_date, part, quantity, text},
     stock,
     tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
 };
@@ -1737,9 +1737,10 @@ async fn prepare_purchase_drafts(run: &mut Run<'_>, number: &str) -> Result<(), 
             total(Language::English)
         ));
         german.push(format!(
-            "bei {supplier}: {}, Summe {}, erwartet {date}",
+            "bei {supplier}: {}, Summe {}, erwartet {}",
             lines(Language::German),
-            total(Language::German)
+            total(Language::German),
+            de_date(date)
         ));
     }
     if orders.is_empty() {

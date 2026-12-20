@@ -5,7 +5,7 @@
 use super::{
     actions::{Kind, Prepared},
     amount,
-    process::{Language, Run, text},
+    process::{Language, Run, de_date, text},
     tools::{Outcome, Tool},
 };
 use axum::http::StatusCode;
@@ -146,7 +146,8 @@ fn say_proposal(run: &mut Run<'_>, proposal: &Value) -> bool {
         run.say(
             format!("Proposed purchase order from {who}: {lines}, total {total}, expected {date}."),
             format!(
-                "Vorgeschlagene Bestellung bei {who}: {lines}, Summe {summe}, erwartet am {date}."
+                "Vorgeschlagene Bestellung bei {who}: {lines}, Summe {summe}, erwartet am {}.",
+                de_date(date)
             ),
         );
     }

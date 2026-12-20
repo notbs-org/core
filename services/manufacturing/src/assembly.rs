@@ -10,6 +10,7 @@
 use crate::{
     App,
     bom::{valid_revision, valid_sku},
+    settings,
     structure::{self, Api, Reply, explosion, model},
 };
 use axum::{
@@ -183,6 +184,9 @@ pub(crate) struct Saved {
     schema_version: i32,
     number: i64,
     sales_order_id: String,
+    /// `SO-…`, as Sales numbered the order when the assembly order was created.
+    #[serde(default)]
+    sales_order_number: Option<String>,
     line_id: String,
     sku: String,
     article_name: String,
@@ -221,6 +225,7 @@ struct View<'a> {
     assembly_order_number: String,
     state: &'static str,
     sales_order_id: &'a str,
+    sales_order_number: Option<&'a str>,
     line_id: &'a str,
     sku: &'a str,
     article_name: &'a str,
@@ -240,16 +245,19 @@ impl Saved {
         self.quantity.saturating_sub(self.completed)
     }
 
-    fn view(&self) -> View<'_> {
+    /// The view; `cancelled` when Inventory released the order with its cancelled Sales order.
+    fn view(&self, cancelled: bool) -> View<'_> {
+        let open = if cancelled { 0 } else { self.open() };
         View {
             id: &self.key.assembly_order_id,
             assembly_order_number: number_text(self.number),
-            state: if self.open() == 0 {
-                "completed"
-            } else {
-                "open"
+            state: match (cancelled, open) {
+                (true, _) => "cancelled",
+                (false, 0) => "completed",
+                (false, _) => "open",
             },
             sales_order_id: &self.sales_order_id,
+            sales_order_number: self.sales_order_number.as_deref(),
             line_id: &self.line_id,
             sku: &self.sku,
             article_name: &self.article_name,
@@ -257,7 +265,7 @@ impl Saved {
             bom_version: self.bom_version,
             quantity: Pieces(self.quantity),
             completed: Pieces(self.completed),
-            open: Pieces(self.open()),
+            open: Pieces(open),
             components: self
                 .components
                 .iter()
@@ -304,6 +312,13 @@ fn parse_number(text: &str) -> Option<i64> {
         .filter(|n| *n > 0)
 }
 
+fn assembly_off() -> Api {
+    Api::conflict(
+        "assembly_off",
+        "Own assembly is switched off for this company; switch it on in the company settings",
+    )
+}
+
 fn unavailable() -> Api {
     Api::from(StatusCode::SERVICE_UNAVAILABLE)
 }
@@ -330,7 +345,7 @@ fn now() -> Reply<String> {
         .map_err(|_| unavailable())
 }
 
-fn duplicate(error: &mongodb::error::Error) -> bool {
+pub(crate) fn duplicate(error: &mongodb::error::Error) -> bool {
     matches!(&*error.kind, ErrorKind::Write(WriteFailure::WriteError(write)) if write.code == 11000)
 }
 
@@ -347,6 +362,107 @@ fn inventory() -> Option<&'static Peer> {
         Peer::new(&format!("{host}:{port}"), host, Duration::from_secs(8)).ok()
     })
     .as_ref()
+}
+
+/// Where Manufacturing reaches Sales for the order's number; override it for a standalone run.
+fn sales() -> Option<&'static Peer> {
+    static PEER: OnceLock<Option<Peer>> = OnceLock::new();
+    PEER.get_or_init(|| {
+        let configured = env::var("MANUFACTURING_SALES_ADDR").unwrap_or_default();
+        let (host, port) = configured
+            .rsplit_once(':')
+            .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
+            .filter(|(host, _)| !host.is_empty())
+            .unwrap_or(("sales", 8092));
+        Peer::new(&format!("{host}:{port}"), host, Duration::from_secs(8)).ok()
+    })
+    .as_ref()
+}
+
+/// The business number of a confirmed Sales order, read once with the caller's credentials so
+/// the assembly order names it.
+async fn sales_order_number(bearer: &HeaderValue, scope: Scope, order: Uuid) -> Reply<String> {
+    #[derive(Deserialize)]
+    struct Order {
+        order_number: Option<String>,
+    }
+    let peer = sales().ok_or_else(unavailable)?;
+    let request = OwnerRequest {
+        method: Method::Get,
+        path: format!("/v1/sales/orders/{order}"),
+        query: None,
+        body: None,
+    };
+    let scope = OwnerScope {
+        tenant_id: scope.tenant,
+        organization_id: scope.organization,
+    };
+    let reply = peer
+        .send(bearer, scope, request, INVENTORY_LIMIT, &[200, 404])
+        .await
+        .map_err(|_| unavailable())?;
+    match reply.response.status {
+        200 => reply
+            .decode_no_store_json::<Order>(INVENTORY_LIMIT)
+            .map_err(|_| unavailable())?
+            .order_number
+            .filter(|number| !number.is_empty() && number.len() <= 64)
+            .ok_or_else(|| {
+                Api::new(
+                    StatusCode::NOT_FOUND,
+                    "sales_order_line_not_found",
+                    "The Sales order is not confirmed",
+                )
+            }),
+        401 => Err(StatusCode::UNAUTHORIZED.into()),
+        403 => Err(StatusCode::FORBIDDEN.into()),
+        404 => Err(Api::new(
+            StatusCode::NOT_FOUND,
+            "sales_order_line_not_found",
+            "Sales has no such order",
+        )),
+        _ => Err(unavailable()),
+    }
+}
+
+/// The IDs among `orders` whose Sales order was cancelled: Inventory released their components
+/// and keeps them cancelled. Completed orders are not asked about.
+async fn cancelled(
+    bearer: &HeaderValue,
+    scope: Scope,
+    orders: &[Saved],
+) -> Reply<std::collections::BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct State {
+        assembly_order_id: String,
+        state: String,
+    }
+    #[derive(Deserialize)]
+    struct States {
+        items: Vec<State>,
+    }
+    let open: Vec<&str> = orders
+        .iter()
+        .filter(|saved| saved.open() > 0)
+        .map(|saved| saved.key.assembly_order_id.as_str())
+        .collect();
+    if open.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let states: States = ask_inventory(
+        bearer,
+        scope,
+        Method::Get,
+        format!("/v1/inventory/assembly-orders?{}", open.join(",")),
+        None,
+    )
+    .await?;
+    Ok(states
+        .items
+        .into_iter()
+        .filter(|item| item.state == "cancelled")
+        .map(|item| item.assembly_order_id)
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -398,10 +514,14 @@ async fn ask_inventory<T: DeserializeOwned>(
     body: Option<serde_json::Value>,
 ) -> Reply<T> {
     let peer = inventory().ok_or_else(unavailable)?;
+    let (path, query) = match path.split_once('?') {
+        Some((path, ids)) => (path.to_owned(), Some(serde_json::json!({"ids": ids}))),
+        None => (path, None),
+    };
     let request = OwnerRequest {
         method,
         path,
-        query: None,
+        query,
         body,
     };
     let scope = OwnerScope {
@@ -587,6 +707,11 @@ async fn create(
             let saved = replay_create(saved, &create, scope)?;
             return Ok((StatusCode::OK, Json(json(&saved)?)));
         }
+        if !settings::assembly(&app, scope).await? {
+            return Err(assembly_off());
+        }
+        let sales_order_number =
+            sales_order_number(&bearer, scope, create.sales_order_id).await?;
         let coverage: Coverage = ask_inventory(
             &bearer,
             scope,
@@ -688,6 +813,7 @@ async fn create(
             schema_version: SCHEMA,
             number: next_number(&app, scope).await?,
             sales_order_id: create.sales_order_id.to_string(),
+            sales_order_number: Some(sales_order_number),
             line_id: create.line_id.to_string(),
             sku: bom.sku.clone(),
             article_name: bom.name.clone(),
@@ -754,7 +880,12 @@ async fn assemblable(
         ));
     }
     structure::within(async {
-        let found = explosion::assemblable(&app, scope, &skus).await?;
+        // A company that does not assemble buys every article.
+        let found = if settings::assembly(&app, scope).await? {
+            explosion::assemblable(&app, scope, &skus).await?
+        } else {
+            Default::default()
+        };
         let items = skus
             .iter()
             .map(|sku| serde_json::json!({"sku": sku, "assemblable": found.contains(sku)}))
@@ -765,7 +896,11 @@ async fn assemblable(
 }
 
 fn json(saved: &Saved) -> Reply<serde_json::Value> {
-    serde_json::to_value(saved.view()).map_err(|_| unavailable())
+    view_json(saved, false)
+}
+
+fn view_json(saved: &Saved, cancelled: bool) -> Reply<serde_json::Value> {
+    serde_json::to_value(saved.view(cancelled)).map_err(|_| unavailable())
 }
 
 async fn load(app: &App, scope: Scope, id: Uuid) -> Reply<Saved> {
@@ -787,8 +922,14 @@ async fn read(
     Path(id): Path<String>,
 ) -> Reply<Json<serde_json::Value>> {
     let scope = structure::require(&app, &headers, READ)?;
+    let bearer = structure::bearer(&headers)?;
     let id = path_id(&id)?;
-    structure::within(async { Ok(Json(json(&load(&app, scope, id).await?)?)) }).await
+    structure::within(async {
+        let saved = load(&app, scope, id).await?;
+        let gone = cancelled(&bearer, scope, std::slice::from_ref(&saved)).await?;
+        Ok(Json(view_json(&saved, !gone.is_empty())?))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -810,6 +951,7 @@ async fn list(
     uri: Uri,
 ) -> Reply<Json<serde_json::Value>> {
     let scope = structure::require(&app, &headers, READ)?;
+    let bearer = structure::bearer(&headers)?;
     let query: ListQuery = structure::query(&uri)?;
     let invalid = |detail: &'static str| Api::new(StatusCode::BAD_REQUEST, "invalid_query", detail);
     let mut filter = doc! {
@@ -826,13 +968,14 @@ async fn list(
     }
     match query.state.as_deref() {
         None => {}
-        Some("open") => {
+        // Open in Manufacturing; whether its Sales order was cancelled Inventory says below.
+        Some("open" | "cancelled") => {
             filter.insert("$expr", doc! {"$lt": ["$completed", "$quantity"]});
         }
         Some("completed") => {
             filter.insert("$expr", doc! {"$gte": ["$completed", "$quantity"]});
         }
-        Some(_) => return Err(invalid("state is open or completed")),
+        Some(_) => return Err(invalid("state is open, completed or cancelled")),
     }
     if let Some(after) = query.after {
         filter.insert("number", doc! {"$gt": after});
@@ -855,7 +998,17 @@ async fn list(
         let more = items.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
         items.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
         let next_after = more.then(|| items.last().map(|saved: &Saved| saved.number));
-        let items = items.iter().map(json).collect::<Reply<Vec<_>>>()?;
+        let gone = cancelled(&bearer, scope, &items).await?;
+        let items = items
+            .iter()
+            .map(|saved| (saved, gone.contains(&saved.key.assembly_order_id)))
+            .filter(|(_, cancelled)| match query.state.as_deref() {
+                Some("open") => !cancelled,
+                Some("cancelled") => *cancelled,
+                _ => true,
+            })
+            .map(|(saved, cancelled)| view_json(saved, cancelled))
+            .collect::<Reply<Vec<_>>>()?;
         Ok(Json(
             serde_json::json!({"items": items, "next_after": next_after.flatten()}),
         ))
@@ -1054,6 +1207,7 @@ mod tests {
             schema_version: SCHEMA,
             number: 1,
             sales_order_id: create.sales_order_id.to_string(),
+            sales_order_number: Some("SO-00000001".into()),
             line_id: create.line_id.to_string(),
             sku: "MCH-1".into(),
             article_name: "Machine".into(),

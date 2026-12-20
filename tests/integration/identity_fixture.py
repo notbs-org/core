@@ -82,6 +82,7 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
         "article-unit-roles.write", "article-pack-rule.read", "article-pack-rule.write",
         "article-substitution.read", "article-substitution.write")),
     *(f"manufacturing.bom-revision.{grant}" for grant in ("create", "draft", "release")),
+    "manufacturing.settings.write",
 ]
 # The machine builder's people (tests/integration/machine_builder.py), again in the second tenant.
 MACHINE_BUILDER_SUBJECTS = ("synthetic-mb-steward", "synthetic-mb-sales", "synthetic-order-buyer",
@@ -161,8 +162,8 @@ def initialize():
                     "master-data.partner.addresses.write", "master-data.partner.roles.assign",
                     "master-data.partner.details.write", "master-data.company-profile.write",
                     "master-data.import.check", "master-data.import.apply",
-                    "manufacturing.plan.read", "sales.order.read", "sales.order.draft.create",
-                    *quote_permissions,
+                    "manufacturing.plan.read", "manufacturing.settings.write", "sales.order.read",
+                    "sales.order.draft.create", *quote_permissions,
                     "sales.order.confirm", "sales.order.change", "sales.order.cancel",
                     "inventory.reservation.read",
                     "inventory.material-plan.read", "inventory.material-plan.create",
@@ -211,6 +212,8 @@ def initialize():
                 "manufacturing.plan.read", "manufacturing.bom-revision.draft", "manufacturing.bom-revision.release",
                 "manufacturing.assembly-order.read", "manufacturing.assembly-order.create",
                 "manufacturing.assembly-order.complete", "master-data.article.read", "inventory.reservation.read",
+                # The assembly order names the Sales order by its number.
+                "sales.order.read",
             ]},
         ]},
         # The machine builder's office: keeps article prices and suppliers, quotes and takes orders.
@@ -222,6 +225,7 @@ def initialize():
         "synthetic-mb-sales": {"actor_id": "2f8d5b01-6c3e-4a74-9b2f-8e0d1c4a6b32", "grants": [
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
                 *quote_permissions, "sales.order.read", "sales.order.draft.create", "sales.order.confirm",
+                "sales.order.cancel",
                 "sales.invoice.issue", "sales.invoice.read", "sales.payment.record", "sales.invoice.export",
                 "sales.order.service-done", "master-data.partner.read", "master-data.article.read",
                 # What holds an order up: its purchase orders, reservations and assembly orders.

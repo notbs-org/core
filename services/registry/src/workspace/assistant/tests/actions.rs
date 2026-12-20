@@ -873,8 +873,8 @@ async fn a_proposed_delivery_date_is_set_on_the_order_only_after_confirmation() 
     assert!(body.get("proposal").is_none(), "{body}");
     assert_eq!(
         body["answer"],
-        "2 EA NM-1000 Machine NM: 2026-12-28 (1 EA aus dem Lager, 1 EA aus PO-00000007 \
-         (bestätigt 2026-12-28)). Frühester Liefertermin: 2026-12-28. Die Frage hat nichts \
+        "2 EA NM-1000 Machine NM: 28.12.2026 (1 EA aus dem Lager, 1 EA aus PO-00000007 \
+         (bestätigt 28.12.2026)). Frühester Liefertermin: 28.12.2026. Die Frage hat nichts \
          reserviert oder bestellt."
     );
     let asked = owner
@@ -912,7 +912,7 @@ async fn a_proposed_delivery_date_is_set_on_the_order_only_after_confirmation() 
     assert!(body.get("proposal").is_none(), "{body}");
     let answer = body["answer"].as_str().unwrap();
     assert!(
-        answer.contains("Frühester Liefertermin: 2027-01-05"),
+        answer.contains("Frühester Liefertermin: 05.01.2027"),
         "{body}"
     );
     assert!(answer.contains("sales.order.change"), "{body}");

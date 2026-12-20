@@ -186,6 +186,17 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
     let open = count(&assembly["open"]).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let article =
         part(&json!({"sku": assembly["sku"], "product_revision": assembly["bom_revision"]}));
+    // Manufacturing names the Sales order; no extra read.
+    let order = text(&assembly["sales_order_number"])
+        .unwrap_or("?")
+        .to_owned();
+    if assembly["state"] == "cancelled" {
+        run.say(
+            format!("Assembly order {number} was cancelled with order {order}; its components were released."),
+            format!("Montageauftrag {number} wurde mit Auftrag {order} storniert; seine Komponenten sind freigegeben."),
+        );
+        return Ok(());
+    }
     if open == 0 {
         run.say(
             format!("Assembly order {number} is already finished."),
@@ -224,10 +235,10 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
     }
     let mut said = (
         format!(
-            "Report {quantity} of {open} × {article} of assembly order {number} as finished: Inventory books the components out and the finished pieces in, reserved for the Sales order."
+            "Report {quantity} of {open} × {article} of assembly order {number} as finished: Inventory books the components out and the finished pieces in, reserved for order {order}."
         ),
         format!(
-            "{quantity} von {open} × {article} aus Montageauftrag {number} fertigmelden: Das Lager bucht die Komponenten ab und die fertigen Stücke zu, reserviert für den Auftrag."
+            "{quantity} von {open} × {article} aus Montageauftrag {number} fertigmelden: Das Lager bucht die Komponenten ab und die fertigen Stücke zu, reserviert für Auftrag {order}."
         ),
     );
     if quantity < open {
@@ -244,7 +255,8 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
         body: json!({"command_id": Uuid::new_v4(), "quantity": quantity}),
         summary: String::new(),
         details: json!({
-            "assembly_order": {"id": id, "assembly_order_number": number},
+            "assembly_order": {"id": id, "assembly_order_number": number,
+                               "sales_order_number": assembly["sales_order_number"]},
             "article": article,
             "quantity": quantity,
             "components": stock["components"],
