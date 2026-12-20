@@ -660,7 +660,8 @@ def reference_checks(call, md):
     motor = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=MOTOR")
     md.ok(200, "POST", f"/v1/articles/{motor['id']}/set-commercial", {
         "expected_revision": motor["revision"], "kind": "bought_in_part",
-        "purchase_price": {"amount": "120", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}})
+        "purchase_price": {"amount": "120", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}},
+        subject="synthetic-writer")
     priced = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&include=costs")
     assert priced["cost"] == {"priced": 1, "unpriced": 1, "without_supplier": 2}, priced["cost"]
     node = next(n for n in walk(priced["tree"]) if n["sku"] == "MOTOR")
