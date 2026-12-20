@@ -111,7 +111,14 @@ def late_part_held_up(order_id, order_number, po_id, assembly_id, assembly_numbe
     def held_up():
         card = order_card(order_id)
         return card if card["severity"] == "at_risk" else None
-    card = eventually(held_up, "order at risk after the late confirmation")
+    try:
+        card = eventually(held_up, "order at risk after the late confirmation")
+    except AssertionError:
+        # What each owner said, to see where the chain stopped.
+        print("card", order_card(order_id))
+        print("proposal", call(f"/v1/procurement/sales-orders/{order_id}/delivery-date-proposal"))
+        print("availability", call(f"/v1/procurement/sales-orders/{order_id}/availability"))
+        raise
     [reason] = risk(card)
     assert reason["key"] == "sales-order.reason.assembly-after-due", card
     assert reason["params"]["assembly_order"] == assembly_number and reason["params"]["part"] == FRAME, reason
