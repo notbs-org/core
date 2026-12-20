@@ -167,7 +167,7 @@ def prove(call, md, mfg_port, binary, env, mongo, internal_uris):
     with inventory_http(binary, {**env, "INVENTORY_STOCK_RUN_MANUFACTURING_PEER": f"127.0.0.1:{mfg_port}"},
                         shutdown_signal=signal.SIGTERM) as port:
         def exact(path, status, **kwargs):
-            return request(port, path, status, version=2, **({"subject": POSTER} | kwargs))
+            return request(port, path, status, **({"subject": POSTER} | kwargs))
 
         warehouse = request(port, "/warehouses", 201, method="POST", subject=POSTER,
                             body={"code": "MEASURED", "name": "Measured stock proof"})[1]["id"]

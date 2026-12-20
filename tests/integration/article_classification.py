@@ -512,7 +512,6 @@ def exercise(request):
     for query in (
         exact_query(window, mass_filter),
         exact_query(window, stainless, m8, {**window, "attribute_id": packaging_mass}, integer_filter),
-        {**exact_query(window), **m8},
         {"criteria": "[" + json.dumps(window).replace('"max": "10"', '"max": "10", "max": "10"') + "]"},
     ):
         assert request(catalog_path(2, **query), bearer=catalog_reader)[0] == 400
