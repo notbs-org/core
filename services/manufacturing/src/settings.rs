@@ -1,7 +1,8 @@
-//! The company's Manufacturing settings: whether it assembles to order. Assembly is off until a
-//! permitted person switches it on; while it is off no article is assemblable and no assembly
-//! order is created, so a trading company sees nothing of assembly. Every write carries the
-//! expected revision (0 for the first one).
+//! The company's Manufacturing settings: whether it assembles to order. Until a permitted person
+//! switches it, assembly is on exactly when a bill of materials is released, so a company that
+//! released one can assemble without first finding the switch, and a trading company sees
+//! nothing of assembly. While it is off no article is assemblable and no assembly order is
+//! created. Every write carries the expected revision (0 for the first one).
 use crate::{
     App,
     structure::{self, Api, Reply, model::Status, store},
@@ -66,11 +67,13 @@ async fn current(app: &App, scope: Scope) -> Reply<Option<Saved>> {
     Ok(app.settings.find_one(selector(scope)?).await?)
 }
 
-/// Whether the company assembles to order.
+/// Whether the company assembles to order: as switched, else as soon as a bill of materials is
+/// released.
 pub(crate) async fn assembly(app: &App, scope: Scope) -> Reply<bool> {
-    Ok(current(app, scope)
-        .await?
-        .is_some_and(|saved| saved.assembly))
+    match current(app, scope).await? {
+        Some(saved) => Ok(saved.assembly),
+        None => released_boms(app, scope).await,
+    }
 }
 
 /// Whether any bill of materials is released, in the structure or the legacy catalog.
@@ -111,7 +114,7 @@ async fn view(app: &App, scope: Scope, saved: Option<Saved>) -> Reply<Json<View>
         },
         None => View {
             revision: 0,
-            assembly: false,
+            assembly: released_boms,
             released_boms,
             updated_at: None,
             updated_by: None,

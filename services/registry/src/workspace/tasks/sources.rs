@@ -394,47 +394,65 @@ pub(super) fn orders(board: &Value, now: &Now) -> Option<(Vec<Open>, bool)> {
             (_, "at_risk") => &ORDER_AT_RISK,
             _ => continue,
         };
-        let reason = card.pointer("/reasons/0");
-        let detail = reason.and_then(|reason| serde_json::from_value::<Title>(reason.clone()).ok());
-        // The reason's record (e.g. the late purchase order) and the records it names.
-        let refs: Vec<RecordRef> = reason
-            .into_iter()
-            .flat_map(|reason| {
-                let record = reason.get("record").into_iter();
-                let more = reason
-                    .get("refs")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten();
-                record.chain(more)
-            })
-            .filter_map(|record| serde_json::from_value::<RecordRef>(record.clone()).ok())
-            .collect();
-        let number = record.number.clone().unwrap_or_default();
-        open.push(
-            Draft {
-                kind,
-                params: vec![
-                    ("order", number),
-                    ("customer", text(card, "/title").unwrap_or_default()),
-                ],
-                record,
-                area: None,
-                detail,
-                refs,
-                due: date(text(card, "/due")),
-                severity: match severity {
-                    "blocked" => Severity::Problem,
-                    "at_risk" => Severity::Warning,
-                    _ => Severity::Info,
-                },
-                // Since when it is blocked or at risk (Sales derives it from the facts).
-                since: (stage != "received")
-                    .then(|| text(card, "/severity_since"))
-                    .flatten(),
-            }
-            .open(now),
-        );
+        let reasons = card
+            .get("reasons")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        // The most important reason first; a blocked order whose date is at risk is also
+        // sales' exception, so the date risk does not hide behind the missing parts.
+        let card_level = severity;
+        let mut found = vec![(kind, reasons.first(), severity)];
+        if kind.id == ORDER_BLOCKED.id
+            && let Some(risk) = reasons
+                .iter()
+                .find(|reason| reason.get("severity").and_then(Value::as_str) == Some("at_risk"))
+        {
+            found.push((&ORDER_AT_RISK, Some(risk), "at_risk"));
+        }
+        for (kind, reason, severity) in found {
+            let detail =
+                reason.and_then(|reason| serde_json::from_value::<Title>(reason.clone()).ok());
+            // The reason's record (e.g. the late purchase order) and the records it names.
+            let refs: Vec<RecordRef> = reason
+                .into_iter()
+                .flat_map(|reason| {
+                    let record = reason.get("record").into_iter();
+                    let more = reason
+                        .get("refs")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten();
+                    record.chain(more)
+                })
+                .filter_map(|record| serde_json::from_value::<RecordRef>(record.clone()).ok())
+                .collect();
+            let number = record.number.clone().unwrap_or_default();
+            open.push(
+                Draft {
+                    kind,
+                    params: vec![
+                        ("order", number),
+                        ("customer", text(card, "/title").unwrap_or_default()),
+                    ],
+                    record: record.clone(),
+                    area: None,
+                    detail,
+                    refs,
+                    due: date(text(card, "/due")),
+                    severity: match severity {
+                        "blocked" => Severity::Problem,
+                        "at_risk" => Severity::Warning,
+                        _ => Severity::Info,
+                    },
+                    // Since when it is blocked or at risk (Sales derives it from the facts).
+                    since: (stage != "received" && severity == card_level)
+                        .then(|| text(card, "/severity_since"))
+                        .flatten(),
+                }
+                .open(now),
+            );
+        }
     }
     Some((open, complete))
 }

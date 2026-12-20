@@ -111,32 +111,48 @@ pub(super) async fn explode_revision(
     .await
 }
 
-/// The released revision of `sku`: the named one, else the one that applies on `as_of`.
-/// Several applicable revisions are a conflict; the caller names one.
-/// Which of these articles have a released BOM revision: they are assembled, not bought.
+/// Which of these articles have a released BOM revision: they are assembled, not bought. Per
+/// article its released revisions that apply on `as_of`, newest release first, so a person
+/// picks one when several apply.
 pub(crate) async fn assemblable(
     app: &App,
     scope: Scope,
     skus: &[String],
-) -> Reply<std::collections::BTreeSet<String>> {
-    let mut found: std::collections::BTreeSet<String> = recipes(app, scope, Vec::new())
+    as_of: &str,
+) -> Reply<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut released: Vec<BomDoc> = recipes(app, scope, Vec::new())
         .await?
         .into_values()
-        .map(|document| document.sku)
-        .filter(|sku| skus.contains(sku))
+        .filter(|document| skus.contains(&document.sku))
         .collect();
     let mut filter = store::base(scope);
     filter.insert("sku", mongodb::bson::doc! {"$in": skus});
     filter.insert("status", Status::Released.name());
-    found.extend(
-        store::collect(&app.boms, filter)
-            .await?
-            .into_iter()
-            .map(|document| document.sku),
-    );
+    released.extend(store::collect(&app.boms, filter).await?);
+    newest_first(&mut released);
+    let mut found = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for document in released {
+        let revisions = found.entry(document.sku.clone()).or_default();
+        if document.applicable(Some(as_of)) && !revisions.contains(&document.revision) {
+            revisions.push(document.revision);
+        }
+    }
     Ok(found)
 }
 
+/// Newest release first; a revision without a release time by its name, the later one first.
+fn newest_first(documents: &mut [BomDoc]) {
+    documents.sort_by(|a, b| {
+        (b.released_at, &b.valid_from, &b.revision).cmp(&(
+            a.released_at,
+            &a.valid_from,
+            &a.revision,
+        ))
+    });
+}
+
+/// The released revision of `sku`: the named one, else the one that applies on `as_of`.
+/// Several applicable revisions are a conflict; the caller names one.
 pub(crate) async fn released(
     app: &App,
     scope: Scope,

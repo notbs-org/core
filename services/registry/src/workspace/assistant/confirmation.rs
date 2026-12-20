@@ -62,10 +62,12 @@ struct Line {
     received: Quantity,
     line_id: Uuid,
     supplier_article_number: Option<String>,
+    #[serde(default)]
+    sku: Option<String>,
     quantity: Quantity,
     unit_price: UnitPrice,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Terms {
     delivery_date: String,
     quantity: Quantity,
@@ -77,6 +79,9 @@ struct Comparison {
     supplier_article_number: String,
     ordered: Terms,
     confirmed: Terms,
+    /// Only the date was read from the mail's text; quantity and price stay as ordered.
+    #[serde(skip)]
+    date_only: bool,
 }
 
 fn date(s: &str) -> Option<String> {
@@ -215,6 +220,83 @@ fn compare(order: &Order, text: &str) -> Option<Vec<Comparison>> {
                     unit_price: line.unit_price.clone(),
                 },
                 confirmed,
+                date_only: false,
+            })
+        })
+        .collect()
+}
+
+/// A date as suppliers write it: `18.02.2027`, `8.2.2027` or `2027-02-18`.
+fn written_date(word: &str) -> Option<Date> {
+    let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+    let (year, month, day) = if word.contains('-') {
+        let mut parts = word.split('-');
+        (parts.next()?, parts.next()?, parts.next()?)
+    } else {
+        let mut parts = word.split('.');
+        let (day, month) = (parts.next()?, parts.next()?);
+        (parts.next()?, month, day)
+    };
+    if year.len() != 4 || !(1..=2).contains(&month.len()) || !(1..=2).contains(&day.len()) {
+        return None;
+    }
+    Date::from_calendar_date(
+        year.parse().ok()?,
+        month.parse::<u8>().ok()?.try_into().ok()?,
+        day.parse().ok()?,
+    )
+    .ok()
+}
+
+/// A confirmation that names no lines but one new delivery date: every line
+/// gets that date, quantity and price stay as ordered. Today's or later dates other than the
+/// date ordered count; quoted lines do not. More than one such date is no answer.
+fn date_only(order: &Order, text: &str, today: Date) -> Option<Vec<Comparison>> {
+    if !matches!(order.state.as_str(), "issued" | "partly_received")
+        || order.purchase_order_id.is_nil()
+        || order.revision < 2
+        || order.lines.is_empty()
+        || order.lines.len() > 50
+        || text.len() >= 16 * 1024 - 3
+        || numbers(text).any(|s| s != order.purchase_order_number)
+    {
+        return None;
+    }
+    let ordered = date(&order.expected_date)?;
+    let mut found: Vec<Date> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .flat_map(str::split_whitespace)
+        .filter_map(written_date)
+        .filter(|day| *day >= today && day.to_string() != ordered)
+        .collect();
+    found.sort();
+    found.dedup();
+    let [confirmed] = found.as_slice() else {
+        return None;
+    };
+    let confirmed = confirmed.to_string();
+    order
+        .lines
+        .iter()
+        .map(|line| {
+            let terms = Terms {
+                delivery_date: ordered.clone(),
+                quantity: line.quantity.clone(),
+                unit_price: line.unit_price.clone(),
+            };
+            Some(Comparison {
+                line_id: line.line_id,
+                supplier_article_number: line
+                    .supplier_article_number
+                    .clone()
+                    .or_else(|| line.sku.clone())?,
+                confirmed: Terms {
+                    delivery_date: confirmed.clone(),
+                    ..terms.clone()
+                },
+                ordered: terms,
+                date_only: true,
             })
         })
         .collect()
@@ -416,9 +498,14 @@ async fn order_for(
     if order.purchase_order_number != number || !list["next_cursor"].is_null() {
         return Ok(None);
     }
+    let today = time::OffsetDateTime::now_utc().date();
     Ok(mail["text"]
         .as_str()
-        .and_then(|text| compare(&order, text))
+        .and_then(|text| {
+            // A mail with item lines that do not match is no confirmation of this order.
+            compare(&order, text)
+                .or_else(|| (!text.contains('|')).then(|| date_only(&order, text, today))?)
+        })
         .map(|lines| (order, lines)))
 }
 
@@ -463,6 +550,13 @@ pub(super) async fn from_mail(
 }
 
 fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) {
+    if let Some(line) = lines.iter().find(|line| line.date_only) {
+        let day = &line.confirmed.delivery_date;
+        run.say(
+            format!("The mail names {day} as the new delivery date of {}; quantities and prices stay as ordered. Compare it with the attachment before you confirm.", order.purchase_order_number),
+            format!("Die E-Mail nennt den {} als neuen Liefertermin für {}; Mengen und Preise bleiben wie bestellt. Gleiche ihn vor dem Bestätigen mit dem Anhang ab.", super::process::de_date(day), order.purchase_order_number),
+        );
+    }
     if proposal(run, order, lines) {
         return;
     }
@@ -482,6 +576,44 @@ fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) {
         }
         if line.ordered.unit_price != line.confirmed.unit_price {
             run.say("Price differs.".into(), "Der Preis weicht ab.".into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn order() -> Order {
+        serde_json::from_value(json!({"purchase_order_number":"PO-00000030",
+            "purchase_order_id":"00000000-0000-4000-8000-000000000011","revision":3,"state":"issued",
+            "expected_date":"2026-12-30","confirmation":null,
+            "supplier":{"code":"SUP-1","name":"Synthetic Pneumatics"},
+            "lines":[{"line_id":"00000000-0000-4000-8000-000000000022","sku":"PRT-3170",
+                "supplier_article_number":null,"received":{"value":"0","unit":"EA"},
+                "quantity":{"value":"4","unit":"EA"},
+                "unit_price":{"amount":"184.49","currency":"EUR","per":{"value":"1","unit":"EA"}}}]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_new_date_in_the_text_is_the_confirmed_date_of_every_line() {
+        let today = Date::from_calendar_date(2026, time::Month::December, 20).unwrap();
+        let text = "Guten Tag,\nwir bestätigen PO-00000030. Liefertermin neu: 18.02.2027 (statt 30.12.2026).\n\
+                    > Ihre Bestellung vom 10.12.2026, gewünscht 2026-12-30";
+        let lines = date_only(&order(), text, today).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].supplier_article_number, "PRT-3170");
+        assert_eq!(lines[0].confirmed.delivery_date, "2027-02-18");
+        assert_eq!(lines[0].ordered.delivery_date, "2026-12-30");
+        assert!(lines[0].confirmed.quantity == lines[0].ordered.quantity);
+        // Two new dates, or none, are no answer; nor is a mail about another order.
+        for text in [
+            "Termin 18.02.2027 oder 25.02.2027",
+            "Wir bestätigen PO-00000030.",
+            "PO-00000030 und PO-00000031: 18.02.2027",
+        ] {
+            assert!(date_only(&order(), text, today).is_none(), "{text}");
         }
     }
 }

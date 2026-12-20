@@ -807,6 +807,15 @@ fn sku(text: &str) -> Option<String> {
     .then(|| text.to_ascii_uppercase())
 }
 
+/// `PO-00000030` or `SO-00000015`: a business number, not words of an article.
+fn record_number(word: &str) -> bool {
+    word.split_once('-').is_some_and(|(prefix, digits)| {
+        matches!(prefix, "po" | "so" | "ao" | "sq")
+            && digits.len() >= 8
+            && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 /// The words of an article: letters, digits, `-` and `.`, without a leading article.
 fn words(text: &str) -> Option<String> {
     let text = text.trim();
@@ -1003,6 +1012,10 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
         .iter()
         .find_map(|(prefix, suffix, language)| {
             let middle = text.strip_prefix(prefix)?.strip_suffix(suffix)?;
+            // A purchase or sales order number is a question about that record.
+            if middle.split(' ').any(record_number) {
+                return None;
+            }
             found(Question::Arrival(words(middle)?), *language)
         })
     {
@@ -2204,6 +2217,15 @@ mod tests {
         assert_eq!(
             asked("Wann kommen die Motoren?"),
             Some((Question::Arrival("motoren".into()), German))
+        );
+        // A purchase order number asks about that order, even with more words after it.
+        assert_eq!(
+            asked("Wann kommt PO-00000030 laut Lieferantenbestätigung?"),
+            None
+        );
+        assert_eq!(
+            asked("Wann kommt NM-1000?"),
+            Some((Question::Arrival("nm-1000".into()), German))
         );
         assert_eq!(
             asked("Who are our top customers?"),

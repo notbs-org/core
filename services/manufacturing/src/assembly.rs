@@ -315,7 +315,7 @@ fn parse_number(text: &str) -> Option<i64> {
 fn assembly_off() -> Api {
     Api::conflict(
         "assembly_off",
-        "Own assembly is switched off for this company; switch it on in the company settings",
+        "Own assembly is switched off for this company; an administrator switches it on under Administration, Companies",
     )
 }
 
@@ -900,13 +900,20 @@ async fn assemblable(
     structure::within(async {
         // A company that does not assemble buys every article.
         let found = if settings::assembly(&app, scope).await? {
-            explosion::assemblable(&app, scope, &skus).await?
+            explosion::assemblable(&app, scope, &skus, &today()?).await?
         } else {
             Default::default()
         };
         let items = skus
             .iter()
-            .map(|sku| serde_json::json!({"sku": sku, "assemblable": found.contains(sku)}))
+            .map(|sku| {
+                let revisions = found.get(sku);
+                serde_json::json!({
+                    "sku": sku,
+                    "assemblable": revisions.is_some(),
+                    "revisions": revisions.cloned().unwrap_or_default(),
+                })
+            })
             .collect::<Vec<_>>();
         Ok(Json(serde_json::json!({"items": items})))
     })

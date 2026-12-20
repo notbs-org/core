@@ -184,7 +184,7 @@
       "procurement.approval.review", "procurement.supplier-invoice.read", "procurement.supplier-invoice.receive",
       "procurement.supplier-invoice.approve", "procurement.supplier-invoice.export",
       "inventory.warehouse.read", "inventory.warehouse-stock.read", "inventory.warehouse-stock.directory.read",
-      "inventory.stock-threshold.read", "inventory.material-plan.read", "inventory.purchase-receipt.read",
+      "inventory.stock-threshold.read", "inventory.reservation.read", "inventory.material-plan.read", "inventory.purchase-receipt.read",
       "sales.order.read",
       "master-data.article.read", "master-data.article-image.read", "master-data.article-pack-rule.read",
       "master-data.article-substitution.read", "master-data.article-unit-roles.read", "master-data.unit.read",

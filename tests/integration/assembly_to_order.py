@@ -287,13 +287,14 @@ def main():
     # Until the company switches assembly on, the machine is bought like any article.
     switch_assembly(False)
     status, _, answer = manufacturing(f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': MACHINE})}")
-    assert status == 200 and answer["items"] == [{"sku": MACHINE, "assemblable": False}], answer
+    assert status == 200 and answer["items"] == [{"sku": MACHINE, "assemblable": False, "revisions": []}], answer
     status, _, problem = assemble(machine_line, 2)
     assert status == 409 and problem["code"] == "assembly_off", (status, problem)
     switch_assembly(True)
     status, _, answer = manufacturing(f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': f'{MACHINE},{SPARE},{MACHINE}'})}")
     assert status == 200 and answer["items"] == [
-        {"sku": MACHINE, "assemblable": True}, {"sku": SPARE, "assemblable": False}], answer
+        {"sku": MACHINE, "assemblable": True, "revisions": ["A"]},
+        {"sku": SPARE, "assemblable": False, "revisions": []}], answer
     status, _, problem = assemble(spare_line, 1)
     assert status == 422 and problem["code"] == "no_released_bom" and SPARE in problem["detail"], problem
     assert assemble(machine_line, 2, subject=SELLER)[0] == 403

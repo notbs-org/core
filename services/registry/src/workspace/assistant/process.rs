@@ -95,6 +95,10 @@ enum Question {
     OrderOnDay(String, delivery::Day),
     /// What is below its minimum stock and what to buy.
     Reorder,
+    /// When a purchase order, by its business number, arrives: confirmed or expected.
+    PurchaseOrderDate(String),
+    /// What a Sales order still needs and when it can be delivered, in one answer.
+    OrderStatusAndDate(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +118,8 @@ impl Recognized {
     /// The tool that must succeed for any answer; its owner must be configured.
     fn primary(&self) -> Tool {
         match &self.question {
-            Question::OrderMissing(_) => Tool::SalesOrderByNumber,
+            Question::OrderMissing(_) | Question::OrderStatusAndDate(_) => Tool::SalesOrderByNumber,
+            Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) => Tool::ArticleStock,
             Question::DeliveryDate(..) | Question::QuotationDeliveryDate(_) => Tool::DeliveryDate,
@@ -254,6 +259,109 @@ fn article(text: &str) -> Option<Article> {
     name(text).map(Article::Name)
 }
 
+/// How people ask when a purchase order comes.
+const PURCHASE_ORDER_DATE: &[(&str, Language)] = &[
+    ("wann kommt", Language::German),
+    ("wann kommen", Language::German),
+    ("wann wird", Language::German),
+    ("wann liefert", Language::German),
+    ("wann ist", Language::German),
+    ("when does", Language::English),
+    ("when will", Language::English),
+    ("when is", Language::English),
+];
+
+/// A word without the punctuation around it, e.g. `PO-00000030,` → `PO-00000030`.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
+}
+
+/// `PO-00000030`, as Procurement numbers purchase orders.
+pub(super) fn purchase_order_number(word: &str) -> Option<String> {
+    let number = bare(word).to_ascii_uppercase();
+    number
+        .strip_prefix("PO-")
+        .is_some_and(|digits| {
+            (8..=19).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+        })
+        .then_some(number)
+}
+
+/// "Wann kommt PO-00000030 laut Lieferantenbestätigung?": the number and whatever follows it.
+fn purchase_order_date(original: &str, lower: &str) -> Option<(String, Language)> {
+    let (rest, language) = after(original, lower, PURCHASE_ORDER_DATE)?;
+    let mut words = rest.split_whitespace();
+    let mut first = words.next()?;
+    if matches!(
+        first.to_lowercase().as_str(),
+        "bestellung" | "die" | "purchase"
+    ) {
+        first = words.next()?;
+        if first.eq_ignore_ascii_case("bestellung") || first.eq_ignore_ascii_case("order") {
+            first = words.next()?;
+        }
+    }
+    Some((purchase_order_number(first)?, language))
+}
+
+/// One Sales order asked about twice: its state or what holds it up, and its date. "Wie ist der
+/// Stand von SO-00000015 und wann können wir liefern?"
+fn status_and_date(lower: &str) -> Option<(String, Language)> {
+    const STATE: &[&str] = &[
+        "stand",
+        "status",
+        "steht",
+        "fehlt",
+        "blockiert",
+        "warum",
+        "ursache",
+        "grund",
+        "state",
+        "missing",
+        "blocks",
+        "blocking",
+        "blocked",
+        "why",
+        "cause",
+    ];
+    const DATE: &[&str] = &["wann", "termin", "liefertermin", "when", "date"];
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let mut numbers: Vec<String> = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        let named = word.starts_with("so-")
+            || index > 0 && matches!(words[index - 1], "auftrag" | "kundenauftrag" | "order");
+        if let Some(number) = named.then(|| order_number(word)).flatten()
+            && !numbers.contains(&number)
+        {
+            numbers.push(number);
+        }
+    }
+    let [number] = numbers.as_slice() else {
+        return None;
+    };
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if !has(STATE) || !has(DATE) {
+        return None;
+    }
+    let german = has(&[
+        "wann",
+        "stand",
+        "steht",
+        "fehlt",
+        "blockiert",
+        "warum",
+        "termin",
+    ]);
+    Some((
+        number.clone(),
+        if german {
+            Language::German
+        } else {
+            Language::English
+        },
+    ))
+}
+
 /// Recognize the exact question shapes. Everything else stays with the existing routing.
 pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     let trimmed = text.trim().trim_end_matches(['?', '.', '!']).trim_end();
@@ -277,6 +385,18 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
+    if let Some((number, language)) = status_and_date(&lower) {
+        return Some(Recognized {
+            question: Question::OrderStatusAndDate(number),
+            language,
+        });
+    }
+    if let Some((number, language)) = purchase_order_date(&original, &lower) {
+        return Some(Recognized {
+            question: Question::PurchaseOrderDate(number),
+            language,
+        });
+    }
     if let Some(language) = stock::reorder_question(&lower) {
         return Some(Recognized {
             question: Question::Reorder,
@@ -294,8 +414,10 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     }
     if let Some((rest, language)) = after(&original, &lower, ORDER_MISSING) {
         let number = strip_prefix(rest, "nr. ").unwrap_or(rest);
-        return (!number.contains(' '))
-            .then(|| order_number(number))
+        // More words may follow the number ("SO-00000015 laut Lager"), but no second number.
+        let (number, more) = number.split_once(' ').unwrap_or((number, ""));
+        return (!more.contains(|c: char| c.is_ascii_digit()))
+            .then(|| order_number(bare(number)))
             .flatten()
             .map(|number| Recognized {
                 question: Question::OrderMissing(number),
@@ -523,7 +645,9 @@ pub(in crate::workspace) async fn answer(
 ) -> Result<Answer, StatusCode> {
     let mut run = Run::new(owners, granted, &[], scope, bearer, recognized.language);
     match recognized.question {
-        Question::OrderMissing(number) => order_missing(&mut run, &number).await?,
+        Question::OrderMissing(number) => {
+            order_missing(&mut run, &number).await?;
+        }
         Question::LatePurchaseOrders => late_purchase_orders(&mut run).await?,
         Question::ArticleStock(article) => article_stock(&mut run, article).await?,
         Question::DeliveryDate(quantity, article) => {
@@ -536,11 +660,83 @@ pub(in crate::workspace) async fn answer(
         Question::OrderOnDay(number, day) => {
             delivery::order_on_day(&mut run, &number, day).await?;
         }
+        Question::PurchaseOrderDate(number) => purchase_order_arrival(&mut run, &number).await?,
+        Question::OrderStatusAndDate(number) => {
+            if order_missing(&mut run, &number).await? {
+                delivery::order_date(&mut run, &number).await?;
+            }
+        }
     }
     Ok(run.finish())
 }
 
-async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
+/// When purchase order `number` arrives: the supplier's confirmed date, else the date ordered.
+async fn purchase_order_arrival(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
+    if !run.granted.contains(&Catalog::PurchaseOrders) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let (outcome, page) = run
+        .read(
+            Tool::PurchaseOrderByNumber,
+            json!({"purchase_order_number": number}),
+        )
+        .await?;
+    match outcome {
+        Outcome::Found => {}
+        Outcome::Forbidden => return Err(StatusCode::FORBIDDEN),
+        _ => {
+            run.say(
+                format!("There is no purchase order {number} that you may see."),
+                format!("Es gibt keine Bestellung {number}, die du sehen darfst."),
+            );
+            return Ok(());
+        }
+    }
+    let order = &page["items"][0];
+    let supplier = text(&order["supplier"]["name"]).unwrap_or("?");
+    let ordered = text(&order["expected_date"]);
+    let confirmed = text(&order["confirmation"]["delivery_date"]);
+    match text(&order["state"]) {
+        Some("received") => run.say(
+            format!("{number} from {supplier} is received completely."),
+            format!("{number} von {supplier} ist vollständig eingegangen."),
+        ),
+        Some("cancelled") => run.say(
+            format!("{number} from {supplier} is cancelled; nothing arrives."),
+            format!("{number} von {supplier} ist storniert; es kommt nichts."),
+        ),
+        _ => match (confirmed, ordered) {
+            (Some(confirmed), Some(ordered)) if confirmed != ordered => run.say(
+                format!("{number} from {supplier} arrives on {confirmed} as the supplier confirmed; it was ordered for {ordered}."),
+                format!("{number} von {supplier} kommt laut Lieferantenbestätigung am {}; bestellt war der {}.", de_date(confirmed), de_date(ordered)),
+            ),
+            (Some(confirmed), _) => run.say(
+                format!("{number} from {supplier} arrives on {confirmed} as the supplier confirmed."),
+                format!("{number} von {supplier} kommt laut Lieferantenbestätigung am {}.", de_date(confirmed)),
+            ),
+            (None, Some(ordered)) => run.say(
+                format!("{number} from {supplier} is expected on {ordered}; the supplier has not confirmed a date yet."),
+                format!("{number} von {supplier} wird am {} erwartet; der Lieferant hat noch keinen Termin bestätigt.", de_date(ordered)),
+            ),
+            (None, None) => run.say(
+                format!("{number} from {supplier} has no delivery date yet."),
+                format!("{number} von {supplier} hat noch keinen Liefertermin."),
+            ),
+        },
+    }
+    if order["overdue"] == Value::Bool(true)
+        && matches!(text(&order["state"]), Some("issued" | "partly_received"))
+    {
+        run.say(
+            "The date has passed; the goods are overdue.".to_owned(),
+            "Der Termin ist verstrichen; die Ware ist überfällig.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// What order `number` still needs; whether there is an open order to say more about.
+async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCode> {
     let (outcome, directory) = run
         .primary(Tool::SalesOrderByNumber, json!({"order_number": number}))
         .await?;
@@ -555,14 +751,14 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode
                     "Mehrere Aufträge haben die Nummer {number}; bitte in der Auftragsliste öffnen."
                 ),
             );
-            return Ok(());
+            return Ok(false);
         }
         _ => {
             run.say(
                 format!("There is no order {number} that you may see."),
                 format!("Es gibt keinen Auftrag {number}, den Sie sehen dürfen."),
             );
-            return Ok(());
+            return Ok(false);
         }
     }
     let order = &directory["items"][0]["order"];
@@ -578,21 +774,21 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode
                 format!("Order {number} is cancelled; nothing is needed for it."),
                 format!("Auftrag {number} ist storniert; dafür wird nichts mehr benötigt."),
             );
-            return Ok(());
+            return Ok(false);
         }
         Some("draft") => {
             run.say(
                 format!("Order {number} is not confirmed yet; nothing is reserved or bought for it."),
                 format!("Auftrag {number} ist noch nicht bestätigt; dafür ist nichts reserviert oder bestellt."),
             );
-            return Ok(());
+            return Ok(false);
         }
         _ if fulfillment == "shipped" => {
             run.say(
                 format!("Order {number} is shipped completely; nothing is missing."),
                 format!("Auftrag {number} ist vollständig geliefert; es fehlt nichts."),
             );
-            return Ok(());
+            return Ok(false);
         }
         _ => {}
     }
@@ -625,6 +821,14 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode
     } else {
         open_lines(run, order);
     }
+    if run.may(Tool::AssemblyOrders) {
+        let (outcome, page) = run
+            .read(Tool::AssemblyOrders, json!({"sales_order_id": order_id}))
+            .await?;
+        if outcome == Outcome::Found {
+            assemblies(run, &page);
+        }
+    }
     if run.may(Tool::OrderPurchaseOrders) {
         let (outcome, page) = run
             .read(Tool::OrderPurchaseOrders, json!({"order_id": order_id}))
@@ -635,7 +839,40 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode
             _ => {}
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+/// The order's assembly orders by number, with what is still open in each.
+fn assemblies(run: &mut Run<'_>, page: &Value) {
+    let (english, german): (Vec<String>, Vec<String>) = page["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let number = text(&item["assembly_order_number"])?;
+            let sku = text(&item["sku"]).unwrap_or("?");
+            Some(match text(&item["state"])? {
+                "open" => {
+                    let open = quantity(&item["open"])?;
+                    (
+                        format!("{number} ({} × {sku} open)", open.value),
+                        format!("{number} ({} × {sku} offen)", open.value),
+                    )
+                }
+                "completed" => (
+                    format!("{number} ({sku} finished)"),
+                    format!("{number} ({sku} fertig)"),
+                ),
+                _ => return None,
+            })
+        })
+        .unzip();
+    if !english.is_empty() {
+        run.say(
+            format!("Assembly orders: {}.", english.join(", ")),
+            format!("Montageaufträge: {}.", german.join(", ")),
+        );
+    }
 }
 
 /// Per part: what is reserved and what still waits, and how much is not bought yet.
@@ -1040,6 +1277,45 @@ mod tests {
         assert_eq!(
             recognize("Welche Bestellungen sind überfällig").map(|r| r.language),
             Some(Language::German)
+        );
+    }
+
+    #[test]
+    fn numbers_followed_by_words_and_combined_questions_are_recognized() {
+        for text in [
+            "Wann kommt PO-00000030 laut Lieferantenbestätigung?",
+            "When does PO-00000030 arrive?",
+            "wann kommt die Bestellung po-00000030",
+        ] {
+            assert_eq!(
+                question(text),
+                Some(Question::PurchaseOrderDate("PO-00000030".into())),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            question("Was fehlt für Auftrag SO-00000015 laut Lager?"),
+            Some(Question::OrderMissing("SO-00000015".into()))
+        );
+        for text in [
+            "Wie ist der Stand von SO-00000015 und wann können wir liefern?",
+            "Was blockiert Auftrag 15, und wann kommt er?",
+            "Why is order SO-00000015 blocked and when can it ship?",
+        ] {
+            assert_eq!(
+                question(text),
+                Some(Question::OrderStatusAndDate("SO-00000015".into())),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            recognize("Wie ist der Stand von SO-00000015 und wann können wir liefern?")
+                .map(|r| r.language),
+            Some(Language::German)
+        );
+        assert_eq!(
+            question("Stand von SO-00000015 und SO-00000016, wann liefern?"),
+            None
         );
     }
 

@@ -307,6 +307,56 @@ fn board_cards_become_confirm_blocked_and_at_risk_items() {
 }
 
 #[test]
+fn a_blocked_order_keeps_its_date_risk_for_sales() {
+    let po = Uuid::from_u128(30).to_string();
+    let board = json!({"items": [{
+        "record": {"kind": "sales-order", "id": Uuid::from_u128(15).to_string(), "number": "SO-00000015"},
+        "title": "Synthetic Customer",
+        "stage": "procurement",
+        "severity": "blocked",
+        "severity_since": "2026-12-01T10:00:00Z",
+        "reasons": [
+            {"severity": "blocked", "key": "sales-order.reason.missing-parts", "params": {"parts": "4"}, "text": "4 parts are neither in stock nor ordered"},
+            {"severity": "at_risk", "key": "sales-order.reason.supply-after-due",
+             "params": {"purchase_order": "PO-00000030", "supply_date": "2027-02-18", "due_date": "2027-02-15"},
+             "text": "Purchase order PO-00000030 arrives 2027-02-18 after the delivery date 2027-02-15",
+             "record": {"kind": "order-purchase-order", "id": po, "number": "PO-00000030"}}
+        ],
+        "due": "2027-02-15",
+        "file": ""
+    }], "truncated": false, "incomplete": []});
+    let (open, _) = sources::orders(&board, &now()).unwrap();
+    let found: Vec<(&str, &str, &str)> = open
+        .iter()
+        .map(|o| {
+            let detail = o.item.detail.as_ref().unwrap();
+            (
+                o.item.kind.as_str(),
+                o.item.area.as_str(),
+                detail.key.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "sales-order-blocked",
+                "purchasing",
+                "sales-order.reason.missing-parts"
+            ),
+            (
+                "sales-order-at-risk",
+                "sales",
+                "sales-order.reason.supply-after-due"
+            )
+        ]
+    );
+    assert_eq!(open[1].item.refs[0].number.as_deref(), Some("PO-00000030"));
+    assert_eq!(open[1].item.since, None);
+}
+
+#[test]
 fn a_late_assembly_part_is_one_at_risk_item_with_its_evidence() {
     let po = Uuid::from_u128(40).to_string();
     let ao = Uuid::from_u128(60).to_string();

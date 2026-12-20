@@ -733,6 +733,58 @@ pub(super) async fn order_on_day(
     Ok(())
 }
 
+/// The date part of "Wie ist der Stand von Auftrag 42 und wann können wir liefern?", after the
+/// order's state: the earliest date with its sources and the agreed one. Prepares nothing.
+pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
+    if !run.granted.contains(&Tool::OrderDeliveryDate.catalog()) {
+        return Ok(());
+    }
+    let Some(order) = order_entry(run, number).await? else {
+        return Ok(());
+    };
+    let id = order["id"]
+        .as_str()
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let Some(proposal) = order_proposal(run, number, &order, id).await? else {
+        return Ok(());
+    };
+    let names = assembly_names(run, &proposal, id).await?;
+    let earliest = text(&proposal["delivery_date"]);
+    match earliest {
+        Some(date) => run.say(
+            format!("Order {number} can be delivered on {date} at the earliest."),
+            format!(
+                "Auftrag {number} kann frühestens am {} geliefert werden.",
+                de_date(date)
+            ),
+        ),
+        None => run.say(
+            format!("Order {number} cannot be dated yet; no date is guessed."),
+            format!(
+                "Auftrag {number} lässt sich noch nicht terminieren; es wird kein Termin geschätzt."
+            ),
+        ),
+    }
+    say_lines(run, &proposal, &names);
+    if let Some(agreed) = text(&order["delivery_date"]) {
+        let late = earliest.is_some_and(|date| date > agreed);
+        run.say(
+            format!(
+                "The agreed delivery date is {agreed}{}.",
+                if late { "; it cannot be kept" } else { "" }
+            ),
+            format!(
+                "Vereinbart ist der {}{}.",
+                de_date(agreed),
+                if late { "; er ist nicht zu halten" } else { "" }
+            ),
+        );
+    }
+    Ok(())
+}
+
 /// "When can we deliver order 42?": the date, and with `propose` a prepared change of the
 /// order's delivery date to it.
 pub(super) async fn prepare_order(

@@ -158,6 +158,16 @@ mod tests {
                 "{role}"
             );
         }
+        // Purchasing reads an order's availability and the reorder proposal on its own.
+        let purchasing = &catalog.predefined("purchasing").unwrap().permissions;
+        for needed in [
+            "procurement.purchase-order.read",
+            "inventory.reservation.read",
+            "master-data.article.read",
+            "master-data.partner.read",
+        ] {
+            assert!(purchasing.contains(needed), "{needed}");
+        }
         // Business wording, not permission IDs.
         assert!(
             catalog

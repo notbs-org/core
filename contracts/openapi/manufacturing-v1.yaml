@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.10.0
+  version: 1.11.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -519,8 +519,9 @@ paths:
         Requires manufacturing.assembly-order.read and manufacturing.assembly-order.create; Inventory independently
         requires inventory.reservation.read for the same caller. Builds pieces of one Sales order line from the
         released bill of materials of its article: the revision the line was sold at, otherwise the single revision
-        effective today. Articles without a released BOM are bought, not assembled (422 no_released_bom). A company
-        that has not switched assembly on gets 409 assembly_off. Sales independently requires sales.order.read: the
+        effective today; with several effective revisions the client names one in bom_revision (409
+        ambiguous_revision otherwise). Articles without a released BOM are bought, not assembled (422 no_released_bom).
+        A company that switched assembly off gets 409 assembly_off. Sales independently requires sales.order.read: the
         assembly order keeps the Sales order number once.
         Inventory reserves the direct components under the Sales order, so a missing component shows in the order's
         availability and purchase proposal, and the line itself is no longer missing. The client picks id; the same
@@ -554,8 +555,9 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read. For up to 50 SKUs, typically the lines of one Sales order:
         whether the article has a released bill of materials, so it is assembled, not bought, and an assembly order
-        can be created for its line. Answers in the order asked, each SKU once. While the company has not switched
-        assembly on, no article is assemblable.
+        can be created for its line, and its released revisions effective today, newest release first, to choose
+        bom_revision from. Answers in the order asked, each SKU once. While assembly is off, no article is
+        assemblable.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -576,14 +578,19 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [sku, assemblable]
+                      required: [sku, assemblable, revisions]
                       properties:
                         sku: { $ref: '#/components/schemas/ArticleSku' }
                         assemblable: { type: boolean }
+                        revisions:
+                          type: array
+                          maxItems: 100
+                          description: Released revisions effective today, newest release first; empty when not assemblable.
+                          items: { type: string }
               example:
                 items:
-                  - { sku: MACHINE-A, assemblable: true }
-                  - { sku: SCREW-1, assemblable: false }
+                  - { sku: MACHINE-A, assemblable: true, revisions: [B, A] }
+                  - { sku: SCREW-1, assemblable: false, revisions: [] }
         '400': { $ref: '#/components/responses/StructureProblem' }
         '401': { description: Missing or invalid access token }
         '403': { description: Missing read permission }
@@ -596,7 +603,8 @@ paths:
       operationId: getManufacturingSettings
       description: >
         Requires manufacturing.assembly-order.read or manufacturing.settings.write. Whether the company assembles to
-        order (off until switched on, revision 0) and whether any bill of materials is released. Clients show
+        order and whether any bill of materials is released. Until it is switched (revision 0), assembly is on exactly
+        when a bill of materials is released. Clients show
         assembly only when both are true.
       responses:
         '200': { $ref: '#/components/responses/ManufacturingSettings' }
