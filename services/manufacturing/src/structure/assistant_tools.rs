@@ -1,7 +1,7 @@
 //! The assistant's typed read tools over released BOM structures: which assemblies contain an
 //! article, and what an assembly consists of. They run the same where-used and explosion reads
 //! as the API, with the caller's own credentials.
-use super::{Api, Reply, explosion, where_used};
+use super::{Api, Reply, explosion, plausibility, where_used};
 use crate::{App, PLAN_READ};
 use axum::{
     Json, Router,
@@ -78,8 +78,45 @@ fn components_spec() -> Spec {
     }
 }
 
-fn specs() -> [Spec; 2] {
-    [where_used_spec(), components_spec()]
+fn plausibility_spec() -> Spec {
+    Spec {
+        name: "bom_plausibility".into(),
+        description: "Whether a bill of materials is plausible, compared with the closest \
+                      reference revision of its family: missing, extra or replaced parts, \
+                      quantities far off, price and material cost differences, parts without \
+                      price or supplier. Explain and prioritise only these findings, as a \
+                      suggestion for a person to check."
+            .into(),
+        permission: PLAN_READ.into(),
+        kind: "article".into(),
+        parameters: vec![
+            sku_param(),
+            Param::new(
+                "revision",
+                ParamType::Text,
+                "The revision, for example B; without it the released revision that applies today",
+            ),
+        ],
+        columns: vec![
+            Column::new("severity", "Severity", ColumnType::Text),
+            Column::new("finding", "Finding", ColumnType::Text),
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("name", "Name", ColumnType::Text),
+            Column::new("quantity", "Quantity per piece", ColumnType::Quantity),
+            Column::new(
+                "reference_quantity",
+                "Reference quantity",
+                ColumnType::Quantity,
+            ),
+            Column::new("change", "Change in percent", ColumnType::Text),
+            Column::new("reference", "Reference", ColumnType::Text),
+            Column::new("suggestion", "Suggestion", ColumnType::Text),
+        ],
+    }
+}
+
+fn specs() -> [Spec; 3] {
+    [where_used_spec(), components_spec(), plausibility_spec()]
 }
 
 pub(super) fn routes() -> Router<App> {
@@ -138,7 +175,28 @@ async fn run(
     if !crate::bom::valid_sku(&sku) {
         return invalid("Invalid SKU");
     }
-    let rows = if spec.name == "bom_where_used" {
+    let rows = if spec.name == "bom_plausibility" {
+        let revision = match text("revision") {
+            Some(revision) => revision.to_ascii_uppercase(),
+            None => {
+                let Ok(scope) = super::require(&app, &headers, PLAN_READ) else {
+                    return Api::from(StatusCode::FORBIDDEN).into_response();
+                };
+                let today = today();
+                match explosion::released(&app, scope, &sku, None, Some(&today)).await {
+                    Ok(document) => document.revision,
+                    Err(error) => return error.into_response(),
+                }
+            }
+        };
+        if !crate::bom::valid_revision(&revision) {
+            return invalid("Invalid revision");
+        }
+        match plausibility::check(State(app), Path((sku, revision)), headers, Bytes::new()).await {
+            Ok(Json(report)) => findings(&value(&report)),
+            Err(error) => return error.into_response(),
+        }
+    } else if spec.name == "bom_where_used" {
         let Ok(uri) = "/?mode=paths&limit=100".parse::<Uri>() else {
             return invalid("Invalid SKU");
         };
@@ -251,6 +309,41 @@ fn parts(exploded: &Value, view: &str) -> Vec<Map<String, Value>> {
                     part["quantity"].as_str().unwrap_or_default(),
                     part["unit"].as_str().unwrap_or_default(),
                 ),
+            }))
+        })
+        .collect()
+}
+
+fn today() -> String {
+    let now = mongodb::bson::DateTime::now()
+        .try_to_rfc3339_string()
+        .unwrap_or_default();
+    now.get(..10).unwrap_or_default().to_owned()
+}
+
+/// One row per finding, with the reference it compares with.
+fn findings(report: &Value) -> Vec<Map<String, Value>> {
+    let reference = report["reference"]["identifier"].clone();
+    let amount = |key: &str, finding: &Value| {
+        finding["evidence"][key]
+            .as_str()
+            .map(|value| quantity(value, "EA"))
+    };
+    report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|finding| {
+            row(json!({
+                "severity": finding["severity"],
+                "finding": finding["code"],
+                "sku": finding["sku"],
+                "name": finding["name"],
+                "quantity": amount("quantity", finding),
+                "reference_quantity": amount("reference_quantity", finding),
+                "change": finding["evidence"]["percent"],
+                "reference": reference,
+                "suggestion": finding["suggestion"],
             }))
         })
         .collect()

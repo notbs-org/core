@@ -18,7 +18,7 @@ use uuid::Uuid;
 const CONCURRENT_LOOKUPS: usize = 8;
 
 /// Where Manufacturing reaches the Article owner; override it for a standalone run.
-pub(super) fn peer() -> Option<&'static Peer> {
+pub(crate) fn peer() -> Option<&'static Peer> {
     static PEER: OnceLock<Option<Peer>> = OnceLock::new();
     PEER.get_or_init(|| {
         let configured = env::var("MANUFACTURING_MASTER_DATA_ADDR").unwrap_or_default();
@@ -41,7 +41,7 @@ fn client(bearer: &HeaderValue, scope: Scope) -> Result<AsyncClient<'_>, StatusC
     ))
 }
 
-pub(super) fn owner_scope(scope: Scope) -> OwnerScope {
+pub(crate) fn owner_scope(scope: Scope) -> OwnerScope {
     OwnerScope {
         tenant_id: scope.tenant,
         organization_id: scope.organization,

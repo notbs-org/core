@@ -266,6 +266,17 @@ def plan(data, stock):
         family("Inductive sensor", "Induktiver Näherungsschalter"), result["lifecycle"][0],
         family("PLC CPU", "SPS-Zentralbaugruppe"), family("Aluminium profile", "Aluminium-Strebenprofil"),
         family("Protective fence panel", "Schutzzaun-Element"), family("Leveling foot", "Stellfuß")]
+    # The plausibility demo: a draft machine without its control cable and with another valve, the
+    # one whose purchase price differs most from the successor's.
+    result["bom_cable"] = family("Control cable", "Steuerleitung")
+    prices = {a["sku"]: Decimal(a["purchase_price"]["amount"]) for a in data["articles"] if a.get("purchase_price")}
+    successor = result["lifecycle"][1]
+    others = [sku for sku in parts[22:] if any(data_names[sku].startswith(name) for name in valves)
+              and sku not in result["lifecycle"] and sku in prices]
+    if not others or successor not in prices:
+        raise HistoryError("the profile has no second valve for the bill of materials")
+    result["bom_valve"] = max(others, key=lambda sku: (max(prices[sku], prices[successor])
+                                                        / min(prices[sku], prices[successor]), sku))
     # Enough stock for the orders, some for the bins and the versions, little below the minimum.
     extra = {sku: 30 for sku in result["order_spares"]}
     extra.update({sku: 400 for sku in result["order_parts"]})

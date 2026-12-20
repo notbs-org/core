@@ -344,6 +344,7 @@ fn new_document(scope: nabs_identity::Scope, key: Key, name: String, facts: &Fac
         updated_at: Some(now),
         released_by: None,
         released_at: None,
+        reference: None,
     }
 }
 

@@ -88,6 +88,16 @@ pub(crate) struct BomDoc {
     pub(crate) released_by: Option<BsonUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) released_at: Option<DateTime>,
+    /// A released revision the plausibility check compares other revisions of its family with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reference: Option<Reference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Reference {
+    pub(crate) family: String,
+    pub(crate) marked_by: BsonUuid,
+    pub(crate) marked_at: DateTime,
 }
 
 impl BomDoc {
@@ -158,6 +168,7 @@ impl BomDoc {
             updated_at: None,
             released_by: None,
             released_at: recipe.authored.as_ref().map(|authored| authored.created_at),
+            reference: None,
         }
     }
 

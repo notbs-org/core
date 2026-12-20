@@ -41,6 +41,15 @@ pub(crate) struct TreeNode {
     /// Present when an `as_of` date was supplied: is the pinned revision valid on that date?
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) effective: Option<bool>,
+    /// With costs: the preferred supplier's purchase price of a bought part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unit_price: Option<nabs_values::UnitPrice>,
+    /// With costs: the quantity at that price; for an assembly, the sum of its parts when all are priced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<nabs_values::Money>,
+    /// With costs, for a bought part: `preferred` or `missing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) supplier: Option<&'static str>,
     pub(crate) children: Vec<TreeNode>,
 }
 
@@ -54,6 +63,15 @@ pub(crate) struct Total {
     pub(crate) revision: Option<String>,
     pub(crate) quantity: String,
     pub(crate) unit: String,
+    /// With costs: the preferred supplier's purchase price of a bought part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unit_price: Option<nabs_values::UnitPrice>,
+    /// With costs: the quantity at that price; for an assembly, the sum of its parts when all are priced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<nabs_values::Money>,
+    /// With costs, for a bought part: `preferred` or `missing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) supplier: Option<&'static str>,
 }
 
 pub(crate) struct Exploded {
@@ -103,6 +121,9 @@ pub(crate) fn explode(
                 revision: None,
                 quantity: quantity.to_string(),
                 unit,
+                unit_price: None,
+                cost: None,
+                supplier: None,
             })
             .collect(),
         assemblies: walk
@@ -115,6 +136,9 @@ pub(crate) fn explode(
                 revision: Some(revision),
                 quantity: quantity.to_string(),
                 unit: UNIT.into(),
+                unit_price: None,
+                cost: None,
+                supplier: None,
             })
             .collect(),
         edges: walk.edges,
@@ -172,6 +196,9 @@ impl Walk<'_> {
                 quantity: total.to_string(),
                 unit: line.unit.clone(),
                 effective: None,
+                unit_price: None,
+                cost: None,
+                supplier: None,
                 children: Vec::new(),
             };
             match &line.revision {
@@ -253,6 +280,7 @@ pub(crate) mod fixtures {
             updated_at: None,
             released_by: None,
             released_at: None,
+            reference: None,
         }
     }
 

@@ -19,6 +19,11 @@ use serde_json::{Map, Value, json};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workspace) enum Question {
     WhereUsed(String),
+    /// Is this bill of materials plausible against its family's reference?
+    Plausibility {
+        sku: String,
+        revision: Option<String>,
+    },
     Components(String),
     Prices(String),
     Cheapest,
@@ -203,6 +208,34 @@ const SHAPES: &[Shape] = &[
     ("how much is ", "", Question::Prices, Language::English),
     ("price of ", "", Question::Prices, Language::English),
 ];
+
+/// Is a bill of materials plausible, `SKU` or `SKU/REVISION` in the middle.
+const PLAUSIBILITY_SHAPES: &[(&str, &str, Language)] = &[
+    ("ist die stückliste ", " plausibel", Language::German),
+    ("ist die stückliste von ", " plausibel", Language::German),
+    ("ist stückliste ", " plausibel", Language::German),
+    ("prüfe die stückliste ", "", Language::German),
+    ("prüfe die stückliste von ", "", Language::German),
+    ("is the bill of materials ", " plausible", Language::English),
+    ("is the bom ", " plausible", Language::English),
+    ("check the bill of materials ", "", Language::English),
+    ("check the bom ", "", Language::English),
+];
+
+/// `NM-PACKER` or `NM-PACKER/B`.
+fn revision_pin(text: &str) -> Option<(String, Option<String>)> {
+    match text.trim().split_once('/') {
+        None => Some((sku(text)?, None)),
+        Some((left, right)) => {
+            let revision = right.trim();
+            ((1..=32).contains(&revision.len())
+                && revision
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+            .then(|| Some((sku(left)?, Some(revision.to_ascii_uppercase()))))?
+        }
+    }
+}
 
 /// Questions about ordered articles, by words of the SKU or name rather than an exact SKU.
 const ARRIVAL_SHAPES: &[(&str, &str, Language)] = &[
@@ -562,6 +595,20 @@ const EXAMPLES: &[Example] = &[
             "made",
             "consist",
             "bill",
+        ],
+    },
+    Example {
+        tool: "bom_plausibility",
+        german: "Ist die Stückliste NM-1000/B plausibel?",
+        english: "Is the bill of materials NM-1000/B plausible?",
+        topics: &[
+            "plausib",
+            "stückl",
+            "prüf",
+            "check",
+            "bill",
+            "referenz",
+            "reference",
         ],
     },
     Example {
@@ -1035,6 +1082,15 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     }) {
         return Some(lookup);
     }
+    if let Some(lookup) = PLAUSIBILITY_SHAPES
+        .iter()
+        .find_map(|(prefix, suffix, language)| {
+            let (sku, revision) = revision_pin(text.strip_prefix(prefix)?.strip_suffix(suffix)?)?;
+            found(Question::Plausibility { sku, revision }, *language)
+        })
+    {
+        return Some(lookup);
+    }
     if let Some(lookup) = ARRIVAL_SHAPES
         .iter()
         .find_map(|(prefix, suffix, language)| {
@@ -1149,6 +1205,20 @@ pub(in crate::workspace) async fn answer(
                 )
             };
             (text, table)
+        }
+        Question::Plausibility { sku, revision } => {
+            let mut arguments = json!({"sku": sku});
+            if let Some(revision) = &revision {
+                arguments["revision"] = json!(revision);
+            }
+            let Some(table) = run.call("bom_plausibility", arguments).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            let subject = match &revision {
+                Some(revision) => format!("{sku}/{revision}"),
+                None => sku,
+            };
+            (plausibility_text(&table, &subject, english), table)
         }
         Question::Components(sku) => {
             let Some(table) = run.call("bom_components", json!({"sku": sku})).await? else {
@@ -1923,6 +1993,91 @@ pub(super) fn step(number: usize, tool: &Offered, table: &Table) -> Step {
     }
 }
 
+/// The deterministic findings in a sentence: errors first, as the owner sorted them.
+fn plausibility_text(table: &Table, subject: &str, english: bool) -> String {
+    const SHOWN: usize = 6;
+    let text = |row: &Map<String, Value>, key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let reference = table
+        .rows
+        .iter()
+        .map(|row| text(row, "reference"))
+        .find(|reference| !reference.is_empty());
+    if table.rows.is_empty() {
+        return pick(
+            english,
+            format!("{subject} matches its reference."),
+            format!("{subject} passt zu seiner Referenz."),
+        );
+    }
+    let Some(reference) = reference else {
+        return pick(
+            english,
+            format!(
+                "There is no reference bill of materials to compare {subject} with. Mark a \
+                 released revision of a similar product as reference."
+            ),
+            format!(
+                "Für {subject} gibt es keine Referenz-Stückliste zum Vergleich. Markiere eine \
+                 freigegebene Revision eines ähnlichen Produkts als Referenz."
+            ),
+        );
+    };
+    let mut items: Vec<String> = table
+        .rows
+        .iter()
+        .take(SHOWN)
+        .map(|row| {
+            let name = text(row, "name");
+            let change = text(row, "change");
+            let change = if change.is_empty() {
+                String::new()
+            } else {
+                format!(" ({change} %)")
+            };
+            let (en, de) = match text(row, "finding").as_str() {
+                "missing_part" => ("missing", "fehlt"),
+                "quantity_deviation" => ("check the quantity", "Menge prüfen"),
+                "replaced_part" => ("replaced", "ersetzt"),
+                "extra_part" => ("not in the reference", "nicht in der Referenz"),
+                "cost_deviation" => ("material cost", "Materialkosten"),
+                "no_price" => ("no purchase price", "kein Einkaufspreis"),
+                "no_supplier" => ("no preferred supplier", "kein Hauptlieferant"),
+                _ => ("check", "prüfen"),
+            };
+            let what = pick(english, en.into(), de.into());
+            if name.is_empty() {
+                format!("{what}{change}")
+            } else {
+                format!("{what}: {name}{change}")
+            }
+        })
+        .collect();
+    let more = table.rows.len().saturating_sub(SHOWN);
+    if more > 0 {
+        items.push(pick(
+            english,
+            format!("{more} more"),
+            format!("{more} weitere"),
+        ));
+    }
+    pick(
+        english,
+        format!(
+            "{subject} compared with the reference {reference}: {}.",
+            items.join("; ")
+        ),
+        format!(
+            "{subject} im Vergleich mit der Referenz {reference}: {}.",
+            items.join("; ")
+        ),
+    )
+}
+
 fn pick(english: bool, en: String, de: String) -> String {
     if english { en } else { de }
 }
@@ -2158,6 +2313,26 @@ mod tests {
         assert_eq!(
             asked("Which one is the cheapest"),
             Some((Question::Cheapest, English))
+        );
+        assert_eq!(
+            asked("Ist die Stückliste NM-PACKER/b plausibel?"),
+            Some((
+                Question::Plausibility {
+                    sku: "NM-PACKER".into(),
+                    revision: Some("B".into())
+                },
+                German
+            ))
+        );
+        assert_eq!(
+            asked("Is the bill of materials NM-1000 plausible?"),
+            Some((
+                Question::Plausibility {
+                    sku: "NM-1000".into(),
+                    revision: None
+                },
+                English
+            ))
         );
         // Anything that is not one SKU stays with the other paths.
         assert_eq!(asked("Was kostet der Motor bei welchem Lieferanten?"), None);

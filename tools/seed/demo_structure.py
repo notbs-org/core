@@ -225,8 +225,17 @@ class Structure:
                                 (a["guard"], 1, "A"), (valve, 2, None)])
         # Revision B: the valve replaced by its successor, two more profiles in the frame.
         self.bom(a["frame"], "B", [(profile, 8, None), (screw, 32, None)])
+        # Revision B also wires the cabinet with a control cable and fixes the guard with M6 screws; it is
+        # the reference the plausibility check compares the machine's next revision with.
+        successor, cable, screws = roles["lifecycle"][1], roles["bom_cable"], "PRT-3905"
         self.bom(machine, "B", [(a["frame"], 1, "B"), (a["drive_unit"], 2, "A"), (a["cabinet"], 1, "A"),
-                                (a["guard"], 1, "A"), (roles["lifecycle"][1], 2, None)])
+                                (a["guard"], 1, "A"), (successor, 2, None), (cable, 1, None), (screws, 40, None)])
+        self.manufacturing.call("PUT", f"{BOMS}/{machine}/B/reference", {})
+        # Draft revision C deviates as a hurried copy would: the cable forgotten, the screws doubled and
+        # another valve at a quite different price.
+        self.bom(machine, "C", [(a["frame"], 1, "B"), (a["drive_unit"], 2, "A"), (a["cabinet"], 1, "A"),
+                                (a["guard"], 1, "A"), (roles["bom_valve"], 2, None), (screws, 80, None)],
+                 release=False)
         self.bom(a["frame"], "C", [(profile, 6, None), (screw, 24, None)], release=False)
         self.master.call("POST", f"/v1/articles/{self.article(a['frame'])['id']}/versions",
                          {"reason": self.text["draft"]}, expect=(201, 409))
