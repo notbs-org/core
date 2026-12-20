@@ -198,8 +198,10 @@ class Bookstore:
         revision = page["warehouse_revision"]
         for code, name in SHELVES:
             if code not in found:
+                # Under the layout's root, so the root itself is not a shelf.
                 _, location = self.inventory.call(
-                    "POST", path, {"expected_revision": revision, "code": code, "name": name}, expect=(201,))
+                    "POST", path, {"expected_revision": revision, "code": code, "name": name,
+                                   "parent_id": found.get("GENERAL")}, expect=(201,))
                 revision = location["warehouse_revision"]
                 found[code] = location["id"]
         self.counts["shelves"] = len(SHELVES)
