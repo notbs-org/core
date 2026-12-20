@@ -3,9 +3,7 @@ use super::{ConfirmOrder, Store, duplicate_key, scoped};
 use crate::{
     CONFIRM, CREATE, READ, Sales, catalog, command_rejection,
     delivery::{self, ConfirmedOrder},
-    domain::{
-        Customer, Line, valid_pieces, valid_product_revision, valid_sku,
-    },
+    domain::{Customer, Line, valid_pieces, valid_product_revision, valid_sku},
     scope, storage,
 };
 use axum::{
@@ -64,7 +62,6 @@ struct LineInput {
     product_revision: String,
     quantity: Quantity,
 }
-
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Order {

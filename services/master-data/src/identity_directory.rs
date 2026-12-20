@@ -159,7 +159,7 @@ pub(crate) fn load_identity(
         .ok_or_else(invalid_config)?;
 
     let invalid_policy =
-        || io::Error::other("Could not load a stable ERP identity policy for the directory");
+        || io::Error::other("Could not load a stable identity policy for the directory");
     let policy_file = Path::new(policy_path);
     let snapshot = read_bounded(policy_file, MAX_POLICY_BYTES).map_err(|_| invalid_policy())?;
     let auth = Auth::load(policy_path, jwks_path)?;

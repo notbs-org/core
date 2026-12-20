@@ -29,8 +29,7 @@ const SCHEMA: i32 = 1;
 const MAX_INPUTS: usize = 32;
 
 pub(crate) fn routes() -> Router<App> {
-    Router::new()
-        .route(PATH, get(get_completion).post(complete))
+    Router::new().route(PATH, get(get_completion).post(complete))
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]

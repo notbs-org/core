@@ -1146,10 +1146,10 @@ mod tests {
 
     #[test]
     fn realm_comes_from_the_issuer() {
-        assert_eq!(realm("https://erp.example.com/realms/nabs"), Some("nabs"));
-        assert_eq!(realm("https://erp.example.com/realms/"), None);
-        assert_eq!(realm("https://erp.example.com/realms/a/b"), None);
-        assert_eq!(realm("https://erp.example.com/"), None);
+        assert_eq!(realm("https://nabs.example.com/realms/nabs"), Some("nabs"));
+        assert_eq!(realm("https://nabs.example.com/realms/"), None);
+        assert_eq!(realm("https://nabs.example.com/realms/a/b"), None);
+        assert_eq!(realm("https://nabs.example.com/"), None);
     }
 
     #[test]

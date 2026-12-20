@@ -1,8 +1,8 @@
 use super::{SavedOrder, Sequence, Store, duplicate_key, order_filter, scoped};
 use crate::{
     domain::{
-        Draft, Heading, Letterhead, Offer, OfferInput, QuotationSource,
-        render_document, valid_delivery_date,
+        Draft, Heading, Letterhead, Offer, OfferInput, QuotationSource, render_document,
+        valid_delivery_date,
     },
     quotation::{
         Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision, Issuance,

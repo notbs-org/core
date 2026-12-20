@@ -1,8 +1,8 @@
 use crate::{
     delivery::{self, OrderCancelled, OrderChanged, OrderConfirmed, Outgoing},
     domain::{
-        Actor, CancelOrder, ChangeOrder, CreateDraft, Draft, Line, OrderView,
-        Product, ReduceOrder, Rejected, ServiceDone, Shipment, Status,
+        Actor, CancelOrder, ChangeOrder, CreateDraft, Draft, Line, OrderView, Product, ReduceOrder,
+        Rejected, ServiceDone, Shipment, Status,
     },
 };
 use mongodb::{
@@ -61,7 +61,6 @@ pub(crate) struct SavedOrder {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services_done: Vec<ServiceDone>,
 }
-
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

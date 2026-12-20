@@ -60,7 +60,7 @@ fn sample() -> Value {
 
 fn catalog() -> catalog::Catalog {
     catalog::Catalog::parse(r#"{"services":[
-        {"id":"erp-worker","runtime_service":"worker","display_name":"Worker","probe":{"kind":"none"}},
+        {"id":"app-worker","runtime_service":"worker","display_name":"Worker","probe":{"kind":"none"}},
         {"id":"mongo","display_name":"MongoDB","probe":{"kind":"mongodb"}},
         {"id":"missing","display_name":"Absent","probe":{"kind":"none"}}
     ]}"#).unwrap()
@@ -90,7 +90,7 @@ fn fresh_scan_preserves_replica_evidence_under_catalog_ids_only() {
     assert_eq!(
         rows[0],
         json!({
-            "id": "erp-worker", "state": "present", "instances": value["services"]["worker"]["instances"]
+            "id": "app-worker", "state": "present", "instances": value["services"]["worker"]["instances"]
         })
     );
     assert_eq!(
@@ -215,7 +215,7 @@ fn log_page(
     let report = artifact.logs.0["worker"]
         .report(
             FeedContext {
-                id: "erp-worker",
+                id: "app-worker",
                 service_name: "worker",
                 sample: &services.0["worker"],
                 policy: &policy,
@@ -225,7 +225,7 @@ fn log_page(
             CursorContext {
                 source,
                 actor: ACTOR,
-                scope: "erp-worker",
+                scope: "app-worker",
                 now,
             },
             anchor,
@@ -241,7 +241,7 @@ fn event_pages_use_policy_replica_generation_and_retained_start() {
     let mut value = sample();
     let latest = log_page(&value, &source, None).unwrap();
     assert_eq!(latest["state"], "available");
-    assert_eq!(latest["id"], "erp-worker");
+    assert_eq!(latest["id"], "app-worker");
     assert_eq!(
         latest["page"]["records"][0],
         json!({
@@ -256,7 +256,7 @@ fn event_pages_use_policy_replica_generation_and_retained_start() {
     ));
     let anchor = || {
         source
-            .decode_scoped_cursor(ACTOR, "erp-worker", cursor, NOW + 100)
+            .decode_scoped_cursor(ACTOR, "app-worker", cursor, NOW + 100)
             .unwrap()
     };
     let prior = log_page(&value, &source, Some(anchor())).unwrap();

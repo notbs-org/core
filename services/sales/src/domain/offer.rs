@@ -7,8 +7,7 @@
 //! amount is `subtotal × discount / 100`, rounded once, half-up; `total = subtotal − discount`.
 //! Saved offers keep their amounts; they are never recalculated on read.
 use super::{
-    Customer, Line, Product, sales_values,
-    valid_line_quantity, valid_product_revision, valid_sku,
+    Customer, Line, Product, sales_values, valid_line_quantity, valid_product_revision, valid_sku,
 };
 use nabs_values::{
     Currency, Decimal, Money, Quantity, Rounding, UnitPrice, ValueError, line_net, percent_of,
