@@ -16,6 +16,7 @@ mod invoices;
 mod local;
 mod lookup;
 mod mail;
+mod partner;
 mod process;
 mod reply;
 mod stock;

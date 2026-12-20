@@ -2,6 +2,7 @@
 //! overdue or to export across Sales and Procurement.
 use super::{
     invoices::{self, Sides},
+    partner,
     typed::{Offered, Source},
 };
 use crate::{
@@ -113,6 +114,8 @@ pub(in crate::workspace) enum Tool {
     /// Reads only the sides the caller may read; each owner checks again.
     OverdueItems(Sides),
     InvoiceExport(Sides),
+    /// One customer's or supplier's file.
+    PartnerFile,
 }
 
 impl Local {
@@ -134,6 +137,7 @@ impl Local {
         if owners.serves(Owner::Procurement) {
             offered.push((attention_today(), Tool::AttentionToday));
         }
+        offered.push((partner::spec(), Tool::PartnerFile));
         if let Some(access) = &self.access {
             offered.push((active_users(), Tool::ActiveUsers(Arc::clone(access))));
         }
@@ -242,6 +246,7 @@ impl Tool {
             Self::InvoiceExport(sides) => {
                 invoices::export(spec, arguments, *sides, owners, scope, bearer).await
             }
+            Self::PartnerFile => partner::run(spec, arguments, scope, owners, bearer).await,
         }
     }
 }

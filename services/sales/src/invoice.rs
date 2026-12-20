@@ -124,6 +124,8 @@ struct List {
     /// Answer only `count`, with no items.
     #[serde(default)]
     count_only: bool,
+    /// Only the invoices of this customer.
+    customer_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -145,7 +147,11 @@ async fn list(
         unpaid: query.unpaid,
         overdue: query.overdue,
         paid: query.paid,
+        customer: query.customer_id,
     };
+    if query.customer_id.is_some_and(|id| id.is_nil()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     // Settled invoices have no balance, so a paid filter excludes the other two.
     if wanted.paid && (wanted.unpaid || wanted.overdue) {
         return Err(StatusCode::BAD_REQUEST);

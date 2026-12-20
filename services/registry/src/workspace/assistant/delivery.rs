@@ -144,7 +144,7 @@ async fn dates(run: &mut Run<'_>, lines: Vec<Value>) -> Result<Option<Value>, St
     match outcome {
         Outcome::Found => Ok(Some(proposal)),
         Outcome::Forbidden => {
-            run.refused("Procurement");
+            run.refused(super::process::PURCHASE_ORDERS);
             Ok(None)
         }
         _ => {
@@ -364,7 +364,7 @@ pub(super) async fn for_quotation(run: &mut Run<'_>, number: &str) -> Result<(),
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Sales");
+            run.refused(super::process::QUOTATIONS);
             return Ok(());
         }
         _ => {
@@ -412,7 +412,7 @@ async fn order_proposal(
             match outcome {
                 Outcome::Found => Ok(Some(proposal)),
                 Outcome::Forbidden => {
-                    run.refused("Procurement");
+                    run.refused(super::process::PURCHASE_ORDERS);
                     Ok(None)
                 }
                 _ => {

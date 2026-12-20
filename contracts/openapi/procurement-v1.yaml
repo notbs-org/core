@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.28.0
+  version: 1.29.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -1638,10 +1638,12 @@ paths:
       operationId: listSupplierInvoices
       description: >
         Requires procurement.supplier-invoice.read. Received supplier invoices, newest first.
-        Pass next_cursor as after with the same filters.
+        supplier_id selects the invoices matched to a purchase order of that supplier. Filters
+        intersect. Pass next_cursor as after with the same filters.
       parameters:
         - { in: query, name: status, schema: { $ref: '#/components/schemas/SupplierInvoiceStatus' } }
         - { in: query, name: purchase_order_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
+        - { in: query, name: supplier_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: after, schema: { type: string } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
       responses:

@@ -35,6 +35,7 @@ ACTIONS = ["inventory.shipment.write", "procurement.purchase-order.draft.write",
            "master-data.partner.read"]
 SHIPMENTS = f"/v1/inventory/sales-orders/{ORDER_ID}/shipments"
 PURCHASE_DRAFTS = f"/v1/procurement/sales-orders/{ORDER_ID}/purchase-orders"
+SUPPLIER = {"id": SUPPLIER_ID, "code": "L-20001", "name": "Synthetic Works", "roles": ["supplier"]}
 FREE_QUESTION = "Where do we stand with order 42?"
 MODEL_ANSWER = "NM-1000 still waits for 2 EA; 1 EA is on purchase order PO-00000007."
 
@@ -63,7 +64,8 @@ def owner_facts(path, query):
                          "missing": each(1)}]}
     if path == "/v1/procurement/order-purchase-orders":
         assert query["limit"] == ["50"], query
-        assert query.get("overdue") == ["true"] or query.get("sales_order_id") == [ORDER_ID], query
+        assert (query.get("overdue") == ["true"] or query.get("sales_order_id") == [ORDER_ID]
+                or query.get("supplier_id") == [SUPPLIER_ID]), query
         return 200, {"items": [{
             "purchase_order_id": PURCHASE_ORDER_ID, "purchase_order_number": "PO-00000007",
             "sales_order_id": ORDER_ID, "revision": 3, "state": "partly_received",
@@ -77,6 +79,14 @@ def owner_facts(path, query):
             "confirmation": {"delivery_date": "2026-11-25", "supplier_reference": None, "lines": [],
                              "confirmed_at": "2026-11-02T09:00:00Z"},
             "cancellation": None}], "next_cursor": None}
+    if path == "/v1/procurement/supplier-invoices":
+        assert query == {"supplier_id": [SUPPLIER_ID], "limit": ["50"]}, query
+        return 200, {"items": [], "next_cursor": None}
+    if path == f"/v1/partners/{SUPPLIER_ID}":
+        return 200, SUPPLIER
+    if path == "/v1/partners":
+        assert query == {"query": ["L-20001"], "limit": ["10"]}, query
+        return 200, {"items": [SUPPLIER], "next_after": None}
     if path == "/v1/inventory/article-stock/revisions":
         assert query == {"sku": ["NM-1000"]}, query
         return 200, {"sku": "NM-1000", "revisions": [{"sku": "NM-1000", "product_revision": "A",
@@ -257,7 +267,9 @@ def verify_permissions(port, seen):
     # The owner refuses: the answer says so instead of hiding the gap.
     answer = ask(port, "What is missing for order 42?", subject="synthetic-reader")
     assert answer["answer"] == ("Order SO-00000042 is confirmed and not shipped yet. "
-                                "Procurement refused access to part of the answer."), answer
+                                "You may not read the stock and availability of the parts, so they are "
+                                "not part of this answer. You may not read the purchase orders, so they "
+                                "are not part of this answer."), answer
     assert [step["outcome"] for step in answer["steps"]] == ["found", "forbidden", "forbidden"]
     ask(port, "Which purchase orders are late?", subject="synthetic-reader", status=(403,))
     # Without the grant the read is not made at all, and the gap is named.
@@ -273,6 +285,33 @@ def verify_permissions(port, seen):
     call(port, (403,), GOAL, body={"text": "Which purchase orders are late?"},
          tenant=identity.OTHER_TENANT)
     assert len(seen) == before
+
+
+def verify_partner_file(port, seen):
+    path = f"/v1/workspace/partners/{SUPPLIER_ID}/file"
+    before = len(seen)
+    file = call(port, (200,), path, method="GET")[1]
+    assert file["partner"] == SUPPLIER, file
+    assert {"key": "open_purchase_orders", "count": 1, "overdue": 1,
+            "amounts": [{"amount": "4800.00", "currency": "EUR"}]} in file["figures"], file
+    assert [(item["title"]["key"], item["record"]["number"], item["due"]) for item in file["exceptions"]] == [
+        ("partner-file.purchase-overdue", "PO-00000007", "2026-11-25")], file
+    assert [entry["title"]["key"] for entry in file["entries"]] == ["partner-file.purchase-order"], file
+    # Reading the file books nothing: only reads with the caller's token reach the owners.
+    assert all(subject == "synthetic-writer" for subject, _ in seen[before:]), seen[before:]
+
+    # The section the reader may not read is left out and named, never read another way.
+    file = call(port, (200,), path, method="GET", subject="synthetic-reader")[1]
+    assert file["exceptions"] == [] and file["entries"] == [], file
+    assert [(item["section"], item["reason"]) for item in file["omitted"]] == [
+        ("purchase_orders", "denied"), ("supplier_invoices", "denied")], file
+
+    answer = ask(port, "Wie zuverlässig liefert L-20001?")
+    assert answer["source"] == "deterministic", answer
+    assert answer["answer"] == (
+        "L-20001 Synthetic Works hat noch keine Bestellung vollständig geliefert. "
+        "1 offene Bestellung ist überfällig. Zu tun: Bestellung PO-00000007 war am 25.11.2026 "
+        "fällig – beim Lieferanten nachfragen."), answer
 
 
 def proposal_call(port, method, path, status, **options):
@@ -359,6 +398,7 @@ def exercise(mongo_uri, directory):
             verify_exact(port, seen)
             verify_permissions(port, seen)
             verify_actions(port, writes)
+            verify_partner_file(port, seen)
             assert ask(port, FREE_QUESTION, allow_model=True)["reason"] == "model_disabled"
         config["model"] = {
             "scope": {"tenant": identity.TENANT, "organization": identity.ORGANIZATION},

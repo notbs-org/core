@@ -552,6 +552,14 @@ def main():
     status, _, counted = sales("/v1/sales/invoices?paid=true&count_only=true")
     assert status == 200 and counted["items"] == [] and counted["count"] >= 1, counted
     assert sales("/v1/sales/invoices?paid=true&unpaid=true")[0] == 400
+    # The customer file reads one customer's invoices and quotations.
+    status, _, own = sales(f"/v1/sales/invoices?customer_id={customer['id']}")
+    assert status == 200 and invoice["id"] in [i["invoice_id"] for i in own["items"]], own
+    assert all(i["net"]["currency"] == "EUR" for i in own["items"]), own
+    status, _, other = sales(f"/v1/sales/invoices?customer_id={franc['id']}")
+    assert status == 200 and other["items"] == [], other
+    status, _, offers = sales(f"/v1/sales/quotations?customer_id={customer['id']}")
+    assert status == 200 and quote_id in [q["id"] for q in offers["items"]], offers
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(timezone.utc).date().isoformat()
     period = {"from": today, "to": today}

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.19.1
+  version: 4.20.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -74,6 +74,7 @@ paths:
         - {name: overdue, in: query, description: Only overdue invoices., schema: {type: boolean, default: false}}
         - {name: paid, in: query, description: Only settled invoices., schema: {type: boolean, default: false}}
         - {name: count_only, in: query, description: 'Answer only count, the number of invoices the filters match, with no items.', schema: {type: boolean, default: false}}
+        - {name: customer_id, in: query, description: Only the invoices of this customer; combines with the other filters., schema: {$ref: '#/components/schemas/DirectoryUuid'}}
       responses:
         '200':
           description: Invoice balances
@@ -337,8 +338,11 @@ paths:
         default: { $ref: '#/components/responses/QuotationFailure' }
     get:
       operationId: listSalesQuotations
-      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list.
+      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list. customer_id selects one customer's quotations and combines with the other filters.
       parameters:
+        - in: query
+          name: customer_id
+          schema: { $ref: '#/components/schemas/DirectoryUuid' }
         - in: query
           name: after
           schema: { $ref: '#/components/schemas/DirectoryUuid' }
@@ -1287,6 +1291,7 @@ components:
         issued_at: { type: string, format: date-time }
         customer: { type: string }
         due_date: { type: string, format: date }
+        net: { $ref: '#/components/schemas/Money', description: The amount before VAT. }
         total: { $ref: '#/components/schemas/Money' }
         remaining: { $ref: '#/components/schemas/Money' }
         status: { type: string, enum: [open, partly_paid, paid, overdue] }

@@ -7,6 +7,7 @@ mod intent;
 mod knowledge;
 mod model;
 mod owner;
+mod partner_file;
 mod proposal;
 mod quote;
 mod retrieval;
@@ -1032,6 +1033,7 @@ fn goal_routes(state: Arc<Workspace>) -> Router {
     Router::new()
         .route("/v1/workspace/goals", post(evaluate))
         .route("/v1/workspace/attention-today", get(attention::today))
+        .route("/v1/workspace/partners/{id}/file", get(partner_file::file))
         .route("/v1/workspace/tasks", get(tasks::list))
         .route("/v1/workspace/tasks/taken-over", get(tasks::taken_over))
         .route(

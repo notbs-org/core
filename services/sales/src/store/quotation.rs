@@ -421,8 +421,12 @@ impl Store {
         after: Option<Uuid>,
         limit: usize,
         number: Option<NumberFilter>,
+        customer: Option<Uuid>,
     ) -> Result<(Vec<Quotation>, Option<Uuid>), Error> {
         let mut filter = scoped(scope);
+        if let Some(customer) = customer {
+            filter.insert("offer.customer.id", customer.to_string());
+        }
         match number {
             Some(NumberFilter::Exact(number)) => {
                 filter.insert("issuance.quotation_number", number);

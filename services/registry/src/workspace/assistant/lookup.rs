@@ -5,7 +5,7 @@
 //! what is overdue on both sides and the tax-advisor export of a month; and two follow-ups on the conversation's last result: the cheapest, and
 //! only those in stock.
 use super::{
-    Answer, Grounding, Step, Usage, amount, invoices,
+    Answer, Grounding, Step, Usage, amount, invoices, partner,
     process::{Language, de_date},
     tools::{self, Outcome, compact},
     typed::{self, Offered},
@@ -46,6 +46,11 @@ pub(in crate::workspace) enum Question {
     InvoiceExport {
         month: u8,
         year: Option<u16>,
+    },
+    /// What is going on with one customer or supplier, or only how reliably it delivers.
+    PartnerFile {
+        code: String,
+        reliability: bool,
     },
 }
 
@@ -616,6 +621,20 @@ const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        tool: partner::TOOL,
+        german: "Was ist mit Kunde K-10002 los?",
+        english: "What is going on with customer K-10002?",
+        topics: &[
+            "kunde",
+            "customer",
+            "lieferant",
+            "supplier",
+            "zuverlässig",
+            "reliab",
+            "akte",
+        ],
+    },
+    Example {
         tool: "open_quotations",
         german: "Welche Angebote sind offen?",
         english: "Which quotations are open?",
@@ -978,6 +997,14 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     let text = lower.trim_end_matches(['?', '!', '.', ' ']);
     let exact = |list: &[&str]| list.contains(&text);
     let found = |question, language| Some(Lookup { question, language });
+    if let Some((code, reliability, english)) = partner::recognize(text) {
+        let language = if english {
+            Language::English
+        } else {
+            Language::German
+        };
+        return found(Question::PartnerFile { code, reliability }, language);
+    }
     if let Some(language) = open_offers(text) {
         return found(Question::OpenQuotations, language);
     }
@@ -1072,6 +1099,12 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             (invoice_export_text(&table, english), table)
+        }
+        Question::PartnerFile { code, reliability } => {
+            let Some(table) = run.call(partner::TOOL, json!({"partner": code})).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (partner::answer(&table, &code, reliability, english), table)
         }
         Question::OverdueOrders => {
             let Some(table) = run.call("overdue_orders", json!({})).await? else {

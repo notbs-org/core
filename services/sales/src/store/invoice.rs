@@ -146,6 +146,8 @@ pub(crate) struct Balances {
     pub unpaid: bool,
     pub overdue: bool,
     pub paid: bool,
+    /// Only the invoices of this customer.
+    pub customer: Option<Uuid>,
 }
 
 fn balances(scope: Scope, today: Date, wanted: Balances) -> Document {
@@ -153,8 +155,12 @@ fn balances(scope: Scope, today: Date, wanted: Balances) -> Document {
         unpaid,
         overdue,
         paid,
+        customer,
     } = wanted;
     let mut query = scoped(scope);
+    if let Some(customer) = customer {
+        query.insert("invoice.customer.id", customer.to_string());
+    }
     if paid {
         // Only the last payment can leave nothing to pay.
         query.insert(
@@ -320,6 +326,7 @@ impl Store {
             unpaid: true,
             overdue,
             paid: false,
+            customer: None,
         };
         let query = balances(scope, today, wanted);
         let invoices = self.invoices();
@@ -570,6 +577,7 @@ impl Store {
             unpaid: true,
             overdue,
             paid: false,
+            customer: None,
         };
         let mut query = balances(scope, today, wanted);
         if let Some(until) = due_until {

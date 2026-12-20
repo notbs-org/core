@@ -613,6 +613,7 @@ async fn from_mail_intake(
 struct ListQuery {
     status: Option<Status>,
     purchase_order_id: Option<String>,
+    supplier_id: Option<String>,
     after: Option<String>,
     limit: Option<i64>,
 }
@@ -633,7 +634,7 @@ fn parse_cursor(value: &str) -> Result<(DateTime, Uuid), StatusCode> {
     Ok((DateTime::from_millis(millis), id(id_text)?))
 }
 
-/// Newest first. Filters: `status`, `purchase_order_id`.
+/// Newest first. Filters: `status`, `purchase_order_id`, `supplier_id`.
 async fn list(
     State(api): State<Api>,
     Extension(invoices): Extension<Invoices>,
@@ -649,6 +650,7 @@ async fn list(
     let selection = Selection {
         status: query.status,
         purchase_order_id: query.purchase_order_id.as_deref().map(id).transpose()?,
+        supplier_id: query.supplier_id.as_deref().map(id).transpose()?,
         before: query.after.as_deref().map(parse_cursor).transpose()?,
         limit,
     };

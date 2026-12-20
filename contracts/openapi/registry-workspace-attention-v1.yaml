@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
-  title: Workspace attention today
-  version: 1.0.0
+  title: Workspace attention today and partner files
+  version: 1.1.0
 security:
   - bearer: []
 paths:
@@ -51,9 +51,119 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/workspace/partners/{partnerId}/file:
+    get:
+      operationId: getWorkspacePartnerFile
+      description: >
+        Requires master-data.partner.read. The customer or supplier file: what is going on with
+        one business partner right now and what needs doing. Put together on each request from
+        the owners' own APIs with the caller's token; nothing is stored and nothing is booked.
+        For a customer Sales supplies quotations (sales.quotation.read), orders and deliveries
+        with the order board's late or at-risk orders (sales.order.read) and invoices
+        (sales.invoice.read); for a supplier Procurement supplies purchase orders
+        (procurement.purchase-order.read) and supplier invoices (procurement.supplier-invoice.read),
+        Inventory the goods receipts of the latest 20 received purchase orders
+        (inventory.reservation.read); Documents supplies the mail (documents.mail.read). A part
+        the caller may not read, or that cannot be read right now, is left out and named in
+        omitted, never read another way. Figures: revenue (net invoiced, per year, current and
+        previous), open_items, open_orders, open_quotations, open_purchase_orders (with
+        overdue), delivery_reliability (received purchase orders whose last goods receipt came
+        on or before the confirmed or expected date: count of of, percent) and
+        open_supplier_invoices. Exceptions come first, most severe first, each with the record
+        and the next step. Entries are newest first and paged with before.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: partnerId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
+        - in: query
+          name: before
+          description: next_before of the previous page.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The partner file
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [partner, figures, exceptions, entries, next_before, omitted]
+                properties:
+                  partner:
+                    type: object
+                    additionalProperties: false
+                    required: [id, code, name, roles]
+                    properties:
+                      id: { type: string, format: uuid }
+                      code: { type: string }
+                      name: { type: string }
+                      roles: { type: array, items: { type: string } }
+                  figures:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key]
+                      properties:
+                        key:
+                          enum: [revenue, open_items, open_orders, open_quotations, open_purchase_orders,
+                                 delivery_reliability, open_supplier_invoices]
+                        year: { type: integer }
+                        count: { type: integer, minimum: 0 }
+                        amounts:
+                          description: One sum per currency.
+                          type: array
+                          items: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+                        overdue: { type: integer, minimum: 0 }
+                        of: { type: integer, minimum: 0 }
+                        percent: { type: integer, minimum: 0, maximum: 100 }
+                  exceptions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [severity, record, title]
+                      properties:
+                        severity: { enum: [info, warning, problem] }
+                        record: { $ref: '../schemas/record-timeline-v1.json#/$defs/RecordRef' }
+                        title: { $ref: '#/components/schemas/Title' }
+                        next: { $ref: '#/components/schemas/Title' }
+                        due: { type: string, format: date }
+                  entries:
+                    type: array
+                    items: { $ref: '../schemas/record-timeline-v1.json#/$defs/Entry' }
+                  next_before:
+                    description: Pass as before for older entries; null on the last page.
+                    type: [string, 'null']
+                  omitted:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [section, reason, text]
+                      properties:
+                        section: { enum: [quotations, orders, invoices, purchase_orders, goods_receipts, supplier_invoices, mail] }
+                        reason: { enum: [denied, unavailable] }
+                        text: { type: string, description: Plain English. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
+  schemas:
+    Title:
+      type: object
+      additionalProperties: false
+      required: [key, params, text]
+      properties:
+        key: { type: string, description: Translation key. }
+        params: { type: object, additionalProperties: { type: string } }
+        text: { type: string, description: Plain English fallback. }
   responses:
     Problem:
       description: RFC 9457 problem details.

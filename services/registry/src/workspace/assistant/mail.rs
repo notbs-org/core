@@ -142,7 +142,7 @@ async fn recipient(
         .read(Tool::PartnerGet, json!({"partner_id": partner_id}))
         .await?;
     if outcome == Outcome::Forbidden {
-        run.refused("Master Data");
+        run.refused(super::process::PARTNERS);
         return Ok(None);
     }
     let name = text(&partner["name"])
@@ -186,7 +186,7 @@ pub(super) async fn prepare_purchase_order(
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Procurement");
+            run.refused(super::process::PURCHASE_ORDERS);
             return Ok(());
         }
         _ => {
@@ -268,7 +268,7 @@ pub(super) async fn prepare_invoice(run: &mut Run<'_>, number: &str) -> Result<(
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Sales");
+            run.refused(super::process::INVOICES);
             return Ok(());
         }
         _ => {
@@ -329,7 +329,7 @@ pub(super) async fn prepare(run: &mut Run<'_>, number: &str) -> Result<(), Statu
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Sales");
+            run.refused(super::process::QUOTATIONS);
             return Ok(());
         }
         _ => {

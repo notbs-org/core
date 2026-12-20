@@ -144,6 +144,8 @@ pub(crate) enum Received {
 pub(crate) struct Selection {
     pub status: Option<Status>,
     pub purchase_order_id: Option<Uuid>,
+    /// The supplier of the purchase order the invoice matched.
+    pub supplier_id: Option<Uuid>,
     pub before: Option<(DateTime, Uuid)>,
     pub limit: i64,
 }
@@ -309,6 +311,9 @@ impl Store {
         }
         if let Some(id) = selection.purchase_order_id {
             filter.insert("purchase_order_id", id.to_string());
+        }
+        if let Some(id) = selection.supplier_id {
+            filter.insert("check.purchase_order.supplier.id", id.to_string());
         }
         if let Some((at, id)) = selection.before {
             filter.insert(

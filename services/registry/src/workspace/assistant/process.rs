@@ -19,6 +19,26 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 const MAX_NAME_CHARS: usize = 120;
+/// What a refused read leaves out, in English and German.
+pub(super) const AVAILABILITY: (&str, &str) = (
+    "the stock and availability of the parts",
+    "Bestand und Verfügbarkeit der Teile",
+);
+pub(super) const PURCHASE_ORDERS: (&str, &str) = ("the purchase orders", "Die Bestellungen");
+pub(super) const QUOTATIONS: (&str, &str) = ("quotations", "Angebote");
+pub(super) const INVOICES: (&str, &str) = ("invoices", "Rechnungen");
+pub(super) const ORDERS: (&str, &str) = ("orders", "Aufträge");
+pub(super) const PURCHASE_PROPOSALS: (&str, &str) = ("purchase proposals", "Bestellvorschläge");
+pub(super) const GOODS_RECEIPTS: (&str, &str) = ("goods receipts", "Wareneingänge");
+pub(super) const SHIPMENTS: (&str, &str) = ("shipments", "Lieferungen");
+pub(super) const STOCK: (&str, &str) = ("stock levels", "Bestände");
+pub(super) const IMPORTS: (&str, &str) = ("imports", "Importe");
+pub(super) const PARTNERS: (&str, &str) = ("partner details", "Partnerdaten");
+pub(super) const ASSEMBLY: (&str, &str) = (
+    "assembly orders and parts lists",
+    "Montageaufträge und Stücklisten",
+);
+
 pub(super) const NO_CONTEXT: Context = Context {
     warehouse: None,
     shortage: None,
@@ -605,10 +625,12 @@ impl Run<'_> {
         Ok(read)
     }
 
-    pub(super) fn refused(&mut self, service: &str) {
+    /// Part of the answer the caller may not read, named in plain words: `what` in English and
+    /// German, e.g. `("the purchase orders", "Die Bestellungen")`.
+    pub(super) fn refused(&mut self, (what, was): (&str, &str)) {
         let (english, german) = (
-            format!("{service} refused access to part of the answer."),
-            format!("{service} hat den Zugriff auf einen Teil der Antwort verweigert."),
+            format!("You may not read {what}, so they are not part of this answer."),
+            format!("{was} darfst du nicht lesen, deshalb fehlen sie in dieser Antwort."),
         );
         if !self.sentences.contains(&english) && !self.sentences.contains(&german) {
             self.say(english, german);
@@ -812,7 +834,7 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
             .await?;
         match outcome {
             Outcome::Found => parts(run, &availability),
-            Outcome::Forbidden => run.refused("Procurement"),
+            Outcome::Forbidden => run.refused(AVAILABILITY),
             _ => run.say(
                 "Inventory has no open lines of this order yet.".to_owned(),
                 "Das Lager kennt noch keine offenen Positionen dieses Auftrags.".to_owned(),
@@ -835,7 +857,7 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
             .await?;
         match outcome {
             Outcome::Found => order_purchases(run, &page),
-            Outcome::Forbidden => run.refused("Procurement"),
+            Outcome::Forbidden => run.refused(PURCHASE_ORDERS),
             _ => {}
         }
     }

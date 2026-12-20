@@ -48,7 +48,7 @@ pub(super) async fn prepare_order(run: &mut Run<'_>, number: &str) -> Result<(),
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::SHIPMENTS);
             return Ok(());
         }
         _ => {
@@ -63,7 +63,7 @@ pub(super) async fn prepare_order(run: &mut Run<'_>, number: &str) -> Result<(),
         .read(Tool::AssemblyOrders, json!({"sales_order_id": order}))
         .await?;
     if outcome == Outcome::Forbidden {
-        run.refused("Manufacturing");
+        run.refused(super::process::ASSEMBLY);
         return Ok(());
     }
     let mut candidates = Vec::new();
@@ -89,7 +89,7 @@ pub(super) async fn prepare_order(run: &mut Run<'_>, number: &str) -> Result<(),
             }
             Outcome::Found => covered.push(part(line)),
             Outcome::Forbidden => {
-                run.refused("Manufacturing");
+                run.refused(super::process::ASSEMBLY);
                 return Ok(());
             }
             _ => {}
@@ -170,7 +170,7 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Manufacturing");
+            run.refused(super::process::ASSEMBLY);
             return Ok(());
         }
         _ => {
@@ -210,7 +210,7 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::STOCK);
             return Ok(());
         }
         _ => return Err(StatusCode::SERVICE_UNAVAILABLE),

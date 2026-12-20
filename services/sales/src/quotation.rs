@@ -312,6 +312,8 @@ struct ListQuery {
     number_prefix: Option<String>,
     /// Quotations waiting for a step: `issue` (drafts) or `convert` (accepted, no order yet).
     pending: Option<Pending>,
+    /// Only the quotations of this customer; combines with the other filters.
+    customer_id: Option<Uuid>,
 }
 
 /// A beginning of a quotation number, `S` up to a whole `SQ-` number, case ignored; in
@@ -346,6 +348,9 @@ async fn list(
         limit: query.limit,
     }
     .bounds()?;
+    if query.customer_id.is_some_and(|id| id.is_nil()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if query.pending.is_some()
         && (query.quotation_number.is_some() || query.number_prefix.is_some())
     {
@@ -366,7 +371,7 @@ async fn list(
     };
     let (items, next_after) = app
         .orders
-        .quotation_page(scope, after, limit, filter)
+        .quotation_page(scope, after, limit, filter, query.customer_id)
         .await
         .map_err(storage)?;
     Ok(Json(Page { items, next_after }))
@@ -384,7 +389,7 @@ async fn by_number(
     }
     let (items, _) = app
         .orders
-        .quotation_page(scope, None, 1, Some(NumberFilter::Exact(number)))
+        .quotation_page(scope, None, 1, Some(NumberFilter::Exact(number)), None)
         .await
         .map_err(storage)?;
     items

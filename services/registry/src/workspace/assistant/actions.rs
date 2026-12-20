@@ -1523,7 +1523,7 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Sales");
+            run.refused(super::process::QUOTATIONS);
             return Ok(());
         }
         _ => {
@@ -1622,7 +1622,7 @@ pub(super) async fn order_entry(
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Sales");
+            run.refused(super::process::ORDERS);
             return Ok(None);
         }
         Outcome::Rejected => {
@@ -1676,7 +1676,7 @@ async fn prepare_purchase_drafts(run: &mut Run<'_>, number: &str) -> Result<(), 
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Procurement");
+            run.refused(super::process::PURCHASE_PROPOSALS);
             return Ok(());
         }
         _ => {
@@ -1804,7 +1804,7 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Procurement");
+            run.refused(super::process::PURCHASE_PROPOSALS);
             return Ok(());
         }
         _ => {
@@ -1831,7 +1831,7 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::GOODS_RECEIPTS);
             return Ok(());
         }
         _ => {
@@ -1898,7 +1898,7 @@ async fn prepare_shipment(run: &mut Run<'_>, number: &str) -> Result<(), StatusC
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::SHIPMENTS);
             return Ok(());
         }
         _ => {
@@ -2100,7 +2100,7 @@ async fn prepare_import(run: &mut Run<'_>, id: Uuid) -> Result<(), StatusCode> {
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Master Data");
+            run.refused(super::process::IMPORTS);
             return Ok(());
         }
         _ => {
@@ -2271,7 +2271,7 @@ async fn prepare_stock_correction(
                     let list: Vec<&str> = several.iter().flatten().map(String::as_str).collect();
                     let list = list.join(", ");
                     run.say(
-                        format!("Inventory keeps {sku} in several product revisions ({list}); correct the stock of one revision in the article's stock view."),
+                        format!("{sku} is kept in several product revisions ({list}); correct the stock of one revision in the article's stock view."),
                         format!("Das Lager führt {sku} in mehreren Revisionen ({list}); bitte den Bestand einer Revision in der Bestandsansicht des Artikels korrigieren."),
                     );
                     return Ok(());
@@ -2279,7 +2279,7 @@ async fn prepare_stock_correction(
             }
         }
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::STOCK);
             return Ok(());
         }
         _ => None,
@@ -2292,7 +2292,7 @@ async fn prepare_stock_correction(
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::STOCK);
             return Ok(());
         }
         _ => {
@@ -2391,7 +2391,7 @@ async fn prepare_stock_import(run: &mut Run<'_>, id: Uuid) -> Result<(), StatusC
     match outcome {
         Outcome::Found => {}
         Outcome::Forbidden => {
-            run.refused("Inventory");
+            run.refused(super::process::STOCK);
             return Ok(());
         }
         _ => {

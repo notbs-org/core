@@ -250,7 +250,7 @@ async fn an_owner_refusal_is_reported_not_hidden() {
         body["answer"]
             .as_str()
             .unwrap()
-            .contains("Procurement refused access to part of the answer."),
+            .contains("You may not read the purchase orders, so they are not part of this answer."),
         "{body}"
     );
     // When the first read is refused there is no answer: the caller gets the owner's 403.
@@ -490,4 +490,69 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
         answer.starts_with("Yes. Order SO-00000042 can be delivered on Friday 2099-01-09: everything is there by 2099-01-08."),
         "{answer}"
     );
+}
+
+#[tokio::test]
+async fn the_supplier_file_names_overdue_purchase_orders_and_what_is_left_out() {
+    const SUPPLIER_ID: &str = "00000000-0000-4000-8000-0000000000e1";
+    let supplier = json!({"id": SUPPLIER_ID, "code": "L-20001", "name": "Synthetic Works",
+                          "roles": ["supplier"]});
+    let routes = |procurement: u16| {
+        vec![
+            ("/v1/partners/", 200, supplier.clone()),
+            (
+                "/v1/partners?",
+                200,
+                json!({"items": [supplier.clone()], "next_after": null}),
+            ),
+            (
+                "/v1/procurement/order-purchase-orders",
+                procurement,
+                purchase_orders(),
+            ),
+            (
+                "/v1/procurement/supplier-invoices",
+                procurement,
+                json!({"items": [], "next_cursor": null}),
+            ),
+        ]
+    };
+    let owner = owner(routes(200)).await;
+    let permissions = ["master-data.partner.read"];
+    let gateway = start(&permissions, &owner).await;
+    let path = format!("/v1/workspace/partners/{SUPPLIER_ID}/file");
+    let headers = [
+        ("authorization", super::BEARER),
+        ("x-nabs-tenant", &TENANT.to_string()),
+        ("x-nabs-organization", &ORGANIZATION.to_string()),
+    ];
+    let (status, file) = super::support::get(gateway.addr, &path, &headers).await;
+    assert_eq!(status, 200, "{file}");
+    assert_eq!(file["partner"]["code"], "L-20001");
+    assert_eq!(
+        file["exceptions"][0]["title"]["key"], "partner-file.purchase-overdue",
+        "{file}"
+    );
+    assert_eq!(file["exceptions"][0]["due"], "2026-12-01");
+    assert_eq!(file["omitted"], json!([]));
+    let (status, body) = gateway.ask("Wie zuverlässig liefert L-20001?").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["answer"],
+        "L-20001 Synthetic Works hat noch keine Bestellung vollständig geliefert. \
+         1 offene Bestellung ist überfällig. Zu tun: Bestellung PO-00000007 war am 01.12.2026 \
+         fällig – beim Lieferanten nachfragen.",
+        "{body}"
+    );
+    assert!(owner.requests().iter().all(|seen| seen.method == "GET"));
+
+    let refusing = super::support::owner(routes(403)).await;
+    let gateway = start(&permissions, &refusing).await;
+    let (status, file) = super::support::get(gateway.addr, &path, &headers).await;
+    assert_eq!(status, 200, "{file}");
+    assert_eq!(
+        file["omitted"][0]["text"],
+        "You may not read purchase orders, so they are left out."
+    );
+    assert_eq!(file["omitted"][1]["section"], "supplier_invoices");
 }
