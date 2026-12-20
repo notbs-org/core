@@ -397,6 +397,33 @@ impl Config {
     }
 }
 
+/// Remove an embedding route and embedding profiles that earlier releases accepted. The
+/// Registry has no embedding call; document search embeds through Documents. Returns whether
+/// anything was removed, so the caller can say so once.
+pub(super) fn drop_embedding(model: &mut serde_json::Value) -> bool {
+    let mut dropped = model
+        .get_mut("routes")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|routes| routes.remove("embedding"))
+        .is_some();
+    if let Some(profiles) = model
+        .get_mut("profiles")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let before = profiles.len();
+        profiles.retain(|_, profile| {
+            profile.get("capability").and_then(|c| c.as_str()) != Some("embedding")
+        });
+        dropped |= profiles.len() != before;
+        for profile in profiles.values_mut() {
+            if let Some(profile) = profile.as_object_mut() {
+                dropped |= profile.remove("embedding").is_some();
+            }
+        }
+    }
+    dropped
+}
+
 impl BudgetConfig {
     fn valid(&self) -> bool {
         self.monthly_limit_micro_eur > 0

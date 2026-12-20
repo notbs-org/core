@@ -174,20 +174,26 @@ fn operator_routes_validate_capability_and_never_promote_nonfast_profiles() {
 }
 
 #[test]
-fn the_registry_has_no_embedding_route() {
+fn an_embedding_route_or_profile_from_an_earlier_release_is_ignored() {
     let (_, scope) = fixture();
-    let config = |routes: serde_json::Value| {
-        serde_json::from_value::<Config>(json!({
-            "scope": {"tenant": scope.tenant, "organization": scope.organization},
-            "egress": "loopback_no_upstream",
-            "calls_per_minute": 12,
-            "routes": routes,
-            "profiles": {"vectors": {"capability": "embedding"}}
-        }))
-    };
-    // Documents embeds for search itself; the Registry rejects an embedding route or profile.
-    assert!(config(json!({"embedding": "vectors"})).is_err());
-    assert!(config(json!({})).is_err());
+    let mut model = json!({
+        "scope": {"tenant": scope.tenant, "organization": scope.organization},
+        "egress": "loopback_no_upstream",
+        "calls_per_minute": 12,
+        "routes": {"fast": "chat", "embedding": "vectors"},
+        "profiles": {
+            "chat": {"capability": "text", "openai": {
+                "endpoint": "127.0.0.1:8123", "model": "chat-model", "max_input_tokens": 1024
+            }},
+            "vectors": {"capability": "embedding", "embedding": {"dimensions": 768}}
+        }
+    });
+    // Documents embeds for search itself; the Registry would reject the old fields.
+    assert!(serde_json::from_value::<Config>(model.clone()).is_err());
+    assert!(drop_embedding(&mut model));
+    assert!(!drop_embedding(&mut model));
+    let built = serde_json::from_value::<Config>(model).unwrap().build();
+    assert!(built.chat_status().usable);
 }
 
 #[test]

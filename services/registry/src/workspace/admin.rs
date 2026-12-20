@@ -36,7 +36,16 @@ pub(super) struct ConfigFile {
 impl ConfigFile {
     pub(super) fn load(path: PathBuf) -> io::Result<(Config, Self)> {
         let bytes = read_config(&path)?;
-        let config = serde_json::from_slice(&bytes).map_err(|_| invalid_config())?;
+        let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid_config())?;
+        if let Some(model) = value.get_mut("model")
+            && model::drop_embedding(model)
+        {
+            tracing::warn!(
+                "The workspace model file has an embedding route or profile; it is ignored. \
+                 Document search embeds through Documents."
+            );
+        }
+        let config = serde_json::from_value(value).map_err(|_| invalid_config())?;
         Ok((
             config,
             Self {
