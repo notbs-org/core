@@ -506,6 +506,10 @@ pub(super) async fn detail(
     if with_status {
         detail = detail.article_status(article_status.unwrap_or("included"));
     }
+    if let Some(origin) = &document.origin {
+        let report = within(super::import::report_of(&app, scope, &origin.import_id)).await?;
+        detail = detail.with_report(report);
+    }
     Ok(Json(detail))
 }
 

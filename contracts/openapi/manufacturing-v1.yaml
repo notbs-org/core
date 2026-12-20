@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.13.0
-  description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
+  version: 1.14.0
+  description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
 paths:
@@ -230,6 +230,73 @@ paths:
         '413': { description: Body exceeds 32768 bytes }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Article owner or storage unavailable }
+  /v1/manufacturing/boms:import:
+    post:
+      operationId: importBom
+      description: >
+        Requires manufacturing.bom-revision.draft and master-data.article.read; new Articles also need
+        master-data.article.register, filling a price or supplier master-data.article-commercial.write and
+        supplier codes master-data.partner.read (all checked by Master Data). Brings one structure from a CAD or
+        PDM system in one call. Articles are matched by SKU and registered through Master Data when missing,
+        never twice; of an existing Article only empty purchase price, preferred supplier and kind are filled,
+        and a differing name, price or supplier is reported in conflicts, never overwritten. Every assembly
+        (a node with components) becomes a draft revision at its revision, else at its CAD revision; drafts
+        are created subassemblies first and the top one pins them. An existing revision with the same
+        components is used as it is; one with other components answers 409 revision_exists and nothing is
+        written. Nothing is released: a person checks the draft and releases subassemblies first, then the
+        top. Quantities are whole pieces (EA). The answer is the report, with the plausibility check of the
+        top revision. With dry_run=true nothing is written and the report says what would happen. The import
+        is idempotent: the same body with the same Idempotency-Key (or, without the header, for the same
+        top SKU and revision) answers the recorded report with 200; another body for that key answers 409
+        idempotency_conflict. The draft keeps its origin (import, sender from the access token, CAD revision
+        and drawing number), shown on getBom with the report. Body limit 256 KiB, at most 1000 parts and 16 levels.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]+$' }
+        - { in: query, name: dry_run, schema: { type: boolean, default: false } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BomImport' }
+            example:
+              sku: NM-PACKER
+              name: Packaging station
+              revision: C
+              drawing_number: DRW-1000
+              cad_revision: C.2
+              components:
+                - sku: NM-FRAME
+                  name: Machine frame
+                  quantity: '1'
+                  unit: EA
+                  cad_revision: B
+                  drawing_number: DRW-1100
+                  components:
+                    - { sku: NM-BOLT-M8, name: Hex bolt M8x30, quantity: '8', unit: EA, purchase_price: { amount: '0.18', currency: EUR }, supplier: { code: S-SCREWS, lead_time_days: 3 } }
+                - { sku: NM-SERVO, name: Servo motor 0.4 kW, quantity: '2', unit: EA, drawing_number: DRW-1200 }
+      responses:
+        '200':
+          description: A dry run, or the recorded report of the same import.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BomImportReport' }
+        '201':
+          description: The drafts were created or found; the report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BomImportReport' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '413': { description: Body exceeds 262144 bytes }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Master Data or storage unavailable }
   /v1/manufacturing/boms/{sku}/{revision}:
     get:
       operationId: getBom
@@ -292,7 +359,8 @@ paths:
       operationId: setBomDraftLine
       description: >
         Requires manufacturing.bom-revision.draft and master-data.article.read. Adds or changes one component
-        line of a draft. A supplied revision pins an existing assembly; omit it for a purchased or raw component.
+        line of a draft. A supplied revision pins an existing assembly, released or draft (a draft is released
+        only once its subassemblies are); omit it for a purchased or raw component.
         Quantities are whole EA. Self reference and cycles are rejected.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -1396,6 +1464,145 @@ components:
             revisions: { type: array, items: { $ref: '#/components/schemas/BomSummary' } }
             article_status: { type: string, const: unavailable }
             warnings: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
+            origin: { $ref: '#/components/schemas/BomOrigin' }
+    BomImportPart:
+      type: object
+      additionalProperties: false
+      required: [sku, name, quantity, unit]
+      properties:
+        sku: { $ref: '#/components/schemas/ArticleSku' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        quantity: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$', description: Whole pieces per parent, e.g. '4' or '4.0'. }
+        unit: { type: string, description: Only EA is accepted. }
+        revision: { $ref: '#/components/schemas/BomRevisionCode', description: 'The BOM revision of an assembly, or the released revision a part without components pins.' }
+        drawing_number: { $ref: '#/components/schemas/ImportText' }
+        cad_revision: { $ref: '#/components/schemas/ImportText', description: Used as BOM revision of an assembly without revision. }
+        purchase_price:
+          type: object
+          additionalProperties: false
+          required: [amount, currency]
+          description: Per piece; filled only where the Article has no purchase price.
+          properties:
+            amount: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
+            currency: { type: string, pattern: '^[A-Z]{3}$' }
+        supplier:
+          type: object
+          additionalProperties: false
+          required: [code, lead_time_days]
+          description: The supplier's business code; filled only where the Article has no preferred supplier.
+          properties:
+            code: { type: string, minLength: 1, maxLength: 32 }
+            lead_time_days: { type: integer, minimum: 0, maximum: 365 }
+            article_number: { type: string, minLength: 1, maxLength: 64 }
+        components:
+          type: array
+          description: The parts of an assembly; absent or empty for a bought part.
+          items: { $ref: '#/components/schemas/BomImportPart' }
+    ImportText: { type: string, minLength: 1, maxLength: 64 }
+    BomImport:
+      type: object
+      additionalProperties: false
+      required: [sku, name, components]
+      description: The top article and its structure. revision, else cad_revision, is the BOM revision.
+      properties:
+        sku: { $ref: '#/components/schemas/ArticleSku' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        revision: { $ref: '#/components/schemas/BomRevisionCode' }
+        drawing_number: { $ref: '#/components/schemas/ImportText' }
+        cad_revision: { $ref: '#/components/schemas/ImportText' }
+        components:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/BomImportPart' }
+    BomImportRevision:
+      type: object
+      required: [sku, revision, identifier, outcome, status]
+      properties:
+        sku: { type: string }
+        revision: { type: string }
+        identifier: { type: string }
+        outcome: { type: string, enum: [created, unchanged, conflict], description: 'created: a new draft (a dry run: would be); unchanged: the same components exist already.' }
+        status: { $ref: '#/components/schemas/BomStatus' }
+        version: { type: integer }
+    BomImportReport:
+      type: object
+      required: [key, dry_run, imported_at, source, articles, revisions, draft, conflicts, drawings]
+      properties:
+        import_id: { type: string, format: uuid, description: Absent on a dry run. }
+        key: { type: string, description: The Idempotency-Key, else SKU/REVISION of the top revision. }
+        dry_run: { type: boolean }
+        imported_at: { type: string, format: date-time }
+        actor_name: { type: string, description: Who sent it, from the access token (the API access's name). }
+        source:
+          type: object
+          required: [sku, revision]
+          properties:
+            sku: { type: string }
+            revision: { type: string }
+            cad_revision: { type: string }
+            drawing_number: { type: string }
+        articles:
+          type: object
+          required: [created, updated, unchanged]
+          properties:
+            created:
+              type: array
+              items:
+                type: object
+                required: [sku, name]
+                properties:
+                  sku: { type: string }
+                  name: { type: string }
+                  filled: { type: array, items: { type: string, enum: [kind, purchase_price, preferred_supplier] } }
+            updated:
+              type: array
+              items:
+                type: object
+                required: [sku, name, filled]
+                properties:
+                  sku: { type: string }
+                  name: { type: string }
+                  filled: { type: array, items: { type: string, enum: [kind, purchase_price, preferred_supplier] } }
+            unchanged: { type: array, items: { type: string } }
+        revisions:
+          type: array
+          description: Subassemblies first, the top revision last.
+          items: { $ref: '#/components/schemas/BomImportRevision' }
+        draft: { $ref: '#/components/schemas/BomImportRevision' }
+        conflicts:
+          type: array
+          description: What differs from stored data and was kept.
+          items:
+            type: object
+            required: [sku, field, detail]
+            properties:
+              sku: { type: string }
+              field: { type: string, enum: [name, kind, purchase_price, preferred_supplier, commercial, structure] }
+              stored: { type: string }
+              imported: { type: string }
+              detail: { type: string }
+        drawings:
+          type: array
+          items:
+            type: object
+            required: [sku]
+            properties:
+              sku: { type: string }
+              drawing_number: { type: string }
+              cad_revision: { type: string }
+        plausibility: { $ref: '#/components/schemas/PlausibilityReport' }
+    BomOrigin:
+      type: object
+      required: [kind, import_id, imported_at]
+      description: A draft an import created.
+      properties:
+        kind: { type: string, const: import }
+        import_id: { type: string, format: uuid }
+        actor_name: { type: string }
+        cad_revision: { type: string }
+        drawing_number: { type: string }
+        imported_at: { type: string, format: date-time }
+        report: { $ref: '#/components/schemas/BomImportReport', description: On getBom. }
     CreateBomDraft:
       type: object
       additionalProperties: false
@@ -1459,7 +1666,8 @@ components:
             Examples: stale_revision, revision_released, pin_exists, release_blocked, ambiguous_revision (409);
             cycle, self_reference, article_missing, article_not_usable, missing_assembly, empty_assembly,
             unsupported_unit, invalid_line, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
-            invalid_query, invalid_body, invalid_identifier (400); for assembly orders sales_order_line_not_found (404),
+            invalid_import, revision_exists, idempotency_conflict for an import (422, 409, 409);
+            invalid_query, invalid_body, invalid_identifier, invalid_idempotency_key (400); for assembly orders sales_order_line_not_found (404),
             assembly_order_exists, completion_exists, over_completion, inventory_refused, assembly_off,
             settings_changed (409), no_released_bom,
             bom_revision_differs, invalid_assembly_order, invalid_completion (422).

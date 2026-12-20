@@ -10,6 +10,7 @@ mod drafts;
 pub(crate) mod engine;
 pub(crate) mod explosion;
 mod graph;
+pub(crate) mod import;
 pub(crate) mod model;
 pub(crate) mod plausibility;
 mod reference;
@@ -43,6 +44,10 @@ pub(crate) fn routes() -> Router<App> {
         .route(
             "/v1/manufacturing/boms",
             get(directory::list).post(drafts::create),
+        )
+        .route(
+            "/v1/manufacturing/boms:import",
+            post(import::import).layer(DefaultBodyLimit::max(import::BODY)),
         )
         .route(
             "/v1/manufacturing/boms/{sku}/{revision}",
@@ -169,6 +174,11 @@ impl Api {
 
     pub(crate) fn status(&self) -> StatusCode {
         self.status
+    }
+
+    #[cfg(test)]
+    pub(crate) fn issue_codes(&self) -> Vec<&'static str> {
+        self.issues.iter().map(|issue| issue.code).collect()
     }
 
     pub(crate) fn with_issues(mut self, issues: Vec<Issue>) -> Self {
@@ -301,6 +311,17 @@ pub(crate) fn parse_as_of(as_of: Option<&str>) -> Reply<Option<&str>> {
 
 /// Legacy revisions of the scope plus the released closure below `roots`.
 pub(crate) async fn recipes(app: &App, scope: Scope, roots: Vec<Key>) -> Reply<Recipes> {
+    closure(app, scope, roots, false).await
+}
+
+/// Like [`recipes`], with draft revisions below `roots` as well: a draft may pin draft
+/// subassemblies, for example from an import, and is explored with them. Release still
+/// needs released subassemblies.
+pub(crate) async fn working_recipes(app: &App, scope: Scope, roots: Vec<Key>) -> Reply<Recipes> {
+    closure(app, scope, roots, true).await
+}
+
+async fn closure(app: &App, scope: Scope, roots: Vec<Key>, drafts: bool) -> Reply<Recipes> {
     let legacy = load_record(app, scope).await?;
     let mut recipes: Recipes = legacy
         .as_ref()
@@ -313,7 +334,16 @@ pub(crate) async fn recipes(app: &App, scope: Scope, roots: Vec<Key>) -> Reply<R
         .iter()
         .map(|(key, document)| (key.clone(), document.pinned().collect::<Vec<_>>()))
         .collect::<BTreeMap<_, _>>();
-    recipes.extend(store::closure(&app.boms, scope, roots, &|key| known.get(key).cloned()).await?);
+    recipes.extend(
+        store::closure(
+            &app.boms,
+            scope,
+            roots,
+            &|key| known.get(key).cloned(),
+            drafts,
+        )
+        .await?,
+    );
     Ok(recipes)
 }
 
@@ -463,6 +493,24 @@ pub(crate) struct Detail {
     article_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<Issue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<OriginView>,
+}
+
+/// Where an imported draft comes from, with the import's report on the detail.
+#[derive(Serialize)]
+pub(crate) struct OriginView {
+    kind: &'static str,
+    import_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cad_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawing_number: Option<String>,
+    imported_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<serde_json::Value>,
 }
 
 impl Detail {
@@ -483,7 +531,24 @@ impl Detail {
             revisions,
             article_status: None,
             warnings: Vec::new(),
+            origin: document.origin.as_ref().map(|origin| OriginView {
+                kind: "import",
+                import_id: origin.import_id.clone(),
+                actor_name: origin.actor_name.clone(),
+                cad_revision: origin.cad_revision.clone(),
+                drawing_number: origin.drawing_number.clone(),
+                imported_at: iso(Some(origin.imported_at)),
+                report: None,
+            }),
         }
+    }
+
+    /// Adds the report of the import that created this draft.
+    pub(crate) fn with_report(mut self, report: Option<serde_json::Value>) -> Self {
+        if let Some(origin) = &mut self.origin {
+            origin.report = report;
+        }
+        self
     }
 
     pub(crate) fn plain(document: &BomDoc) -> Self {

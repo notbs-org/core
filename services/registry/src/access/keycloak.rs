@@ -338,6 +338,135 @@ impl Keycloak {
     }
 }
 
+/// The client secret Keycloak answers in `{"value": ...}`.
+fn secret((status, body): (StatusCode, Bytes)) -> Result<String, Failure> {
+    #[derive(Deserialize)]
+    struct Secret {
+        value: String,
+    }
+    match status {
+        StatusCode::OK => serde_json::from_slice::<Secret>(&body)
+            .ok()
+            .map(|secret| secret.value)
+            .filter(|value| !value.is_empty())
+            .ok_or(Failure::Unavailable),
+        StatusCode::NOT_FOUND => Err(Failure::NotFound),
+        _ => Err(Failure::Unavailable),
+    }
+}
+
+/// An API access: a confidential client with only the client credentials grant. Its tokens
+/// carry the Workspace audience and the access's name, which services record as the actor.
+pub(crate) struct NewClient<'a> {
+    pub(crate) client_id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) audience: &'a str,
+}
+
+impl Keycloak {
+    /// Create the client; returns Keycloak's id of it and of its service account, which is
+    /// the subject of its tokens.
+    pub(crate) async fn create_client(
+        &self,
+        client: &NewClient<'_>,
+    ) -> Result<(Uuid, Uuid), Failure> {
+        let body = json!({
+            "clientId": client.client_id,
+            "name": client.name,
+            "description": "API access of Not Another Business System",
+            "protocol": "openid-connect",
+            "enabled": true,
+            "publicClient": false,
+            "serviceAccountsEnabled": true,
+            "standardFlowEnabled": false,
+            "implicitFlowEnabled": false,
+            "directAccessGrantsEnabled": false,
+            "clientAuthenticatorType": "client-secret",
+            "protocolMappers": [
+                {
+                    "name": "NABS audience",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-audience-mapper",
+                    "config": {
+                        "included.custom.audience": client.audience,
+                        "access.token.claim": "true",
+                        "id.token.claim": "false",
+                    },
+                },
+                {
+                    "name": "API access name",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-hardcoded-claim-mapper",
+                    "config": {
+                        "claim.name": "name",
+                        "claim.value": client.name,
+                        "jsonType.label": "String",
+                        "access.token.claim": "true",
+                        "id.token.claim": "false",
+                        "userinfo.token.claim": "false",
+                    },
+                },
+            ],
+        });
+        let id = match self.admin(Method::POST, "/clients", Some(body)).await? {
+            (StatusCode::CREATED, location) => std::str::from_utf8(&location)
+                .ok()
+                .and_then(|location| location.rsplit('/').next())
+                .and_then(|id| Uuid::try_parse(id).ok())
+                .ok_or(Failure::Unavailable)?,
+            (StatusCode::CONFLICT, _) => return Err(Failure::Conflict),
+            _ => return Err(Failure::Unavailable),
+        };
+        #[derive(Deserialize)]
+        struct ServiceAccount {
+            id: Uuid,
+        }
+        let account = match self
+            .admin(
+                Method::GET,
+                &format!("/clients/{id}/service-account-user"),
+                None,
+            )
+            .await
+        {
+            Ok((StatusCode::OK, body)) => serde_json::from_slice::<ServiceAccount>(&body)
+                .map(|account| account.id)
+                .map_err(|_| Failure::Unavailable),
+            _ => Err(Failure::Unavailable),
+        };
+        match account {
+            Ok(account) => Ok((id, account)),
+            Err(failure) => {
+                // Do not leave a client behind that no list shows.
+                let _ = self.delete_client(id).await;
+                Err(failure)
+            }
+        }
+    }
+
+    pub(crate) async fn client_secret(&self, id: Uuid) -> Result<String, Failure> {
+        secret(
+            self.admin(Method::GET, &format!("/clients/{id}/client-secret"), None)
+                .await?,
+        )
+    }
+
+    /// A new secret; the old one stops working at once.
+    pub(crate) async fn rotate_secret(&self, id: Uuid) -> Result<String, Failure> {
+        secret(
+            self.admin(Method::POST, &format!("/clients/{id}/client-secret"), None)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn delete_client(&self, id: Uuid) -> Result<(), Failure> {
+        expect_no_content(
+            self.admin(Method::DELETE, &format!("/clients/{id}"), None)
+                .await?,
+        )
+    }
+}
+
 fn expect_no_content((status, _): (StatusCode, Bytes)) -> Result<(), Failure> {
     match status {
         StatusCode::NO_CONTENT | StatusCode::OK => Ok(()),

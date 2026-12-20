@@ -105,6 +105,16 @@ pub(crate) struct Company {
     pub(crate) organization: Uuid,
     pub(crate) roles: Vec<RoleView>,
     pub(crate) members: Vec<Member>,
+    /// API accesses: like members, but never with user management or platform permissions.
+    pub(crate) clients: Vec<Member>,
+}
+
+/// What an API access may do with its roles: everything but managing users and the platform.
+pub(crate) fn client_permissions(roles: &[RoleView], client: &Member) -> BTreeSet<String> {
+    effective(roles, client)
+        .into_iter()
+        .filter(|permission| permission != MANAGE && !permission.starts_with("platform."))
+        .collect()
 }
 
 /// The managed principals file that every owner reads: each enabled member with a role,
@@ -112,8 +122,15 @@ pub(crate) struct Company {
 pub(crate) fn principals(companies: &[Company]) -> Value {
     let mut grants: BTreeMap<Uuid, (Vec<Value>, BTreeSet<String>)> = BTreeMap::new();
     for company in companies {
-        for member in &company.members {
-            let permissions = effective(&company.roles, member);
+        let members = company
+            .members
+            .iter()
+            .map(|member| (member, effective(&company.roles, member)));
+        let clients = company
+            .clients
+            .iter()
+            .map(|client| (client, client_permissions(&company.roles, client)));
+        for (member, permissions) in members.chain(clients) {
             if permissions.is_empty() {
                 continue;
             }
@@ -290,10 +307,17 @@ mod tests {
                 member(3, &["sales"], false),
                 member(4, &[], true),
             ],
+            clients: vec![member(5, &["administrator"], true)],
         };
         let file = principals(&[company]);
         let principals = file["principals"].as_object().unwrap();
-        assert_eq!(principals.len(), 2);
+        assert_eq!(principals.len(), 3);
+        // An API access never manages users or the platform, whatever its roles say.
+        let client = &principals[&Uuid::from_u128(5).to_string()];
+        assert_eq!(client["platform_permissions"], json!([]));
+        let granted = client["grants"][0]["permissions"].as_array().unwrap();
+        assert!(granted.contains(&json!("sales.quotation.read")));
+        assert!(!granted.contains(&json!(MANAGE)));
         let admin = &principals[&Uuid::from_u128(1).to_string()];
         assert_eq!(admin["actor_id"], json!(Uuid::from_u128(1)));
         assert!(

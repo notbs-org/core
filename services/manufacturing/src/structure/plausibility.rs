@@ -5,8 +5,8 @@ use super::{
     ARTICLE_READ, Api, Reply, costs,
     engine::{Total, explode, label},
     explosion::{released, revision_or_draft},
-    model::{BomDoc, Key},
-    path_key, recipes, require, store, within,
+    model::{BomDoc, Key, Status},
+    path_key, recipes, require, store, within, working_recipes,
 };
 use crate::{App, PLAN_READ};
 use axum::{
@@ -466,70 +466,94 @@ pub(super) async fn check(
         } else {
             released(&app, scope, &key.0, Some(&key.1), None).await?
         };
-        let (family, candidates) = references(&app, scope, &subject, command.family).await?;
-        let mut roots: Vec<Key> = subject.pinned().collect();
-        roots.extend(candidates.iter().flat_map(BomDoc::pinned));
-        let all = recipes(&app, scope, roots).await?;
-        let mut exploded = vec![explode(&all, &subject, 1, None)?];
-        for candidate in &candidates {
-            exploded.push(explode(&all, candidate, 1, None)?);
-        }
-        let skus = exploded
-            .iter()
-            .flat_map(|result| result.materials.iter().map(|m| m.sku.clone()));
-        let prices = costs::prices(&bearer, scope, skus.collect::<Vec<_>>()).await?;
-        let mut structures: Vec<Vec<Part>> = exploded
-            .into_iter()
-            .map(|mut result| {
-                costs::cost_totals(&mut result.materials, &prices);
-                parts(&result.materials)
-            })
-            .collect();
-        let ours = structures.remove(0);
-        let closest = structures
-            .iter()
-            .enumerate()
-            .max_by_key(|(index, parts)| (shared(&ours, parts), std::cmp::Reverse(*index)))
-            .map(|(index, _)| index);
-        let mut findings = general(&ours);
-        let reference = match closest {
-            Some(index) => {
-                let against = label(&candidates[index].key());
-                findings.extend(compare(&ours, &structures[index], &against));
-                Some((
-                    RevisionRef::of(&candidates[index]),
-                    total(&structures[index]),
-                ))
-            }
-            None => {
-                findings.push(Finding {
-                    severity: Severity::Info,
-                    code: "no_reference",
-                    sku: None,
-                    name: None,
-                    evidence: Evidence::default(),
-                    suggestion: "Mark a released revision of a similar product as reference."
-                        .into(),
-                });
-                None
-            }
-        };
-        let (reference, reference_cost) = match reference {
-            Some((reference, cost)) => (Some(reference), cost),
-            None => (None, None),
-        };
-        Ok(Json(Report {
-            basis: "deterministic",
-            subject: RevisionRef::of(&subject),
-            family,
-            references: candidates.iter().map(|c| label(&c.key())).collect(),
-            cost: total(&ours),
-            reference_cost,
-            reference,
-            findings: sorted(findings),
-        }))
+        evaluate(&app, scope, &bearer, &subject, command.family, &[])
+            .await
+            .map(Json)
     })
     .await
+}
+
+/// The findings for `subject`. A draft is explored with its draft subassemblies; `pending`
+/// adds revisions that are not stored yet, for an import's dry run.
+pub(super) async fn evaluate(
+    app: &App,
+    scope: Scope,
+    bearer: &axum::http::HeaderValue,
+    subject: &BomDoc,
+    family: Option<String>,
+    pending: &[BomDoc],
+) -> Reply<Report> {
+    let (family, candidates) = references(app, scope, subject, family).await?;
+    let mut roots: Vec<Key> = subject.pinned().collect();
+    roots.extend(pending.iter().flat_map(BomDoc::pinned));
+    roots.extend(candidates.iter().flat_map(BomDoc::pinned));
+    let mut all = if subject.status == Status::Draft {
+        working_recipes(app, scope, roots).await?
+    } else {
+        recipes(app, scope, roots).await?
+    };
+    all.extend(
+        pending
+            .iter()
+            .map(|document| (document.key(), document.clone())),
+    );
+    let mut exploded = vec![explode(&all, subject, 1, None)?];
+    for candidate in &candidates {
+        exploded.push(explode(&all, candidate, 1, None)?);
+    }
+    let skus = exploded
+        .iter()
+        .flat_map(|result| result.materials.iter().map(|m| m.sku.clone()));
+    let prices = costs::prices(bearer, scope, skus.collect::<Vec<_>>()).await?;
+    let mut structures: Vec<Vec<Part>> = exploded
+        .into_iter()
+        .map(|mut result| {
+            costs::cost_totals(&mut result.materials, &prices);
+            parts(&result.materials)
+        })
+        .collect();
+    let ours = structures.remove(0);
+    let closest = structures
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, parts)| (shared(&ours, parts), std::cmp::Reverse(*index)))
+        .map(|(index, _)| index);
+    let mut findings = general(&ours);
+    let reference = match closest {
+        Some(index) => {
+            let against = label(&candidates[index].key());
+            findings.extend(compare(&ours, &structures[index], &against));
+            Some((
+                RevisionRef::of(&candidates[index]),
+                total(&structures[index]),
+            ))
+        }
+        None => {
+            findings.push(Finding {
+                severity: Severity::Info,
+                code: "no_reference",
+                sku: None,
+                name: None,
+                evidence: Evidence::default(),
+                suggestion: "Mark a released revision of a similar product as reference.".into(),
+            });
+            None
+        }
+    };
+    let (reference, reference_cost) = match reference {
+        Some((reference, cost)) => (Some(reference), cost),
+        None => (None, None),
+    };
+    Ok(Report {
+        basis: "deterministic",
+        subject: RevisionRef::of(subject),
+        family,
+        references: candidates.iter().map(|c| label(&c.key())).collect(),
+        cost: total(&ours),
+        reference_cost,
+        reference,
+        findings: sorted(findings),
+    })
 }
 
 #[cfg(test)]

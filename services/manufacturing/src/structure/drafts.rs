@@ -3,7 +3,7 @@ use super::{
     ARTICLE_READ, Api, DRAFT, Detail, Issue, RELEASE, Reply, bearer, body,
     engine::{ExplodeError, Recipes, Total, explode},
     model::{BomDoc, Key, Line, MAX_LINES, MAX_PIECES, Source, Status, UNIT, valid_date},
-    path_key, query, recipes, require, store, valid_note, within,
+    path_key, query, recipes, require, store, valid_note, within, working_recipes,
 };
 use crate::{
     App,
@@ -313,7 +313,7 @@ async fn structure_check(
     scope: nabs_identity::Scope,
     document: &BomDoc,
 ) -> Reply<Recipes> {
-    let recipes = recipes(app, scope, document.pinned().collect()).await?;
+    let recipes = working_recipes(app, scope, document.pinned().collect()).await?;
     if !document.lines.is_empty() {
         explode(&recipes, document, CHECK_QUANTITY, None)?;
     }
@@ -345,6 +345,7 @@ fn new_document(scope: nabs_identity::Scope, key: Key, name: String, facts: &Fac
         released_by: None,
         released_at: None,
         reference: None,
+        origin: None,
     }
 }
 
@@ -400,10 +401,7 @@ pub(super) async fn create(
     let key = (command.sku.clone(), command.revision.clone());
     within(async {
         if legacy_pin_taken(&app, scope, &key).await? {
-            return Err(Api::conflict(
-                "pin_exists",
-                "This SKU and revision already exists",
-            ));
+            return Err(pin_exists());
         }
         let facts = article::facts(&bearer, scope, &key.0).await?;
         let facts = usable(facts.as_ref(), &key.0)?;
@@ -440,28 +438,78 @@ pub(super) async fn create(
         if document.based_on_revision.is_some() {
             structure_check(&app, scope, &document).await?;
         }
-        if legacy_pin_taken(&app, scope, &key).await? {
-            return Err(Api::conflict(
-                "pin_exists",
-                "This SKU and revision already exists",
-            ));
-        }
-        let created = store::create_claimed(
-            &app.claims,
-            scope,
-            &key,
-            store::Write::Draft(&app.boms, &document),
-        )
-        .await?;
-        if !created {
-            return Err(Api::conflict(
-                "pin_exists",
-                "This SKU and revision already exists",
-            ));
-        }
+        insert(&app, scope, &key, &document).await?;
         Ok((StatusCode::CREATED, Json(Detail::plain(&document))))
     })
     .await
+}
+
+fn pin_exists() -> Api {
+    Api::conflict("pin_exists", "This SKU and revision already exists")
+}
+
+/// Stores a new draft unless its SKU and revision are taken.
+async fn insert(app: &App, scope: nabs_identity::Scope, key: &Key, document: &BomDoc) -> Reply<()> {
+    if legacy_pin_taken(app, scope, key).await?
+        || !store::create_claimed(
+            &app.claims,
+            scope,
+            key,
+            store::Write::Draft(&app.boms, document),
+        )
+        .await?
+    {
+        return Err(pin_exists());
+    }
+    Ok(())
+}
+
+/// One line of an imported draft: a component, or a subassembly at its revision.
+pub(super) struct Wanted {
+    pub(super) sku: String,
+    pub(super) pieces: u32,
+    pub(super) revision: Option<String>,
+}
+
+/// Creates an imported draft through the same checks as `POST /boms` with lines.
+pub(super) async fn create_imported(
+    app: &App,
+    scope: nabs_identity::Scope,
+    bearer: &axum::http::HeaderValue,
+    key: &Key,
+    wanted: Vec<Wanted>,
+    origin: super::model::Origin,
+) -> Reply<BomDoc> {
+    let candidates: Vec<Candidate> = wanted
+        .into_iter()
+        .map(|line| Candidate {
+            requirement: None,
+            sku: line.sku,
+            pieces: line.pieces,
+            revision: line.revision,
+            unit: None,
+        })
+        .collect();
+    if candidates.len() > MAX_LINES {
+        return Err(Api::invalid(
+            "too_many_lines",
+            "A revision has at most 100 lines",
+        ));
+    }
+    for candidate in &candidates {
+        check_candidate(&key.0, candidate)?;
+    }
+    if legacy_pin_taken(app, scope, key).await? {
+        return Err(pin_exists());
+    }
+    let facts = article::facts(bearer, scope, &key.0).await?;
+    let facts = usable(facts.as_ref(), &key.0)?;
+    let mut document = new_document(scope, key.clone(), facts.name.clone(), &facts);
+    document.origin = Some(origin);
+    document.lines = admit(app, scope, bearer, &document, &candidates).await?;
+    document.line_count = u32::try_from(document.lines.len()).unwrap_or(u32::MAX);
+    insert(app, scope, key, &document).await?;
+    Ok(document)
 }
 
 async fn existing(app: &App, scope: nabs_identity::Scope, key: &Key) -> Reply<BomDoc> {

@@ -56,6 +56,9 @@ pub(crate) struct Access {
     keycloak: Keycloak,
     catalog: &'static Catalog,
     principals_file: PathBuf,
+    /// Where API accesses ask for tokens, and the audience their tokens carry.
+    token_url: String,
+    audience: String,
     /// Subjects and companies of the policy's principals that may manage users: the first
     /// administrators of a company that has no members yet.
     first_administrators: Vec<(Uuid, Uuid, Uuid)>,
@@ -67,6 +70,8 @@ pub(crate) struct Access {
 #[derive(Deserialize)]
 struct Policy {
     issuer: String,
+    #[serde(default)]
+    audience: Option<String>,
     #[serde(default)]
     principals_file: Option<PathBuf>,
     #[serde(default)]
@@ -154,6 +159,11 @@ impl Access {
             keycloak: Keycloak::new(address, realm, client, secret.trim()),
             catalog: Catalog::release(),
             principals_file: file.clone(),
+            token_url: format!(
+                "{}/protocol/openid-connect/token",
+                policy.issuer.trim_end_matches('/')
+            ),
+            audience: policy.audience.clone().unwrap_or_else(|| "nabs".to_owned()),
             first_administrators,
             changes: tokio::sync::Mutex::new(()),
             written: std::sync::Mutex::new(None),
@@ -216,21 +226,47 @@ impl Access {
             .everything()
             .await
             .map_err(|_| invalid("Access store unavailable"))?;
-        let mut companies: BTreeMap<(Uuid, Uuid), (Vec<StoredRole>, Vec<Member>)> = BTreeMap::new();
+        let clients = self
+            .store
+            .clients(None)
+            .await
+            .map_err(|_| invalid("Access store unavailable"))?;
+        type Parts = (Vec<StoredRole>, Vec<Member>, Vec<Member>);
+        let mut companies: BTreeMap<(Uuid, Uuid), Parts> = BTreeMap::new();
         for (company, role) in roles {
             companies.entry(company).or_default().0.push(role);
         }
         for (company, member) in members {
             companies.entry(company).or_default().1.push(member);
         }
+        for client in clients {
+            if let (Ok(tenant), Ok(organization), Ok(subject)) = (
+                Uuid::try_parse(&client.tenant_id),
+                Uuid::try_parse(&client.organization_id),
+                Uuid::try_parse(&client.subject),
+            ) {
+                companies
+                    .entry((tenant, organization))
+                    .or_default()
+                    .2
+                    .push(Member {
+                        subject,
+                        roles: client.roles,
+                        enabled: true,
+                    });
+            }
+        }
         let companies: Vec<Company> = companies
             .into_iter()
-            .map(|((tenant, organization), (roles, members))| Company {
-                tenant,
-                organization,
-                roles: model::roles(self.catalog, &roles),
-                members,
-            })
+            .map(
+                |((tenant, organization), (roles, members, clients))| Company {
+                    tenant,
+                    organization,
+                    roles: model::roles(self.catalog, &roles),
+                    members,
+                    clients,
+                },
+            )
             .collect();
         let principals = model::principals(&companies);
         if principals["principals"]
@@ -670,11 +706,18 @@ impl Access {
                 "Predefined roles can be changed but not deleted.",
             ));
         }
-        if members.iter().any(|member| member.roles.contains(id)) {
+        let clients = self
+            .store
+            .clients(Some(scope))
+            .await
+            .map_err(|_| unavailable())?;
+        if members.iter().any(|member| member.roles.contains(id))
+            || clients.iter().any(|client| client.roles.contains(id))
+        {
             return Err(problem(
                 StatusCode::CONFLICT,
                 "Role in use",
-                "Take this role away from every user before deleting it.",
+                "Take this role away from every user and API access before deleting it.",
             ));
         }
         self.store
@@ -682,6 +725,154 @@ impl Access {
             .await
             .map_err(|_| unavailable())?;
         audit("role_deleted", scope, scope.actor);
+        Ok(())
+    }
+
+    // --- API accesses for other systems -------------------------------------------------
+
+    pub(crate) async fn api_accesses(&self, scope: Scope) -> Result<Vec<ApiAccessView>, Refusal> {
+        let mut clients = self
+            .store
+            .clients(Some(scope))
+            .await
+            .map_err(|_| unavailable())?;
+        clients.sort_by_key(|client| (client.name.to_lowercase(), client.client_id.clone()));
+        Ok(clients.into_iter().map(ApiAccessView::from).collect())
+    }
+
+    async fn api_access(&self, scope: Scope, id: &str) -> Result<store::ClientRecord, Refusal> {
+        self.store
+            .clients(Some(scope))
+            .await
+            .map_err(|_| unavailable())?
+            .into_iter()
+            .find(|client| client.subject == id)
+            .ok_or_else(not_found)
+    }
+
+    /// Create the Keycloak client with the roles; the secret is answered only this once.
+    async fn add_api_access(&self, scope: Scope, request: NewApiAccess) -> Result<Value, Refusal> {
+        let name = model::role_name(&request.name).ok_or_else(|| {
+            problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid API access",
+                "An API access needs a name of 1 to 60 characters.",
+            )
+        })?;
+        let _change = self.changes.lock().await;
+        let (_, views, _) = self.state(scope).await?;
+        let roles = Self::known_roles(&views, &request.roles)?;
+        if roles.is_empty() {
+            return Err(problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Role needed",
+                "Give the API access at least one role.",
+            ));
+        }
+        let existing = self
+            .store
+            .clients(Some(scope))
+            .await
+            .map_err(|_| unavailable())?;
+        if existing.len() >= 50 {
+            return Err(problem(
+                StatusCode::CONFLICT,
+                "Too many API accesses",
+                "A company has at most 50 API accesses.",
+            ));
+        }
+        if existing
+            .iter()
+            .any(|client| client.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(problem(
+                StatusCode::CONFLICT,
+                "Name taken",
+                "Another API access already has this name.",
+            ));
+        }
+        let client_id = format!("api-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let (keycloak_id, subject) = self
+            .keycloak
+            .create_client(&keycloak::NewClient {
+                client_id: &client_id,
+                name: &name,
+                audience: &self.audience,
+            })
+            .await
+            .map_err(keycloak_failure)?;
+        let removed = |refusal: Refusal| async move {
+            let _ = self.keycloak.delete_client(keycloak_id).await;
+            refusal
+        };
+        let secret = match self.keycloak.client_secret(keycloak_id).await {
+            Ok(secret) => secret,
+            Err(failure) => return Err(removed(keycloak_failure(failure)).await),
+        };
+        let record = store::ClientRecord {
+            subject: subject.to_string(),
+            tenant_id: scope.tenant.to_string(),
+            organization_id: scope.organization.to_string(),
+            keycloak_id: keycloak_id.to_string(),
+            client_id,
+            name,
+            roles,
+            created_at: now(),
+            created_by: scope.actor.to_string(),
+            rotated_at: None,
+        };
+        if self.store.put_client(&record).await.is_err() {
+            return Err(removed(unavailable()).await);
+        }
+        self.published().await?;
+        audit_client("api_access_created", scope, &record);
+        Ok(json!({
+            "api_access": ApiAccessView::from(record),
+            "client_secret": secret,
+            "token_url": self.token_url,
+            "takes_effect_within_seconds": TAKES_EFFECT_WITHIN_SECONDS,
+        }))
+    }
+
+    /// A new secret; the old one stops working at once.
+    async fn rotate_api_access(&self, scope: Scope, id: &str) -> Result<Value, Refusal> {
+        let _change = self.changes.lock().await;
+        let mut record = self.api_access(scope, id).await?;
+        let keycloak_id = Uuid::try_parse(&record.keycloak_id).map_err(|_| unavailable())?;
+        let secret = self
+            .keycloak
+            .rotate_secret(keycloak_id)
+            .await
+            .map_err(keycloak_failure)?;
+        record.rotated_at = Some(now());
+        self.store
+            .put_client(&record)
+            .await
+            .map_err(|_| unavailable())?;
+        audit_client("api_access_rotated", scope, &record);
+        Ok(json!({
+            "api_access": ApiAccessView::from(record),
+            "client_secret": secret,
+            "token_url": self.token_url,
+        }))
+    }
+
+    /// Take the grants away first, then delete the client.
+    async fn remove_api_access(&self, scope: Scope, id: &str) -> Result<(), Refusal> {
+        let _change = self.changes.lock().await;
+        let record = self.api_access(scope, id).await?;
+        self.store
+            .delete_client(&record.subject)
+            .await
+            .map_err(|_| unavailable())?;
+        self.published().await?;
+        if let Ok(keycloak_id) = Uuid::try_parse(&record.keycloak_id) {
+            match self.keycloak.delete_client(keycloak_id).await {
+                Ok(()) | Err(Failure::NotFound) => {}
+                Err(failure) => return Err(keycloak_failure(failure)),
+            }
+        }
+        audit_client("api_access_deleted", scope, &record);
         Ok(())
     }
 
@@ -820,6 +1011,58 @@ fn audit(event: &'static str, scope: Scope, subject: Uuid) {
         %subject,
         "Access changed"
     );
+}
+
+fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+fn audit_client(event: &'static str, scope: Scope, client: &store::ClientRecord) {
+    tracing::info!(
+        event,
+        tenant = %scope.tenant,
+        organization = %scope.organization,
+        actor = %scope.actor,
+        subject = %client.subject,
+        client_id = %client.client_id,
+        client_name = %client.name,
+        "API access changed"
+    );
+}
+
+/// An API access as the administrator sees it; never its secret.
+#[derive(Debug, Serialize)]
+pub(crate) struct ApiAccessView {
+    /// The subject of its tokens, which services record as the actor.
+    id: String,
+    client_id: String,
+    name: String,
+    roles: BTreeSet<String>,
+    created_at: String,
+    rotated_at: Option<String>,
+}
+
+impl From<store::ClientRecord> for ApiAccessView {
+    fn from(record: store::ClientRecord) -> Self {
+        Self {
+            id: record.subject,
+            client_id: record.client_id,
+            name: record.name,
+            roles: record.roles,
+            created_at: record.created_at,
+            rotated_at: record.rotated_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewApiAccess {
+    name: String,
+    #[serde(default)]
+    roles: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1125,6 +1368,45 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
                 result(async {
                     let scope = authorized(&access, &headers)?;
                     Ok(Json(access.reset_password(scope, subject(&id)?).await?).into_response())
+                }.await)
+            }),
+        )
+        .route(
+            "/v1/admin/api-accesses",
+            get(|State(access): State<Shared>, headers: HeaderMap| async move {
+                result(async {
+                    let scope = authorized(&access, &headers)?;
+                    Ok(Json(json!({
+                        "api_accesses": access.api_accesses(scope).await?,
+                        "token_url": access.token_url,
+                        "takes_effect_within_seconds": TAKES_EFFECT_WITHIN_SECONDS,
+                    })).into_response())
+                }.await)
+            })
+            .post(|State(access): State<Shared>, request: Request| async move {
+                result(async {
+                    let scope = authorized(&access, request.headers())?;
+                    let wanted = body::<NewApiAccess>(request).await?;
+                    Ok((StatusCode::CREATED, Json(access.add_api_access(scope, wanted).await?)).into_response())
+                }.await)
+            }),
+        )
+        .route(
+            "/v1/admin/api-accesses/{id}",
+            axum::routing::delete(|State(access): State<Shared>, Path(id): Path<String>, headers: HeaderMap| async move {
+                result(async {
+                    let scope = authorized(&access, &headers)?;
+                    access.remove_api_access(scope, &subject(&id)?.to_string()).await?;
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                }.await)
+            }),
+        )
+        .route(
+            "/v1/admin/api-accesses/{id}/secret",
+            post(|State(access): State<Shared>, Path(id): Path<String>, headers: HeaderMap| async move {
+                result(async {
+                    let scope = authorized(&access, &headers)?;
+                    Ok(Json(access.rotate_api_access(scope, &subject(&id)?.to_string()).await?).into_response())
                 }.await)
             }),
         )

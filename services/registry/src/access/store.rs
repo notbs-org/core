@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 const ROLES: &str = "access_roles_v1";
 const MEMBERS: &str = "access_members_v1";
+const CLIENTS: &str = "access_clients_v1";
 
 #[derive(Debug)]
 pub(crate) struct Unavailable;
@@ -22,6 +23,27 @@ pub(crate) struct Unavailable;
 pub(crate) struct Store {
     roles: Collection<RoleRecord>,
     members: Collection<MemberRecord>,
+    clients: Collection<ClientRecord>,
+}
+
+/// An API access of one company: a Keycloak client whose service account is the subject.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClientRecord {
+    /// The service account, which is the subject and actor of the client's tokens.
+    #[serde(rename = "_id")]
+    pub(crate) subject: String,
+    pub(crate) tenant_id: String,
+    pub(crate) organization_id: String,
+    /// Keycloak's id of the client.
+    pub(crate) keycloak_id: String,
+    pub(crate) client_id: String,
+    pub(crate) name: String,
+    pub(crate) roles: BTreeSet<String>,
+    pub(crate) created_at: String,
+    pub(crate) created_by: String,
+    #[serde(default)]
+    pub(crate) rotated_at: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,6 +150,7 @@ impl Store {
         Self {
             roles: database.collection_with_options(ROLES, options()),
             members: database.collection_with_options(MEMBERS, options()),
+            clients: database.collection_with_options(CLIENTS, options()),
         }
     }
 
@@ -264,6 +287,43 @@ impl Store {
         ))
         .await
         .map_err(unavailable)?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// The API accesses of a company, or of every company.
+    pub(crate) async fn clients(
+        &self,
+        scope: Option<Scope>,
+    ) -> Result<Vec<ClientRecord>, Unavailable> {
+        let filter = scope.map_or_else(Document::new, |scope| {
+            doc! {
+                "tenantId": scope.tenant.to_string(),
+                "organizationId": scope.organization.to_string(),
+            }
+        });
+        let cursor = bounded(self.clients.find(filter))
+            .await
+            .map_err(unavailable)?;
+        bounded(cursor.try_collect()).await.map_err(unavailable)
+    }
+
+    pub(crate) async fn put_client(&self, client: &ClientRecord) -> Result<(), Unavailable> {
+        bounded(
+            self.clients
+                .replace_one(doc! { "_id": &client.subject }, client)
+                .upsert(true),
+        )
+        .await
+        .map_err(unavailable)?;
+        Ok(())
+    }
+
+    pub(crate) async fn delete_client(&self, subject: &str) -> Result<(), Unavailable> {
+        bounded(self.clients.delete_one(doc! { "_id": subject }))
+            .await
+            .map_err(unavailable)?;
         Ok(())
     }
 }

@@ -281,6 +281,7 @@ pub(crate) mod fixtures {
             released_by: None,
             released_at: None,
             reference: None,
+            origin: None,
         }
     }
 

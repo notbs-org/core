@@ -224,10 +224,12 @@ pub(crate) async fn update_draft(
     Ok(boms.update_one(filter, update).await?.matched_count == 1)
 }
 
-pub(crate) async fn released_pins(
+/// The stored revisions at `pins`; drafts too when `drafts`.
+async fn stored_pins(
     boms: &Collection<BomDoc>,
     scope: Scope,
     pins: &[Key],
+    drafts: bool,
 ) -> Result<Vec<BomDoc>> {
     let mut found = Vec::new();
     for chunk in pins.chunks(CHUNK) {
@@ -236,14 +238,17 @@ pub(crate) async fn released_pins(
             .map(|(sku, revision)| Bson::Document(doc! { "sku": sku, "revision": revision }))
             .collect();
         let mut filter = base(scope);
-        filter.insert("status", Status::Released.name());
+        if !drafts {
+            filter.insert("status", Status::Released.name());
+        }
         filter.insert("$or", any);
         found.extend(collect(boms, filter).await?);
     }
     Ok(found)
 }
 
-/// Released revisions reachable downward from `roots`, loaded one level per query.
+/// Released revisions reachable downward from `roots`, loaded one level per query; with
+/// `drafts` also draft revisions, so that a draft can be explored before its parts are released.
 /// Pins that `known` already resolves (the legacy catalog) are not requested, but the
 /// pins they return are followed, so a path may pass through legacy and new revisions.
 pub(crate) async fn closure(
@@ -251,6 +256,7 @@ pub(crate) async fn closure(
     scope: Scope,
     roots: Vec<Key>,
     known: &(dyn Fn(&Key) -> Option<Vec<Key>> + Sync),
+    drafts: bool,
 ) -> Result<BTreeMap<Key, BomDoc>> {
     let mut found = BTreeMap::new();
     let mut requested = BTreeSet::new();
@@ -272,7 +278,7 @@ pub(crate) async fn closure(
         if frontier.is_empty() && next.is_empty() {
             break;
         }
-        for document in released_pins(boms, scope, &frontier).await? {
+        for document in stored_pins(boms, scope, &frontier, drafts).await? {
             next.extend(document.pinned());
             found.insert(document.key(), document);
         }

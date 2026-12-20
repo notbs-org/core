@@ -1,0 +1,39 @@
+# Access for other systems
+
+Another system, for example a CAD or PDM system, uses the same API as the Workspace. It signs in
+with an **API access** (OAuth 2.0 client credentials) instead of a person's account.
+
+1. An administrator creates a role with what the system may do, for example for a BOM import:
+   `manufacturing.plan.read`, `manufacturing.bom-revision.draft`, `master-data.article.read`,
+   `master-data.article.register`, `master-data.article-commercial.write` and
+   `master-data.partner.read`. Releasing stays with people.
+2. In *Administration → API accesses* (or `POST /v1/admin/api-accesses`, see
+   [registry-access-v1](../contracts/openapi/registry-access-v1.yaml)) the administrator creates
+   the access with a name and that role. The secret is shown once; rotate it when it is lost.
+   An API access never manages users or the platform.
+3. The system asks Keycloak for a token and calls the API with it and the company headers.
+   Everything it does is recorded with the access's name as the actor.
+
+```sh
+# Synthetic values; the token URL and client_id come from the API access.
+curl -s https://erp.example.com/realms/nabs/protocol/openid-connect/token \
+  -d grant_type=client_credentials \
+  -d client_id=api-3f9a1c7e2b40 \
+  -d client_secret="$NABS_CLIENT_SECRET"
+# {"access_token":"eyJ...","expires_in":900,"token_type":"Bearer",...}
+
+curl -s https://erp.example.com/v1/manufacturing/boms:import?dry_run=true \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "X-Nabs-Tenant: 00000000-0000-4000-8000-000000000001" \
+  -H "X-Nabs-Organization: 00000000-0000-4000-8000-000000000002" \
+  -H "Idempotency-Key: cad-run-1" \
+  -H "Content-Type: application/json" \
+  -d '{"sku":"NM-PACKER","name":"Packaging station","revision":"C","components":[
+        {"sku":"NM-SERVO","name":"Servo motor 0.4 kW","quantity":"2","unit":"EA"}]}'
+```
+
+The BOM import (`importBom` in [manufacturing-v1](../contracts/openapi/manufacturing-v1.yaml))
+registers missing Articles, fills only empty facts, creates draft revisions and answers a report
+with conflicts and the plausibility check. A person releases the draft in the Workspace.
+[`tools/examples/bom-import-csv.py`](../tools/examples/bom-import-csv.py) sends a CSV file with
+the columns `level,sku,name,qty,unit` this way.

@@ -44,7 +44,7 @@ jobs:
           sh scripts/init-dev.sh
           for test in observer_registry inventory inventory_receipt workspace_shortage_inbox workspace_intent \
               assistant_answers preview_receiving_identity procurement article_pim article_attributes \
-              bom_structure documents documents_business documents_mail document_search receipt_transport; do
+              bom_structure bom_import documents documents_business documents_mail document_search receipt_transport; do
             echo "::group::$test"
             "$RUNNER_TEMP/venv/bin/python" "tests/integration/$test.py"
             echo "::endgroup::"

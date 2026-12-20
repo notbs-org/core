@@ -3,7 +3,7 @@ use super::{
     Api, Issue, Reply, costs,
     engine::{Total, TreeNode, explode, label},
     model::{BomDoc, Source, Status},
-    parse_as_of, path_key, query, recipes, require, store, within,
+    parse_as_of, path_key, query, recipes, require, store, within, working_recipes,
 };
 use crate::{App, PLAN_READ, bom::valid_sku};
 use axum::{
@@ -103,7 +103,11 @@ pub(super) async fn explode_revision(
             (Some(revision), true) => revision_or_draft(&app, scope, &params.sku, revision).await?,
             _ => released(&app, scope, &params.sku, params.revision.as_deref(), as_of).await?,
         };
-        let all = recipes(&app, scope, root.pinned().collect()).await?;
+        let all = if root.status == Status::Draft {
+            working_recipes(&app, scope, root.pinned().collect()).await?
+        } else {
+            recipes(&app, scope, root.pinned().collect()).await?
+        };
         let mut result = explode(&all, &root, quantity, as_of)?;
         let cost = match &priced {
             None => None,

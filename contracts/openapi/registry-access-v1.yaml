@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Users and roles
-  version: 1.1.1
+  version: 1.2.0
   description: >
     Registry manages who may do what in a company. Keycloak keeps the accounts
     (name, e-mail, password, enabled); Registry keeps the roles and the role assignments per
@@ -16,6 +16,11 @@ info:
     application/problem+json. Labels of areas and permissions and the names of unchanged
     predefined roles follow Accept-Language (de or en, the first of the two; English otherwise);
     a role name an administrator saved is returned as saved.
+    API accesses let other systems (for example a CAD or PDM system) use the API with the
+    OAuth client credentials grant: Keycloak keeps a confidential client per access, Registry
+    gives its service account the access's roles in this company like a user's, but never
+    registry.users.manage or a platform permission. Its tokens carry the same audience as a
+    user's and the access's name as `name`, which services record as the actor.
 security:
   - bearer: []
 paths:
@@ -284,6 +289,107 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/admin/api-accesses:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listApiAccesses
+      responses:
+        '200':
+          description: The company's API accesses by name, never with a secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [api_accesses, token_url, takes_effect_within_seconds]
+                properties:
+                  api_accesses:
+                    type: array
+                    items: { $ref: '#/components/schemas/ApiAccess' }
+                  token_url: { $ref: '#/components/schemas/TokenUrl' }
+                  takes_effect_within_seconds: { $ref: '#/components/schemas/Effect' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createApiAccess
+      description: >
+        Create the client with at least one of the company's roles. The secret is returned only this
+        once; a lost secret is replaced with rotateApiAccessSecret. A company has at most 50 API accesses
+        with distinct names (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, roles]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 60 }
+                roles: { $ref: '#/components/schemas/RoleIds' }
+            example: { name: CAD import, roles: [cad-import] }
+      responses:
+        '201':
+          description: The API access and its secret, shown only this once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [api_access, client_secret, token_url, takes_effect_within_seconds]
+                properties:
+                  api_access: { $ref: '#/components/schemas/ApiAccess' }
+                  client_secret: { $ref: '#/components/schemas/ClientSecret' }
+                  token_url: { $ref: '#/components/schemas/TokenUrl' }
+                  takes_effect_within_seconds: { $ref: '#/components/schemas/Effect' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/admin/api-accesses/{accessId}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/AccessId'
+    delete:
+      operationId: deleteApiAccess
+      description: Take the grants away and delete the client; its tokens stop working within takes_effect_within_seconds.
+      responses:
+        '204': { description: Deleted. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/admin/api-accesses/{accessId}/secret:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/AccessId'
+    post:
+      operationId: rotateApiAccessSecret
+      description: A new secret, shown only this once; the old one stops working at once. Tokens already issued stay valid until they expire.
+      responses:
+        '200':
+          description: The new secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [api_access, client_secret, token_url]
+                properties:
+                  api_access: { $ref: '#/components/schemas/ApiAccess' }
+                  client_secret: { $ref: '#/components/schemas/ClientSecret' }
+                  token_url: { $ref: '#/components/schemas/TokenUrl' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -309,6 +415,12 @@ components:
       name: roleId
       required: true
       schema: { type: string, minLength: 1, maxLength: 64 }
+    AccessId:
+      in: path
+      name: accessId
+      required: true
+      description: The API access's id, which is the subject and actor of its tokens.
+      schema: { type: string, format: uuid }
     UserId:
       in: path
       name: userId
@@ -329,6 +441,31 @@ components:
               status: { type: integer }
               detail: { type: string }
   schemas:
+    ApiAccess:
+      type: object
+      required: [id, client_id, name, roles, created_at, rotated_at]
+      properties:
+        id: { type: string, format: uuid, description: The subject and ERP actor of its tokens. }
+        client_id: { type: string, description: The OAuth client_id for the token request. }
+        name: { type: string, description: Recorded as the actor name of everything it does. }
+        roles: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        rotated_at: { type: [string, 'null'], format: date-time }
+      example:
+        id: 0c9f6d4e-58a1-4b8e-9f3a-2d7c1e6b5a40
+        client_id: api-3f9a1c7e2b40
+        name: CAD import
+        roles: [cad-import]
+        created_at: '2026-12-20T09:15:00Z'
+        rotated_at: null
+    ClientSecret:
+      type: string
+      minLength: 16
+      description: Shown once; send it only to token_url.
+    TokenUrl:
+      type: string
+      format: uri
+      description: The OAuth 2.0 token endpoint for the client credentials grant.
     Effect:
       type: integer
       minimum: 1
