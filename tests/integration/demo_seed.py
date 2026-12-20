@@ -79,7 +79,8 @@ def check(profile, summary):
     # The order board suggests a next step of each kind the data allows without back-dating.
     board = read(SALES, "/v1/sales/board/sales-order")
     steps = {(card.get("next_step") or {}).get("key", "").rsplit(".", 1)[-1] for card in board["items"]}
-    expected = {"confirm", "order-part", "issue-purchase-order", "expedite-purchase-order", "chase-purchase-order",
+    # Orders from quotations are confirmed at once, so no card waits for confirmation.
+    expected = {"order-part", "issue-purchase-order", "expedite-purchase-order", "chase-purchase-order",
                 "await-goods", "ship", "invoice", "await-payment"}
     assert expected <= steps, (profile, sorted(expected - steps), board.get("incomplete"))
     orders = history["orders"]
