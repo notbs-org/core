@@ -504,13 +504,17 @@ fn catalog_predicate(attribute: Uuid, predicate: &Predicate) -> Result<Document>
             }
         }
         Predicate::Interval(Interval::Integer { min, max }) => {
-            slot.extend(doc! {
-                "nominal.type": "integer",
-                "nominal.value": { "$gte": min, "$lte": max },
-            });
+            let mut range = Document::new();
+            if let Some(min) = min {
+                range.insert("$gte", min);
+            }
+            if let Some(max) = max {
+                range.insert("$lte", max);
+            }
+            slot.extend(doc! { "nominal.type": "integer", "nominal.value": range });
         }
         Predicate::Interval(Interval::Decimal { min, max, unit }) => {
-            return decimal_interval_predicate(attribute, min, max, unit);
+            return decimal_interval_predicate(attribute, min.as_deref(), max.as_deref(), unit);
         }
     }
     Ok(doc! { "body.values": { "$elemMatch": slot } })
@@ -518,8 +522,8 @@ fn catalog_predicate(attribute: Uuid, predicate: &Predicate) -> Result<Document>
 
 fn decimal_interval_predicate(
     attribute: Uuid,
-    min: &str,
-    max: &str,
+    min: Option<&str>,
+    max: Option<&str>,
     unit: &str,
 ) -> Result<Document> {
     // At most 18 whole and 6 fractional digits fit exactly in Decimal128.
@@ -529,6 +533,13 @@ fn decimal_interval_predicate(
             .parse::<Decimal128>()
             .map_err(|_| mongodb::error::Error::custom("Invalid catalog interval bound"))
     };
+    let mut within = vec![doc! { "$ne": ["$$value", null] }];
+    if let Some(min) = min {
+        within.push(doc! { "$gte": ["$$value", bound(min)?] });
+    }
+    if let Some(max) = max {
+        within.push(doc! { "$lte": ["$$value", bound(max)?] });
+    }
     Ok(doc! { "$expr": { "$anyElementTrue": [{ "$map": {
         "input": "$body.values",
         "as": "slot",
@@ -545,11 +556,7 @@ fn decimal_interval_predicate(
                     "onError": null,
                     "onNull": null,
                 } } },
-                "in": { "$and": [
-                    { "$ne": ["$$value", null] },
-                    { "$gte": ["$$value", bound(min)?] },
-                    { "$lte": ["$$value", bound(max)?] },
-                ] },
+                "in": { "$and": within },
             } },
             false,
         ] },

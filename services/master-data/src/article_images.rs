@@ -267,9 +267,22 @@ fn text(value: &str, max: usize, allow_newline: bool) -> Option<String> {
     valid.then(|| value.to_owned())
 }
 
-fn alt_text(value: &str) -> Result<String, &'static str> {
-    text(value, MAX_ALT_CHARS, false)
-        .ok_or("Alternative text must be 1 to 250 characters without control characters")
+/// `None` when omitted: the image is then described by the Article name.
+fn alt_text(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    value
+        .map(|value| {
+            text(value, MAX_ALT_CHARS, false)
+                .ok_or("Alternative text must be 1 to 250 characters without control characters")
+        })
+        .transpose()
+}
+
+/// The Article name as alternative text, cut to the longest one allowed.
+fn named(name: Option<String>) -> String {
+    name.unwrap_or_default()
+        .chars()
+        .take(MAX_ALT_CHARS)
+        .collect()
 }
 
 fn description(value: Option<&str>) -> Result<Option<String>, &'static str> {
@@ -373,7 +386,7 @@ enum Operation {
     },
     Describe {
         image: Uuid,
-        alt_text: String,
+        alt_text: Option<String>,
         description: Option<String>,
     },
     MakePrimary(Uuid),
@@ -386,7 +399,7 @@ struct Plan {
     order: Vec<Uuid>,
     insert: Option<ImageRecord>,
     delete: Option<Uuid>,
-    describe: Option<(Uuid, String, Option<String>)>,
+    describe: Option<(Uuid, Option<String>, Option<String>)>,
 }
 
 enum PlanError {
@@ -475,6 +488,8 @@ async fn load(
 struct Counters {
     #[serde(default)]
     management: Option<crate::article_management::Management>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 async fn attempt(
@@ -490,7 +505,7 @@ async fn attempt(
         .articles()
         .clone_with_type::<Counters>()
         .find_one(selector.clone())
-        .projection(doc! { "management": 1 })
+        .projection(doc! { "management": 1, "name": 1 })
         .session(&mut *session)
         .await?
     else {
@@ -526,6 +541,7 @@ async fn attempt(
         records.retain(|record| record.id != removed);
     }
     if let Some((image, alt, text)) = &plan.describe {
+        let alt = &alt.clone().unwrap_or_else(|| named(found.name.clone()));
         let mut set = doc! { "alt_text": alt };
         let mut update = Document::new();
         match text {
@@ -681,7 +697,7 @@ async fn list(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UploadQuery {
-    alt_text: String,
+    alt_text: Option<String>,
     description: Option<String>,
     #[serde(default)]
     primary: bool,
@@ -703,7 +719,7 @@ async fn upload(
         return problem(StatusCode::BAD_REQUEST, "Invalid image upload parameters");
     };
     let (alt, text) = match (
-        alt_text(&query.alt_text),
+        alt_text(query.alt_text.as_deref()),
         description(query.description.as_deref()),
     ) {
         (Ok(alt), Ok(text)) => (alt, text),
@@ -775,8 +791,8 @@ async fn upload(
             );
         }
     };
-    match precheck(&store, scope, article, query.expected_images_revision).await {
-        Ok(Precheck::Ready) => {}
+    let name = match precheck(&store, scope, article, query.expected_images_revision).await {
+        Ok(Precheck::Ready(name)) => name,
         Ok(Precheck::Missing) => return problem(StatusCode::NOT_FOUND, "Article not found"),
         Ok(Precheck::Stale) => {
             return problem(
@@ -791,7 +807,7 @@ async fn upload(
             );
         }
         Err(error) => return unavailable("precheck_article_image", error),
-    }
+    };
     let image_id = Uuid::new_v4();
     let object_key = format!(
         "articles/{}/{}/{}/{}",
@@ -840,7 +856,7 @@ async fn upload(
         organization_id: scope.organization,
         article_id: article,
         position: 0,
-        alt_text: alt,
+        alt_text: alt.unwrap_or_else(|| named(name)),
         description: text,
         content_type: declared.media_type().to_owned(),
         size_bytes: i64::try_from(body.len()).unwrap_or(i64::MAX),
@@ -897,7 +913,8 @@ async fn discard(storage: &ObjectStorage, database: &Database, keys: &[String]) 
 }
 
 enum Precheck {
-    Ready,
+    /// With the Article name.
+    Ready(Option<String>),
     Missing,
     Stale,
     Full,
@@ -913,7 +930,7 @@ async fn precheck(
         .articles()
         .clone_with_type::<Counters>()
         .find_one(Store::scoped_id(scope, article))
-        .projection(doc! { "management": 1 })
+        .projection(doc! { "management": 1, "name": 1 })
         .max_time(Duration::from_secs(2))
         .await?;
     Ok(match found {
@@ -925,7 +942,7 @@ async fn precheck(
             } else if management.image_count as usize >= MAX_IMAGES_PER_ARTICLE {
                 Precheck::Full
             } else {
-                Precheck::Ready
+                Precheck::Ready(found.name)
             }
         }
     })
@@ -935,7 +952,7 @@ async fn precheck(
 #[serde(deny_unknown_fields)]
 struct Describe {
     expected_images_revision: u32,
-    alt_text: String,
+    alt_text: Option<String>,
     description: Option<String>,
 }
 
@@ -957,7 +974,7 @@ async fn update(
         Err(error) => return json_error(&error),
     };
     let (alt, text) = match (
-        alt_text(&command.alt_text),
+        alt_text(command.alt_text.as_deref()),
         description(command.description.as_deref()),
     ) {
         (Ok(alt), Ok(text)) => (alt, text),
@@ -1312,10 +1329,15 @@ mod tests {
 
     #[test]
     fn descriptions_are_trimmed_and_bounded() {
-        assert_eq!(alt_text("  Front view  ").unwrap(), "Front view");
-        assert!(alt_text("").is_err());
-        assert!(alt_text("a\u{0}b").is_err());
-        assert!(alt_text(&"x".repeat(251)).is_err());
+        assert_eq!(
+            alt_text(Some("  Front view  ")).unwrap().as_deref(),
+            Some("Front view")
+        );
+        assert_eq!(alt_text(None), Ok(None));
+        assert!(alt_text(Some("")).is_err());
+        assert!(alt_text(Some("a\u{0}b")).is_err());
+        assert!(alt_text(Some(&"x".repeat(251))).is_err());
+        assert_eq!(named(Some("y".repeat(300))).chars().count(), 250);
         assert_eq!(description(None), Ok(None));
         assert_eq!(description(Some("  ")), Ok(None));
         assert!(description(Some(&"x".repeat(1001))).is_err());

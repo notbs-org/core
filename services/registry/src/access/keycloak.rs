@@ -232,21 +232,24 @@ impl Keycloak {
     /// Create an enabled account; a `temporary` password must be replaced at the first sign-in.
     pub(crate) async fn create(
         &self,
-        first_name: &str,
-        last_name: &str,
+        first_name: Option<&str>,
+        last_name: Option<&str>,
         email: &str,
         password: &str,
         temporary: bool,
     ) -> Result<Uuid, Failure> {
-        let body = json!({
+        let mut body = json!({
             "username": email,
             "email": email,
             "emailVerified": true,
-            "firstName": first_name,
-            "lastName": last_name,
             "enabled": true,
             "credentials": [{"type": "password", "value": password, "temporary": temporary}],
         });
+        for (key, name) in [("firstName", first_name), ("lastName", last_name)] {
+            if let Some(name) = name {
+                body[key] = json!(name);
+            }
+        }
         match self.admin(Method::POST, "/users", Some(body)).await? {
             (StatusCode::CREATED, location) => std::str::from_utf8(&location)
                 .ok()

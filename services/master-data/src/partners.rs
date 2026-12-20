@@ -50,15 +50,45 @@ pub(crate) struct RegisterPartner {
     pub(crate) profile: Option<Profile>,
 }
 
+/// Without contact the partner has no contact person; omitted terms get the company's defaults
+/// ([`DEFAULT_PAYMENT_DAYS`], [`DEFAULT_CURRENCY`], the language of the billing country).
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
-    pub(crate) contact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) contact: Option<String>,
     pub(crate) address: Address,
     pub(crate) delivery_address: Address,
+    #[serde(default = "default_payment_days")]
     pub(crate) payment_days: u16,
+    #[serde(default = "default_currency")]
     pub(crate) currency: String,
+    /// Empty only between reading a command and [`Profile::complete`].
+    #[serde(default)]
     pub(crate) language: String,
+}
+
+/// Payment terms a partner gets unless agreed otherwise.
+pub(crate) const DEFAULT_PAYMENT_DAYS: u16 = 30;
+/// The currency Sales and Procurement trade in.
+pub(crate) const DEFAULT_CURRENCY: &str = "EUR";
+
+fn default_payment_days() -> u16 {
+    DEFAULT_PAYMENT_DAYS
+}
+
+fn default_currency() -> String {
+    DEFAULT_CURRENCY.to_owned()
+}
+
+/// The document language for a partner in this country: German where it is an official
+/// language, English elsewhere.
+pub(crate) fn default_language(country: &str) -> String {
+    match country {
+        "DE" | "AT" | "CH" | "LI" | "LU" => "de",
+        _ => "en",
+    }
+    .to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -101,11 +131,18 @@ impl Address {
 }
 
 impl Profile {
+    /// Fills an omitted language from the billing country.
+    fn complete(&mut self) {
+        if self.language.is_empty() {
+            self.language = default_language(&self.address.country);
+        }
+    }
+
     fn is_valid(&self) -> bool {
         self.address.is_valid()
             && self.delivery_address.is_valid()
             && valid_profile_details(
-                &self.contact,
+                self.contact.as_deref(),
                 self.payment_days,
                 &self.currency,
                 &self.language,
@@ -113,8 +150,13 @@ impl Profile {
     }
 }
 
-fn valid_profile_details(contact: &str, payment_days: u16, currency: &str, language: &str) -> bool {
-    text(contact)
+fn valid_profile_details(
+    contact: Option<&str>,
+    payment_days: u16,
+    currency: &str,
+    language: &str,
+) -> bool {
+    contact.is_none_or(text)
         && payment_days <= 365
         && currency.len() == 3
         && currency.bytes().all(|c| c.is_ascii_uppercase())
@@ -161,7 +203,7 @@ struct PartnerView {
 }
 
 impl Partner {
-    fn new(scope: Scope, details: RegisterPartner) -> Result<Self, &'static str> {
+    fn new(scope: Scope, mut details: RegisterPartner) -> Result<Self, &'static str> {
         if !valid_code(&details.code) {
             return Err("Partner code must have 1-32 uppercase ASCII letters, digits or hyphens");
         }
@@ -174,6 +216,9 @@ impl Partner {
             [_] => {}
             [first, second] if first != second => {}
             _ => return Err("Choose customer, supplier, or both without duplicates"),
+        }
+        if let Some(profile) = details.profile.as_mut() {
+            profile.complete();
         }
         if details
             .profile
@@ -470,13 +515,18 @@ pub(crate) struct UpdateDetails {
     profile_details: Option<ProfileDetails>,
 }
 
+/// Omitted fields get the same defaults as at registration.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfileDetails {
-    contact: String,
+    #[serde(default)]
+    contact: Option<String>,
+    #[serde(default = "default_payment_days")]
     payment_days: u16,
+    #[serde(default = "default_currency")]
     currency: String,
-    language: String,
+    #[serde(default)]
+    language: Option<String>,
 }
 
 enum Change {
@@ -498,10 +548,10 @@ pub(crate) async fn update_details(
     if !text(&command.name)
         || command.profile_details.as_ref().is_some_and(|profile| {
             !valid_profile_details(
-                &profile.contact,
+                profile.contact.as_deref(),
                 profile.payment_days,
                 &profile.currency,
-                &profile.language,
+                profile.language.as_deref().unwrap_or("de"),
             )
         })
     {
@@ -586,11 +636,23 @@ impl Change {
                 );
                 fields.insert("name", details.name);
                 match (details.profile_details, &current.addresses) {
-                    (Some(profile), _) if current.details.profile.is_some() => {
-                        fields.insert("profile.contact", profile.contact);
+                    (Some(profile), _) if let Some(stored) = &current.details.profile => {
+                        match profile.contact {
+                            Some(contact) => {
+                                fields.insert("profile.contact", contact);
+                            }
+                            None => {
+                                update.insert("$unset", doc! { "profile.contact": "" });
+                            }
+                        }
                         fields.insert("profile.payment_days", i32::from(profile.payment_days));
                         fields.insert("profile.currency", profile.currency);
-                        fields.insert("profile.language", profile.language);
+                        fields.insert(
+                            "profile.language",
+                            profile
+                                .language
+                                .unwrap_or_else(|| default_language(&stored.address.country)),
+                        );
                     }
                     // The first contact and payment terms turn the addresses into a profile.
                     (Some(profile), Some(addresses)) => {
@@ -600,7 +662,9 @@ impl Change {
                             delivery_address: addresses.delivery.clone(),
                             payment_days: profile.payment_days,
                             currency: profile.currency,
-                            language: profile.language,
+                            language: profile
+                                .language
+                                .unwrap_or_else(|| default_language(&addresses.billing.country)),
                         };
                         fields.insert("profile", bson::to_document(&profile)?);
                         update.insert("$unset", doc! { "addresses": "" });

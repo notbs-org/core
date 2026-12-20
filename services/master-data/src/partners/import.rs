@@ -126,7 +126,7 @@ fn wanted(row: &Row) -> Result<Wanted, Vec<String>> {
             0
         });
         let profile = Profile {
-            contact: cell("contact"),
+            contact: Some(cell("contact")),
             delivery_address: address.clone(),
             address,
             payment_days,
@@ -134,7 +134,7 @@ fn wanted(row: &Row) -> Result<Wanted, Vec<String>> {
             language: cell("language").to_lowercase(),
         };
         if !valid_profile_details(
-            &profile.contact,
+            profile.contact.as_deref(),
             profile.payment_days,
             &profile.currency,
             &profile.language,
@@ -274,7 +274,7 @@ async fn update(
                 contact: profile.contact,
                 payment_days: profile.payment_days,
                 currency: profile.currency,
-                language: profile.language,
+                language: Some(profile.language),
             }),
         };
         send(&mut revision, Change::Details(details)).await?;

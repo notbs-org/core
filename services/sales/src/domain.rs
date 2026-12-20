@@ -210,7 +210,8 @@ pub(crate) struct Address {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Profile {
-    contact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contact: Option<String>,
     address: Address,
     delivery_address: Address,
     payment_days: u16,

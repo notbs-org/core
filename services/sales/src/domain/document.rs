@@ -172,12 +172,17 @@ impl Heading {
             recipient: Recipient {
                 label: label.to_owned(),
                 name: customer.name.clone(),
-                lines: vec![
-                    format!("Attn. {}", customer.profile.contact),
-                    address.street.clone(),
-                    format!("{} {}", address.postal_code, address.city),
-                    address.country.clone(),
-                ],
+                lines: customer
+                    .profile
+                    .contact
+                    .iter()
+                    .map(|contact| format!("Attn. {contact}"))
+                    .chain([
+                        address.street.clone(),
+                        format!("{} {}", address.postal_code, address.city),
+                        address.country.clone(),
+                    ])
+                    .collect(),
             },
         }
     }

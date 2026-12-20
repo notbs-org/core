@@ -652,7 +652,8 @@ paths:
         Each trade increment multiplied by its factor must produce an exact positive multiple of
         the stock increment within the quantity bounds. If both trade roles use the same unit,
         their increments and ratios must agree. All unit codes must be registered in scope.
-        The stock increment is explicit; it is never derived from a legacy rule scale.
+        An omitted increment or stock_per_unit is 1; the stock increment is never derived
+        from a legacy rule scale.
         This operation does not change legacy pack rules or any quote or posting operations.
       requestBody:
         required: true
@@ -1655,8 +1656,7 @@ paths:
       parameters:
         - in: query
           name: alt_text
-          required: true
-          description: Accessible alternative text, 1 to 250 characters.
+          description: Accessible alternative text, 1 to 250 characters. Omitted, the Article name is used.
           schema: { type: string, minLength: 1, maxLength: 250 }
         - in: query
           name: description
@@ -2213,7 +2213,9 @@ paths:
         Replace the name and optionally the non-address fields of an existing
         profile at the expected partner revision. Requires `master-data.partner.details.write`.
         Code, identity, roles and addresses are unchanged. Omitting profile_details
-        or sending null preserves all profile fields. A partner without a profile
+        or sending null preserves all profile fields. Within profile_details an omitted
+        contact removes it and omitted terms get the company defaults (30 days, EUR, the
+        language of the billing country). A partner without a profile
         gets one from its first profile_details, built from its current billing and
         delivery addresses. A stale revision, or profile_details for a partner with
         neither a profile nor addresses, returns 409 and makes no change.
@@ -3165,7 +3167,9 @@ components:
       oneOf:
         - type: object
           additionalProperties: false
-          required: [attribute_id, type, min, max]
+          description: One bound is enough; a missing bound leaves that side open.
+          required: [attribute_id, type]
+          anyOf: [{ required: [min] }, { required: [max] }]
           properties:
             attribute_id: { $ref: '#/components/schemas/ClassificationId' }
             type: { const: integer_interval }
@@ -3173,7 +3177,9 @@ components:
             max: { type: integer, minimum: -2147483648, maximum: 2147483647 }
         - type: object
           additionalProperties: false
-          required: [attribute_id, type, min, max, unit]
+          description: One bound is enough; a missing bound leaves that side open.
+          required: [attribute_id, type, unit]
+          anyOf: [{ required: [min] }, { required: [max] }]
           properties:
             attribute_id: { $ref: '#/components/schemas/ClassificationId' }
             type: { const: decimal_interval }
@@ -3384,18 +3390,32 @@ components:
       required: [expected_revision, stock]
       properties:
         expected_revision: { type: integer, minimum: 0, maximum: 2147483647 }
-        stock: { $ref: '#/components/schemas/ArticleStockUnit' }
+        stock:
+          type: object
+          additionalProperties: false
+          required: [unit]
+          properties:
+            unit: { $ref: '#/components/schemas/PackUnitCode' }
+            increment: { $ref: '#/components/schemas/PositiveUnitDecimal', default: '1' }
         purchase:
           type: [object, 'null']
           additionalProperties: false
-          required: [pack_rule_revision, increment]
+          required: [pack_rule_revision]
           properties:
             pack_rule_revision: { $ref: '#/components/schemas/PackRevision' }
-            increment: { $ref: '#/components/schemas/PositiveUnitDecimal' }
+            increment: { $ref: '#/components/schemas/PositiveUnitDecimal', default: '1' }
         sales:
           anyOf:
-            - $ref: '#/components/schemas/ArticleTradeUnit'
-              unevaluatedProperties: false
+            - type: object
+              additionalProperties: false
+              required: [unit]
+              properties:
+                unit: { $ref: '#/components/schemas/PackUnitCode' }
+                increment: { $ref: '#/components/schemas/PositiveUnitDecimal', default: '1' }
+                stock_per_unit:
+                  $ref: '#/components/schemas/PositiveUnitDecimal'
+                  default: '1'
+                  description: Quantity in the configured stock unit per one sales unit.
             - type: 'null'
     ArticleUnitRoles:
       type: object
@@ -3766,10 +3786,10 @@ components:
     DescribeArticleImage:
       type: object
       additionalProperties: false
-      required: [expected_images_revision, alt_text]
+      required: [expected_images_revision]
       properties:
         expected_images_revision: { type: integer, minimum: 0 }
-        alt_text: { type: string, minLength: 1, maxLength: 250 }
+        alt_text: { type: string, minLength: 1, maxLength: 250, description: 'Omitted, the Article name is used.' }
         description: { type: [string, 'null'], maxLength: 1000 }
     ReorderArticleImages:
       type: object

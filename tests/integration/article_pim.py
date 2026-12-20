@@ -420,7 +420,7 @@ def image_checks(call, s3, mongo, internal):
     revision = listing["images_revision"]
 
     def upload(data, kind="image/png", *, revision, alt="Front view", **extra):
-        query = urlencode({"alt_text": alt, "expected_images_revision": revision, **extra})
+        query = urlencode({**({"alt_text": alt} if alt else {}), "expected_images_revision": revision, **extra})
         return call("POST", f"{path}?{query}", data, content_type=kind)
 
     invalid_image_checks(call, s3, upload, revision)
@@ -434,10 +434,14 @@ def image_checks(call, s3, mongo, internal):
     thumb = first["items"][0]["thumbnail"]
     assert (thumb["width"], thumb["height"]) == (4, 3), "small images are not enlarged"
     assert thumb["url"] == f"{path}/{first_id}/thumbnail"
-    second = upload(JPEG, "image/jpeg", revision=first["images_revision"], alt="Side view")
+    second = upload(JPEG, "image/jpeg", revision=first["images_revision"], alt=None)
     assert second[0] == 201, second
     second = second[2]
     assert (second["items"][1]["width"], second["items"][1]["height"]) == (16, 12)
+    assert second["items"][1]["alt_text"] == "Image article", "without alt text the Article name describes it"
+    second = call.ok(200, "PUT", f"{path}/{second['created_image_id']}", {
+        "expected_images_revision": second["images_revision"], "alt_text": "Side view"})
+    second["created_image_id"] = second["items"][1]["id"]
     third = upload(WEBP, "image/webp", revision=second["images_revision"], alt="Detail", primary="true")
     assert third[0] == 201, third
     third = third[2]

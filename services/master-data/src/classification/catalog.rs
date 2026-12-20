@@ -278,7 +278,7 @@ mod tests {
                 && matches!(
                     predicate,
                     Predicate::Interval(Interval::Decimal { min, max, unit })
-                        if min == "9.999999" && max == "10" && unit == "G"
+                        if min.as_deref() == Some("9.999999") && max.as_deref() == Some("10") && unit == "G"
                 )
         }));
     }

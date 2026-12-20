@@ -173,22 +173,21 @@ fn prepare_change(
         "Welche Rollen meinst du? Bitte nenne die genauen Namen.",
     ))?;
     let (kind, path, person, mut body, previous) = if change.action == Action::Add {
-        let (name, email) = change
-            .person
-            .strip_suffix(')')
-            .and_then(|s| s.rsplit_once('('))
-            .and_then(|(n, e)| Some((n.trim(), model::email(e)?)))
-            .ok_or((
-                "What is the person’s email address? Add it in parentheses after their name.",
-                "Wie lautet die E-Mail-Adresse? Ergänze sie in Klammern nach dem Namen.",
-            ))?;
-        let (first, last) = name
-            .split_once(' ')
-            .and_then(|(f, l)| Some((model::person_name(f)?, model::person_name(l)?)))
-            .ok_or((
-                "What are their first and last names?",
-                "Wie lauten Vor- und Nachname?",
-            ))?;
+        // "First Last (mail)" or just the mail address: names are optional.
+        let person = change.person.trim();
+        let (name, email) = match person.strip_suffix(')').and_then(|s| s.rsplit_once('(')) {
+            Some((name, email)) => (name.trim(), model::email(email)),
+            None => ("", model::email(person)),
+        };
+        let email = email.ok_or((
+            "What is the person’s email address? Add it in parentheses after their name.",
+            "Wie lautet die E-Mail-Adresse? Ergänze sie in Klammern nach dem Namen.",
+        ))?;
+        let (first, last) = match name.split_once(' ') {
+            _ if name.is_empty() => (None, None),
+            Some((first, last)) => (model::person_name(first), model::person_name(last)),
+            None => (model::person_name(name), None),
+        };
         if users.iter().any(|u| {
             u.email
                 .as_ref()
@@ -203,7 +202,11 @@ fn prepare_change(
         (
             Kind::AddUser,
             USERS.to_owned(),
-            format!("{first} {last} ({email})"),
+            if name.is_empty() {
+                email.clone()
+            } else {
+                format!("{name} ({email})")
+            },
             json!({"first_name":first,"last_name":last,"email":email}),
             BTreeSet::new(),
         )

@@ -132,7 +132,8 @@ impl Printed {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PostalAddress {
-    pub contact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
     pub street: String,
     pub postal_code: String,
     pub city: String,
@@ -1755,7 +1756,7 @@ mod tests {
         issued.lines[0].line.supplier_article_number = Some("SUP-4711".into());
         if let Some(issued) = issued.issued.as_mut() {
             issued.printed.supplier_address = Some(PostalAddress {
-                contact: "Erika Muster".into(),
+                contact: Some("Erika Muster".into()),
                 street: "Lieferweg 1".into(),
                 postal_code: "12345".into(),
                 city: "Musterstadt".into(),

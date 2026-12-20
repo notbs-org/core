@@ -13,7 +13,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["contact", "payment_days", "currency", "language"],
+          "description": "Replaces the contact and terms. An omitted contact removes it; omitted terms get the company defaults as at registration (partner-profile-v1.json).",
           "properties": {
             "contact": { "$ref": "register-partner-v1.json#/properties/name" },
             "payment_days": { "$ref": "partner-profile-v1.json#/properties/payment_days" },

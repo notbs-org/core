@@ -150,7 +150,9 @@ paths:
         '503': { $ref: '#/components/responses/Problem' }
     post:
       operationId: addAccessUser
-      description: Create the account with a temporary first password and give it roles.
+      description: >
+        Create the account with a temporary first password and give it roles. Only the e-mail
+        address is required; without names, lists show the e-mail address.
       requestBody:
         required: true
         content:
@@ -158,10 +160,10 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [first_name, last_name, email]
+              required: [email]
               properties:
-                first_name: { type: string, minLength: 1, maxLength: 100 }
-                last_name: { type: string, minLength: 1, maxLength: 100 }
+                first_name: { type: [string, 'null'], maxLength: 100, description: Blank means none. }
+                last_name: { type: [string, 'null'], maxLength: 100, description: Blank means none. }
                 email: { type: string, format: email, maxLength: 254 }
                 roles: { $ref: '#/components/schemas/RoleIds' }
             example: { first_name: Max, last_name: Muster, email: max.muster@example.com, roles: [purchasing] }

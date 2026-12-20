@@ -936,7 +936,7 @@ pub(super) mod tests {
         let (draft, saved, _) = fixture(true);
         let mut batch = Batch::form(&draft, &saved, ORIGIN, APPROVED, Uuid::new_v4).unwrap();
         let address = PostalAddress {
-            contact: "Synthetic Buyer".into(),
+            contact: Some("Synthetic Buyer".into()),
             street: "Example Street 1".into(),
             postal_code: "12345".into(),
             city: "Example City".into(),

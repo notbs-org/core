@@ -48,7 +48,9 @@ pub struct Addresses {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProfileDetails {
-    pub contact: String,
+    /// The contact person, when the partner names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
     pub payment_days: u16,
     pub currency: String,
     pub language: String,
@@ -79,7 +81,7 @@ impl Address {
 
 impl ProfileDetails {
     fn validate(&self) -> Result<(), ValidationError> {
-        if valid_text(&self.contact)
+        if self.contact.as_deref().is_none_or(valid_text)
             && self.payment_days <= 365
             && self.currency.len() == 3
             && self.currency.bytes().all(|byte| byte.is_ascii_uppercase())

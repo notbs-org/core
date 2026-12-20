@@ -29,10 +29,16 @@ const SCALE: u8 = 6;
 const DECIMAL_FACTOR: i128 = 1_000_000;
 const MAX_QUANTITY: i128 = 10_i128.pow(24) - 1;
 
+/// Omitted increments and factors are 1.
+fn one() -> String {
+    "1".into()
+}
+
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct StockUnit {
     unit: String,
+    #[serde(default = "one")]
     increment: String,
 }
 
@@ -56,7 +62,9 @@ impl StockUnit {
 #[serde(deny_unknown_fields)]
 struct TradeUnit {
     unit: String,
+    #[serde(default = "one")]
     increment: String,
+    #[serde(default = "one")]
     stock_per_unit: String,
 }
 
@@ -64,6 +72,7 @@ struct TradeUnit {
 #[serde(deny_unknown_fields)]
 struct PurchaseOverride {
     pack_rule_revision: i32,
+    #[serde(default = "one")]
     increment: String,
 }
 

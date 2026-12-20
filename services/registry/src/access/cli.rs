@@ -148,8 +148,8 @@ pub(crate) async fn run(access: &Arc<Access>, invocation: Invocation) -> (Value,
                     .add_user(
                         scope,
                         NewUser {
-                            first_name: option("first-name"),
-                            last_name: option("last-name"),
+                            first_name: Some(option("first-name")),
+                            last_name: Some(option("last-name")),
                             email: option("email"),
                             roles,
                             password,

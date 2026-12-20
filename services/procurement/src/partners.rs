@@ -98,7 +98,8 @@ struct Postal {
 
 #[derive(Deserialize)]
 struct PostalProfile {
-    contact: String,
+    #[serde(default)]
+    contact: Option<String>,
     address: PostalLines,
 }
 
@@ -219,8 +220,8 @@ mod tests {
         });
         let address = decode(&partner).unwrap().unwrap();
         assert_eq!(
-            (address.contact.as_str(), address.street.as_str()),
-            ("Erika Muster", "Lieferweg 1")
+            (address.contact.as_deref(), address.street.as_str()),
+            (Some("Erika Muster"), "Lieferweg 1")
         );
         partner["roles"] = json!(["customer"]);
         assert_eq!(decode(&partner), Err(Failure::Invalid));

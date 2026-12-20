@@ -70,12 +70,16 @@ fn letter(order: &Printable) -> Letter {
     let lines = order
         .supplier_address
         .map(|address| {
-            vec![
-                format!("Attn. {}", address.contact),
-                address.street.clone(),
-                format!("{} {}", address.postal_code, address.city),
-                address.country.clone(),
-            ]
+            address
+                .contact
+                .iter()
+                .map(|contact| format!("Attn. {contact}"))
+                .chain([
+                    address.street.clone(),
+                    format!("{} {}", address.postal_code, address.city),
+                    address.country.clone(),
+                ])
+                .collect()
         })
         .unwrap_or_default();
     Letter {

@@ -263,7 +263,11 @@ impl Attribute {
 
     pub(super) fn compatible_interval(&self, interval: &Interval) -> bool {
         match (&self.constraint, interval) {
-            (Constraint::Integer { .. }, Interval::Integer { min, max }) => min <= max,
+            (Constraint::Integer { .. }, Interval::Integer { min, max }) => match (min, max) {
+                (Some(min), Some(max)) => min <= max,
+                (None, None) => false,
+                _ => true,
+            },
             (
                 Constraint::Decimal { unit, .. },
                 Interval::Decimal {
@@ -273,9 +277,13 @@ impl Attribute {
                 },
             ) => {
                 unit == actual
-                    && valid_decimal(min)
-                    && valid_decimal(max)
-                    && !compare_decimal(min, max).is_gt()
+                    && (min.is_some() || max.is_some())
+                    && min.as_deref().is_none_or(valid_decimal)
+                    && max.as_deref().is_none_or(valid_decimal)
+                    && match (min, max) {
+                        (Some(min), Some(max)) => !compare_decimal(min, max).is_gt(),
+                        _ => true,
+                    }
             }
             _ => false,
         }
@@ -387,15 +395,16 @@ pub(super) enum Nominal {
     MultiSelect { values: Vec<String> },
 }
 
+/// One bound is enough; a missing bound leaves that side open.
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub(super) enum Interval {
     #[serde(rename = "integer_interval")]
-    Integer { min: i32, max: i32 },
+    Integer { min: Option<i32>, max: Option<i32> },
     #[serde(rename = "decimal_interval")]
     Decimal {
-        min: String,
-        max: String,
+        min: Option<String>,
+        max: Option<String>,
         unit: String,
     },
 }

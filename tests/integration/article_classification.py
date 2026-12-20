@@ -499,10 +499,11 @@ def exercise(request):
         (mass_interval("8.5", "10", attribute_id=material), 422),
         (mass_interval("8.5", "10", attribute_id=poles), 422),
         (mass_interval(8.5, "10"), 400),
-        (mass_interval("8.5", None), 400),
+        (mass_interval("8.5", None), 200),
+        ({key: val for key, val in window.items() if key not in ("min", "max")}, 422),
         (mass_interval("8.5", "10", value="8.5"), 400),
         ({key: val for key, val in window.items() if key != "unit"}, 400),
-        ({key: val for key, val in window.items() if key != "min"}, 400),
+        ({key: val for key, val in window.items() if key != "min"}, 200),
     ):
         assert request(catalog_path(2, **exact_query(criterion)), bearer=catalog_reader)[0] == expected, criterion
     integer_filter = {"attribute_id": poles, "type": "integer", "value": 0}

@@ -352,15 +352,20 @@ impl Access {
     }
 
     pub(crate) async fn add_user(&self, scope: Scope, request: NewUser) -> Result<Value, Refusal> {
-        let (Some(first_name), Some(last_name), Some(email)) = (
-            model::person_name(&request.first_name),
-            model::person_name(&request.last_name),
+        // Names are optional: blank means none, and lists show the e-mail address instead.
+        let name = |value: &Option<String>| match value.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(value) => model::person_name(value).map(Some).ok_or(()),
+        };
+        let (Ok(first_name), Ok(last_name), Some(email)) = (
+            name(&request.first_name),
+            name(&request.last_name),
             model::email(&request.email),
         ) else {
             return Err(problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid user",
-                "First name, last name and a valid e-mail address are required.",
+                "A valid e-mail address is required; first and last name have at most 100 characters.",
             ));
         };
         let _change = self.changes.lock().await;
@@ -382,7 +387,13 @@ impl Access {
         let password = request.password.unwrap_or_else(first_password);
         let id = self
             .keycloak
-            .create(&first_name, &last_name, &email, &password, !kept)
+            .create(
+                first_name.as_deref(),
+                last_name.as_deref(),
+                &email,
+                &password,
+                !kept,
+            )
             .await
             .map_err(|failure| match failure {
                 Failure::Conflict => problem(
@@ -846,8 +857,10 @@ impl UserView {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewUser {
-    pub(crate) first_name: String,
-    pub(crate) last_name: String,
+    #[serde(default)]
+    pub(crate) first_name: Option<String>,
+    #[serde(default)]
+    pub(crate) last_name: Option<String>,
     pub(crate) email: String,
     #[serde(default)]
     pub(crate) roles: Vec<String>,

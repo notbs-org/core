@@ -117,6 +117,11 @@ def main():
     for role in ("purchase", "sales"):
         assert saved[role] == {**saved["stock"], "stock_per_unit": "1"}
     assert call(kg_path) == (200, saved)
+    # Omitted increments and factors are 1.
+    status, plain = call(kg_path, {"expected_revision": 2, "stock": {"unit": "EA"}, "sales": {"unit": "BAG"}})
+    assert status == 201, (status, plain)
+    assert plain["stock"] == {"unit": "EA", "increment": "1"}
+    assert plain["sales"] == {"unit": "BAG", "increment": "1", "stock_per_unit": "1"}
     assert call(case_path) == (200, roles)
     print("Article unit roles retained exact conversion, defaults, scoped isolation and optimistic revisions")
 

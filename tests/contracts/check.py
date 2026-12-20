@@ -206,7 +206,9 @@ def check_article_classification(api):
     for valid in ([text, enum], [integer], [decimal], [text, enum, integer, decimal],
                   [boolean], [{**boolean, "value": True}], [boolean, enum, decimal],
                   [integer_interval], [decimal_interval],
-                  [text, enum, integer_interval, decimal_interval]):
+                  [text, enum, integer_interval, decimal_interval],
+                  [{key: value for key, value in decimal_interval.items() if key != "max"}],
+                  [{key: value for key, value in integer_interval.items() if key != "min"}]):
         filters.validate(valid)
     for invalid in (
         [], [text], [enum], [text, enum, integer, decimal, text],
@@ -223,7 +225,7 @@ def check_article_classification(api):
         [{**decimal_interval, "min": 9.5}], [{**decimal_interval, "max": "10.0"}],
         [{**decimal_interval, "unit": None}], [{**decimal_interval, "max": None}],
         [{key: value for key, value in decimal_interval.items() if key != "unit"}],
-        [{key: value for key, value in decimal_interval.items() if key != "max"}],
+        [{key: value for key, value in decimal_interval.items() if key not in ("min", "max")}],
     ):
         assert not filters.is_valid(invalid), invalid
     page = api_validator(api, "ClassifiedArticlePage", path=OPENAPI)
@@ -1792,9 +1794,9 @@ update_details.validate({**partner_edit, "profile_details": None})
 update_details.validate({**partner_edit, "profile_details": profile_details})
 for invalid in ({"code": "NEW"}, {"roles": ["supplier"]}, {"tenant_id": str(uuid4())}, {"name": "\u2000"},
                 {"profile_details": {**profile_details, "address": billing}},
-                {"profile_details": {**profile_details, "payment_days": 366}},
-                {"profile_details": {"contact": "Dispatch"}}):
+                {"profile_details": {**profile_details, "payment_days": 366}}):
     assert not update_details.is_valid({**partner_edit, **invalid})
+update_details.validate({**partner_edit, "profile_details": {"contact": "Dispatch"}})  # Terms default.
 assert not set_addresses.is_valid({"expected_revision": 1, "addresses": {"billing": billing}})
 assert not assign_role.is_valid({"expected_revision": 1, "role": "carrier"})
 for revision in (0, 4294967295, "1"):

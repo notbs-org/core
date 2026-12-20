@@ -100,6 +100,11 @@ def main():
     later = {**terms, "payment_days": 30}
     assert command(bare_location, "update-details", revision=3, name=bare["name"], profile_details=later)[0] == 204
     assert request(bare_location)[2]["profile"]["payment_days"] == 30
+    # Omitted terms get the company defaults; an omitted contact is removed.
+    assert command(bare_location, "update-details", revision=4, name=bare["name"], profile_details={})[0] == 204
+    defaulted = request(bare_location)[2]["profile"]
+    assert "contact" not in defaulted and (defaulted["payment_days"], defaulted["currency"]) == (30, "EUR")
+    assert defaulted["language"] == ("de" if billing["country"] == "DE" else "en")
 
     foreign_steward = token(subject="synthetic-foreign-master-data-steward")
     missing_location = f"/v1/partners/{uuid4()}"

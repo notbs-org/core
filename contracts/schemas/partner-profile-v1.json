@@ -3,13 +3,14 @@
   "title": "Optional partner profile v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["contact", "address", "delivery_address", "payment_days", "currency", "language"],
+  "description": "Only the addresses are required. Without contact the partner names no contact person; Master Data fills omitted terms with the company defaults: 30 payment days, EUR and the language of the billing country (de in DE, AT, CH, LI and LU, otherwise en). A stored profile always has the terms.",
+  "required": ["address", "delivery_address"],
   "properties": {
     "contact": {"$ref": "#/$defs/label"},
     "address": {"$ref": "#/$defs/address"},
     "delivery_address": {"$ref": "#/$defs/address"},
-    "payment_days": {"type": "integer", "minimum": 0, "maximum": 365},
-    "currency": {"type": "string", "pattern": "^[A-Z]{3}(?![\\s\\S])"},
+    "payment_days": {"type": "integer", "minimum": 0, "maximum": 365, "default": 30},
+    "currency": {"type": "string", "pattern": "^[A-Z]{3}(?![\\s\\S])", "default": "EUR"},
     "language": {"type": "string", "pattern": "^[a-z]{2}(?![\\s\\S])"}
   },
   "$defs": {
