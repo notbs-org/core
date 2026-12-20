@@ -97,10 +97,14 @@ def partner_files():
     assert status == 200 and len(orders["items"]) == 1, (status, orders)
     status, _, invoices = seed(SALES, "/v1/sales/invoices?limit=50")
     assert sorted(item["status"] for item in invoices["items"]) == ["open", "paid", "partly_paid"], invoices
-    status, _, purchases = seed(PROCUREMENT, f"/v1/procurement/order-purchase-orders?supplier_id={ids[bookstore.WHOLESALER]}")
-    assert status == 200, (status, purchases)
-    assert sorted(item["state"] for item in purchases["items"]) == [
-        "issued", "issued", "partly_received", "received", "received"], purchases
+    wanted = ["issued", "issued", "partly_received", "received", "received"]
+
+    def purchases():
+        # The partial receipt reaches Procurement as an event, a moment after the seed.
+        status, _, page = seed(PROCUREMENT, f"/v1/procurement/order-purchase-orders?supplier_id={ids[bookstore.WHOLESALER]}")
+        assert status == 200, (status, page)
+        return page if sorted(item["state"] for item in page["items"]) == wanted else None
+    purchases = eventually(purchases, "the wholesaler's purchase orders in their states")
     day = lambda offset: (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
     overdue = [item["confirmation"]["delivery_date"] for item in purchases["items"] if item["overdue"]]
     assert overdue == [day(-5)], purchases
