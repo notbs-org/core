@@ -54,7 +54,7 @@ def check(profile, summary):
                        ("price_history_articles", 6), ("supplier_invoices", 6), ("export_runs", 2),
                        ("stock_corrections", 1), ("classes", 3), ("classified_articles", 12),
                        ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 10),
-                       ("versions_spare_parts_only", 1), ("orders_unconfirmed", 1), ("quotations_to_convert", 1),
+                       ("versions_spare_parts_only", 1), ("quotations_to_convert", 1),
                        ("goods_receipts_partial", 2)):
         assert history.get(key, 0) >= least, (profile, key, history)
     attention = read(PROCUREMENT, "/v1/procurement/order-purchase-orders/attention-today")

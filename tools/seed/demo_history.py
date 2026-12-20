@@ -461,17 +461,10 @@ class History:
             _, current = self.sales.call("POST", f"{path}/{decision}", {"expected_revision": current["revision"]})
         return current
 
-    def order(self, key, customer, lines, delivery_days, confirm=True):
+    def order(self, key, customer, lines, delivery_days):
+        """An accepted quotation converted into its order, which is confirmed at once."""
         order_id = self.uuid("order", key)
         self.customer_of[key] = customer
-        if not confirm:
-            # An order from a quotation is confirmed at once; one taken directly starts as a draft.
-            quoted = self.quotation(key, customer, lines, decision="draft")["offer"]["lines"][0]
-            self.sales.call("POST", "/v1/sales/orders", {
-                "id": order_id, "customer_id": self.ids[customer], "sku": quoted["sku"],
-                "product_revision": quoted["product_revision"], "quantity": quoted["quantity"]}, expect=(201,))
-            self.count("orders_unconfirmed")
-            return self.sales_order(order_id)
         quotation = self.quotation(key, customer, lines, decision="accept")
         path = f"/v1/sales/quotations/{quotation['id']}/conversion"
         _, order = self.sales.call("POST", path, {"command_id": self.uuid("conversion", key),
@@ -648,14 +641,13 @@ class History:
 
     def open_work(self, roles):
         """Work still to do for the order board and the task lists: a quotation accepted but not yet
-        an order, an order not yet confirmed, an order whose purchase order is still a draft, and an
-        order whose two machines arrive in two deliveries, the first one received."""
+        an order, an order whose purchase order is still a draft, and an order whose two machines
+        arrive in two deliveries, the first one received."""
         m, sp, customers = roles["machines"], roles["order_spares"], roles["customers"]
         self.quotation("to-convert", customers[18], [{"sku": m[1], "quantity": each(1)},
                                                      {"sku": sp[2], "quantity": each(2)}], decision="accept")
         self.count("quotations_to_convert")
-        created = {"unconfirmed": self.order("unconfirmed", customers[19],
-                                             [{"sku": m[6], "quantity": each(1)}], 45, confirm=False)}
+        created = {}
         for key, customer, sku, quantity, days in (("purchase-drafted", customers[20], m[9], 1, 50),
                                                     ("partly-received", customers[21], m[8], 2, 20)):
             created[key] = self.order(key, customer, [{"sku": sku, "quantity": each(quantity)}], days)
@@ -812,7 +804,7 @@ class History:
         """The customers' own purchase orders, and their drawings for two machines, filed with the
         sales orders, so the order files show the linked documents."""
         text, partners = self.text, {p["code"]: p["name"] for p in self.data["partners"]}
-        for index, key in enumerate(("confirmed", "waiting", "at-risk", "partly-shipped", "unconfirmed",
+        for index, key in enumerate(("confirmed", "waiting", "at-risk", "partly-shipped",
                                      "partly-received")):
             order = orders[key]
             name = partners[self.customer_of[key]]

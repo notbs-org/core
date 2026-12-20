@@ -37,10 +37,10 @@ With Procurement as well (`demo_history.py`):
 - **Sales orders**, twelve across the stages: just confirmed; waiting for an unconfirmed purchase; at risk
   (the supplier confirmed after the order's delivery date); waiting for an overdue purchase; blocked (a
   part without supplier); all goods received; partly shipped; shipped; invoiced in part; invoiced to
-  another EU country without VAT; invoiced and partly paid; invoiced and paid. Three more for open work:
-  one not yet confirmed, one whose purchase order is still a draft, and one whose two machines arrive in
-  two deliveries (the first received). The order board suggests each next step this allows: confirm,
-  order a part, send the drafted purchase order, ask the supplier to deliver earlier, chase an overdue
+  another EU country without VAT; invoiced and partly paid; invoiced and paid. Two more for open work:
+  one whose purchase order is still a draft, and one whose two machines arrive in two deliveries (the
+  first received). An order from a quotation is confirmed at once. The order board suggests each next
+  step this allows: order a part, send the drafted purchase order, ask the supplier to deliver earlier, chase an overdue
   purchase order, wait for goods, ship, invoice, wait for payment.
 - **Purchase orders:** draft, issued and unconfirmed, confirmed, overdue, partly received (due within
   two days, so the warehouse expects it) and received; goods receipts for orders' purchase orders,
@@ -54,9 +54,9 @@ With Procurement as well (`demo_history.py`):
 - **Supplier invoices:** six synthetic e-invoices (CII and UBL) for received purchase orders: matched, with
   a higher price (a deviation), approved, disputed, paid, and approved but overdue; one export run.
 - **Documents** (with `--documents-url`): drawings, an operating manual, data sheets, a catalogue of
-  drives and a supplier quotation as PDFs, in the company's language; six customers' purchase orders and
+  drives and a supplier quotation as PDFs, in the company's language; five customers' purchase orders and
   two customer drawings linked to their sales orders, so the order files show them.
-- **Open work** for the task lists: sales (quotation to convert, order to confirm, orders at risk),
+- **Open work** for the task lists: sales (quotation to convert, orders at risk),
   purchasing (blocked order, unconfirmed and overdue purchase orders, supplier invoices to check or pay)
   and warehouse (goods expected within two days).
 
