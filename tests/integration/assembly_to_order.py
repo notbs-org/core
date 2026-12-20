@@ -118,6 +118,9 @@ def late_part_held_up(order_id, order_number, po_id, assembly_id, assembly_numbe
         print("card", order_card(order_id))
         print("proposal", call(f"/v1/procurement/sales-orders/{order_id}/delivery-date-proposal"))
         print("availability", call(f"/v1/procurement/sales-orders/{order_id}/availability"))
+        for sku in (FRAME, FILTER):
+            print("stock", sku, inventory(f"/v1/inventory/article-stock?{urlencode({'sku': sku})}"))
+        print("coverage", inventory(f"/v1/inventory/sales-orders/{order_id}/stock-coverage"))
         raise
     [reason] = risk(card)
     assert reason["key"] == "sales-order.reason.assembly-after-due", card
