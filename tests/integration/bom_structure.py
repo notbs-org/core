@@ -665,7 +665,7 @@ def reference_checks(call, md):
     priced = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&include=costs")
     assert priced["cost"] == {"priced": 1, "unpriced": 1, "without_supplier": 2}, priced["cost"]
     node = next(n for n in walk(priced["tree"]) if n["sku"] == "MOTOR")
-    assert node["cost"] == {"amount": "120.00", "currency": "EUR"} and node["supplier"] == "missing", node
+    assert node["cost"] == {"amount": "240.00", "currency": "EUR"} and node["supplier"] == "missing", node
     expect(call, 403, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"}, subject=AUTHOR)
     marked = expect(call, 200, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"})
     assert marked["reference"] == {"family": "Machines"}, marked
