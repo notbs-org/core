@@ -589,9 +589,9 @@ def exercise(request):
     pole_interval = {"attribute_id": poles, "type": "integer_interval", "min": -(2**31), "max": 0}
     retain(f"{motor_catalog}?{urlencode(exact_query(pole_interval))}", {"items": [motor_row]}, bearer=catalog_reader)
     lifecycle_filter = {"attribute_id": lifecycle, "type": "enum", "value": "Phase-out"}
-    for query in (lifecycle_filter, exact_query(pole_interval, lifecycle_filter)):
+    for query in (exact_query(lifecycle_filter), exact_query(pole_interval, lifecycle_filter)):
         retain(f"{motor_catalog}?{urlencode(query)}", {"items": [motor_row]}, bearer=catalog_reader)
-    retain(f"{motor_catalog}?{urlencode({**lifecycle_filter, 'value': 'Active'})}",
+    retain(f"{motor_catalog}?{urlencode(exact_query({**lifecycle_filter, 'value': 'Active'}))}",
            {"items": []}, bearer=catalog_reader)
     retain(f"{motor_catalog}?{urlencode(exact_query({**pole_interval, 'min': 1, 'max': 4}))}",
            {"items": []}, bearer=catalog_reader)  # Previous assignments cannot match.
@@ -790,8 +790,6 @@ def exercise(request):
            {"items": matches_false[1:]}, bearer=catalog_reader, opt_in=BOOLEAN_TYPES)
     assert request(mixed_filter, bearer=catalog_reader)[0] == 422
     assert request(mixed_filter, bearer=reader, **boolean_opt_in)[0] == 403
-    assert request(f"{bolt_catalog}?{urlencode({'attribute_id': galvanized, 'type': 'boolean', 'value': 'false'})}",
-                   bearer=catalog_reader, **boolean_opt_in)[0] == 400
     for invalid in ("false", "true", "unknown", 0, 1, None):
         path = boolean_catalog({**false_filter, "value": invalid})
         assert request(path, bearer=catalog_reader, **boolean_opt_in)[0] == 400

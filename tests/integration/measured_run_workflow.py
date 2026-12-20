@@ -334,10 +334,10 @@ def recover_inventory(binary, env, measured):
     with inventory_http(binary, env, shutdown_signal=signal.SIGTERM) as port:
         for record, posting in measured[1]:
             path = f"/measured-runs/{record['run_id']}/posting"
-            assert request(port, path, 200, subject=POSTER, version=2)[1] == posting
-            assert request(port, path, 200, method="POST", subject=POSTER, version=2)[1] == posting
+            assert request(port, path, 200, subject=POSTER)[1] == posting
+            assert request(port, path, 200, method="POST", subject=POSTER)[1] == posting
         path = balance_path(warehouse, PRODUCT, "B")
-        assert request(port, path, 200, subject=POSTER, version=2)[1] == balances("94.75", "94.75")
+        assert request(port, path, 200, subject=POSTER)[1] == balances("94.75", "94.75")
         threshold = request(port, f"/warehouses/{warehouse}/stock-threshold?unit=EA&threshold=10",
                             200, subject=POSTER)[1]
         assert [(row["sku"], row["available"]) for row in threshold["rows"]] == [("EA-COMPAT", "4")]
