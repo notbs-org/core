@@ -7,13 +7,12 @@
 //! amount is `subtotal × discount / 100`, rounded once, half-up; `total = subtotal − discount`.
 //! Saved offers keep their amounts; they are never recalculated on read.
 use super::{
-    Customer, EACH, LegacyEur, LegacyLine, Line, Product, each, sales_values, stored,
+    Customer, Line, Product, sales_values,
     valid_line_quantity, valid_product_revision, valid_sku,
 };
 use nabs_values::{
     Currency, Decimal, Money, Quantity, Rounding, UnitPrice, ValueError, line_net, percent_of,
 };
-use serde::Deserializer;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -49,43 +48,6 @@ pub(crate) struct LineInput {
     pub unit_price: Option<UnitPrice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discount_percent: Option<Decimal>,
-}
-
-/// A stored single-line quotation input: `quantity` since exact values, `pieces` before.
-#[derive(Deserialize)]
-pub(crate) struct LegacyOfferInput {
-    #[serde(with = "uuid::serde::hyphenated")]
-    customer_id: Uuid,
-    sku: String,
-    product_revision: String,
-    #[serde(default)]
-    quantity: Option<Quantity>,
-    #[serde(default)]
-    pieces: Option<String>,
-}
-
-impl TryFrom<LegacyOfferInput> for OfferInput {
-    type Error = ValueError;
-
-    fn try_from(old: LegacyOfferInput) -> Result<Self, ValueError> {
-        let quantity = match (old.quantity, old.pieces) {
-            (Some(quantity), None) => quantity,
-            (None, Some(pieces)) => each(&pieces)?,
-            _ => return Err(ValueError::Syntax("quantity")),
-        };
-        Ok(Self {
-            customer_id: old.customer_id,
-            lines: vec![LineInput {
-                sku: old.sku,
-                product_revision: Some(old.product_revision),
-                quantity,
-                unit_price: None,
-                discount_percent: None,
-            }],
-            discount_percent: None,
-            delivery_date: None,
-        })
-    }
 }
 
 pub(super) fn valid_percent(percent: Option<&Decimal>) -> bool {
@@ -187,28 +149,18 @@ pub(crate) struct Offer {
     delivery_date: Option<String>,
 }
 
-/// What MongoDB holds: the current shape, or one `line` with its net as `total` from before
-/// multi-line offers (quotations and orders alike).
+/// What MongoDB holds, checked before it becomes an [`Offer`].
 #[derive(Deserialize)]
 struct StoredOffer {
     customer: Customer,
-    #[serde(default)]
-    lines: Option<Vec<Line>>,
-    #[serde(default, deserialize_with = "legacy_line")]
-    line: Option<Line>,
+    lines: Vec<Line>,
     currency: Currency,
-    #[serde(default)]
-    subtotal: Option<Money>,
+    subtotal: Money,
     #[serde(default)]
     discount: Option<Discount>,
-    #[serde(deserialize_with = "stored::<_, Money, LegacyEur>")]
     total: Money,
     #[serde(default)]
     delivery_date: Option<String>,
-}
-
-fn legacy_line<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Line>, D::Error> {
-    stored::<D, Line, LegacyLine>(value).map(Some)
 }
 
 impl TryFrom<StoredOffer> for Offer {
@@ -218,24 +170,18 @@ impl TryFrom<StoredOffer> for Offer {
         if saved.currency != Currency::EUR {
             return Err(ValueError::Syntax("currency"));
         }
-        match (saved.lines, saved.line, saved.subtotal) {
-            (Some(lines), None, Some(subtotal)) if !lines.is_empty() => Ok(Self {
-                customer: saved.customer,
-                lines,
-                currency: saved.currency,
-                subtotal,
-                discount: saved.discount,
-                total: saved.total,
-                delivery_date: saved.delivery_date,
-            }),
-            (None, Some(line), None) if saved.discount.is_none() => {
-                if line.quantity.unit.as_str() != EACH {
-                    return Err(ValueError::Syntax("quantity"));
-                }
-                Self::total(saved.customer, vec![line], None)
-            }
-            _ => Err(ValueError::Syntax("offer lines")),
+        if saved.lines.is_empty() {
+            return Err(ValueError::Syntax("offer lines"));
         }
+        Ok(Self {
+            customer: saved.customer,
+            lines: saved.lines,
+            currency: saved.currency,
+            subtotal: saved.subtotal,
+            discount: saved.discount,
+            total: saved.total,
+            delivery_date: saved.delivery_date,
+        })
     }
 }
 
@@ -396,7 +342,7 @@ impl Line {
 
 #[cfg(test)]
 mod tests {
-    use super::super::PriceBreak;
+    use super::super::{PriceBreak, each};
     use super::*;
     use serde_json::json;
 
@@ -811,30 +757,5 @@ mod tests {
         }
         assert_eq!(order, quoted);
         assert_eq!(order["discount"]["amount"]["amount"], "0.01");
-    }
-
-    #[test]
-    fn reads_an_offer_stored_with_one_line_only() {
-        let stored: Offer = serde_json::from_value(json!({
-            "customer": serde_json::to_value(customer()).unwrap(),
-            "line": {
-                "id": "9b2e6c1d-0a4f-4c3e-8d2b-7e5f1a9c3d20", "sku": "NM-1000",
-                "product_revision": "A", "name": "Module",
-                "quantity": {"value": "3", "unit": "EA"},
-                "unit_price": {"amount": "0.07", "currency": "EUR", "per": {"value": "1", "unit": "EA"}},
-                "net": {"amount": "0.21", "currency": "EUR"},
-            },
-            "currency": "EUR",
-            "total": {"amount": "0.21", "currency": "EUR"},
-        }))
-        .unwrap();
-        let view = serde_json::to_value(&stored).unwrap();
-        assert_eq!(view["lines"].as_array().unwrap().len(), 1);
-        assert_eq!(view["subtotal"], view["total"]);
-        assert!(view.get("line").is_none() && view.get("discount").is_none());
-        // Neither shape, or both, is not an offer.
-        let mut both = view.clone();
-        both["line"] = view["lines"][0].clone();
-        assert!(serde_json::from_value::<Offer>(both).is_err());
     }
 }

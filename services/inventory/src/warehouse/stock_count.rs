@@ -173,11 +173,6 @@ fn count_key(key: &Document, count_id: Uuid) -> Document {
     scoped
 }
 
-pub(super) async fn read(db: &Database, scope: Scope, warehouse: Uuid, id: Uuid) -> Result<Count> {
-    let key = count_key(&store::key(scope, warehouse), id);
-    load(db, &key, None).await.map(Saved::view)
-}
-
 async fn load(db: &Database, key: &Document, session: Option<&mut ClientSession>) -> Result<Saved> {
     let collection = counts(db);
     let query = collection.find_one(doc! {"_id": key});

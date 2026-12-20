@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.11.0
+  version: 1.12.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -56,24 +56,6 @@ paths:
         '415': { description: Expected application/json }
         '422': { description: 'Unsupported unit, identity, quantity or variance; missing or incompatible stock unit roles; or measurements differ from pinned batch inputs' }
         '503': { description: Owner evidence or confirmed outcome unavailable; read by run ID or retry exactly }
-  /v1/manufacturing/stock-runs/{run_id}/completion/document-attach-check:
-    parameters:
-      - $ref: '#/components/parameters/Tenant'
-      - $ref: '#/components/parameters/Organization'
-      - { in: path, name: run_id, required: true, schema: { type: string, format: uuid } }
-    get:
-      operationId: checkStockRunDocumentAttachment
-      description: Requires manufacturing.stock-run.read and manufacturing.stock-run.complete. Checks a saved stock-run completion in the verified scope. Does not record a completion, post stock or create a document link.
-      responses:
-        '204':
-          description: This completion may be linked by the caller. The decision applies only to this request.
-          headers:
-            Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        '400': { description: Invalid scope or run ID }
-        '401': { description: Missing or invalid access token }
-        '403': { description: Missing a required scoped grant }
-        '404': { description: No completion in the verified scope }
-        '503': { description: Completion evidence unavailable }
   /v1/manufacturing/products:
     get:
       operationId: listManufacturingProducts

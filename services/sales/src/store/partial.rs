@@ -1,12 +1,10 @@
-//! Additive partial-order storage. Legacy readers continue to see only the
-//! original single-line collection, including if rolled back to older code.
+//! Partial-delivery orders, stored in their own collection beside the single-shipment orders.
 use super::{ConfirmOrder, Store, duplicate_key, scoped};
 use crate::{
     CONFIRM, CREATE, READ, Sales, catalog, command_rejection,
     delivery::{self, ConfirmedOrder},
     domain::{
-        Customer, LegacyEur, LegacyLine, Line, stored, stored_all, valid_pieces,
-        valid_product_revision, valid_sku,
+        Customer, Line, valid_pieces, valid_product_revision, valid_sku,
     },
     scope, storage,
 };
@@ -24,7 +22,7 @@ use mongodb::{
 };
 use nabs_identity::Scope;
 use nabs_messaging::Envelope;
-use nabs_values::{Currency, Money, Quantity, ValueError};
+use nabs_values::{Currency, Money, Quantity};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
@@ -67,44 +65,6 @@ struct LineInput {
     quantity: Quantity,
 }
 
-/// The stored command; lines may still use the shape from before exact values.
-#[derive(Deserialize)]
-struct StoredDraftInput {
-    id: Uuid,
-    customer_id: Uuid,
-    shipment_terms: PartialDelivery,
-    #[serde(deserialize_with = "stored_all::<_, LineInput, LegacyLineInput>")]
-    lines: Vec<LineInput>,
-}
-
-#[derive(Deserialize)]
-struct LegacyLineInput {
-    sku: String,
-    product_revision: String,
-    pieces: String,
-}
-
-impl TryFrom<LegacyLineInput> for LineInput {
-    type Error = ValueError;
-
-    fn try_from(old: LegacyLineInput) -> Result<Self, ValueError> {
-        Ok(Self {
-            sku: old.sku,
-            product_revision: old.product_revision,
-            quantity: Quantity::parse(&old.pieces, "EA")?,
-        })
-    }
-}
-
-fn stored_input<'de, D: serde::Deserializer<'de>>(value: D) -> Result<DraftInput, D::Error> {
-    let saved = StoredDraftInput::deserialize(value)?;
-    Ok(DraftInput {
-        id: saved.id,
-        customer_id: saved.customer_id,
-        shipment_terms: saved.shipment_terms,
-        lines: saved.lines,
-    })
-}
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Order {
@@ -113,12 +73,9 @@ pub(super) struct Order {
     tenant: String,
     organization: String,
     creator: Uuid,
-    #[serde(deserialize_with = "stored_input")]
     input: DraftInput,
     customer: Customer,
-    #[serde(deserialize_with = "stored_all::<_, Line, LegacyLine>")]
     lines: Vec<Line>,
-    #[serde(deserialize_with = "stored::<_, Money, LegacyEur>")]
     total: Money,
     created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -591,63 +548,6 @@ mod tests {
         assert_eq!(
             (read.actor, read.command_id),
             (saved.actor, saved.command_id)
-        );
-    }
-
-    #[test]
-    fn reads_partial_orders_stored_before_exact_values() {
-        let line = |sku: &str, pieces: &str| {
-            doc! {
-                "id": Uuid::new_v4().to_string(), "sku": sku, "product_revision": "A",
-                "name": "Part", "unit": "EA", "pieces": pieces, "unit_price": "1.50",
-            }
-        };
-        let address =
-            doc! {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"};
-        // The driver writes plain UUID fields as generic binary.
-        let uuid = |id: Uuid| bson::Binary {
-            subtype: bson::spec::BinarySubtype::Generic,
-            bytes: id.as_bytes().to_vec(),
-        };
-        let id = Uuid::new_v4();
-        let old = doc! {
-            "_id": {"tenant_id": "t", "organization_id": "o", "id": id.to_string()},
-            "tenant": "t",
-            "organization": "o",
-            "creator": uuid(Uuid::new_v4()),
-            "input": {
-                "id": uuid(id),
-                "customer_id": uuid(Uuid::new_v4()),
-                "shipment_terms": "partial-delivery",
-                "lines": [
-                    {"sku": "PART-1", "product_revision": "A", "pieces": "2"},
-                    {"sku": "PART-2", "product_revision": "A", "pieces": "3"},
-                ],
-            },
-            "customer": {
-                "id": Uuid::new_v4().to_string(), "revision": 1, "code": "CUS-SYNTH",
-                "name": "Synthetic Customer",
-                "profile": {
-                    "contact": "Synthetic Buyer", "address": address.clone(),
-                    "delivery_address": address, "payment_days": 30, "currency": "EUR",
-                    "language": "de",
-                },
-            },
-            "lines": [line("PART-1", "2"), line("PART-2", "3")],
-            "total": "7.50",
-            "created_at": "2026-12-01T09:00:00Z",
-        };
-        let order: Order = bson::from_slice(&bson::to_vec(&old).unwrap()).unwrap();
-        assert_eq!(
-            order.input.lines[1].quantity,
-            Quantity::parse("3", "EA").unwrap()
-        );
-        let view = serde_json::to_value(order.into_view(false)).unwrap();
-        assert_eq!(view["lines"][0]["net"]["amount"], "3.00");
-        assert_eq!(view["lines"][1]["quantity"]["value"], "3");
-        assert_eq!(
-            view["total"],
-            serde_json::json!({"amount": "7.50", "currency": "EUR"})
         );
     }
 }

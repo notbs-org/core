@@ -1,5 +1,5 @@
 use nabs_values::{Currency, Decimal, Money, Quantity, UnitPrice, ValueContext, ValueError};
-use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde::{Deserialize, Serialize};
 use time::{Date, Month};
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ pub(crate) fn letterhead_fixture() -> Letterhead {
     letterhead.logo = Some(letterhead::tests::logo());
     letterhead
 }
-pub(crate) use offer::{LegacyOfferInput, LineInput, MAX_LINES, Offer, OfferInput};
+pub(crate) use offer::{LineInput, MAX_LINES, Offer, OfferInput};
 pub(crate) use shipment::{
     DeliveryNote, Fulfillment, Serial, ServiceDone, Shipment, ShipmentStatus, ShippedLine,
     delivery_note, fulfillment,
@@ -87,60 +87,6 @@ fn price_per_each(price_eur: &str) -> Option<UnitPrice> {
     Some(price)
 }
 
-/// A value MongoDB holds either in the current shape or in the one written before Sales
-/// used exact values (`pieces` text, `unit_price` and `total` as EUR text).
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Stored<T, L> {
-    Current(T),
-    Legacy(L),
-}
-
-impl<T, L: TryInto<T, Error = ValueError>> Stored<T, L> {
-    fn current(self) -> Result<T, ValueError> {
-        match self {
-            Self::Current(value) => Ok(value),
-            Self::Legacy(old) => old.try_into(),
-        }
-    }
-}
-
-pub(crate) fn stored<'de, D, T, L>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-    L: Deserialize<'de> + TryInto<T, Error = ValueError>,
-{
-    Stored::<T, L>::deserialize(deserializer)?
-        .current()
-        .map_err(D::Error::custom)
-}
-
-pub(crate) fn stored_all<'de, D, T, L>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-    L: Deserialize<'de> + TryInto<T, Error = ValueError>,
-{
-    Vec::<Stored<T, L>>::deserialize(deserializer)?
-        .into_iter()
-        .map(Stored::current)
-        .collect::<Result<_, _>>()
-        .map_err(D::Error::custom)
-}
-
-/// A stored EUR amount written as text before Sales used [`Money`].
-#[derive(Deserialize)]
-pub(crate) struct LegacyEur(String);
-
-impl TryFrom<LegacyEur> for Money {
-    type Error = ValueError;
-
-    fn try_from(old: LegacyEur) -> Result<Self, ValueError> {
-        Money::parse(&old.0, "EUR")
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateDraft {
@@ -151,32 +97,6 @@ pub(crate) struct CreateDraft {
     pub sku: String,
     pub product_revision: String,
     pub quantity: Quantity,
-}
-
-/// A stored order command from before Sales used exact values.
-#[derive(Deserialize)]
-pub(crate) struct LegacyCreateDraft {
-    #[serde(with = "uuid::serde::hyphenated")]
-    id: Uuid,
-    #[serde(with = "uuid::serde::hyphenated")]
-    customer_id: Uuid,
-    sku: String,
-    product_revision: String,
-    pieces: String,
-}
-
-impl TryFrom<LegacyCreateDraft> for CreateDraft {
-    type Error = ValueError;
-
-    fn try_from(old: LegacyCreateDraft) -> Result<Self, ValueError> {
-        Ok(Self {
-            id: old.id,
-            customer_id: old.customer_id,
-            sku: old.sku,
-            product_revision: old.product_revision,
-            quantity: each(&old.pieces)?,
-        })
-    }
 }
 
 impl CreateDraft {
@@ -437,37 +357,6 @@ pub(crate) struct Line {
     /// The price was entered for this line instead of taken from the catalog.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     manual_price: bool,
-}
-
-/// A stored line from before Sales used exact values.
-#[derive(Deserialize)]
-pub(crate) struct LegacyLine {
-    #[serde(with = "uuid::serde::hyphenated")]
-    id: Uuid,
-    sku: String,
-    product_revision: String,
-    name: String,
-    unit: Unit,
-    pieces: String,
-    unit_price: String,
-}
-
-impl TryFrom<LegacyLine> for Line {
-    type Error = ValueError;
-
-    fn try_from(old: LegacyLine) -> Result<Self, ValueError> {
-        let Unit::Each = old.unit;
-        let price = price_per_each(&old.unit_price).ok_or(ValueError::Syntax("unit price"))?;
-        Self::new(
-            old.id,
-            old.sku,
-            Some(old.product_revision),
-            old.name,
-            each(&old.pieces)?,
-            price,
-            None,
-        )
-    }
 }
 
 /// The v1 wire unit. Lines carry a [`Quantity`] instead.
@@ -1188,13 +1077,6 @@ mod tests {
         );
     }
 
-    #[derive(Deserialize)]
-    struct StoredOrder {
-        #[serde(deserialize_with = "stored::<_, CreateDraft, LegacyCreateDraft>")]
-        input: CreateDraft,
-        draft: Draft,
-    }
-
     fn customer() -> bson::Document {
         let address =
             doc! {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"};
@@ -1212,70 +1094,5 @@ mod tests {
                 "language": "de",
             },
         }
-    }
-
-    #[test]
-    fn reads_orders_stored_before_exact_values() {
-        let old = doc! {
-            "input": {
-                "id": "6f0a3c58-2f7f-4a43-a3b0-2a4c5c2f1e01",
-                "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
-                "sku": "NM-1000",
-                "product_revision": "A",
-                "pieces": "10",
-            },
-            "draft": {
-                "id": "6f0a3c58-2f7f-4a43-a3b0-2a4c5c2f1e01",
-                "status": "draft",
-                "revision": 1,
-                "created_at": "2026-12-01T09:00:00Z",
-                "customer": customer(),
-                "line": {
-                    "id": "9b2e6c1d-0a4f-4c3e-8d2b-7e5f1a9c3d20",
-                    "sku": "NM-1000",
-                    "product_revision": "A",
-                    "name": "Module",
-                    "unit": "EA",
-                    "pieces": "10",
-                    "unit_price": "2490.00",
-                },
-                "currency": "EUR",
-                "total": "24900.00",
-            },
-        };
-        // MongoDB decodes collections from raw BSON bytes.
-        let read: StoredOrder = bson::from_slice(&bson::to_vec(&old).unwrap()).unwrap();
-        assert_eq!(read.input.quantity, each("10").unwrap());
-        let view = serde_json::to_value(read.draft.clone().into_view()).unwrap();
-        assert_eq!(view["lines"].as_array().unwrap().len(), 1);
-        assert_eq!(view["lines"][0], view["line"]);
-        assert_eq!(view["subtotal"], view["total"]);
-        assert_eq!(
-            view["line"],
-            json!({
-                "id": "9b2e6c1d-0a4f-4c3e-8d2b-7e5f1a9c3d20",
-                "sku": "NM-1000",
-                "product_revision": "A",
-                "name": "Module",
-                "quantity": {"value": "10", "unit": "EA"},
-                "unit_price": {"amount": "2490", "currency": "EUR", "per": {"value": "1", "unit": "EA"}},
-                "net": {"amount": "24900.00", "currency": "EUR"},
-            })
-        );
-        assert_eq!(view["currency"], "EUR");
-        assert_eq!(
-            view["total"],
-            json!({"amount": "24900.00", "currency": "EUR"})
-        );
-
-        // A rewritten document uses the new shapes and reads back unchanged.
-        let current = bson::to_vec(&doc! {
-            "input": bson::to_bson(&read.input).unwrap(),
-            "draft": bson::to_bson(&read.draft).unwrap(),
-        })
-        .unwrap();
-        let again: StoredOrder = bson::from_slice(&current).unwrap();
-        assert_eq!(again.input, read.input);
-        assert_eq!(serde_json::to_value(again.draft.into_view()).unwrap(), view);
     }
 }

@@ -1,8 +1,8 @@
 use super::{SavedOrder, Sequence, Store, duplicate_key, order_filter, scoped};
 use crate::{
     domain::{
-        Draft, Heading, LegacyOfferInput, Letterhead, Offer, OfferInput, QuotationSource,
-        render_document, stored, valid_delivery_date,
+        Draft, Heading, Letterhead, Offer, OfferInput, QuotationSource,
+        render_document, valid_delivery_date,
     },
     quotation::{
         Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision, Issuance,
@@ -51,7 +51,6 @@ pub(crate) struct SavedQuotation {
     created_at: String,
     updated_at: String,
     revision: u32,
-    #[serde(deserialize_with = "stored::<_, OfferInput, LegacyOfferInput>")]
     original_input: OfferInput,
     original_offer: Offer,
     offer: Offer,
@@ -765,65 +764,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::Product;
     use serde_json::json;
 
-    /// A single-line quotation as stored before exact values.
-    fn legacy(actor: Uuid) -> SavedQuotation {
+    /// A saved single-line draft quotation.
+    fn quotation(actor: Uuid) -> SavedQuotation {
         let address =
             doc! {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"};
-        let offer = doc! {
-            "customer": {
-                "id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
-                "revision": 1,
-                "code": "CUS-SYNTH",
-                "name": "Synthetic Customer",
-                "profile": {
-                    "contact": "Synthetic Buyer",
-                    "address": address.clone(),
-                    "delivery_address": address,
-                    "payment_days": 30,
-                    "currency": "EUR",
-                    "language": "de",
-                },
-            },
-            "line": {
-                "id": "9b2e6c1d-0a4f-4c3e-8d2b-7e5f1a9c3d20",
-                "sku": "NM-1000",
-                "product_revision": "A",
-                "name": "Module",
-                "unit": "EA",
-                "pieces": "3",
-                "unit_price": "0.07",
-            },
-            "currency": "EUR",
-            "total": "0.21",
-        };
-        let old = doc! {
-            "schema_version": 1,
-            "tenant_id": Uuid::from_u128(1).to_string(),
-            "organization_id": Uuid::from_u128(2).to_string(),
-            "id": "6f0a3c58-2f7f-4a43-a3b0-2a4c5c2f1e01",
-            "created_by": actor.to_string(),
-            "created_at": "2026-12-01T09:00:00Z",
-            "updated_at": "2026-12-01T09:00:00Z",
+        let customer = doc! {
+            "id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
             "revision": 1,
-            "original_input": {
-                "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
-                "sku": "NM-1000",
-                "product_revision": "A",
-                "pieces": "3",
+            "code": "CUS-SYNTH",
+            "name": "Synthetic Customer",
+            "profile": {
+                "contact": "Synthetic Buyer",
+                "address": address.clone(),
+                "delivery_address": address,
+                "payment_days": 30,
+                "currency": "EUR",
+                "language": "de",
             },
-            "original_offer": offer.clone(),
-            "offer": offer,
         };
-        bson::from_slice(&bson::to_vec(&old).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn reads_quotations_stored_before_exact_values() {
-        let actor = Uuid::from_u128(3);
-        let saved = legacy(actor);
-        let retry: OfferInput = serde_json::from_value(json!({
+        let input: OfferInput = serde_json::from_value(json!({
             "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
             "lines": [{
                 "sku": "NM-1000",
@@ -832,35 +794,25 @@ mod tests {
             }],
         }))
         .unwrap();
-        let scope = Scope {
-            tenant: Uuid::from_u128(1),
-            organization: Uuid::from_u128(2),
-            actor,
+        let product =
+            Product::revision_of("NM-1000".into(), "A".into(), "Module".into(), "0.07").unwrap();
+        let offer = Offer::new(&input, bson::from_document(customer).unwrap(), &[product])
+            .unwrap_or_else(|_| panic!("offer"));
+        let offer = bson::to_bson(&offer).unwrap();
+        let saved = doc! {
+            "schema_version": 2,
+            "tenant_id": Uuid::from_u128(1).to_string(),
+            "organization_id": Uuid::from_u128(2).to_string(),
+            "id": "6f0a3c58-2f7f-4a43-a3b0-2a4c5c2f1e01",
+            "created_by": actor.to_string(),
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-01T09:00:00Z",
+            "revision": 1,
+            "original_input": bson::to_bson(&input).unwrap(),
+            "original_offer": offer.clone(),
+            "offer": offer,
         };
-        assert!(saved.document(None).is_none(), "drafts have no document");
-        let view = serde_json::to_value(saved.create_retry(scope, &retry).unwrap()).unwrap();
-        let line = &view["offer"]["lines"][0];
-        assert_eq!(line["quantity"], json!({"value": "3", "unit": "EA"}));
-        assert_eq!(line["net"], json!({"amount": "0.21", "currency": "EUR"}));
-        assert_eq!(line["id"], "9b2e6c1d-0a4f-4c3e-8d2b-7e5f1a9c3d20");
-        assert_eq!(view["offer"]["lines"].as_array().unwrap().len(), 1);
-        for total in ["subtotal", "total"] {
-            assert_eq!(
-                view["offer"][total],
-                json!({"amount": "0.21", "currency": "EUR"})
-            );
-        }
-        assert!(view["offer"].get("discount").is_none());
-
-        // A rewritten document uses the multi-line shape and reads back unchanged.
-        let saved = legacy(actor);
-        let current: SavedQuotation =
-            bson::from_slice(&bson::to_vec(&bson::to_document(&saved).unwrap()).unwrap()).unwrap();
-        assert_eq!(current.original_input, retry);
-        assert_eq!(
-            serde_json::to_value(current.offer).unwrap(),
-            serde_json::to_value(saved.offer).unwrap()
-        );
+        bson::from_document(saved).unwrap()
     }
 
     #[test]
@@ -871,7 +823,7 @@ mod tests {
             organization: Uuid::from_u128(2),
             actor,
         };
-        let mut saved = legacy(actor);
+        let mut saved = quotation(actor);
         assert!(!saved.decision_replay(scope, 2, Decision::Accepted));
         saved.decision = Some(CustomerDecision {
             outcome: Decision::Accepted,
@@ -893,7 +845,7 @@ mod tests {
     #[test]
     fn step_names_are_kept_with_the_step_and_absent_on_older_steps() {
         let actor = Uuid::from_u128(3);
-        let mut saved = legacy(actor);
+        let mut saved = quotation(actor);
         saved.issuance = Some(Issuance {
             quotation_number: "SQ-00000001".into(),
             issued_at: "2026-12-01T09:30:00Z".into(),

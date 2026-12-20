@@ -113,7 +113,8 @@ def prove_stock_counts(inventory, env, mongo, db):
 
         with inventory_http(inventory, env) as port:
             detail = f"{root}/stock-counts/{main['count_id']}"
-            assert request(port, detail, 200, subject="synthetic-reader")[1]["status"] == "reconciled"
+            rows = request(port, root + "/stock-counts", 200, subject="synthetic-reader")[1]["rows"]
+            assert next(row for row in rows if row["count_id"] == main["count_id"])["status"] == "reconciled"
             assert request(port, detail + "/reconciliation", 200, subject="synthetic-reader")[1] == movement
             assert reconcile(port, root, main, adjustment, 200)[1] == movement
             assert record(port, root, main, 200)["movement_id"] == adjustment["movement_id"]
@@ -192,8 +193,8 @@ def exercise_count(port, root, location, putaway, supervisor):
     assert stock(port, root, location) == position
     detail = f"{root}/stock-counts/{count['count_id']}"
     request(port, detail + "/reconciliation", 404)
-    request(port, detail, 404, organization=identity.OTHER_ORGANIZATION)
-    request(port, detail, 403, subject="synthetic-planning-reader")
+    request(port, detail + "/reconciliation", 404, organization=identity.OTHER_ORGANIZATION)
+    request(port, detail + "/reconciliation", 403, subject="synthetic-planning-reader")
     assert record(port, root, count | {"observed_physical": "17"}, 409)["code"] == "replay_conflict"
     reconcile(port, root, count, adjustment, 403, subject="synthetic-writer")
     reconcile(port, root, count, adjustment, 403, organization=identity.OTHER_ORGANIZATION)

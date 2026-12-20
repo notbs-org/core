@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.27.0
+  version: 1.28.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -767,22 +767,6 @@ paths:
         '413': { description: Body exceeds 1024 bytes }
         '415': { description: JSON content type required }
         '503': { description: Storage unavailable or balance evidence unsupported; retry identical intent }
-  /v1/inventory/warehouses/{warehouse_id}/stock-counts/{count_id}:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - $ref: '#/components/parameters/WarehouseId'
-      - $ref: '#/components/parameters/StockCountId'
-    get:
-      operationId: getWarehouseStockCount
-      description: Requires inventory.warehouse-stock.count.read. Reads the recorded observation and its posting status.
-      responses:
-        '200': { $ref: '#/components/responses/WarehouseStockCountResult' }
-        '400': { description: Invalid scope or identifier }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing scoped grant }
-        '404': { description: No such count in scope }
-        '503': { description: Storage unavailable }
   /v1/inventory/warehouses/{warehouse_id}/stock-counts/{count_id}/reconciliation:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'

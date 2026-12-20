@@ -55,12 +55,6 @@ pub(super) fn routes() -> Router<Api> {
             }),
         )
         .route(
-            "/v1/procurement/supplier-quote-drafts/{draft_id}/document-attach-check",
-            get(|State(api), headers, Path(id)| {
-                check_document_attachment(api, headers, id, DraftView::PolicyVersioned)
-            }),
-        )
-        .route(
             "/v1/procurement/supplier-quote-drafts/{draft_id}/policy-versioned/preview",
             post(|State(api), Path(id), request| {
                 review(api, id, request, DraftView::PolicyVersioned)
@@ -73,12 +67,6 @@ pub(super) fn routes() -> Router<Api> {
             })
             .post(|State(api), Path(id), request| {
                 save(api, id, request, DraftView::ConfiguredUnits)
-            }),
-        )
-        .route(
-            "/v1/procurement/supplier-quote-drafts/{draft_id}/configured-units/document-attach-check",
-            get(|State(api), headers, Path(id)| {
-                check_document_attachment(api, headers, id, DraftView::ConfiguredUnits)
             }),
         )
         .route(
@@ -142,17 +130,6 @@ async fn lookup(
         async move { Ok(Json(store.get(identity.into(), id, view).await?)) },
     )
     .await
-}
-
-async fn check_document_attachment(
-    api: Api,
-    headers: HeaderMap,
-    id: String,
-    view: DraftView,
-) -> Result<StatusCode, StatusCode> {
-    authorize(&api.auth, &headers, WRITE)?;
-    let Json(_) = lookup(api, headers, id, view).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn preview(

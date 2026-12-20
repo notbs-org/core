@@ -1,8 +1,8 @@
 use crate::{
     delivery::{self, OrderCancelled, OrderChanged, OrderConfirmed, Outgoing},
     domain::{
-        Actor, CancelOrder, ChangeOrder, CreateDraft, Draft, LegacyCreateDraft, Line, OrderView,
-        Product, ReduceOrder, Rejected, ServiceDone, Shipment, Status, stored,
+        Actor, CancelOrder, ChangeOrder, CreateDraft, Draft, Line, OrderView,
+        Product, ReduceOrder, Rejected, ServiceDone, Shipment, Status,
     },
 };
 use mongodb::{
@@ -12,7 +12,7 @@ use mongodb::{
     options::{CollectionOptions, IndexOptions, ReadConcern, ReturnDocument, WriteConcern},
 };
 use nabs_identity::Scope;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -36,11 +36,7 @@ pub(crate) struct SavedOrder {
     created_by: String,
     /// The create command of an order made through `POST /v1/sales/orders`; absent for orders
     /// converted from a quotation.
-    #[serde(
-        default,
-        deserialize_with = "stored_input",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<CreateDraft>,
     pub draft: Draft,
     /// The order as first saved, kept when `draft` first changes: create and conversion
@@ -66,9 +62,6 @@ pub(crate) struct SavedOrder {
     pub services_done: Vec<ServiceDone>,
 }
 
-fn stored_input<'de, D: Deserializer<'de>>(value: D) -> Result<Option<CreateDraft>, D::Error> {
-    stored::<D, CreateDraft, LegacyCreateDraft>(value).map(Some)
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -764,7 +757,6 @@ impl Store {
     }
 
     /// Orders that are not cancelled, newest first: at most `cap`, and whether there were more.
-    /// Orders confirmed before multi-line orders keep `draft` as their stored status.
     pub(crate) async fn board_orders(
         &self,
         scope: Scope,

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.29.0
+  version: 1.30.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -109,27 +109,6 @@ paths:
         '403': { description: Missing a required scoped grant or actor. }
         '404': { description: No matching v1 issued order in the verified scope. }
         '503': { description: 'Storage unavailable, capacity exhausted, ambiguous or invalid stored evidence.' }
-  /v1/procurement/supplier-quote-drafts/{draft_id}/document-attach-check:
-    parameters: &quoteAttachmentParameters
-      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
-      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
-      - { in: path, name: draft_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
-    get:
-      operationId: checkSupplierQuotationDocumentAttachment
-      description: Requires procurement.supplier-quote-draft.read and procurement.supplier-quote-draft.write. Checks a saved legacy or policy-versioned supplier quotation in the verified scope. Does not recalculate terms, write a draft or create a document link.
-      responses: &quoteAttachmentResponses
-        '204': { $ref: '#/components/responses/DocumentAttachmentAllowed' }
-        '400': { description: Invalid scope selectors or draft UUID. }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Missing a required scoped grant or actor. }
-        '404': { description: No matching quotation in the verified scope. }
-        '503': { description: 'Storage unavailable, capacity exhausted or stored evidence invalid.' }
-  /v1/procurement/supplier-quote-drafts/{draft_id}/configured-units/document-attach-check:
-    parameters: *quoteAttachmentParameters
-    get:
-      operationId: checkConfiguredSupplierQuotationDocumentAttachment
-      description: Requires procurement.supplier-quote-draft.read and procurement.supplier-quote-draft.write. Checks a saved configured-unit quotation in its separate record namespace in the verified scope. Does not recalculate terms, write a draft or create a document link.
-      responses: *quoteAttachmentResponses
   /v1/procurement/proposals/by-plan/{plan_id}/configured-quote-drafts:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -1806,22 +1785,11 @@ paths:
         '413': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '422': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
-  /v1/procurement/supplier-invoice-exports/{id}:
+  /v1/procurement/supplier-invoice-exports/{id}/booking-batch:
     parameters: &supplierExportParameters
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
       - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
-    get:
-      operationId: getSupplierInvoiceExport
-      description: Requires procurement.supplier-invoice.export and procurement.supplier-invoice.read.
-      responses:
-        '200': *supplierExportRun
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
-        '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
-        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
-  /v1/procurement/supplier-invoice-exports/{id}/booking-batch:
-    parameters: *supplierExportParameters
     get:
       operationId: downloadSupplierBookingBatch
       description: >

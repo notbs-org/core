@@ -31,10 +31,6 @@ const MAX_INPUTS: usize = 32;
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(PATH, get(get_completion).post(complete))
-        .route(
-            "/v1/manufacturing/stock-runs/{run_id}/completion/document-attach-check",
-            get(check_document_attachment),
-        )
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -288,16 +284,6 @@ async fn get_completion(
         Ok(Json(saved.view()?))
     })
     .await
-}
-
-async fn check_document_attachment(
-    State(app): State<App>,
-    headers: HeaderMap,
-    run: Path<Uuid>,
-) -> Reply<StatusCode> {
-    structure::require(&app, &headers, COMPLETE)?;
-    let Json(_) = get_completion(State(app), headers, run).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn complete(

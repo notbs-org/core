@@ -25,10 +25,6 @@ pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
             get(list).post(record),
         )
         .route(
-            "/v1/inventory/warehouses/{warehouse_id}/stock-counts/{count_id}",
-            get(detail),
-        )
-        .route(
             "/v1/inventory/warehouses/{warehouse_id}/stock-counts/{count_id}/reconciliation",
             get(movement).put(reconcile),
         )
@@ -97,22 +93,6 @@ async fn list(
         position,
         query.after.map(id).transpose()?,
         page_limit(query.limit)?,
-    ))
-    .await
-    .map(Json)
-}
-
-async fn detail(
-    State(state): State<Inventory>,
-    headers: HeaderMap,
-    Path((warehouse, count)): Path<(Uuid, Uuid)>,
-) -> Result<Json<stock_count::Count>, StatusCode> {
-    let scope = authorize(&state.auth, &headers, READ)?;
-    bounded(stock_count::read(
-        &state.db,
-        scope,
-        id(warehouse)?,
-        id(count)?,
     ))
     .await
     .map(Json)

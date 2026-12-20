@@ -63,7 +63,6 @@ pub(super) fn routes(invoices: Store, exports: Exports) -> Router<Api> {
             "/v1/procurement/supplier-invoice-exports",
             get(list).post(start).layer(DefaultBodyLimit::max(8 * 1024)),
         )
-        .route("/v1/procurement/supplier-invoice-exports/{id}", get(read))
         .route(
             "/v1/procurement/supplier-invoice-exports/{id}/booking-batch",
             get(batch),
@@ -525,29 +524,6 @@ async fn list(
             Ok(Json(Runs {
                 items: runs.into_iter().map(RunView::from).collect(),
             }))
-        },
-    )
-    .await
-}
-
-async fn read(
-    State(api): State<Api>,
-    Extension(exporting): Extension<Exporting>,
-    headers: HeaderMap,
-    Path(run): Path<String>,
-) -> Result<Response, StatusCode> {
-    let scope = exporter(&api, &headers)?;
-    let run = id(&run)?;
-    bounded(
-        &api.operations.clone(),
-        Instant::now() + LOOKUP_TIMEOUT,
-        async move {
-            let run = exporting
-                .exports
-                .get(scope, run)
-                .await?
-                .ok_or(StatusCode::NOT_FOUND)?;
-            Ok(run_view(StatusCode::OK, run))
         },
     )
     .await

@@ -1233,7 +1233,7 @@ components:
       type: string
       pattern: '^[a-z][a-z0-9-]*$'
       maxLength: 32
-      description: Each kind needs trusted owner configuration. Shipped owner decisions cover article, partner, sales-quotation, sales-invoice (printable), sales-order, supplier-quotation, configured-supplier-quotation, purchase-order, order-purchase-order (printable) and stock-run-completion under the documented record namespaces.
+      description: Each kind needs trusted owner configuration. Shipped owner decisions cover article, partner, company-profile, sales-quotation, sales-invoice (printable), sales-order, purchase-order and order-purchase-order (printable) under the documented record namespaces.
     CategoryCode: { type: string, pattern: '^[a-z][a-z0-9-]*$', maxLength: 40 }
     MediaType:
       type: string

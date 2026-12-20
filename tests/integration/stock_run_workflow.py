@@ -140,11 +140,6 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         measure_expect(call, "POST", first, 409, dict(actuals, bom_version=blank["version"] + 1))
         recorded = measure_expect(call, "POST", first, 201, actuals)
         assert recorded["good_output"] == "7" and recorded["unexplained_shortfall"] == "3"
-        attach = f"/v1/manufacturing/stock-runs/{first}/completion/document-attach-check"
-        status, headers, body = call("GET", attach, subject=SUPERVISOR)
-        assert (status, headers["cache-control"], body) == (204, "no-store", b"")
-        assert call("GET", attach, subject=POSTER)[0] == 403
-        assert call("GET", attach.replace(first, str(uuid4())), subject=SUPERVISOR)[0] == 404
         assert measure_expect(call, "GET", first, 200) == recorded
         assert recorded == measure_expect(call, "POST", first, 200, dict(actuals, inputs=actuals["inputs"][::-1]))
         measure_expect(call, "POST", first, 409, dict(actuals, good_output="8", unexplained_shortfall="2"))
