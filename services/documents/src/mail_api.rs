@@ -734,6 +734,70 @@ pub(crate) async fn test_one(
 
 /// Polls every configured inbox, re-read on each tick. Several Documents instances may poll at once: the unique
 /// Message-ID index stores each message once, and `\Seen` is set only after it is stored.
+/// Mail received before the search kept its text: index it once from the stored message, a
+/// small batch at a time. A mail without text keeps an empty word list, so each is read once.
+pub(crate) async fn backfill_search(app: App) {
+    const BATCH: i64 = 50;
+    let filter = doc! {
+        "direction": INBOUND,
+        "state": { "$ne": SKIPPED },
+        "search_terms": { "$exists": false },
+    };
+    loop {
+        let batch: Vec<MailRecord> = match app.mail.messages.find(filter.clone()).limit(BATCH).await
+        {
+            Ok(cursor) => cursor.try_collect().await.unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(%error, "Mail search backfill could not read mail");
+                return;
+            }
+        };
+        if batch.is_empty() {
+            return;
+        }
+        for record in batch {
+            let (search, terms) = match stored_bytes(&app, &record).await {
+                Ok(bytes) => search_of(bytes).await,
+                // Unreadable now: left without words rather than read again and again.
+                Err(_) => (Vec::new(), Vec::new()),
+            };
+            let search = mongodb::bson::to_bson(&search).unwrap_or_default();
+            if let Err(error) = app
+                .mail
+                .messages
+                .update_one(
+                    doc! { "_id": &record.id, "search_terms": { "$exists": false } },
+                    doc! { "$set": { "search": search, "search_terms": terms } },
+                )
+                .await
+            {
+                tracing::warn!(%error, "Mail search backfill could not save");
+                return;
+            }
+        }
+    }
+}
+
+/// The search text of a stored message: subject, text and its accepted attachments.
+async fn search_of(bytes: Vec<u8>) -> (Vec<crate::mail_search::Section>, Vec<String>) {
+    let Ok((headers, items)) = tokio::task::spawn_blocking(move || read_message(&bytes)).await
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut sections = Vec::new();
+    for item in items {
+        if let Ok((kind, data)) = item.verdict
+            && let Some(text) = crate::mail_search::attachment_text(kind, &data).await
+        {
+            sections.push(crate::mail_search::Section {
+                file_name: Some(item.file_name),
+                text,
+            });
+        }
+    }
+    crate::mail_search::index(&headers.subject, &headers.text, sections)
+}
+
 pub(crate) async fn poll_forever(app: App, every: Duration) {
     if app.mail.file.all().is_empty() && app.mail.panel.is_none() {
         return;
@@ -2323,6 +2387,17 @@ async fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_older_stored_mail_gets_its_search_words_from_the_message() {
+        let eml = b"From: buyer@customer.example\r\nTo: sales@company.example\r\n\
+Subject: Anfrage SIM-663AD5F5\r\nMessage-ID: <a@customer.example>\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\r\n2 St\xc3\xbcck | SPR-2003 | Zahnriemen\r\n";
+        let (sections, terms) = search_of(eml.to_vec()).await;
+        assert_eq!(sections.len(), 1);
+        assert!(terms.contains(&"sim-663ad5f5".to_owned()), "{terms:?}");
+        assert!(terms.contains(&"spr-2003".to_owned()), "{terms:?}");
+    }
 
     #[test]
     fn prints_the_invoice_xml_and_a_delivery_note_only_for_their_kinds() {

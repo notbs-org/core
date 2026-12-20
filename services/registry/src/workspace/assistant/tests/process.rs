@@ -236,6 +236,39 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
 }
 
 #[tokio::test]
+async fn an_uncovered_part_without_a_step_from_the_order_file_still_ends_in_what_to_do() {
+    let mut board = stage();
+    board["item"].as_object_mut().unwrap().remove("next_step");
+    let owner = owner(vec![
+        ("/v1/sales/order-directory/combined", 200, directory()),
+        (STAGE, 200, board),
+        (AVAILABILITY, 200, availability()),
+        (
+            "/v1/procurement/order-purchase-orders",
+            200,
+            purchase_orders(),
+        ),
+    ])
+    .await;
+    let gateway = start(&PROCESS, &owner).await;
+    let (status, body) = gateway.ask("Was fehlt für Auftrag 42?").await;
+    assert_eq!(status, 200, "{body}");
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.contains(
+            "Weder reserviert noch bestellt: NM-2000 A 4 EA. Nächster Schritt: In Auftrag \
+             SO-00000042 unter „Was fehlt“ die fehlenden Teile bestellen, die Montage anlegen \
+             oder den Lieferanten am Artikel festlegen."
+        ),
+        "{answer}"
+    );
+    assert_eq!(
+        source(&body, "sales_order_file")["ui"],
+        format!("/sales/orders/{ORDER_ID}/file")
+    );
+}
+
+#[tokio::test]
 async fn reads_the_caller_may_not_make_are_left_out_and_named() {
     let owner = owners().await;
     let gateway = start(&["sales.order.read"], &owner).await;

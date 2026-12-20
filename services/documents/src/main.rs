@@ -134,6 +134,7 @@ async fn serve() -> io::Result<()> {
     let sweeper = tokio::spawn(cleanup::sweep_forever(app.clone(), sweep));
     let indexer = tokio::spawn(search::run_forever(app.clone(), index));
     let poller = tokio::spawn(mail_api::poll_forever(app.clone(), poll));
+    let backfill = tokio::spawn(mail_api::backfill_search(app.clone()));
     let result = axum::serve(
         listener,
         http::router(app).layer(axum::middleware::map_response(
@@ -145,6 +146,7 @@ async fn serve() -> io::Result<()> {
     sweeper.abort();
     indexer.abort();
     poller.abort();
+    backfill.abort();
     let _ = poller.await;
     let _ = sweeper.await;
     let _ = indexer.await;

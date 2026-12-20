@@ -123,12 +123,13 @@ fn next(step: &Value) -> Option<(String, String)> {
 }
 
 /// "Auftrag SO-00000001 ist blockiert: …. Nächster Schritt: …."
-pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) {
+/// Says the order's state and reasons; true when it named the next step.
+pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) -> bool {
     let (english, german) = match text(&item["severity"]) {
         Some("blocked") => ("blocked", "blockiert"),
         Some("at_risk") => ("at risk", "gefährdet"),
         Some("ok") => ("on track", "im Plan"),
-        _ => return,
+        _ => return false,
     };
     let reasons: Vec<(String, String)> = item["reasons"]
         .as_array()
@@ -154,12 +155,14 @@ pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) {
             ),
         );
     }
-    if let Some((english, german)) = next(&item["next_step"]) {
-        run.say(
-            format!("Next step: {english}."),
-            format!("Nächster Schritt: {german}."),
-        );
-    }
+    let Some((english, german)) = next(&item["next_step"]) else {
+        return false;
+    };
+    run.say(
+        format!("Next step: {english}."),
+        format!("Nächster Schritt: {german}."),
+    );
+    true
 }
 
 #[cfg(test)]

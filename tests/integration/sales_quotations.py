@@ -432,7 +432,8 @@ def verify_letterhead(path, issued, revision):
     """An issued quotation keeps printing the letterhead revision it was issued with."""
     assert issued["letterhead_revision"] == revision, issued
     _, _, document = pdf(path)
-    assert b"(IBAN DE22 6005 0101 0001 2345 67)" in document and b"(VAT ID DE000000009)" in document
+    # The customer writes German, so the footer does too.
+    assert b"(IBAN DE22 6005 0101 0001 2345 67)" in document and b"(USt-IdNr. DE000000009)" in document
     assert b"Synthetische Angebote GmbH" in document
     put_letterhead("Umbenannte Angebote GmbH")
     assert pdf(path)[2] == document

@@ -138,7 +138,8 @@ paths:
         the current versions of documents in the scope, each from a document whose current
         references are all readable to the caller, exactly as for GET /v1/documents/{id}; other
         documents are left out silently. With documents.mail.read, received mail that names every
-        word of the query exactly is listed in mails. A passage naming a business reference of the
+        word of the query exactly is listed in mails; mail received before its text was kept is
+        indexed once in the background after start. A passage naming a business reference of the
         query exactly ranks above all others. Text is extracted in the background after a version is
         released (PDF text, text/plain, text/csv, mail subject and body), so a new version becomes
         searchable shortly after finalize. Without an embedding model passages are ranked by

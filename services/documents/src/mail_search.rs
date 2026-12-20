@@ -1,5 +1,6 @@
 //! Received mail in the document search: its subject, text and the text of its accepted
-//! attachments are kept with the mail when it comes in, with their words for an exact lookup.
+//! attachments are kept with the mail when it comes in, with their words for an exact lookup;
+//! older mail is indexed once from its stored message after start.
 //! A business reference such as `SIM-663AD5F5` or `PO-00000022` is one word, so the search
 //! finds the mail that names it, and the attachment it is written in.
 use crate::{http::App, mail_api::MailRecord, mail_intake::Kind};

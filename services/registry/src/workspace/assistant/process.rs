@@ -911,15 +911,28 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
     let (outcome, stage) = run
         .read(Tool::SalesOrderStage, json!({"order_id": order_id}))
         .await?;
-    if outcome == Outcome::Found {
-        stage::say(run, number, &stage["item"]);
-    }
+    let next = outcome == Outcome::Found && stage::say(run, number, &stage["item"]);
     if run.may(Tool::OrderAvailability) {
         let (outcome, availability) = run
             .read(Tool::OrderAvailability, json!({"order_id": order_id}))
             .await?;
         match outcome {
-            Outcome::Found => parts(run, &availability),
+            Outcome::Found => {
+                // An uncovered need always ends in what to do; the order file
+                // (cited below the answer) holds the action.
+                if parts(run, &availability) && !next {
+                    run.say(
+                        format!(
+                            "Next step: in order {number} under “What is missing”, order the missing parts, \
+                             create the assembly or set the article's supplier."
+                        ),
+                        format!(
+                            "Nächster Schritt: In Auftrag {number} unter „Was fehlt“ die fehlenden Teile \
+                             bestellen, die Montage anlegen oder den Lieferanten am Artikel festlegen."
+                        ),
+                    );
+                }
+            }
             Outcome::Forbidden => run.refused(AVAILABILITY),
             _ => run.say(
                 "Inventory has no open lines of this order yet.".to_owned(),
@@ -984,7 +997,8 @@ fn assemblies(run: &mut Run<'_>, page: &Value) {
 }
 
 /// Per part: what is reserved and what still waits, and how much is not bought yet.
-fn parts(run: &mut Run<'_>, availability: &Value) {
+/// True when a part is neither reserved nor ordered.
+fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
     if availability["blocked"] == Value::Bool(true) {
         run.say(
             "A later change of the order still waits in Inventory.".to_owned(),
@@ -1028,7 +1042,7 @@ fn parts(run: &mut Run<'_>, availability: &Value) {
             "Everything still open is reserved; the order can ship.".to_owned(),
             "Alles Offene ist reserviert; der Auftrag kann geliefert werden.".to_owned(),
         );
-        return;
+        return false;
     }
     let (english, german): (Vec<_>, Vec<_>) = waiting.into_iter().unzip();
     run.say(
@@ -1040,13 +1054,14 @@ fn parts(run: &mut Run<'_>, availability: &Value) {
             "Everything missing is already on purchase orders.".to_owned(),
             "Alles Fehlende ist bereits bestellt.".to_owned(),
         );
-    } else {
-        let list = to_buy.join(", ");
-        run.say(
-            format!("Not yet reserved or ordered: {list}."),
-            format!("Weder reserviert noch bestellt: {list}."),
-        );
+        return false;
     }
+    let list = to_buy.join(", ");
+    run.say(
+        format!("Not yet reserved or ordered: {list}."),
+        format!("Weder reserviert noch bestellt: {list}."),
+    );
+    true
 }
 
 /// Without the availability grant: the open quantities Sales knows from shipments.

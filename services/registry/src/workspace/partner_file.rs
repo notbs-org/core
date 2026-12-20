@@ -684,7 +684,11 @@ pub(super) fn delays(items: &[Value], orders: &BTreeMap<Uuid, Value>, parts: &mu
         ) else {
             continue;
         };
-        if !matches!(state.as_str(), "issued" | "partly_received") || confirmed <= expected {
+        // An overdue order is already named as overdue; the delay adds nothing to it.
+        if !matches!(state.as_str(), "issued" | "partly_received")
+            || confirmed <= expected
+            || order["overdue"] == Value::Bool(true)
+        {
             continue;
         }
         let number = text(order, "/purchase_order_number").unwrap_or_default();
@@ -755,7 +759,8 @@ fn delayed_orders(items: &[Value]) -> Vec<Uuid> {
             matches!(
                 order.get("state").and_then(Value::as_str),
                 Some("issued" | "partly_received")
-            ) && text(order, "/confirmation/delivery_date") > text(order, "/expected_date")
+            ) && order["overdue"] != Value::Bool(true)
+                && text(order, "/confirmation/delivery_date") > text(order, "/expected_date")
         })
         .filter_map(|order| id(order, "/sales_order_id"))
         .collect();
