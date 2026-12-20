@@ -14,6 +14,7 @@ nabs-article-catalog = { workspace = true, features = ["hyper-transport"] }
 nabs-identity.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }
 nabs-service-runtime.workspace = true
+nabs-values.workspace = true
 http-body-util = "=0.1.5"
 hyper = { version = "=1.12.0", features = ["client", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }

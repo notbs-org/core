@@ -1,6 +1,6 @@
 //! Deterministic multi-level explosion of one explicitly chosen released revision.
 use super::{
-    Api, Issue, Reply,
+    Api, Issue, Reply, costs,
     engine::{Total, TreeNode, explode, label},
     model::{BomDoc, Source, Status},
     parse_as_of, path_key, query, recipes, require, store, within,
@@ -24,6 +24,7 @@ pub(super) struct Params {
     quantity: Option<String>,
     view: Option<String>,
     as_of: Option<String>,
+    include: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +53,9 @@ pub(super) struct Explosion {
     materials: Option<Vec<Total>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assemblies: Option<Vec<Total>>,
+    /// With `include=costs`: the material cost of one structure for `quantity` pieces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost: Option<costs::Summary>,
 }
 
 pub(super) async fn explode_revision(
@@ -85,10 +89,32 @@ pub(super) async fn explode_revision(
     if let Some(revision) = &params.revision {
         path_key(&params.sku, revision)?;
     }
+    let priced = match params.include.as_deref() {
+        None => None,
+        Some("costs") => {
+            require(&app, &headers, super::ARTICLE_READ)?;
+            Some(super::bearer(&headers)?)
+        }
+        Some(_) => return Err(invalid("include must be costs")),
+    };
+    let drafts = super::may_draft(&app, &headers);
     within(async {
-        let root = released(&app, scope, &params.sku, params.revision.as_deref(), as_of).await?;
+        let root = match (&params.revision, drafts) {
+            (Some(revision), true) => revision_or_draft(&app, scope, &params.sku, revision).await?,
+            _ => released(&app, scope, &params.sku, params.revision.as_deref(), as_of).await?,
+        };
         let all = recipes(&app, scope, root.pinned().collect()).await?;
-        let result = explode(&all, &root, quantity, as_of)?;
+        let mut result = explode(&all, &root, quantity, as_of)?;
+        let cost = match &priced {
+            None => None,
+            Some(bearer) => {
+                let skus = result.materials.iter().map(|m| m.sku.clone());
+                let prices = costs::prices(bearer, scope, skus).await?;
+                let total = costs::cost_tree(&mut result.tree, &prices);
+                costs::cost_totals(&mut result.materials, &prices);
+                Some(costs::summary(&result.materials, total))
+            }
+        };
         Ok(Json(Explosion {
             basis: "gross",
             root: Root {
@@ -106,6 +132,7 @@ pub(super) async fn explode_revision(
             tree: tree.then_some(result.tree),
             materials: materials.then_some(result.materials),
             assemblies: assemblies.then_some(result.assemblies),
+            cost,
         }))
     })
     .await
@@ -200,5 +227,23 @@ pub(crate) async fn released(
                 }
             }
         }
+    }
+}
+
+/// The named revision, released or, for someone who may draft, still a draft.
+pub(crate) async fn revision_or_draft(
+    app: &App,
+    scope: Scope,
+    sku: &str,
+    revision: &str,
+) -> Reply<BomDoc> {
+    match released(app, scope, sku, Some(revision), None).await {
+        Err(error) if error.status() == StatusCode::NOT_FOUND => {
+            store::get(&app.boms, scope, sku, revision)
+                .await?
+                .filter(|document| document.status == Status::Draft)
+                .ok_or(error)
+        }
+        other => other,
     }
 }

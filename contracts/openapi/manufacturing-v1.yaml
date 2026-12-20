@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.12.0
+  version: 1.13.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -385,12 +385,134 @@ paths:
         '409': { $ref: '#/components/responses/StructureProblem' }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Article owner unavailable }
+  /v1/manufacturing/boms/{sku}/{revision}/reference:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: sku, required: true, schema: { $ref: '#/components/schemas/ArticleSku' } }
+      - { in: path, name: revision, required: true, schema: { $ref: '#/components/schemas/BomRevisionCode' } }
+    put:
+      operationId: markBomReference
+      description: >
+        Requires manufacturing.bom-revision.release. Marks a released revision stored by this API as reference of
+        a family (1 to 64 printable characters; absent means the revision's own SKU). The plausibility check
+        compares other revisions of the family with it. The structure itself stays unchanged; marking again
+        replaces the family. A draft returns 409 not_released; a seeded revision 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                family: { type: string, minLength: 1, maxLength: 64 }
+            example: { family: Verpackungsmaschinen }
+      responses:
+        '200':
+          description: The revision with its reference.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BomSummary' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
+        '404': { description: No such stored revision }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+    delete:
+      operationId: unmarkBomReference
+      description: Requires manufacturing.bom-revision.release. The revision is no longer a reference.
+      responses:
+        '204': { description: Not a reference any more }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
+        '404': { description: No such stored revision }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+  /v1/manufacturing/boms/{sku}/{revision}/plausibility:
+    post:
+      operationId: checkBomPlausibility
+      description: >
+        Requires manufacturing.plan.read and master-data.article.read; a draft also manufacturing.bom-revision.draft.
+        Reads only. Explodes the revision and every reference of its family (the family given, else the
+        revision's own reference family, else that of a reference revision of the same SKU) for one piece,
+        prices the bought parts with Master Data's purchase prices and compares the revision with the closest
+        reference (most shared parts): missing_part (error), quantity_deviation (from 1.5 times or two thirds of the
+        reference on), replaced_part (a part of the same name before its first figure; warning from 20 % price
+        difference), extra_part, cost_deviation (material cost from 10 % off), no_price and no_supplier, or
+        no_reference. Findings are sorted by severity and carry their numbers as evidence and a plain English
+        suggestion. The same structures, prices and references give the same findings.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: sku, required: true, schema: { $ref: '#/components/schemas/ArticleSku' } }
+        - { in: path, name: revision, required: true, schema: { $ref: '#/components/schemas/BomRevisionCode' } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                family: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        '200':
+          description: The findings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlausibilityReport' }
+              example:
+                basis: deterministic
+                subject: { sku: NM-PACKER, revision: B, identifier: NM-PACKER/B, name: Packaging station }
+                family: NM-PACKER
+                reference: { sku: NM-PACKER, revision: A, identifier: NM-PACKER/A, name: Packaging station }
+                references: [NM-PACKER/A]
+                cost: { amount: '1630.40', currency: EUR }
+                reference_cost: { amount: '1388.40', currency: EUR }
+                findings:
+                  - severity: error
+                    code: missing_part
+                    sku: NM-CABLE
+                    name: Control cable 7G1, 10 m
+                    evidence: { reference_quantity: '1' }
+                    suggestion: 'Check whether Control cable 7G1, 10 m is missing: NM-PACKER/A needs 1 pieces.'
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
+        '404': { description: No such revision }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Article owner unavailable }
+  /v1/manufacturing/references:
+    get:
+      operationId: listBomReferences
+      description: Requires manufacturing.plan.read. The reference revisions, by family, SKU and revision; at most 200.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: query, name: family, schema: { type: string, minLength: 1, maxLength: 64 } }
+      responses:
+        '200':
+          description: The references.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/BomSummary' } }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
   /v1/manufacturing/explosions:
     get:
       operationId: explodeBom
       description: >
         Requires manufacturing.plan.read. Deterministic multi-level explosion of one released revision with exact
         integer arithmetic. This is a gross BOM requirement; it considers no stock, reservation or purchasing.
+        A caller with manufacturing.bom-revision.draft may name a draft revision too. include=costs (also
+        requires master-data.article.read) adds each bought part's purchase price, its cost for the
+        quantity (rounded once, commercially) and whether it has a preferred supplier, the cost of each
+        assembly when all its parts are priced in one currency, and a cost summary.
         Without revision exactly one revision effective on as_of must exist, otherwise 409 ambiguous_revision
         lists the candidates; the newest revision is never chosen silently. Limits: depth 16, 1024 edges.
       parameters:
@@ -401,6 +523,7 @@ paths:
         - { in: query, name: quantity, schema: { type: string, pattern: '^[1-9][0-9]*$', default: '1' }, description: 'Pieces of the root, 1 to 1000000' }
         - { in: query, name: view, schema: { type: string, enum: [full, tree, summary], default: full } }
         - { in: query, name: as_of, schema: { type: string, format: date } }
+        - { in: query, name: include, schema: { type: string, enum: [costs] } }
       responses:
         '200':
           description: Hierarchy with per-parent and extended quantities plus aggregated totals.
@@ -676,7 +799,7 @@ paths:
       tags: [Assistant]
       description: >
         The assistant's typed read tools of this owner that the caller may run in the requested
-        scope (bom_where_used, bom_components). An authenticated caller without any of their permissions gets an empty list.
+        scope (bom_where_used, bom_components, bom_plausibility). An authenticated caller without any of their permissions gets an empty list.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -1199,6 +1322,12 @@ components:
         valid_to: { type: string, format: date }
         effective: { type: boolean, description: Present when as_of was supplied }
         released_at: { type: string, format: date-time }
+        reference:
+          description: Present on a reference revision.
+          type: object
+          required: [family]
+          properties:
+            family: { type: string }
     BomListing:
       type: object
       required: [items, next_after]
@@ -1360,6 +1489,9 @@ components:
         revision: { type: string }
         quantity: { type: string, pattern: '^[1-9][0-9]*$' }
         unit: { type: string, const: EA }
+        unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
+        cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        supplier: { type: string, enum: [preferred, missing] }
     StructureNode:
       type: object
       required: [sku, name, kind, level, path, pieces_per_parent, quantity, unit, children]
@@ -1375,6 +1507,9 @@ components:
         quantity: { type: string, description: Extended quantity for the requested root quantity }
         unit: { type: string }
         effective: { type: boolean }
+        unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
+        cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        supplier: { type: string, enum: [preferred, missing] }
         children: { type: array, items: { $ref: '#/components/schemas/StructureNode' } }
     Explosion:
       type: object
@@ -1398,6 +1533,63 @@ components:
         tree: { type: array, items: { $ref: '#/components/schemas/StructureNode' } }
         materials: { type: array, items: { $ref: '#/components/schemas/StructureTotal' } }
         assemblies: { type: array, items: { $ref: '#/components/schemas/StructureTotal' } }
+        cost:
+          description: With include=costs. total is absent unless every bought part is priced in one currency.
+          type: object
+          required: [priced, unpriced, without_supplier]
+          properties:
+            total: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+            priced: { type: integer }
+            unpriced: { type: integer }
+            without_supplier: { type: integer }
+    PlausibilityRevision:
+      type: object
+      required: [sku, revision, identifier, name]
+      properties:
+        sku: { type: string }
+        revision: { type: string }
+        identifier: { type: string }
+        name: { type: string }
+    PlausibilityReport:
+      type: object
+      required: [basis, subject, references, findings]
+      properties:
+        basis: { type: string, const: deterministic }
+        subject: { $ref: '#/components/schemas/PlausibilityRevision' }
+        family: { type: string }
+        reference: { $ref: '#/components/schemas/PlausibilityRevision' }
+        references: { type: array, items: { type: string } }
+        cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        reference_cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        findings:
+          type: array
+          items:
+            type: object
+            required: [severity, code, evidence, suggestion]
+            properties:
+              severity: { type: string, enum: [error, warning, info] }
+              code:
+                type: string
+                enum: [missing_part, quantity_deviation, replaced_part, extra_part, cost_deviation, no_price, no_supplier, no_reference]
+              sku: { type: string }
+              name: { type: string }
+              suggestion: { type: string }
+              evidence:
+                type: object
+                properties:
+                  quantity: { type: string }
+                  reference_quantity: { type: string }
+                  unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
+                  reference_unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
+                  cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+                  reference_cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+                  percent: { type: string, description: 'Signed whole percent against the reference, e.g. +25' }
+                  replaces:
+                    type: object
+                    required: [sku, name]
+                    properties:
+                      sku: { type: string }
+                      name: { type: string }
     UsageAssembly:
       type: object
       required: [sku, revision, identifier, name]

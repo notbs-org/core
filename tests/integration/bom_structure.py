@@ -208,7 +208,7 @@ def where_used_checks(call):
         ("MACHINE-A/A", 3, "36"), ("MACHINE-B/A", 2, "24")]
     # The assistant's typed tools answer the same facts as tables, in the caller's scope.
     catalog = expect(call, 200, "GET", "/v1/assistant/tools", subject=READER)
-    assert [tool["name"] for tool in catalog["tools"]] == ["bom_where_used", "bom_components"], catalog
+    assert [tool["name"] for tool in catalog["tools"]] == ["bom_where_used", "bom_components", "bom_plausibility"], catalog
     table = expect(call, 200, "POST", "/v1/assistant/tools/bom_where_used", {"sku": "screw-m8"}, subject=READER)
     assert table["kind"] == "article" and table["query"]["arguments"] == {"sku": "screw-m8"}
     assert [(r["sku"], r["relation"], r["quantity"]) for r in table["rows"]] == [
@@ -655,6 +655,38 @@ def access_checks(call):
     expect(call, 403, "GET", f"{BOMS}/MACHINE-A/A?include=article-status", subject=READER)
 
 
+def reference_checks(call, md):
+    """Costs from Master Data's purchase prices, a reference revision and the plausibility check."""
+    motor = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=MOTOR")
+    md.ok(200, "POST", f"/v1/articles/{motor['id']}/set-commercial", {
+        "expected_revision": motor["revision"], "kind": "bought_in_part",
+        "purchase_price": {"amount": "120", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}},
+        subject="synthetic-writer")
+    priced = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&include=costs")
+    assert priced["cost"] == {"priced": 1, "unpriced": 1, "without_supplier": 2}, priced["cost"]
+    node = next(n for n in walk(priced["tree"]) if n["sku"] == "MOTOR")
+    assert node["cost"] == {"amount": "240.00", "currency": "EUR"} and node["supplier"] == "missing", node
+    expect(call, 403, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"}, subject=AUTHOR)
+    marked = expect(call, 200, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"})
+    assert marked["reference"] == {"family": "Machines"}, marked
+    listed = expect(call, 200, "GET", "/v1/manufacturing/references?family=Machines", subject=READER)
+    assert [i["identifier"] for i in listed["items"]] == ["MACHINE-A/A"], listed
+    draft = author(call, "MACHINE-A", "C", [("DRIVE", 4, "A"), ("FRAME", 1, "A")], release=False)
+    expect(call, 409, "PUT", f"{BOMS}/MACHINE-A/C/reference", {}, error="not_released")
+    report = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/C/plausibility", {})
+    assert report["family"] == "Machines" and report["reference"]["identifier"] == "MACHINE-A/A", report
+    found = {(f["code"], f.get("sku")) for f in report["findings"]}
+    assert found == {("quantity_deviation", "MOTOR"), ("no_price", "SCREW-M8"),
+                     ("no_supplier", "MOTOR"), ("no_supplier", "SCREW-M8")}, found
+    motors = next(f for f in report["findings"] if f["code"] == "quantity_deviation")
+    assert motors["evidence"]["quantity"] == "4" and motors["evidence"]["reference_quantity"] == "2", motors
+    # Without a reference the check says so; nothing was written by reading.
+    expect(call, 204, "DELETE", f"{BOMS}/MACHINE-A/A/reference")
+    alone = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/C/plausibility", {})
+    assert "reference" not in alone and any(f["code"] == "no_reference" for f in alone["findings"]), alone
+    expect(call, 204, "DELETE", f"{BOMS}/MACHINE-A/C?expected_version={draft['version']}")
+
+
 def directory_checks(call):
     everything = expect(call, 200, "GET", f"{BOMS}?limit=100", subject=READER)
     ids = [i["identifier"] for i in everything["items"]]
@@ -852,6 +884,7 @@ def main():
                 revision_checks(call, md)
                 access_checks(call)
                 directory_checks(call)
+                reference_checks(call, md)
                 article_read_checks(call, md)
                 sdk_reads(sdk_reader, port, directory)
                 requirement_checks(call, md)

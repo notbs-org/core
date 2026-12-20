@@ -4,12 +4,15 @@
 //! Released revisions are immutable and are merged with the legacy per-scope catalog,
 //! so `requirements:preview` and Inventory's material plans keep working unchanged.
 mod assistant_tools;
+pub(crate) mod costs;
 mod directory;
 mod drafts;
 pub(crate) mod engine;
 pub(crate) mod explosion;
 mod graph;
 pub(crate) mod model;
+pub(crate) mod plausibility;
+mod reference;
 pub(crate) mod store;
 mod where_used;
 
@@ -59,6 +62,15 @@ pub(crate) fn routes() -> Router<App> {
             "/v1/manufacturing/boms/{sku}/{revision}/release",
             post(drafts::release),
         )
+        .route(
+            "/v1/manufacturing/boms/{sku}/{revision}/reference",
+            put(reference::mark).delete(reference::unmark),
+        )
+        .route(
+            "/v1/manufacturing/boms/{sku}/{revision}/plausibility",
+            post(plausibility::check),
+        )
+        .route("/v1/manufacturing/references", get(reference::list))
         .route(
             "/v1/manufacturing/explosions",
             get(explosion::explode_revision),
@@ -398,6 +410,14 @@ pub(crate) struct Summary {
     effective: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     released_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<ReferenceView>,
+}
+
+/// The family a reference revision stands for; other revisions of it are checked against it.
+#[derive(Serialize)]
+pub(crate) struct ReferenceView {
+    family: String,
 }
 
 impl Summary {
@@ -415,6 +435,9 @@ impl Summary {
             valid_to: document.valid_to.clone(),
             effective: as_of.map(|date| document.applicable(Some(date))),
             released_at: iso(document.released_at),
+            reference: document.reference.as_ref().map(|reference| ReferenceView {
+                family: reference.family.clone(),
+            }),
         }
     }
 }

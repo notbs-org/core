@@ -53,7 +53,7 @@ def check(profile, summary):
                        ("service_entries", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),
                        ("price_history_articles", 6), ("supplier_invoices", 6), ("export_runs", 2),
                        ("stock_corrections", 1), ("classes", 3), ("classified_articles", 12),
-                       ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 10),
+                       ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 11),
                        ("versions_spare_parts_only", 1), ("quotations_to_convert", 1),
                        ("goods_receipts_partial", 2)):
         assert history.get(key, 0) >= least, (profile, key, history)

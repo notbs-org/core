@@ -2330,6 +2330,7 @@ dependencies = [
  "nabs-manufacturing",
  "nabs-owner-http",
  "nabs-service-runtime",
+ "nabs-values",
  "serde",
  "serde_json",
  "tokio",
