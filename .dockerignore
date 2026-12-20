@@ -24,6 +24,7 @@
 !tools/seed/master_data_words.json
 !tools/seed/master_data_words_de.json
 !tools/seed/demo_structure.py
+!tools/seed/bookstore.py
 !services/master-data/client/partner/Cargo.toml
 !services/master-data/client/partner/src/**
 !services/master-data/client/article/Cargo.toml
