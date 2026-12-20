@@ -40,6 +40,8 @@ pub(super) enum Tool {
     StockBelow,
     MaterialShortages,
     SalesOrderByNumber,
+    /// Where a Sales order stands, as the order board and the order file show it.
+    SalesOrderStage,
     OrderAvailability,
     OrderPurchaseOrders,
     LatePurchaseOrders,
@@ -84,7 +86,7 @@ pub(in crate::workspace) struct ShortageSelection {
 }
 
 impl Tool {
-    pub(super) const ALL: [Self; 30] = [
+    pub(super) const ALL: [Self; 31] = [
         Self::ArticleSearch,
         Self::ArticleBySku,
         Self::ArticleGet,
@@ -93,6 +95,7 @@ impl Tool {
         Self::StockBelow,
         Self::MaterialShortages,
         Self::SalesOrderByNumber,
+        Self::SalesOrderStage,
         Self::OrderAvailability,
         Self::OrderPurchaseOrders,
         Self::LatePurchaseOrders,
@@ -127,6 +130,7 @@ impl Tool {
             Self::StockBelow => "stock_below",
             Self::MaterialShortages => "material_shortages",
             Self::SalesOrderByNumber => "sales_order_by_number",
+            Self::SalesOrderStage => "sales_order_stage",
             Self::OrderAvailability => "order_availability",
             Self::OrderPurchaseOrders => "order_purchase_orders",
             Self::LatePurchaseOrders => "late_purchase_orders",
@@ -182,7 +186,7 @@ impl Tool {
             Self::PartnerSearch | Self::PartnerGet => Catalog::Partner,
             Self::StockBelow => Catalog::Stock,
             Self::MaterialShortages => Catalog::Shortage,
-            Self::SalesOrderByNumber => Catalog::SalesOrder,
+            Self::SalesOrderByNumber | Self::SalesOrderStage => Catalog::SalesOrder,
             Self::OrderAvailability => Catalog::OrderAvailability,
             Self::OrderPurchaseOrders | Self::LatePurchaseOrders => Catalog::PurchaseOrders,
             Self::ArticleStock => Catalog::ArticleStock,
@@ -222,6 +226,7 @@ impl Tool {
             | Self::StockImportGet
             | Self::AssemblyStock => Owner::Inventory,
             Self::SalesOrderByNumber
+            | Self::SalesOrderStage
             | Self::QuotationByNumber
             | Self::InvoiceByNumber
             | Self::SalesOrderById => Owner::Sales,
@@ -263,6 +268,9 @@ impl Tool {
             }
             Self::SalesOrderByNumber => {
                 r#"sales_order_by_number {"order_number": text}: the Sales order with this number (SO-00000042, or just 42), with its status, lines and per line shipped and open quantities."#
+            }
+            Self::SalesOrderStage => {
+                r#"sales_order_stage {"order_id": uuid}: where a Sales order returned by an earlier tool result stands, exactly as its order file shows it: stage, severity (ok, at_risk or blocked), the reasons and the next step. Take whether an order is blocked or at risk only from here."#
             }
             Self::OrderAvailability => {
                 r#"order_availability {"order_id": uuid}: per part of a confirmed Sales order returned by an earlier tool result: needed, physical and free stock, reserved for the order, in draft and issued purchase orders, and missing (not yet reserved or bought)."#
@@ -463,7 +471,7 @@ pub(super) fn validate(
             let number = order_number(&text(arguments, "order_number")?).ok_or(InvalidArguments)?;
             json!({"order_number": number})
         }
-        Tool::OrderAvailability | Tool::OrderPurchaseOrders => {
+        Tool::SalesOrderStage | Tool::OrderAvailability | Tool::OrderPurchaseOrders => {
             only(arguments, &["order_id"])?;
             json!({"order_id": known_id(arguments, "order_id", seen)?})
         }
@@ -608,7 +616,8 @@ fn label(value: &Value) -> Option<String> {
 }
 
 fn article(data: &Value) -> Option<Citation> {
-    let id = canonical(&data["article_id"])?;
+    // Searches name it `article_id`; the article itself (by SKU or ID) `id`.
+    let id = canonical(&data["article_id"]).or_else(|| canonical(&data["id"]))?;
     Some(Citation {
         service: Owner::MasterData.service(),
         resource: "article",
@@ -733,6 +742,21 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
                     basis: Basis::CurrentFact,
                 })
             })
+            .collect(),
+        Tool::SalesOrderStage => canonical(&data["item"]["record"]["id"])
+            .map(|id| Citation {
+                service: Owner::Sales.service(),
+                resource: "sales_order_file",
+                id: id.to_string(),
+                label: label(&data["item"]["record"]["number"]),
+                api: evidence(),
+                ui: Some(format!("/sales/orders/{id}/file")),
+                version: None,
+                page: None,
+                support: None,
+                basis: Basis::CurrentFact,
+            })
+            .into_iter()
             .collect(),
         Tool::OrderAvailability => canonical(&data["sales_order_id"])
             .map(|id| Citation {
@@ -1109,6 +1133,13 @@ pub(super) async fn execute(
             let evidence = format!("/v1/sales/order-directory/combined?{query}");
             return read(owners, Owner::Sales, evidence, scope, bearer, |data| {
                 list(data, "items").next().is_some()
+            })
+            .await;
+        }
+        Tool::SalesOrderStage => {
+            let evidence = format!("/v1/sales/stage/order/{}", argument("order_id"));
+            return read(owners, Owner::Sales, evidence, scope, bearer, |data| {
+                data["item"].is_object()
             })
             .await;
         }

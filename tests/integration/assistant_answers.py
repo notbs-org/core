@@ -55,6 +55,12 @@ def owner_facts(path, query):
             "fulfillment": {"status": "not_shipped", "shipments": [], "lines": [
                 {"line_id": LINE_ID, "ordered": each(3), "shipped": each(0), "open": each(3)}]},
         }}], "next_after": None}
+    if path == f"/v1/sales/stage/order/{ORDER_ID}":
+        return 200, {"item": {
+            "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
+            "stage": "procurement", "severity": "blocked", "next_step": None,
+            "reasons": [{"severity": "blocked", "key": "sales-order.reason.missing-parts",
+                         "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"}]}}
     if path == f"/v1/procurement/sales-orders/{ORDER_ID}/availability":
         return 200, {"sales_order_id": ORDER_ID, "order_state": "active", "sales_revision": 2,
                      "blocked": False, "parts": [{
@@ -232,7 +238,9 @@ def verify_exact(port, seen):
     assert answer["kind"] == "assistant_answer" and answer["source"] == "deterministic", answer
     assert answer["usage"]["model_calls"] == 0, answer
     assert answer["answer"] == (
-        "Order SO-00000042 is confirmed and not shipped yet. Still waiting for stock: "
+        "Order SO-00000042 is confirmed and not shipped yet. "
+        "The order file shows SO-00000042 blocked: 1 part is neither in stock nor ordered. "
+        "Still waiting for stock: "
         "NM-1000 A: 3 EA needed, 1 EA reserved, 2 EA waiting, 1 EA on order. "
         "Not yet reserved or ordered: NM-1000 A 1 EA. "
         "Open purchase orders: PO-00000007 (partly received, due 2026-11-25, late)."), answer
@@ -267,19 +275,24 @@ def verify_permissions(port, seen):
     # The owner refuses: the answer says so instead of hiding the gap.
     answer = ask(port, "What is missing for order 42?", subject="synthetic-reader")
     assert answer["answer"] == ("Order SO-00000042 is confirmed and not shipped yet. "
+                                "The order file shows SO-00000042 blocked: 1 part is neither in "
+                                "stock nor ordered. "
                                 "You may not read the stock and availability of the parts, so they are "
                                 "not part of this answer. You may not read the purchase orders, so they "
                                 "are not part of this answer."), answer
-    assert [step["outcome"] for step in answer["steps"]] == ["found", "forbidden", "forbidden"]
+    assert [step["outcome"] for step in answer["steps"]] == ["found", "found", "forbidden", "forbidden"]
     ask(port, "Which purchase orders are late?", subject="synthetic-reader", status=(403,))
     # Without the grant the read is not made at all, and the gap is named.
     before = len(seen)
     answer = ask(port, "Was fehlt für Auftrag 42?", subject="synthetic-editor")
     assert answer["answer"] == ("Auftrag SO-00000042 ist bestätigt und noch nicht geliefert. "
+                                "Laut Auftragsakte ist SO-00000042 blockiert: 1 Teil ist weder "
+                                "am Lager noch bestellt. "
                                 "Noch zu liefern: NM-1000 A 3 EA."), answer
     assert answer["missing_permissions"] == ["procurement.purchase-order.read",
                                              "inventory.reservation.read"], answer
-    assert [path for _, path in seen[before:]] == ["/v1/sales/order-directory/combined"]
+    assert [path for _, path in seen[before:]] == ["/v1/sales/order-directory/combined",
+                                                   f"/v1/sales/stage/order/{ORDER_ID}"]
     before = len(seen)
     ask(port, "What do we have in stock of part NM-1000?", subject="synthetic-editor", status=(403,))
     call(port, (403,), GOAL, body={"text": "Which purchase orders are late?"},

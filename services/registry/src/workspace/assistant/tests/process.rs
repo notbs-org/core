@@ -21,6 +21,7 @@ const DIRECTORY: &str = "/v1/sales/order-directory/combined?order_number=SO-0000
 const AVAILABILITY: &str =
     "/v1/procurement/sales-orders/00000000-0000-4000-8000-0000000000c1/availability";
 const ORDER_PURCHASES: &str = "/v1/procurement/order-purchase-orders?sales_order_id=00000000-0000-4000-8000-0000000000c1&limit=50";
+const STAGE: &str = "/v1/sales/stage/order/00000000-0000-4000-8000-0000000000c1";
 const LATE: &str = "/v1/procurement/order-purchase-orders?overdue=true&limit=50";
 
 fn each(value: &str) -> Value {
@@ -69,6 +70,20 @@ fn purchase_orders() -> Value {
     }], "next_cursor": null})
 }
 
+/// The order as the order board and its file show it.
+fn stage() -> Value {
+    json!({"stages": [], "incomplete": [], "item": {
+        "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
+        "title": "Synthetic Customer", "stage": "procurement", "severity": "blocked",
+        "reasons": [{"severity": "blocked", "key": "sales-order.reason.missing-parts",
+                     "params": {"parts": "1"}, "text": "1 parts are neither in stock nor ordered"}],
+        "file": format!("/v1/sales/orders/{ORDER_ID}/file"),
+        "next_step": {"key": "sales-order.next.order-part",
+                      "params": {"sku": "NM-2000", "missing": "4", "more_parts": "0"},
+                      "text": "Order 4 x NM-2000: nobody reserved or ordered it yet; create the purchase order from the purchase proposal"}
+    }})
+}
+
 fn stock() -> Value {
     json!({"sku": "NM-1000", "revisions": [{"sku": "NM-1000", "product_revision": "A", "warehouses": [{
         "warehouse_id": WAREHOUSE_ID, "in_stock": each("5"), "available": each("2"),
@@ -80,12 +95,16 @@ fn stock() -> Value {
 }
 
 fn article() -> Value {
-    json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Motor 24V", "revision": 2})
+    // As Master Data returns an article by SKU.
+    json!({"id": ARTICLE_ID, "sku": "NM-1000", "name": "Motor 24V", "revision": 2,
+           "commercial": {"kind": "purchased", "sales_price": {
+               "amount": "36089.55", "currency": "EUR", "per": each("1")}}})
 }
 
 async fn owners() -> Mock {
     owner(vec![
         ("/v1/sales/order-directory/combined", 200, directory()),
+        (STAGE, 200, stage()),
         (AVAILABILITY, 200, availability()),
         ("/v1/procurement/order-purchase-orders", 200, purchase_orders()),
         ("/v1/inventory/article-stock/revisions", 200, stock()),
@@ -148,7 +167,10 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
         assert_eq!(body["grounding"], "verified");
         assert_eq!(
             body["answer"],
-            "Order SO-00000042 is confirmed and partly shipped. Still waiting for stock: \
+            "Order SO-00000042 is confirmed and partly shipped. \
+             The order file shows SO-00000042 blocked: 1 parts are neither in stock nor ordered. \
+             Next step: Order 4 x NM-2000: nobody reserved or ordered it yet; create the purchase \
+             order from the purchase proposal. Still waiting for stock: \
              NM-1000 A: 2 EA needed, 1 EA reserved, 1 EA waiting, 1 EA on order; \
              NM-2000 A: 4 EA needed, 0 EA reserved, 4 EA waiting, 0 EA on order. \
              Not yet reserved or ordered: NM-2000 A 4 EA. \
@@ -166,6 +188,7 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
             tools,
             [
                 "sales_order_by_number",
+                "sales_order_stage",
                 "order_availability",
                 "order_purchase_orders"
             ]
@@ -181,6 +204,13 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
             source(&body, "sales_order_availability")["api"],
             AVAILABILITY
         );
+        // The order file, by its number.
+        assert_eq!(
+            source(&body, "sales_order_file"),
+            json!({"service": "sales", "resource": "sales_order_file", "id": ORDER_ID,
+                   "label": "SO-00000042", "api": STAGE,
+                   "ui": format!("/sales/orders/{ORDER_ID}/file"), "basis": "current_fact"})
+        );
         assert_eq!(
             source(&body, "purchase_order"),
             json!({"service": "procurement", "resource": "purchase_order",
@@ -192,8 +222,8 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
         assert!(!body.to_string().contains(&TENANT.to_string()));
     }
     assert_eq!(
-        paths(&owner)[..3],
-        [DIRECTORY, AVAILABILITY, ORDER_PURCHASES]
+        paths(&owner)[..4],
+        [DIRECTORY, STAGE, AVAILABILITY, ORDER_PURCHASES]
     );
     for read in owner.requests() {
         assert_eq!(read.headers["authorization"], BEARER);
@@ -214,6 +244,8 @@ async fn reads_the_caller_may_not_make_are_left_out_and_named() {
     assert_eq!(
         body["answer"],
         "Auftrag SO-00000042 ist bestätigt und teilweise geliefert. \
+         Laut Auftragsakte ist SO-00000042 blockiert: 1 Teil ist weder am Lager noch bestellt. \
+         Nächster Schritt: 4 × NM-2000 bestellen: aus dem Bestellvorschlag die Bestellung anlegen. \
          Noch zu liefern: NM-1000 A 2 EA, NM-2000 A 4 EA."
     );
     assert_eq!(
@@ -223,7 +255,7 @@ async fn reads_the_caller_may_not_make_are_left_out_and_named() {
             "inventory.reservation.read"
         ])
     );
-    assert_eq!(paths(&owner), [DIRECTORY]);
+    assert_eq!(paths(&owner), [DIRECTORY, STAGE]);
 
     // Without the owner's read permission nothing is asked at all.
     let owner = owners().await;
@@ -244,8 +276,8 @@ async fn an_owner_refusal_is_reported_not_hidden() {
     let gateway = start(&PROCESS, &refusing).await;
     let (status, body) = gateway.ask("What is missing for order 42").await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["steps"][1]["outcome"], "forbidden");
     assert_eq!(body["steps"][2]["outcome"], "forbidden");
+    assert_eq!(body["steps"][3]["outcome"], "forbidden");
     assert!(
         body["answer"]
             .as_str()
@@ -301,6 +333,21 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
     assert_eq!(
         source(&body, "article_stock")["api"],
         "/v1/inventory/article-stock/revisions?sku=NM-1000"
+    );
+
+    // Price and free stock in one answer, with the article card as source.
+    let (_, body) = gateway
+        .ask("Was kostet NM-1000 und wie viele sind frei verfügbar?")
+        .await;
+    assert_eq!(
+        body["answer"],
+        "NM-1000 kostet im Verkauf 36.089,55 € je Stück. NM-1000 (Motor 24V) Revision A: \
+         5 EA am Lager, 2 EA frei, 3 EA reserviert für 1 offene Auftragspositionen, \
+         1 EA dafür noch benötigt, 1 EA bestellt."
+    );
+    assert_eq!(
+        source(&body, "article")["ui"],
+        format!("/products/{ARTICLE_ID}")
     );
 
     // A name is resolved through Master Data; the exact name wins over similar ones.

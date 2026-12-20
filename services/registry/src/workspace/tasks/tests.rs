@@ -255,8 +255,15 @@ fn mail_goes_to_the_role_of_its_purpose_and_a_cut_list_is_incomplete() {
             "from": "buyer@example.test",
             "created_at": "2026-03-10T06:00:00Z",
             "work": {"state": "new", "priority": "high", "purpose": "sales", "role": "sales"}
+        }, {
+            "id": Uuid::from_u128(6).to_string(),
+            "subject": "Price for 2 synthetic cells",
+            "from": "buyer@example.test",
+            "created_at": "2026-03-11T07:00:00Z",
+            "work": {"state": "new", "priority": "normal", "purpose": "sales", "role": "sales"},
+            "analysis": {"type": "customer_request"}
         }],
-        "counts": [{"purpose": "sales", "role": "sales", "new": 2, "high": 1}]
+        "counts": [{"purpose": "sales", "role": "sales", "new": 3, "high": 1}]
     });
     let found = sources::mail(&page, &now()).unwrap();
     assert!(!found.complete);
@@ -266,6 +273,11 @@ fn mail_goes_to_the_role_of_its_purpose_and_a_cut_list_is_incomplete() {
         ("mail-new", "sales")
     );
     assert_eq!(item.severity, nabs_record_file::Severity::Warning);
+    assert_eq!(item.due, None);
+    // A customer's request is due the day it came in, so it ranks with the day's work.
+    let request = &found.open[1].item;
+    assert_eq!(request.severity, nabs_record_file::Severity::Warning);
+    assert_eq!(request.due.as_deref(), Some("2026-03-11"));
 }
 
 #[test]

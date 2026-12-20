@@ -1,0 +1,179 @@
+//! Whether a Sales order is blocked or at risk, its reasons and the next step, in the words of
+//! the order board (Sales' `record-stage-v1`). The assistant never derives this itself, so its
+//! answer and the order file cannot disagree.
+use super::process::{Run, de_date, text};
+use serde_json::Value;
+
+/// A parameter of a reason or step, dates as people in Germany write them for German.
+fn param<'a>(title: &'a Value, name: &str) -> &'a str {
+    text(&title["params"][name]).unwrap_or("?")
+}
+
+fn de(value: &str) -> String {
+    de_date(value)
+}
+
+/// The reason in German; the owner's English text otherwise.
+fn reason(title: &Value) -> Option<(String, String)> {
+    let english = text(&title["text"])?.to_owned();
+    let p = |name| param(title, name);
+    let german = match text(&title["key"])? {
+        "sales-order.reason.missing-parts" => match p("parts") {
+            "1" => "1 Teil ist weder am Lager noch bestellt".to_owned(),
+            parts => format!("{parts} Teile sind weder am Lager noch bestellt"),
+        },
+        "sales-order.reason.supply-after-due" => format!(
+            "Bestellung {} kommt am {}, nach dem Liefertermin {}",
+            p("purchase_order"),
+            de(p("supply_date")),
+            de(p("due_date"))
+        ),
+        "sales-order.reason.purchase-overdue" => format!(
+            "Bestellung {} ist seit {} überfällig",
+            p("purchase_order"),
+            de(p("supply_date"))
+        ),
+        "sales-order.reason.assembly-after-due" => format!(
+            "Montageauftrag {} ist erst am {} fertig, nach dem Liefertermin {}",
+            p("assembly_order"),
+            de(p("ready_date")),
+            de(p("due_date"))
+        ),
+        "sales-order.reason.late" => {
+            format!("Der Liefertermin {} ist verstrichen", de(p("due_date")))
+        }
+        "sales-order.reason.invoice-overdue" => format!(
+            "Rechnung {} ist seit {} überfällig",
+            p("invoice"),
+            de(p("due_date"))
+        ),
+        _ => english.clone(),
+    };
+    Some((english, german))
+}
+
+/// The next step in German; the owner's English text otherwise.
+fn next(step: &Value) -> Option<(String, String)> {
+    let english = text(&step["text"])?.to_owned();
+    let p = |name| param(step, name);
+    let german = match text(&step["key"])? {
+        "sales-order.next.confirm" => "den Auftrag bestätigen".to_owned(),
+        "sales-order.next.order-part" => format!(
+            "{} × {} bestellen: aus dem Bestellvorschlag die Bestellung anlegen",
+            p("missing"),
+            p("sku")
+        ),
+        "sales-order.next.issue-purchase-order" => {
+            format!("den Bestellentwurf an {} senden", p("supplier"))
+        }
+        "sales-order.next.expedite-purchase-order" => format!(
+            "{} bitten, {} bis {} statt am {} zu liefern, oder mit dem Kunden einen späteren Liefertermin vereinbaren",
+            p("supplier"),
+            p("purchase_order"),
+            de(p("due_date")),
+            de(p("supply_date"))
+        ),
+        "sales-order.next.propose-date" => format!(
+            "dem Kunden den {} als neuen Liefertermin vorschlagen oder {} bitten, {} früher zu liefern",
+            de(p("ready_date")),
+            p("supplier"),
+            p("part")
+        ),
+        "sales-order.next.chase-purchase-order" => format!(
+            "bei {} nachfragen, wann {} kommt; fällig war der {}",
+            p("supplier"),
+            p("purchase_order"),
+            de(p("supply_date"))
+        ),
+        "sales-order.next.ship-late" => format!(
+            "jetzt liefern; der Liefertermin {} ist verstrichen",
+            de(p("due_date"))
+        ),
+        "sales-order.next.agree-date" => format!(
+            "mit dem Kunden einen neuen Liefertermin vereinbaren; der {} ist verstrichen",
+            de(p("due_date"))
+        ),
+        "sales-order.next.remind-invoice" => format!(
+            "den Kunden an Rechnung {} erinnern, fällig am {}",
+            p("invoice"),
+            de(p("due_date"))
+        ),
+        "sales-order.next.await-goods" => format!(
+            "auf {} von {} warten, erwartet am {}",
+            p("purchase_order"),
+            p("supplier"),
+            de(p("supply_date"))
+        ),
+        "sales-order.next.ship" => "liefern; alle Teile sind da".to_owned(),
+        "sales-order.next.invoice" => "die gelieferte Ware in Rechnung stellen".to_owned(),
+        "sales-order.next.await-payment" => "auf die Zahlung des Kunden warten".to_owned(),
+        _ => english.clone(),
+    };
+    Some((english, german))
+}
+
+/// "Auftrag SO-00000001 ist blockiert: …. Nächster Schritt: …."
+pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) {
+    let (english, german) = match text(&item["severity"]) {
+        Some("blocked") => ("blocked", "blockiert"),
+        Some("at_risk") => ("at risk", "gefährdet"),
+        Some("ok") => ("on track", "im Plan"),
+        _ => return,
+    };
+    let reasons: Vec<(String, String)> = item["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(reason)
+        .collect();
+    if reasons.is_empty() {
+        run.say(
+            format!("The order file shows it {english}."),
+            format!("Laut Auftragsakte ist er {german}."),
+        );
+    } else {
+        let (en, de): (Vec<_>, Vec<_>) = reasons.into_iter().unzip();
+        run.say(
+            format!(
+                "The order file shows {number} {english}: {}.",
+                en.join("; ")
+            ),
+            format!(
+                "Laut Auftragsakte ist {number} {german}: {}.",
+                de.join("; ")
+            ),
+        );
+    }
+    if let Some((english, german)) = next(&item["next_step"]) {
+        run.say(
+            format!("Next step: {english}."),
+            format!("Nächster Schritt: {german}."),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reasons_and_steps_read_in_german_with_their_numbers() {
+        let missing = json!({"key": "sales-order.reason.missing-parts", "params": {"parts": "1"}, "text": "1 parts are neither in stock nor ordered"});
+        assert_eq!(
+            reason(&missing).unwrap().1,
+            "1 Teil ist weder am Lager noch bestellt"
+        );
+        let step = json!({"key": "sales-order.next.order-part", "params": {"sku": "MCH-1007", "missing": "1", "more_parts": "0"}, "text": "Order 1 x MCH-1007"});
+        assert_eq!(
+            next(&step).unwrap().1,
+            "1 × MCH-1007 bestellen: aus dem Bestellvorschlag die Bestellung anlegen"
+        );
+        let late = json!({"key": "sales-order.reason.supply-after-due", "params": {"purchase_order": "PO-00000022", "supply_date": "2027-01-07", "due_date": "2027-01-01"}, "text": "x"});
+        assert_eq!(
+            reason(&late).unwrap().1,
+            "Bestellung PO-00000022 kommt am 07.01.2027, nach dem Liefertermin 01.01.2027"
+        );
+        assert!(next(&Value::Null).is_none());
+    }
+}

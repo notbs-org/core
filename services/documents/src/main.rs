@@ -10,6 +10,7 @@ mod mail_events;
 mod mail_evidence;
 mod mail_intake;
 mod mail_match;
+mod mail_search;
 mod mail_settings;
 mod mail_work;
 mod model;

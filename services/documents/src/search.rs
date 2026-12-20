@@ -88,9 +88,28 @@ enum Ranking {
 #[derive(Serialize)]
 struct SearchResult {
     passages: Vec<Passage>,
+    /// Received mail naming every word of the query, newest first; only with mail read.
+    mails: Vec<crate::mail_search::MailHit>,
     ranking: Ranking,
     /// Some matching documents were left out because an owner could not answer.
     incomplete: bool,
+}
+
+pub(crate) fn is_stop_word(word: &str) -> bool {
+    STOP_WORDS.contains(&word)
+}
+
+/// Business references in the query, such as `sim-663ad5f5` or `po-00000022`: words with a
+/// digit and a letter or hyphen, as people copy them from a record.
+fn references(query: &str) -> Vec<String> {
+    crate::mail_search::words(query)
+        .into_iter()
+        .filter(|word| {
+            word.chars().count() >= 4
+                && word.chars().any(|c| c.is_ascii_digit())
+                && word.chars().any(|c| c.is_alphabetic() || c == '-')
+        })
+        .collect()
 }
 
 /// Lowercase words of the query without stop words, for the text index.
@@ -186,11 +205,14 @@ fn coverage(terms: &[String], text: &str, title: &str) -> f32 {
 /// Exact ranking of the bounded candidate set. Only passages of a document's current
 /// version count. The keyword part blends MongoDB's text score with how many query
 /// words the passage and its title contain; with a model, meaning weighs most.
+/// A passage that names a reference of the query exactly ranks above every other: it is the
+/// record the person looks for, whatever the meaning of the other passages.
 fn rank(
     keyword: Vec<ChunkRecord>,
     recent: Vec<ChunkRecord>,
     query: Option<&[f32]>,
     terms: &[String],
+    exact: &[String],
     records: &HashMap<String, DocumentRecord>,
 ) -> Vec<Scored> {
     let best = keyword
@@ -232,6 +254,11 @@ fn rank(
                 SEMANTIC_WEIGHT * similarity + (1.0 - SEMANTIC_WEIGHT) * words
             }
         };
+        let named = !exact.is_empty() && {
+            let found = crate::mail_search::words(&format!("{}\n{}", record.title, chunk.text));
+            exact.iter().all(|reference| found.contains(reference))
+        };
+        let score = if named { score + 1.0 } else { score };
         if score > 0.0 {
             scored.push(Scored { chunk, score });
         }
@@ -302,12 +329,22 @@ pub(crate) async fn search(
         .into_iter()
         .map(|record| (record.id.clone(), record))
         .collect();
-    let ranked = rank(keyword, recent, vector.as_deref(), &terms, &records);
+    let exact = references(query);
+    let ranked = rank(keyword, recent, vector.as_deref(), &terms, &exact, &records);
     let (passages, incomplete) =
         visible(&app, &headers, scope, ranked, &records, &terms, limit).await?;
+    // Received mail and its attachments are searched with the mail read grant.
+    let mails = if app.auth.authorize(&headers, "documents.mail.read").is_ok() {
+        crate::mail_search::find(&app, scope, query, limit, snippet)
+            .await
+            .map_err(db_error)?
+    } else {
+        Vec::new()
+    };
     Ok(json(
         StatusCode::OK,
         &SearchResult {
+            mails,
             passages,
             ranking,
             incomplete,
@@ -468,6 +505,7 @@ mod tests {
             Vec::new(),
             None,
             &[],
+            &[],
             &records(&["a", "b"]),
         );
         assert_eq!(ids(&ranked), ["b", "a"]);
@@ -486,6 +524,7 @@ mod tests {
             Vec::new(),
             None,
             &terms,
+            &[],
             &records(&["torque", "motor"]),
         );
         assert_eq!(ids(&ranked), ["torque", "motor"]);
@@ -504,6 +543,7 @@ mod tests {
             Vec::new(),
             None,
             &[],
+            &[],
             &records(&["old", "a"]),
         );
         assert_eq!(ids(&ranked), ["a"]);
@@ -521,9 +561,28 @@ mod tests {
             ],
             Some(&query),
             &[],
+            &[],
             &records(&["word", "meaning", "unrelated"]),
         );
         assert_eq!(ids(&ranked), ["meaning", "word"]);
+    }
+
+    #[test]
+    fn an_exact_reference_ranks_above_meaning() {
+        let query = [1.0, 0.0];
+        let mut named = chunk("named", Some(0.2), Some(&[0.0, 1.0]));
+        named.text = "Anfrage SIM-663AD5F5 über 2 Prüfzellen".into();
+        let exact = references("SIM-663AD5F5");
+        assert_eq!(exact, ["sim-663ad5f5"]);
+        let ranked = rank(
+            vec![named],
+            vec![chunk("meaning", None, Some(&[1.0, 0.0]))],
+            Some(&query),
+            &terms("SIM-663AD5F5"),
+            &exact,
+            &records(&["named", "meaning"]),
+        );
+        assert_eq!(ids(&ranked), ["named", "meaning"]);
     }
 
     #[test]

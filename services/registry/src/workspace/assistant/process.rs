@@ -5,7 +5,7 @@
 use super::{
     Answer, Grounding, Step, Usage,
     actions::{Candidate, Prepared},
-    cite, delivery, perform, stock,
+    cite, delivery, perform, stage, stock,
     tools::{Context, Invocation, Outcome, Tool, order_number},
 };
 use crate::workspace::{
@@ -119,6 +119,8 @@ enum Question {
     PurchaseOrderDate(String),
     /// What a Sales order still needs and when it can be delivered, in one answer.
     OrderStatusAndDate(String),
+    /// The sales price of an article by SKU and how much of it is free, in one answer.
+    ArticlePriceAndStock(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,7 +143,7 @@ impl Recognized {
             Question::OrderMissing(_) | Question::OrderStatusAndDate(_) => Tool::SalesOrderByNumber,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
-            Question::ArticleStock(_) => Tool::ArticleStock,
+            Question::ArticleStock(_) | Question::ArticlePriceAndStock(_) => Tool::ArticleStock,
             Question::DeliveryDate(..) | Question::QuotationDeliveryDate(_) => Tool::DeliveryDate,
             Question::OrderOnDay(..) => Tool::OrderDeliveryDate,
             Question::Reorder => Tool::ReorderProposal,
@@ -324,9 +326,10 @@ fn purchase_order_date(original: &str, lower: &str) -> Option<(String, Language)
     Some((purchase_order_number(first)?, language))
 }
 
-/// One Sales order asked about twice: its state or what holds it up, and its date. "Wie ist der
-/// Stand von SO-00000015 und wann können wir liefern?"
-fn status_and_date(lower: &str) -> Option<(String, Language)> {
+/// One Sales order asked about: its state or what holds it up, and whether also its date. "Wie
+/// ist der Stand von SO-00000015 und wann können wir liefern?", "Was blockiert SO-00000001 und
+/// was muss ich als Nächstes tun?"
+fn order_state(lower: &str) -> Option<(String, Language, bool)> {
     const STATE: &[&str] = &[
         "stand",
         "status",
@@ -336,6 +339,9 @@ fn status_and_date(lower: &str) -> Option<(String, Language)> {
         "warum",
         "ursache",
         "grund",
+        "kritisch",
+        "gefährdet",
+        "zusagen",
         "state",
         "missing",
         "blocks",
@@ -343,8 +349,13 @@ fn status_and_date(lower: &str) -> Option<(String, Language)> {
         "blocked",
         "why",
         "cause",
+        "critical",
+        "promise",
     ];
-    const DATE: &[&str] = &["wann", "termin", "liefertermin", "when", "date"];
+    const DATE: &[&str] = &["wann", "termin", "liefertermin", "zusagen", "when", "date"];
+    const ASKING: &[&str] = &[
+        "was", "wie", "warum", "wieso", "ist", "kann", "können", "what", "why", "how", "is", "can",
+    ];
     let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
     let mut numbers: Vec<String> = Vec::new();
     for (index, word) in words.iter().enumerate() {
@@ -360,7 +371,9 @@ fn status_and_date(lower: &str) -> Option<(String, Language)> {
         return None;
     };
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
-    if !has(STATE) || !has(DATE) {
+    let dated = has(DATE);
+    // Without a date, only a question: "Order the missing parts for order 42" is a command.
+    if !has(STATE) || !dated && !words.first().is_some_and(|word| ASKING.contains(word)) {
         return None;
     }
     let german = has(&[
@@ -371,9 +384,60 @@ fn status_and_date(lower: &str) -> Option<(String, Language)> {
         "blockiert",
         "warum",
         "termin",
+        "liefertermin",
+        "kann",
+        "was",
+        "zusagen",
     ]);
     Some((
         number.clone(),
+        if german {
+            Language::German
+        } else {
+            Language::English
+        },
+        dated,
+    ))
+}
+
+/// "Was kostet MCH-1001 und wie viele sind frei verfügbar?": one SKU, its price and its stock.
+fn price_and_stock(lower: &str) -> Option<(String, Language)> {
+    const PRICE: &[&str] = &["kostet", "preis", "verkaufspreis", "cost", "costs", "price"];
+    const STOCK: &[&str] = &[
+        "verfügbar",
+        "bestand",
+        "lager",
+        "frei",
+        "available",
+        "stock",
+        "free",
+    ];
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if !has(PRICE) || !has(STOCK) {
+        return None;
+    }
+    let mut skus = words.iter().filter(|word| {
+        word.bytes().any(|b| b.is_ascii_digit())
+            && !["so-", "po-", "sq-"]
+                .iter()
+                .any(|code| word.starts_with(code))
+    });
+    let sku = intent::sku(skus.next()?)?;
+    if skus.next().is_some() {
+        return None;
+    }
+    let german = has(&[
+        "kostet",
+        "preis",
+        "verfügbar",
+        "bestand",
+        "lager",
+        "frei",
+        "wie",
+    ]);
+    Some((
+        sku,
         if german {
             Language::German
         } else {
@@ -405,9 +469,15 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
-    if let Some((number, language)) = status_and_date(&lower) {
+    if let Some((number, language, true)) = order_state(&lower) {
         return Some(Recognized {
             question: Question::OrderStatusAndDate(number),
+            language,
+        });
+    }
+    if let Some((sku, language)) = price_and_stock(&lower) {
+        return Some(Recognized {
+            question: Question::ArticlePriceAndStock(sku),
             language,
         });
     }
@@ -443,6 +513,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
                 question: Question::OrderMissing(number),
                 language,
             });
+    }
+    if let Some((number, language, false)) = order_state(&lower) {
+        return Some(Recognized {
+            question: Question::OrderMissing(number),
+            language,
+        });
     }
     let (rest, language) = after(&original, &lower, ARTICLE_STOCK)?;
     let rest = strip_suffix(rest, " auf lager")
@@ -671,7 +747,10 @@ pub(in crate::workspace) async fn answer(
             order_missing(&mut run, &number).await?;
         }
         Question::LatePurchaseOrders => late_purchase_orders(&mut run).await?,
-        Question::ArticleStock(article) => article_stock(&mut run, article).await?,
+        Question::ArticleStock(article) => article_stock(&mut run, article, false).await?,
+        Question::ArticlePriceAndStock(sku) => {
+            article_stock(&mut run, Article::Sku(sku), true).await?;
+        }
         Question::DeliveryDate(quantity, article) => {
             delivery::for_article(&mut run, quantity, article).await?;
         }
@@ -828,6 +907,13 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
         format!("Order {number} is {english}."),
         format!("Auftrag {number} ist {german}."),
     );
+    // Blocked or at risk exactly as the order board and the order file say.
+    let (outcome, stage) = run
+        .read(Tool::SalesOrderStage, json!({"order_id": order_id}))
+        .await?;
+    if outcome == Outcome::Found {
+        stage::say(run, number, &stage["item"]);
+    }
     if run.may(Tool::OrderAvailability) {
         let (outcome, availability) = run
             .read(Tool::OrderAvailability, json!({"order_id": order_id}))
@@ -1109,7 +1195,25 @@ pub(super) fn chosen<'a>(matches: &'a [Value], wanted: &str) -> Option<&'a Value
         .or_else(|| (matches.len() == 1).then(|| &matches[0]))
 }
 
-async fn article_stock(run: &mut Run<'_>, article: Article) -> Result<(), StatusCode> {
+/// "36.089,55 EUR je Stück", from an article's `sales_price`.
+fn price(value: &Value, language: Language) -> Option<String> {
+    let amount = super::amount::of_value(value, language);
+    let per = value["per"]["value"].as_str()?;
+    let unit = value["per"]["unit"].as_str()?;
+    Some(match (language, per, unit) {
+        (Language::German, "1", "EA") => format!("{amount} je Stück"),
+        (Language::English, "1", "EA") => format!("{amount} per piece"),
+        (Language::German, ..) => format!("{amount} je {per} {unit}"),
+        (Language::English, ..) => format!("{amount} per {per} {unit}"),
+    })
+}
+
+/// The stock of an article and, when asked, its sales price first.
+async fn article_stock(
+    run: &mut Run<'_>,
+    article: Article,
+    with_price: bool,
+) -> Result<(), StatusCode> {
     if !run.granted.contains(&Tool::ArticleStock.catalog()) {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -1120,6 +1224,28 @@ async fn article_stock(run: &mut Run<'_>, article: Article) -> Result<(), Status
                 let (outcome, found) = run.read(Tool::ArticleBySku, json!({"sku": sku})).await?;
                 if outcome == Outcome::Found {
                     label = text(&found["name"]).map(str::to_owned);
+                    if with_price {
+                        let sales = &found["commercial"]["sales_price"];
+                        match (
+                            price(sales, Language::English),
+                            price(sales, Language::German),
+                        ) {
+                            (Some(english), Some(german)) => run.say(
+                                format!("{sku} sells for {english}."),
+                                format!("{sku} kostet im Verkauf {german}."),
+                            ),
+                            _ => run.say(
+                                format!("{sku} has no sales price."),
+                                format!("Für {sku} ist kein Verkaufspreis hinterlegt."),
+                            ),
+                        }
+                    }
+                } else if with_price {
+                    run.say(
+                        format!("There is no article with SKU {sku}."),
+                        format!("Es gibt keinen Artikel mit der SKU {sku}."),
+                    );
+                    return Ok(());
                 }
             }
             (sku, label)
@@ -1194,9 +1320,12 @@ async fn article_stock(run: &mut Run<'_>, article: Article) -> Result<(), Status
             .iter()
             .map(|row| row["orders"].as_array().map_or(0, Vec::len))
             .sum();
-        let subject = match text(&revision["product_revision"]) {
-            Some(product_revision) => format!("{named} revision {product_revision}"),
-            None => named.clone(),
+        let (subject, subject_de) = match text(&revision["product_revision"]) {
+            Some(product_revision) => (
+                format!("{named} revision {product_revision}"),
+                format!("{named} Revision {product_revision}"),
+            ),
+            None => (named.clone(), named.clone()),
         };
         let (physical_en, physical_de) = match &in_stock {
             Some(in_stock) => (
@@ -1210,7 +1339,7 @@ async fn article_stock(run: &mut Run<'_>, article: Article) -> Result<(), Status
                 "{subject}: {physical_en}{available} free, {reserved} reserved for {lines} open order lines, {outstanding} still needed by them, {on_order} on order."
             ),
             format!(
-                "{subject}: {physical_de}{available} frei, {reserved} reserviert für {lines} offene Auftragspositionen, {outstanding} dafür noch benötigt, {on_order} bestellt."
+                "{subject_de}: {physical_de}{available} frei, {reserved} reserviert für {lines} offene Auftragspositionen, {outstanding} dafür noch benötigt, {on_order} bestellt."
             ),
         );
     }
@@ -1339,6 +1468,22 @@ mod tests {
             question("Stand von SO-00000015 und SO-00000016, wann liefern?"),
             None
         );
+        assert_eq!(
+            question("Was blockiert SO-00000001 und was muss ich als Nächstes tun?"),
+            Some(Question::OrderMissing("SO-00000001".into()))
+        );
+        assert_eq!(
+            question(
+                "Kann ich für SO-00000003 den Liefertermin zusagen? Welche Bestellung ist kritisch?"
+            ),
+            Some(Question::OrderStatusAndDate("SO-00000003".into()))
+        );
+        let asked = recognize("Was kostet MCH-1001 und wie viele sind frei verfügbar?").unwrap();
+        assert_eq!(
+            asked.question,
+            Question::ArticlePriceAndStock("MCH-1001".into())
+        );
+        assert_eq!(asked.language, Language::German);
     }
 
     #[test]

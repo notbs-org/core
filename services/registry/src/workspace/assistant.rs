@@ -19,6 +19,7 @@ mod mail;
 mod partner;
 mod process;
 mod reply;
+mod stage;
 mod stock;
 mod tools;
 mod typed;

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.14.0
+  version: 1.15.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
 security:
   - AccessToken: []
@@ -137,7 +137,9 @@ paths:
         Requires documents.document.read and documents.version.read. Returns the best passages of
         the current versions of documents in the scope, each from a document whose current
         references are all readable to the caller, exactly as for GET /v1/documents/{id}; other
-        documents are left out silently. Text is extracted in the background after a version is
+        documents are left out silently. With documents.mail.read, received mail that names every
+        word of the query exactly is listed in mails. A passage naming a business reference of the
+        query exactly ranks above all others. Text is extracted in the background after a version is
         released (PDF text, text/plain, text/csv, mail subject and body), so a new version becomes
         searchable shortly after finalize. Without an embedding model passages are ranked by
         keywords (ranking keyword); with one, keyword matches and recently indexed passages are
@@ -1384,12 +1386,31 @@ components:
         limit: { type: integer, minimum: 1, maximum: 10, default: 5 }
     DocumentSearchResult:
       type: object
-      required: [passages, ranking, incomplete]
+      required: [passages, mails, ranking, incomplete]
       additionalProperties: false
       properties:
         passages: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/Passage' } }
+        mails:
+          description: >
+            Received mail whose subject, text or accepted attachment names every word of the
+            query exactly (a business reference such as SIM-663AD5F5 is one word), newest first.
+            Empty without documents.mail.read. Mail received before 1.15 is not included.
+          type: array
+          maxItems: 10
+          items: { $ref: '#/components/schemas/MailSearchHit' }
         ranking: { type: string, enum: [keyword, hybrid] }
         incomplete: { type: boolean }
+    MailSearchHit:
+      type: object
+      required: [mail_id, subject, from, received_at, snippet]
+      additionalProperties: false
+      properties:
+        mail_id: { type: string, format: uuid }
+        subject: { type: string }
+        from: { type: string }
+        received_at: { type: string, format: date-time }
+        file_name: { type: string, description: The accepted attachment the words are in; absent when they are in the mail itself. }
+        snippet: { type: string, description: Text around the first word found; sender data, plain text only. }
     DocumentSearchStatus:
       type: object
       required: [embedding, reason, keywords_only, vector_size, last_success_at, last_error, passages]

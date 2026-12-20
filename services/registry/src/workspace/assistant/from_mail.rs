@@ -157,7 +157,7 @@ pub(in crate::workspace) async fn prepare(
     else {
         run.say(
             "There is no received mail with that id that you may see.".into(),
-            "Es gibt keine empfangene E-Mail mit dieser Kennung, die Sie sehen dürfen.".into(),
+            "Es gibt keine empfangene E-Mail mit dieser Kennung, die du sehen darfst.".into(),
         );
         return Ok(run.finish());
     };
@@ -184,7 +184,7 @@ pub(in crate::workspace) async fn prepare(
             }
             Some((_, Some(_))) => run.say(
                 "You may not read purchase orders, so I cannot prepare the confirmation.".into(),
-                "Sie dürfen keine Bestellungen lesen; ich kann die Bestätigung nicht vorbereiten."
+                "Du darfst keine Bestellungen lesen; ich kann die Bestätigung nicht vorbereiten."
                     .into(),
             ),
             _ => run.say(
@@ -237,8 +237,8 @@ fn customer(run: &mut Run<'_>, mail: &Value) -> Option<Uuid> {
     let partner = reference(mail, "partner").and_then(|(id, _)| id);
     if partner.is_none() {
         run.say(
-            "The sender is not tied to a customer. Assign the mail to the customer or create the partner first.".into(),
-            "Der Absender ist keinem Kunden zugeordnet. Bitte die E-Mail zuerst dem Kunden zuordnen oder den Partner anlegen.".into(),
+            "The sender is not tied to a customer. Assign the mail to the customer first, or use “Create quotation” on the mail and choose the customer there.".into(),
+            "Der Absender ist keinem Kunden zugeordnet. Ordne die E-Mail zuerst dem Kunden zu, oder nutze „Angebot anlegen“ an der E-Mail und wähle dort den Kunden.".into(),
         );
     }
     partner
@@ -254,8 +254,8 @@ async fn request(run: &mut Run<'_>, mail: &Value) -> Result<(), StatusCode> {
     }
     if lines.is_empty() {
         run.say(
-            "I found no article numbers with quantities in the mail (such as 5 x NM-1000). Which articles should the quotation contain?".into(),
-            "Ich habe in der E-Mail keine Artikelnummern mit Mengen gefunden (etwa 5 x NM-1000). Welche Artikel soll das Angebot enthalten?".into(),
+            "I found no article numbers with quantities in the mail (such as 5 x NM-1000). Use “Create quotation” on the mail and add the articles there.".into(),
+            "Ich habe in der E-Mail keine Artikelnummern mit Mengen gefunden (etwa 5 x NM-1000). Nutze „Angebot anlegen“ an der E-Mail und trage die Artikel dort ein.".into(),
         );
         return Ok(());
     }

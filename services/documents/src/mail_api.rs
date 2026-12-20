@@ -177,6 +177,12 @@ pub(crate) struct MailRecord {
     /// Received mail: its type, step, suggested priority and summary.
     #[serde(default)]
     pub(crate) analysis: Option<crate::mail_analysis::Analysis>,
+    /// Received mail: its text and the text of its accepted attachments, for the search.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) search: Vec<crate::mail_search::Section>,
+    /// The words of `search`, for the exact lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) search_terms: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -411,6 +417,12 @@ impl Mail {
                     scope(doc! { "message_id": 1 }),
                     false,
                     "mail_message_id_v1",
+                    None,
+                ),
+                index(
+                    scope(doc! { "search_terms": 1, "created_at": -1 }),
+                    false,
+                    "mail_search_v1",
                     None,
                 ),
                 index(
@@ -957,6 +969,8 @@ struct Received {
     size_bytes: usize,
     sha256: String,
     reason: Option<String>,
+    /// The text of the accepted attachments, by file name.
+    sections: Vec<crate::mail_search::Section>,
 }
 
 /// Received mail matched to records, in the order thread, number, sender.
@@ -1242,6 +1256,11 @@ async fn insert_inbound(app: &App, mailbox: &Mailbox, mail: Received) -> Result<
         mail.state == SKIPPED,
         app.mail.analyzer.is_some(),
     );
+    let (search, search_terms) = if mail.state == SKIPPED {
+        (Vec::new(), Vec::new())
+    } else {
+        crate::mail_search::index(&headers.subject, &headers.text, mail.sections)
+    };
     let mut history = vec![HistoryEntry::system(
         "received",
         Some(format!("mailbox {}", mailbox.id)),
@@ -1310,6 +1329,8 @@ async fn insert_inbound(app: &App, mailbox: &Mailbox, mail: Received) -> Result<
         handoffs: crate::mail_work::handoffs_for(&mail.attachments, &mailbox.purposes),
         events: Vec::new(),
         analysis: Some(analysis),
+        search,
+        search_terms,
     };
     let mut record = record;
     record.events = crate::mail_work::intake_events(&record);
@@ -1352,6 +1373,7 @@ async fn store_skipped(
             reason: Some(format!(
                 "The mail is larger than the {limit} MB limit and was not taken; it stays in the mailbox"
             )),
+            sections: Vec::new(),
         },
     )
     .await
@@ -1369,12 +1391,19 @@ async fn store_inbound(app: &App, mailbox: &Mailbox, bytes: Vec<u8>) -> Result<(
         return Ok(());
     }
     let mut attachments = Vec::with_capacity(items.len());
+    let mut sections = Vec::new();
     for item in items {
         attachments.push(match item.verdict {
             Ok((kind, data)) => {
                 put_object(app, tenant, organization, kind.media_type(), &data)
                     .await
                     .map_err(|_| STORAGE_DOWN)?;
+                if let Some(text) = crate::mail_search::attachment_text(kind, &data).await {
+                    sections.push(crate::mail_search::Section {
+                        file_name: Some(item.file_name.clone()),
+                        text,
+                    });
+                }
                 Attachment {
                     status: Some(ACCEPTED.into()),
                     kind: Some(kind.name().into()),
@@ -1403,6 +1432,7 @@ async fn store_inbound(app: &App, mailbox: &Mailbox, bytes: Vec<u8>) -> Result<(
             size_bytes: bytes.len(),
             sha256: content::sha256_hex(&bytes),
             reason: None,
+            sections,
         },
     )
     .await
@@ -2075,6 +2105,8 @@ pub(crate) async fn send(
         handoffs: Vec::new(),
         events: Vec::new(),
         analysis: None,
+        search: Vec::new(),
+        search_terms: Vec::new(),
     };
     match app.mail.messages.insert_one(&record).await {
         Ok(_) => {}

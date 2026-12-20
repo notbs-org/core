@@ -279,6 +279,16 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
             params.push(("purpose", purpose));
         }
         let high = mail.pointer("/work/priority").and_then(Value::as_str) == Some("high");
+        // A customer waits for the answer to a request: due the day it came in, so it ranks
+        // with the day's work instead of below everything that has a date.
+        let since = text(mail, "/created_at");
+        let request =
+            mail.pointer("/analysis/type").and_then(Value::as_str) == Some("customer_request");
+        let due = since
+            .as_deref()
+            .filter(|_| request)
+            .and_then(|since| since.get(..10))
+            .map(str::to_owned);
         open.push(
             Draft {
                 kind: &MAIL,
@@ -291,13 +301,13 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
                     text: summary,
                 }),
                 refs: Vec::new(),
-                due: None,
-                severity: if high {
+                severity: if high || due.is_some() {
                     Severity::Warning
                 } else {
                     Severity::Info
                 },
-                since: text(mail, "/created_at"),
+                due,
+                since,
             }
             .open(now),
         );
