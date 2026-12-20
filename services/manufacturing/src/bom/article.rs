@@ -225,3 +225,117 @@ pub(crate) async fn facts_many(
     }
     Ok(found)
 }
+
+/// One Master Data call for the import: the status and the JSON body, if any.
+async fn exchange(
+    bearer: &HeaderValue,
+    scope: Scope,
+    method: Method,
+    path: &str,
+    payload: Option<&serde_json::Value>,
+) -> Result<(u16, serde_json::Value), StatusCode> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let request = Request::encode(method, path.to_owned(), payload).map_err(|_| unavailable)?;
+    let reply = peer()
+        .ok_or(unavailable)?
+        .send(
+            bearer,
+            owner_scope(scope),
+            request,
+            262_144,
+            &[200, 201, 404, 409, 422],
+        )
+        .await
+        .map_err(|_| unavailable)?;
+    let status = reply.response.status;
+    match status {
+        401 => Err(StatusCode::UNAUTHORIZED),
+        403 => Err(StatusCode::FORBIDDEN),
+        200 | 201 | 404 | 409 | 422 => Ok((
+            status,
+            serde_json::from_slice(&reply.response.body).unwrap_or(serde_json::Value::Null),
+        )),
+        _ => Err(unavailable),
+    }
+}
+
+/// The Article with this exact SKU as Master Data returns it, commercial facts included.
+pub(crate) async fn find_by_sku(
+    bearer: &HeaderValue,
+    scope: Scope,
+    sku: &str,
+) -> Result<Option<serde_json::Value>, StatusCode> {
+    let query = serde_json::json!({ "sku": sku });
+    match exchange(
+        bearer,
+        scope,
+        Method::Get,
+        "/v1/articles:find-by-sku",
+        Some(&query),
+    )
+    .await?
+    {
+        (200, article) if article["sku"] == sku => Ok(Some(article)),
+        (404, _) => Ok(None),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// Registers an active Article; `None` when another request registered the SKU first.
+pub(crate) async fn register(
+    bearer: &HeaderValue,
+    scope: Scope,
+    sku: &str,
+    name: &str,
+) -> Result<Option<serde_json::Value>, StatusCode> {
+    let body = serde_json::json!({ "sku": sku, "name": name });
+    match exchange(
+        bearer,
+        scope,
+        Method::Post,
+        "/v1/articles:register",
+        Some(&body),
+    )
+    .await?
+    {
+        (201, article) => Ok(Some(article)),
+        (409, _) => Ok(None),
+        (422, _) => Err(StatusCode::UNPROCESSABLE_ENTITY),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// Replaces the commercial facts; `Err(409)` when the Article changed meanwhile, `Err(422)`
+/// when Master Data refuses the values.
+pub(crate) async fn set_commercial(
+    bearer: &HeaderValue,
+    scope: Scope,
+    article: Uuid,
+    body: &serde_json::Value,
+) -> Result<Result<(), u16>, StatusCode> {
+    let path = format!("/v1/articles/{article}/set-commercial");
+    match exchange(bearer, scope, Method::Post, &path, Some(body)).await? {
+        (200, _) => Ok(Ok(())),
+        (status @ (404 | 409 | 422), _) => Ok(Err(status)),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// The supplier with exactly this business code.
+pub(crate) async fn supplier(
+    bearer: &HeaderValue,
+    scope: Scope,
+    code: &str,
+) -> Result<Option<Uuid>, StatusCode> {
+    let query = serde_json::json!({ "role": "supplier", "query": code, "limit": 50 });
+    match exchange(bearer, scope, Method::Get, "/v1/partners", Some(&query)).await? {
+        (200, page) => Ok(page["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|partner| partner["code"].as_str() == Some(code))
+            .and_then(|partner| partner["id"].as_str())
+            .and_then(|id| Uuid::try_parse(id).ok())),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}

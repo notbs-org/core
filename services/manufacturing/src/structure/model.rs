@@ -91,6 +91,23 @@ pub(crate) struct BomDoc {
     /// A released revision the plausibility check compares other revisions of its family with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reference: Option<Reference>,
+    /// Set on a draft that an import created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<Origin>,
+}
+
+/// Where an imported draft comes from: the import, who sent it and the CAD state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Origin {
+    pub(crate) import_id: String,
+    pub(crate) actor: BsonUuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) actor_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cad_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) drawing_number: Option<String>,
+    pub(crate) imported_at: DateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +186,7 @@ impl BomDoc {
             released_by: None,
             released_at: recipe.authored.as_ref().map(|authored| authored.created_at),
             reference: None,
+            origin: None,
         }
     }
 

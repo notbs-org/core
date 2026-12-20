@@ -1232,6 +1232,12 @@ check_warehouse_stock_count_api(inventory_api)
 check_managed_kanban_api(inventory_api)
 manufacturing_api = yaml.safe_load((ROOT / "openapi/manufacturing-v1.yaml").read_text())
 check_stock_run_apis(manufacturing_api, inventory_api)
+bom_import = manufacturing_api["paths"]["/v1/manufacturing/boms:import"]["post"]
+assert bom_import["operationId"] == "importBom"
+api_validator(manufacturing_api, "BomImport", path=ROOT / "openapi/manufacturing-v1.yaml").validate(
+    bom_import["requestBody"]["content"]["application/json"]["example"])
+assert not api_validator(manufacturing_api, "BomImport", path=ROOT / "openapi/manufacturing-v1.yaml").is_valid(
+    {"sku": "NM-PACKER", "name": "Packer", "components": [{"sku": "NM-BOLT", "name": "Bolt", "quantity": 2, "unit": "EA"}]})
 sales_api = yaml.safe_load((ROOT / "openapi/sales-v1.yaml").read_text())
 check_sales_values(sales_api)
 check_receipt_contracts(procurement_api, inventory_api)

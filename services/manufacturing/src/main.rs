@@ -48,6 +48,7 @@ struct App {
     catalogs: Collection<Record>,
     boms: Collection<structure::model::BomDoc>,
     claims: Collection<Document>,
+    imports: Collection<structure::import::Record>,
     stock_runs: Collection<stock_run::Saved>,
     measured_runs: measured_run::Records,
     assembly: assembly::Records,
@@ -83,6 +84,7 @@ async fn serve(database: Database) -> io::Result<()> {
     let catalogs = database.collection("catalogs");
     let boms = database.collection("bom_revisions");
     let claims = database.collection("bom_pin_claims");
+    let imports = database.collection("bom_imports");
     let stock_runs = stock_run::records(&database);
     let measured_runs = measured_run::Records::new(&database);
     let assembly = assembly::Records::new(&database);
@@ -92,6 +94,9 @@ async fn serve(database: Database) -> io::Result<()> {
         .await
         .map_err(storage_failure)?;
     structure::store::ensure_claim_index(&claims)
+        .await
+        .map_err(storage_failure)?;
+    structure::import::ensure_index(&imports)
         .await
         .map_err(storage_failure)?;
     let lifecycle = Lifecycle::default();
@@ -125,6 +130,7 @@ async fn serve(database: Database) -> io::Result<()> {
             catalogs,
             boms,
             claims,
+            imports,
             stock_runs,
             measured_runs,
             assembly,
@@ -203,7 +209,7 @@ async fn load_catalog(
                 .as_ref()
                 .and_then(|catalog| catalog.pins_of(&key.0, &key.1))
         };
-        let released = structure::store::closure(&app.boms, scope, roots, &known)
+        let released = structure::store::closure(&app.boms, scope, roots, &known, false)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         if !released.is_empty() {
