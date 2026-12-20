@@ -10,9 +10,7 @@
 //! the rule-based result stays and intake is never held up. E-invoices and bulk mail are
 //! decided by the rules alone and never sent to the model.
 //!
-//! In a Compose install the gateway is reached by its service name (`connect_host`), which is
-//! resolved before each batch; TLS still checks the gateway's certificate against the
-//! install's own CA and the origin's name.
+//! The gateway's address is resolved before each batch (see `model_endpoint`).
 //!
 //! The mail is the sender's data: the model gets it as data, and only a type and a priority
 //! from fixed lists, a short plain-text summary and a customer order number that appears in
@@ -24,6 +22,7 @@ use crate::{
     mail_api::{HistoryEntry, MailRecord, WorkState, parser, scoped, stored_bytes},
     mail_match::{MailReference, Priority},
     model::rfc3339,
+    model_endpoint::{Endpoint, Gateway, Route, Shape, read_file},
 };
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -32,16 +31,15 @@ use mongodb::{
 };
 use nabs_model_adapter::v1::{
     CallBudget, FallbackReason, ModelAdapter, ModelError, ModelOutcome, ModelOutput, ModelRequest,
-    OpenAiProvider, TrustedHttps,
+    OpenAiProvider,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     future::pending,
-    io::{self, Read},
-    net::{IpAddr, SocketAddr},
+    io,
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 use tokio::time::Instant;
@@ -503,104 +501,10 @@ fn default_timeout() -> u64 {
     20
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Endpoint {
-    Loopback(SocketAddr),
-    Https(HttpsEndpoint),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HttpsEndpoint {
-    origin: String,
-    /// A fixed address to connect to, or
-    #[serde(default)]
-    connect_ip: Option<IpAddr>,
-    /// a host name resolved before each batch, such as a Compose service name.
-    #[serde(default)]
-    connect_host: Option<String>,
-    ca_file: PathBuf,
-}
-
-type Adapter = ModelAdapter<OpenAiProvider>;
-
-/// The gateway behind a host name: the provider is built again when its address changes.
-struct Resolved {
-    host: String,
-    port: u16,
-    origin: String,
-    ca: Vec<u8>,
-    token: String,
-    model: String,
-    max_input_tokens: NonZeroU32,
-    json_mode: bool,
-}
-
-impl Resolved {
-    fn adapter(&self, ip: IpAddr) -> io::Result<ModelAdapter<OpenAiProvider>> {
-        let endpoint = TrustedHttps::new(&self.origin, ip, self.ca.clone())
-            .map_err(|_| invalid("endpoint"))?;
-        let provider = OpenAiProvider::new_https(
-            endpoint,
-            "documents-mail-analysis".to_owned(),
-            self.model.clone(),
-            self.max_input_tokens,
-            &self.token,
-        )
-        .map_err(|_| invalid("endpoint, model or secret"))?;
-        Ok(ModelAdapter::Enabled(if self.json_mode {
-            provider.with_json_mode()
-        } else {
-            provider
-        }))
-    }
-}
-
-/// The port of an `https://host[:port]` origin.
-fn origin_port(origin: &str) -> Option<u16> {
-    let authority = origin.strip_prefix("https://")?;
-    match authority.rsplit_once(':') {
-        None => Some(443),
-        Some((_, port)) => port.parse().ok().filter(|port| *port > 0),
-    }
-}
-
-fn host_name(host: &str) -> bool {
-    (1..=253).contains(&host.len())
-        && host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-}
-
 fn invalid(what: &str) -> io::Error {
     io::Error::other(format!(
         "Invalid Documents mail analysis configuration: {what}"
     ))
-}
-
-fn read_file(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-    if !path.is_absolute() {
-        return Err(invalid("file paths must be absolute"));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|_| invalid("a referenced file cannot be read"))?
-        .take(max_bytes + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(invalid("a referenced file is too large"));
-    }
-    Ok(bytes)
-}
-
-fn secret(path: &Path) -> io::Result<String> {
-    let text = String::from_utf8(read_file(path, 4096)?).map_err(|_| invalid("secret"))?;
-    let text = text.trim_end_matches(['\n', '\r']);
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(invalid("secret"));
-    }
-    Ok(text.to_owned())
 }
 
 struct Window {
@@ -610,9 +514,7 @@ struct Window {
 
 /// The configured model for mail analysis.
 pub(crate) struct Analyzer {
-    /// The provider, with the address it was built for when the gateway has a host name.
-    adapter: Mutex<Option<(Option<IpAddr>, Arc<Adapter>)>>,
-    resolved: Option<Resolved>,
+    gateway: Gateway,
     budget: CallBudget,
     monthly_tokens: i64,
     calls_per_minute: u8,
@@ -656,7 +558,7 @@ impl Analyzer {
         else {
             return Ok(None);
         };
-        let bytes = read_file(Path::new(&path), 16 * 1024)?;
+        let bytes = read_file(Path::new(&path), 16 * 1024, invalid)?;
         let config: Config = serde_json::from_slice(&bytes).map_err(|_| invalid("syntax"))?;
         Self::new(config).map(Some)
     }
@@ -678,61 +580,23 @@ impl Analyzer {
         if !(1..=60).contains(&config.timeout_seconds) {
             return Err(invalid("timeout_seconds must be 1 to 60"));
         }
-        let token = config.secret_file.as_deref().map(secret).transpose()?;
-        let profile = "documents-mail-analysis".to_owned();
-        let (adapter, resolved) = match config.endpoint {
-            Endpoint::Loopback(address) => {
-                let provider = OpenAiProvider::new(
-                    address,
-                    profile,
-                    config.model,
-                    config.max_input_tokens,
-                    token.as_deref(),
-                )
-                .map_err(|_| invalid("endpoint, model or secret"))?;
-                let provider = if config.json_mode {
-                    provider.with_json_mode()
+        let gateway = Gateway::new(
+            config.endpoint,
+            Route {
+                profile: "documents-mail-analysis",
+                model: config.model,
+                max_input_tokens: config.max_input_tokens,
+                secret_file: config.secret_file.as_deref(),
+                shape: if config.json_mode {
+                    Shape::Json
                 } else {
-                    provider
-                };
-                (
-                    Some((None, Arc::new(ModelAdapter::Enabled(provider)))),
-                    None,
-                )
-            }
-            Endpoint::Https(https) => {
-                if https.connect_ip.is_some() == https.connect_host.is_some()
-                    || https
-                        .connect_host
-                        .as_deref()
-                        .is_some_and(|host| !host_name(host))
-                {
-                    return Err(invalid("give connect_ip or connect_host"));
-                }
-                let resolved = Resolved {
-                    port: origin_port(&https.origin).ok_or_else(|| invalid("endpoint"))?,
-                    host: String::new(),
-                    origin: https.origin,
-                    ca: read_file(&https.ca_file, 16 * 1024)?,
-                    token: token.ok_or_else(|| invalid("HTTPS needs secret_file"))?,
-                    model: config.model,
-                    max_input_tokens: config.max_input_tokens,
-                    json_mode: config.json_mode,
-                };
-                match (https.connect_ip, https.connect_host) {
-                    (Some(ip), None) => (Some((None, Arc::new(resolved.adapter(ip)?))), None),
-                    (None, Some(host)) => {
-                        // Checks origin, CA, model and secret now; the address comes later.
-                        resolved.adapter(IpAddr::from([127, 0, 0, 1]))?;
-                        (None, Some(Resolved { host, ..resolved }))
-                    }
-                    _ => unreachable!("checked above"),
-                }
-            }
-        };
+                    Shape::Text
+                },
+            },
+            invalid,
+        )?;
         Ok(Self {
-            adapter: Mutex::new(adapter),
-            resolved,
+            gateway,
             budget: CallBudget {
                 max_input_bytes: input as usize * BYTES_PER_TOKEN,
                 max_output_bytes: config.max_output_tokens as usize * 8,
@@ -744,28 +608,6 @@ impl Analyzer {
             timeout: Duration::from_secs(config.timeout_seconds),
             window: Mutex::new(None),
         })
-    }
-
-    /// The provider for this batch; `None` while the gateway's host name does not resolve.
-    async fn connect(&self) -> Option<Arc<ModelAdapter<OpenAiProvider>>> {
-        let Some(resolved) = &self.resolved else {
-            let current = self.adapter.lock().ok()?;
-            return current.as_ref().map(|(_, adapter)| adapter.clone());
-        };
-        let ip = tokio::net::lookup_host((resolved.host.as_str(), resolved.port))
-            .await
-            .ok()?
-            .next()?
-            .ip();
-        let mut current = self.adapter.lock().ok()?;
-        if let Some((Some(known), adapter)) = current.as_ref()
-            && *known == ip
-        {
-            return Some(adapter.clone());
-        }
-        let adapter = Arc::new(resolved.adapter(ip).ok()?);
-        *current = Some((Some(ip), adapter.clone()));
-        Some(adapter)
     }
 
     /// The most tokens one call can use: its whole input and output.
@@ -1008,7 +850,7 @@ pub(crate) async fn run(app: &App, mailbox: &Mailbox) {
         return;
     };
     // The gateway is not reachable by name yet: the mails wait for a later poll.
-    let Some(adapter) = analyzer.connect().await else {
+    let Some(adapter) = analyzer.gateway.connect().await else {
         return;
     };
     let mut filter = scoped(mailbox.tenant_id, mailbox.organization_id);
@@ -1458,8 +1300,5 @@ mod tests {
             let error = Analyzer::new(config).err().expect(connect).to_string();
             assert!(error.contains("cannot be read"), "{error}");
         }
-        assert_eq!(origin_port("https://gateway.internal:4000"), Some(4000));
-        assert_eq!(origin_port("https://gateway.internal"), Some(443));
-        assert_eq!(origin_port("http://gateway.internal:4000"), None);
     }
 }

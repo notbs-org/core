@@ -4,16 +4,15 @@
 //! gateway) itself, configured by the operator in a JSON file named by
 //! `DOCUMENTS_EMBEDDING_CONFIG`. The bearer token, when needed, is read from
 //! its own file; neither the token nor text is ever logged. Without the file,
-//! search ranks by keywords only.
-use nabs_model_adapter::v1::{
-    CallBudget, ModelAdapter, ModelOutcome, ModelOutput, ModelRequest, OpenAiProvider, TrustedHttps,
-};
+//! search ranks by keywords only. The gateway is reached like for mail analysis
+//! (see `model_endpoint`), by address or by a host name resolved before each call.
+use crate::model_endpoint::{Endpoint, Gateway, Route, Shape, read_file};
+use nabs_model_adapter::v1::{CallBudget, ModelOutcome, ModelOutput, ModelRequest};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     future::pending,
-    io::{self, Read},
-    net::{IpAddr, SocketAddr},
+    io,
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     time::Duration,
@@ -40,23 +39,8 @@ fn default_index_version() -> String {
     "1".into()
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Endpoint {
-    Loopback(SocketAddr),
-    Https(HttpsEndpoint),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HttpsEndpoint {
-    origin: String,
-    connect_ip: IpAddr,
-    ca_file: PathBuf,
-}
-
 pub(crate) struct Embedder {
-    adapter: ModelAdapter<OpenAiProvider>,
+    gateway: Gateway,
     budget: CallBudget,
     key: String,
 }
@@ -74,37 +58,15 @@ fn invalid(what: &str) -> io::Error {
     io::Error::other(format!("Invalid Documents embedding configuration: {what}"))
 }
 
-fn read_file(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-    if !path.is_absolute() {
-        return Err(invalid("file paths must be absolute"));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|_| invalid("a referenced file cannot be read"))?
-        .take(max_bytes + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(invalid("a referenced file is too large"));
-    }
-    Ok(bytes)
-}
-
-fn secret(path: &Path) -> io::Result<String> {
-    let text = String::from_utf8(read_file(path, 4096)?).map_err(|_| invalid("secret"))?;
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    let text = text.strip_suffix('\r').unwrap_or(text);
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(invalid("secret"));
-    }
-    Ok(text.to_owned())
-}
-
 impl Embedder {
     pub(crate) fn from_env() -> io::Result<Option<Self>> {
-        let Some(path) = std::env::var_os("DOCUMENTS_EMBEDDING_CONFIG") else {
+        // Unset, empty or `off`: keywords only, as for the mail analysis.
+        let Some(path) = std::env::var_os("DOCUMENTS_EMBEDDING_CONFIG")
+            .filter(|path| !path.is_empty() && path != "off")
+        else {
             return Ok(None);
         };
-        let bytes = read_file(Path::new(&path), 16 * 1024)?;
+        let bytes = read_file(Path::new(&path), 16 * 1024, invalid)?;
         let config: Config = serde_json::from_slice(&bytes).map_err(|_| invalid("syntax"))?;
         Self::new(config).map(Some)
     }
@@ -120,32 +82,17 @@ impl Embedder {
         {
             return Err(invalid("index_version"));
         }
-        let token = config.secret_file.as_deref().map(secret).transpose()?;
-        let profile = "documents-embedding".to_owned();
-        let provider = match config.endpoint {
-            Endpoint::Loopback(address) => OpenAiProvider::new(
-                address,
-                profile,
-                config.model.clone(),
-                config.max_input_tokens,
-                token.as_deref(),
-            ),
-            Endpoint::Https(https) => {
-                let ca = read_file(&https.ca_file, 16 * 1024)?;
-                let token = token.ok_or_else(|| invalid("HTTPS needs secret_file"))?;
-                let endpoint = TrustedHttps::new(&https.origin, https.connect_ip, ca)
-                    .map_err(|_| invalid("endpoint"))?;
-                OpenAiProvider::new_https(
-                    endpoint,
-                    profile,
-                    config.model.clone(),
-                    config.max_input_tokens,
-                    &token,
-                )
-            }
-        }
-        .map_err(|_| invalid("endpoint, model or secret"))?
-        .into_embedding(dimensions);
+        let gateway = Gateway::new(
+            config.endpoint,
+            Route {
+                profile: "documents-embedding",
+                model: config.model.clone(),
+                max_input_tokens: config.max_input_tokens,
+                secret_file: config.secret_file.as_deref(),
+                shape: Shape::Embedding(dimensions),
+            },
+            invalid,
+        )?;
         // The index is tied to the model, its dimension and the operator's index version.
         let key: String = Sha256::digest(
             format!(
@@ -159,7 +106,7 @@ impl Embedder {
         .map(|byte| format!("{byte:02x}"))
         .collect();
         Ok(Self {
-            adapter: ModelAdapter::Enabled(provider),
+            gateway,
             budget: CallBudget {
                 max_input_bytes: MAX_INPUT_BYTES,
                 max_output_bytes: usize::from(config.dimensions) * size_of::<f32>(),
@@ -180,8 +127,9 @@ impl Embedder {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        let outcome = self
-            .adapter
+        // The gateway's host name does not resolve yet: try again later.
+        let adapter = self.gateway.connect().await.ok_or(Failure::Unavailable)?;
+        let outcome = adapter
             .execute(
                 ModelRequest::Embed { text: &text[..end] },
                 self.budget,
@@ -236,6 +184,24 @@ mod tests {
             r#"{"endpoint":"127.0.0.1:9","model":"m","dimensions":8,"max_input_tokens":512,"api_key":"x"}"#,
         ] {
             assert!(config(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reaches_the_gateway_by_address_or_by_name() {
+        let https = |connect: &str| {
+            format!(
+                r#"{{"endpoint":{{"origin":"https://gateway.internal:4000",{connect}"ca_file":"/nonexistent/ca.der"}},"model":"m","dimensions":8,"max_input_tokens":512}}"#
+            )
+        };
+        let error = |connect: &str| config(&https(connect)).err().expect(connect).to_string();
+        assert!(error("").contains("connect_ip or connect_host"));
+        // Either one is accepted; the files are checked next.
+        for connect in [
+            r#""connect_host":"model-gateway","#,
+            r#""connect_ip":"10.0.0.5","#,
+        ] {
+            assert!(error(connect).contains("cannot be read"), "{connect}");
         }
     }
 }

@@ -13,6 +13,7 @@ mod mail_match;
 mod mail_settings;
 mod mail_work;
 mod model;
+mod model_endpoint;
 mod owners;
 mod pdf_evidence;
 mod purchase_order_evidence;
