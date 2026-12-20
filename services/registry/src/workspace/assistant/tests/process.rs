@@ -457,6 +457,7 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
         ),
         "{answer}"
     );
+    assert!(!answer.contains(".."), "{answer}");
     assert!(
         answer.contains(
             "1 EA NM-1000 A Machine NM: 08.01.2099 (1 EA montiert in AO-00000012 bis 08.01.2099: \

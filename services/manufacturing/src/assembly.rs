@@ -400,11 +400,17 @@ async fn sales_order_number(bearer: &HeaderValue, scope: Scope, order: Uuid) -> 
     let reply = peer
         .send(bearer, scope, request, INVENTORY_LIMIT, &[200, 404])
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| {
+            tracing::warn!(?error, "Manufacturing could not reach Sales");
+            unavailable()
+        })?;
     match reply.response.status {
         200 => reply
             .decode_no_store_json::<Order>(INVENTORY_LIMIT)
-            .map_err(|_| unavailable())?
+            .map_err(|error| {
+                tracing::warn!(?error, "Manufacturing could not read the Sales order");
+                unavailable()
+            })?
             .order_number
             .filter(|number| !number.is_empty() && number.len() <= 64)
             .ok_or_else(|| {
@@ -421,7 +427,10 @@ async fn sales_order_number(bearer: &HeaderValue, scope: Scope, order: Uuid) -> 
             "sales_order_line_not_found",
             "Sales has no such order",
         )),
-        _ => Err(unavailable()),
+        status => {
+            tracing::warn!(status, "Sales answered unexpectedly");
+            Err(unavailable())
+        }
     }
 }
 
@@ -537,7 +546,10 @@ async fn ask_inventory<T: DeserializeOwned>(
             &[200, 201, 404, 409, 422],
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| {
+            tracing::warn!(?error, "Manufacturing could not reach Inventory");
+            unavailable()
+        })?;
     let response = &reply.response;
     let refused = |status: StatusCode, code: &'static str, fallback: &str| {
         let Ok(mut problem) = serde_json::from_slice::<InventoryProblem>(&response.body) else {
@@ -553,7 +565,10 @@ async fn ask_inventory<T: DeserializeOwned>(
     match response.status {
         200 | 201 => reply
             .decode_no_store_json(INVENTORY_LIMIT)
-            .map_err(|_| unavailable()),
+            .map_err(|error| {
+                tracing::warn!(?error, "Manufacturing could not read Inventory's answer");
+                unavailable()
+            }),
         401 => Err(StatusCode::UNAUTHORIZED.into()),
         403 => Err(StatusCode::FORBIDDEN.into()),
         404 => Err(refused(
@@ -571,7 +586,10 @@ async fn ask_inventory<T: DeserializeOwned>(
             "inventory_refused",
             "Inventory refused the stock change",
         )),
-        _ => Err(unavailable()),
+        status => {
+            tracing::warn!(status, "Inventory answered unexpectedly");
+            Err(unavailable())
+        }
     }
 }
 
