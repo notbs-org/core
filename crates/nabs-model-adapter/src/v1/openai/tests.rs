@@ -544,3 +544,41 @@ async fn embedding_and_chat_profiles_never_serve_each_others_operations() {
         Err(ModelError::BudgetExceeded)
     ));
 }
+
+#[tokio::test]
+async fn an_embedding_profile_of_any_size_takes_the_size_of_the_answer() {
+    let body = |size: usize| json!({"data": [{"embedding": vec![0.5; size]}]}).to_string();
+    for size in [1, 3, 1024, usize::from(crate::v1::MAX_EMBEDDING_DIMENSIONS)] {
+        let Ok(response) = decode_embedding(body(size).as_bytes(), None, 32) else {
+            panic!("size {size}");
+        };
+        assert!(
+            matches!(response.output, ProviderOutput::Embedding(values) if values.len() == size)
+        );
+    }
+    for size in [0, usize::from(crate::v1::MAX_EMBEDDING_DIMENSIONS) + 1] {
+        assert!(
+            decode_embedding(body(size).as_bytes(), None, 32).is_err(),
+            "{size}"
+        );
+    }
+    // The budget must fit the largest vector it may answer with.
+    let any = |endpoint| {
+        provider(endpoint, None)
+            .unwrap()
+            .into_embedding_of_any_size()
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let adapter = ModelAdapter::Enabled(any(listener.local_addr().unwrap()));
+    assert!(matches!(
+        adapter
+            .execute(
+                ModelRequest::Embed { text: "x" },
+                BUDGET,
+                deadline(),
+                pending()
+            )
+            .await,
+        Err(ModelError::BudgetExceeded)
+    ));
+}

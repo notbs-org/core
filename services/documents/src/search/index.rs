@@ -280,10 +280,13 @@ fn chunks(pages: &[(Option<u32>, String)]) -> Vec<(Option<u32>, String)> {
 
 /// Embed passages whose vector is missing or was made by another model configuration.
 async fn embed_once(app: &App, embedder: &Embedder) -> Result<usize, Retry> {
-    let key = embedder.key();
+    let key = embedder.key(EMBED_TIMEOUT).await.map_err(|_| Retry)?;
+    let key = key.as_str();
     let pending = app.store.chunks_to_embed(key, EMBED_BATCH).await?;
     for chunk in &pending {
         match embedder.embed(&chunk.text, EMBED_TIMEOUT).await {
+            // Another vector size: the model changed, the next batch starts over with its key.
+            Ok(values) if embedder.key_for(values.len()) != key => break,
             Ok(values) => app.store.set_embedding(chunk, key, Some(&values)).await?,
             // The model refused this text: keep it keyword-only instead of retrying forever.
             Err(Failure::Rejected) => app.store.set_embedding(chunk, key, None).await?,

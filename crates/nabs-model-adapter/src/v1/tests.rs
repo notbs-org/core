@@ -123,6 +123,7 @@ impl ModelProvider for &TestProvider {
             generation: false,
             structured_proposals: true,
             embedding_dimensions: None,
+            embedding_any_size: false,
         }
     }
 

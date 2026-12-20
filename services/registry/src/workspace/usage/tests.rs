@@ -552,6 +552,7 @@ mod metered {
                 generation: true,
                 structured_proposals: false,
                 embedding_dimensions: None,
+                embedding_any_size: false,
             }
         }
 

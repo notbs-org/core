@@ -20,6 +20,7 @@ impl ModelProvider for FakeProvider {
             generation: true,
             structured_proposals: true,
             embedding_dimensions: NonZeroU16::new(2),
+            embedding_any_size: false,
         }
     }
 

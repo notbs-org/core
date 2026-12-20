@@ -7,7 +7,9 @@
 //! search ranks by keywords only. The gateway is reached like for mail analysis
 //! (see `model_endpoint`), by address or by a host name resolved before each call.
 use crate::model_endpoint::{Endpoint, Gateway, Route, Shape, read_file};
-use nabs_model_adapter::v1::{CallBudget, ModelOutcome, ModelOutput, ModelRequest};
+use nabs_model_adapter::v1::{
+    CallBudget, MAX_EMBEDDING_DIMENSIONS, ModelOutcome, ModelOutput, ModelRequest,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,6 +17,7 @@ use std::{
     io,
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -27,7 +30,9 @@ const MAX_INPUT_BYTES: usize = 8 * 1024;
 struct Config {
     endpoint: Endpoint,
     model: String,
-    dimensions: u16,
+    /// The vector size; learned from the model's first answer when not configured.
+    #[serde(default)]
+    dimensions: Option<NonZeroU16>,
     max_input_tokens: NonZeroU32,
     secret_file: Option<PathBuf>,
     /// Bump to rebuild every vector without changing the model.
@@ -42,7 +47,10 @@ fn default_index_version() -> String {
 pub(crate) struct Embedder {
     gateway: Gateway,
     budget: CallBudget,
-    key: String,
+    model: String,
+    index_version: String,
+    /// The vector size: configured, or that of the latest answer (0 until the first).
+    dimensions: AtomicU16,
 }
 
 /// Why one embedding could not be made.
@@ -72,7 +80,6 @@ impl Embedder {
     }
 
     fn new(config: Config) -> io::Result<Self> {
-        let dimensions = NonZeroU16::new(config.dimensions).ok_or_else(|| invalid("dimensions"))?;
         if config.index_version.is_empty()
             || config.index_version.len() > 64
             || !config
@@ -89,37 +96,45 @@ impl Embedder {
                 model: config.model.clone(),
                 max_input_tokens: config.max_input_tokens,
                 secret_file: config.secret_file.as_deref(),
-                shape: Shape::Embedding(dimensions),
+                shape: Shape::Embedding(config.dimensions),
             },
             invalid,
         )?;
-        // The index is tied to the model, its dimension and the operator's index version.
-        let key: String = Sha256::digest(
-            format!(
-                "{}\n{}\n{}",
-                config.model, config.dimensions, config.index_version
-            )
-            .as_bytes(),
-        )
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+        let largest = config
+            .dimensions
+            .map_or(MAX_EMBEDDING_DIMENSIONS, NonZeroU16::get);
         Ok(Self {
             gateway,
             budget: CallBudget {
                 max_input_bytes: MAX_INPUT_BYTES,
-                max_output_bytes: usize::from(config.dimensions) * size_of::<f32>(),
+                max_output_bytes: usize::from(largest) * size_of::<f32>(),
                 max_input_tokens: config.max_input_tokens.get(),
                 max_output_tokens: 1,
             },
-            key,
+            model: config.model,
+            index_version: config.index_version,
+            dimensions: AtomicU16::new(config.dimensions.map_or(0, NonZeroU16::get)),
         })
     }
 
-    /// Identifies vectors made by this model configuration.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
+    /// Identifies vectors of this size made by this model configuration: the index is tied
+    /// to the model, the vector size and the operator's index version.
+    pub(crate) fn key_for(&self, dimensions: usize) -> String {
+        Sha256::digest(format!("{}\n{}\n{}", self.model, dimensions, self.index_version).as_bytes())
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The key of the vectors the model makes now; without a configured size, one call
+    /// learns it first.
+    pub(crate) async fn key(&self, limit: Duration) -> Result<String, Failure> {
+        let mut dimensions = usize::from(self.dimensions.load(Ordering::Relaxed));
+        if dimensions == 0 {
+            dimensions = self.embed("vector size", limit).await?.len();
+        }
+        Ok(self.key_for(dimensions))
     }
 
     pub(crate) async fn embed(&self, text: &str, limit: Duration) -> Result<Vec<f32>, Failure> {
@@ -139,7 +154,19 @@ impl Embedder {
             .await;
         match outcome {
             Ok(ModelOutcome::Model(response)) => match response.output {
-                ModelOutput::Embedding(vector) => Ok(vector),
+                ModelOutput::Embedding(vector) => {
+                    // At most MAX_EMBEDDING_DIMENSIONS, checked by the adapter.
+                    let size = u16::try_from(vector.len()).map_err(|_| Failure::Rejected)?;
+                    let previous = self.dimensions.swap(size, Ordering::Relaxed);
+                    if previous != 0 && previous != size {
+                        tracing::warn!(
+                            previous,
+                            size,
+                            "The embedding model's vector size changed; passages are embedded again"
+                        );
+                    }
+                    Ok(vector)
+                }
                 _ => Err(Failure::Rejected),
             },
             Ok(ModelOutcome::DeterministicFallback(_)) => Err(Failure::Unavailable),
@@ -158,17 +185,18 @@ mod tests {
 
     #[test]
     fn the_index_key_follows_model_dimensions_and_version() {
-        let a =
-            r#"{"endpoint":"127.0.0.1:9","model":"embed-a","dimensions":8,"max_input_tokens":512}"#;
-        let key = config(a).expect("valid").key().to_owned();
+        let a = r#"{"endpoint":"127.0.0.1:9","model":"embed-a","max_input_tokens":512}"#;
+        let key = config(a).expect("valid").key_for(8);
         assert_eq!(key.len(), 32);
-        assert_eq!(config(a).expect("valid").key(), key);
+        // A configured size gives the same key as a learned one.
+        let sized = a.replace("512}", "512,\"dimensions\":8}");
+        assert_eq!(config(&sized).expect("valid").key_for(8), key);
+        assert_ne!(config(a).expect("valid").key_for(16), key);
         for other in [
             a.replace("embed-a", "embed-b"),
-            a.replace("\"dimensions\":8", "\"dimensions\":16"),
             a.replace("512}", "512,\"index_version\":\"2\"}"),
         ] {
-            assert_ne!(config(&other).expect("valid").key(), key, "{other}");
+            assert_ne!(config(&other).expect("valid").key_for(8), key, "{other}");
         }
     }
 

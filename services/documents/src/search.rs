@@ -279,7 +279,7 @@ pub(crate) async fn search(
     {
         recent = app
             .store
-            .vector_candidates(scope, embedder.key(), MAX_RECENT)
+            .vector_candidates(scope, &embedder.key_for(values.len()), MAX_RECENT)
             .await
             .map_err(db_error)?;
         ranking = Ranking::Hybrid;

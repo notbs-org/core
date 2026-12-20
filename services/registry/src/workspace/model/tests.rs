@@ -18,6 +18,7 @@ impl ModelProvider for Fake {
             generation: self.text,
             structured_proposals: false,
             embedding_dimensions: None,
+            embedding_any_size: false,
         }
     }
 

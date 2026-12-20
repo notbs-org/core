@@ -44,7 +44,8 @@ pub(crate) struct HttpsEndpoint {
 pub(crate) enum Shape {
     Text,
     Json,
-    Embedding(NonZeroU16),
+    /// An embedding of this size, or of any size when it is not configured.
+    Embedding(Option<NonZeroU16>),
 }
 
 /// The route behind the endpoint.
@@ -89,7 +90,8 @@ fn shaped(provider: OpenAiProvider, shape: Shape) -> OpenAiProvider {
     match shape {
         Shape::Text => provider,
         Shape::Json => provider.with_json_mode(),
-        Shape::Embedding(dimensions) => provider.into_embedding(dimensions),
+        Shape::Embedding(Some(dimensions)) => provider.into_embedding(dimensions),
+        Shape::Embedding(None) => provider.into_embedding_of_any_size(),
     }
 }
 

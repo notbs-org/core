@@ -14,8 +14,15 @@ pub struct ModelDescriptor<'a> {
     pub model_id: &'a str,
     pub generation: bool,
     pub structured_proposals: bool,
+    /// The vector size of an embedding model.
     pub embedding_dimensions: Option<NonZeroU16>,
+    /// An embedding model whose vector size is not configured: any size up to
+    /// [`MAX_EMBEDDING_DIMENSIONS`] is accepted, and the caller learns it from the answers.
+    pub embedding_any_size: bool,
 }
+
+/// The largest vector an embedding model of unconfigured size may return.
+pub const MAX_EMBEDDING_DIMENSIONS: u16 = 8192;
 
 // Payload-bearing types deliberately do not implement Debug.
 #[derive(Clone, Copy)]
@@ -233,10 +240,13 @@ impl ModelRequest<'_> {
                 (prompt, Some(operation))
             }
             Self::Embed { text } => {
-                let dimensions = descriptor
-                    .embedding_dimensions
-                    .ok_or(ModelError::UnsupportedCapability)?;
-                if usize::from(dimensions.get()) * size_of::<f32>() > budget.max_output_bytes {
+                // The largest answer this model may give.
+                let dimensions = match descriptor.embedding_dimensions {
+                    Some(size) => size.get(),
+                    None if descriptor.embedding_any_size => MAX_EMBEDDING_DIMENSIONS,
+                    None => return Err(ModelError::UnsupportedCapability),
+                };
+                if usize::from(dimensions) * size_of::<f32>() > budget.max_output_bytes {
                     return Err(ModelError::BudgetExceeded);
                 }
                 (text, None)
@@ -292,11 +302,13 @@ impl ProviderResponse {
                 ModelOutput::Proposal(proposal)
             }
             (ModelRequest::Embed { .. }, ProviderOutput::Embedding(values))
-                if descriptor
-                    .embedding_dimensions
-                    .map(|size| usize::from(size.get()))
-                    == Some(values.len())
-                    && values.iter().all(|value| value.is_finite()) =>
+                if match descriptor.embedding_dimensions {
+                    Some(size) => usize::from(size.get()) == values.len(),
+                    None => {
+                        descriptor.embedding_any_size
+                            && (1..=usize::from(MAX_EMBEDDING_DIMENSIONS)).contains(&values.len())
+                    }
+                } && values.iter().all(|value| value.is_finite()) =>
             {
                 ModelOutput::Embedding(values)
             }

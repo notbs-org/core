@@ -51,8 +51,13 @@ pub struct OpenAiProvider {
 /// A profile is either a chat model or an embedding model, never both.
 #[derive(Clone, Copy)]
 enum Capability {
-    Chat { json_mode: bool },
-    Embedding { dimensions: NonZeroU16 },
+    Chat {
+        json_mode: bool,
+    },
+    /// `None`: any size up to `MAX_EMBEDDING_DIMENSIONS`.
+    Embedding {
+        dimensions: Option<NonZeroU16>,
+    },
 }
 
 enum Endpoint {
@@ -140,7 +145,17 @@ impl OpenAiProvider {
     /// It then calls only `POST /v1/embeddings` and never generates text.
     #[must_use]
     pub fn into_embedding(mut self, dimensions: NonZeroU16) -> Self {
-        self.capability = Capability::Embedding { dimensions };
+        self.capability = Capability::Embedding {
+            dimensions: Some(dimensions),
+        };
+        self
+    }
+
+    /// Like [`Self::into_embedding`] for a model whose vector size is not configured: any
+    /// size up to `MAX_EMBEDDING_DIMENSIONS` is accepted, and the caller learns it.
+    #[must_use]
+    pub fn into_embedding_of_any_size(mut self) -> Self {
+        self.capability = Capability::Embedding { dimensions: None };
         self
     }
 
@@ -290,9 +305,13 @@ impl ModelProvider for OpenAiProvider {
             generation: matches!(self.capability, Capability::Chat { .. }),
             structured_proposals: false,
             embedding_dimensions: match self.capability {
-                Capability::Embedding { dimensions } => Some(dimensions),
+                Capability::Embedding { dimensions } => dimensions,
                 Capability::Chat { .. } => None,
             },
+            embedding_any_size: matches!(
+                self.capability,
+                Capability::Embedding { dimensions: None }
+            ),
         }
     }
 
@@ -465,7 +484,7 @@ fn decode(
 
 fn decode_embedding(
     body: &[u8],
-    dimensions: NonZeroU16,
+    dimensions: Option<NonZeroU16>,
     endpoint_max_input_tokens: u32,
 ) -> Result<ProviderResponse, ProviderError> {
     let response: Value =
@@ -492,7 +511,10 @@ fn decode_embedding(
     let values = item
         .get("embedding")
         .and_then(Value::as_array)
-        .filter(|values| values.len() == usize::from(dimensions.get()))
+        .filter(|values| match dimensions {
+            Some(size) => values.len() == usize::from(size.get()),
+            None => (1..=usize::from(super::MAX_EMBEDDING_DIMENSIONS)).contains(&values.len()),
+        })
         .ok_or(ProviderError::MalformedResult)?;
     let embedding = values
         .iter()
