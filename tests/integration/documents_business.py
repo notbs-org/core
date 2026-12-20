@@ -133,7 +133,7 @@ def seed_sales(mongo, uri, partner):
             payment_days=30, currency="EUR", language="en",
         )),
         lines=[dict(id=str(uuid4()), sku="MOTOR", product_revision="A", name="Motor",
-                    quantity=EACH, unit_price=dict(**EUR25, per=EACH), net=EUR25)],
+                    quantity=EACH, unit_price=dict(amount="25", currency="EUR", per=EACH), net=EUR25)],
         currency="EUR", subtotal=EUR25, total=EUR25,
     )
     line = dict(sku="MOTOR", product_revision="A", quantity=EACH)
