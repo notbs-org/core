@@ -243,6 +243,8 @@ def verify_exact(port, seen):
         "Still waiting for stock: "
         "NM-1000 A: 3 EA needed, 1 EA reserved, 2 EA waiting, 1 EA on order. "
         "Not yet reserved or ordered: NM-1000 A 1 EA. "
+        "Next step: in order SO-00000042 under “What is missing”, order the missing parts, "
+        "create the assembly or set the article's supplier. "
         "Open purchase orders: PO-00000007 (partly received, due 2026-11-25, late)."), answer
     cited = sources(answer)
     assert cited[("sales", "sales_order")] == {
