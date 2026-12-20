@@ -407,6 +407,8 @@ async fn demand_row(
         .find_one(doc! {"_id": stock})
         .session(&mut *session)
         .await?;
+    // A new row holds nothing yet; the pool reads that before it picks pieces.
+    record.insert("reserved", 0);
     let mut reserved = 0;
     if let Some(balance) = balance {
         let mut pool = Pool::read(&balance)?;
@@ -416,8 +418,6 @@ async fn demand_row(
             pool.save(session, db, &balance).await?;
         }
         hold.write(&mut record)?;
-    } else {
-        record.insert("reserved", 0);
     }
     record.insert("outstanding", requested - reserved);
     preview::reservations(db)
