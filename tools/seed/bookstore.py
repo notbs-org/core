@@ -321,7 +321,10 @@ class Bookstore:
         by_sku = {line["sku"]: line["id"] for line in order["lines"]}
 
         def ready():
-            lines = {line["line_id"]: line for line in history.shippable(order["id"])["lines"]}
+            # Inventory knows the order once it has reserved for it.
+            status, body = self.inventory.call("GET", f"/v1/inventory/sales-orders/{order['id']}/shipments",
+                                               expect=(200, 404))
+            lines = {line["line_id"]: line for line in body["lines"]} if status == 200 else {}
             return all(by_sku[sku] in lines and int(lines[by_sku[sku]]["ready"]["value"]) >= pieces
                        for sku, (pieces, _) in taken.items())
         eventually(ready, f"copies reserved for order {key}")
