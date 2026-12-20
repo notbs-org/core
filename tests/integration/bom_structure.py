@@ -208,7 +208,7 @@ def where_used_checks(call):
         ("MACHINE-A/A", 3, "36"), ("MACHINE-B/A", 2, "24")]
     # The assistant's typed tools answer the same facts as tables, in the caller's scope.
     catalog = expect(call, 200, "GET", "/v1/assistant/tools", subject=READER)
-    assert [tool["name"] for tool in catalog["tools"]] == ["bom_where_used", "bom_components"], catalog
+    assert [tool["name"] for tool in catalog["tools"]] == ["bom_where_used", "bom_components", "bom_plausibility"], catalog
     table = expect(call, 200, "POST", "/v1/assistant/tools/bom_where_used", {"sku": "screw-m8"}, subject=READER)
     assert table["kind"] == "article" and table["query"]["arguments"] == {"sku": "screw-m8"}
     assert [(r["sku"], r["relation"], r["quantity"]) for r in table["rows"]] == [
