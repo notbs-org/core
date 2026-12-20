@@ -14,8 +14,8 @@ from inventory_stock_threshold import inventory_http
 from inventory_warehouses import request
 from stock_run_workflow import SUPERVISOR, POSTER, PEER_DENIED
 
-DEFINITIONS = "/v2/manufacturing/measured-definitions"
-RUNS = "/v2/manufacturing/measured-runs"
+DEFINITIONS = "/v1/manufacturing/measured-definitions"
+RUNS = "/v1/manufacturing/measured-runs"
 STEP = "0.125"
 BOARD = "KG-BOARD"
 RESIDUE = "KG-RESIDUE"

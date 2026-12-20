@@ -187,14 +187,6 @@ impl Store {
         Ok(dates)
     }
 
-    pub(super) async fn state(&self, scope: Scope, target: Target) -> Result<State, IssueFailure> {
-        let record = self
-            .latest(scope, target, None)
-            .await
-            .map_err(|_| IssueFailure::Unavailable)?;
-        state(record)
-    }
-
     pub(super) async fn original_and_latest(
         &self,
         scope: Scope,

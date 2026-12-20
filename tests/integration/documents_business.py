@@ -323,7 +323,7 @@ def exercise_mail_confirmation(call, procurement, batch, ids):
     for foreign in ((SCOPE[0], identity.OTHER_ORGANIZATION), (identity.OTHER_TENANT, SCOPE[1])):
         call.fails(404, "GET", evidence_path(1), scope=foreign)
 
-    preview = base.replace("/v1/", "/v2/", 1) + "/confirmation-preview"
+    preview = base + "/confirmation-preview"
     outcome = procurement.ok(200, "POST", preview, {"text": expected["text"]}, subject=READER)
     match = outcome["review"]["resolution"]
     fields = outcome["review"]["extracted"]
@@ -391,7 +391,7 @@ def exercise_mail_confirmation(call, procurement, batch, ids):
     assert corrected["previous_confirmed_delivery_date"] == "2027-03-17"
     assert corrected["revision"] == 2 and "mail_source" not in corrected
     assert procurement.ok(200, "POST", confirmation, command, subject=AUTHOR) == applied
-    latest = procurement.ok(200, "GET", confirmation.replace("/v1/", "/v2/", 1), subject=READER)
+    latest = procurement.ok(200, "GET", confirmation, subject=READER)
     assert latest == {"revision": 2, "requested_delivery": None, "confirmed_delivery_date": "2027-03-18"}
 
     # A removed link invalidates even reuse of previously visible evidence.
@@ -496,7 +496,7 @@ def exercise_pdf_confirmation(call, procurement, batch, ids):
     _, status, _, downloaded = call.download(document, 1, who="reader")
     assert (status, downloaded) == (200, original)
 
-    preview = base.replace("/v1/", "/v2/", 1) + "/confirmation-preview"
+    preview = base + "/confirmation-preview"
     review = procurement.ok(200, "POST", preview, {"text": text}, subject=READER)
     matched = review["review"]["resolution"]
     assert matched["status"] == "matched" and matched["quantity_differs"] is False

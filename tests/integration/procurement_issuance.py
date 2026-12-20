@@ -145,8 +145,8 @@ def exercise(proposal, original_terms, original_command, requested_key, requeste
     index, target = next((index, line) for index, line in enumerate(order["lines"])
                          if (line["sku"], line["revision"]) == requested_key)
     date_field = f"batch.orders.0.lines.{index}.requested_delivery.date"
-    v2_orders = base.replace("/v1/", "/v2/", 1) + "/purchase-orders"
-    v2_line = v2_orders + f"/{order['purchase_order_id']}/lines/{target['purchase_line_id']}/supplier-confirmation"
+    orders = base + "/purchase-orders"
+    issued_line = orders + f"/{order['purchase_order_id']}/lines/{target['purchase_line_id']}/supplier-confirmation"
     excerpt = (f"Supplier: {order['supplier']['code']}\n"
                f"Purchase order: {order['purchase_order_id']}\nLine: {target['purchase_line_id']}\n"
                f"Quantity: {target['pieces']} EA\nDelivery date: 2027-03-17")
@@ -157,9 +157,9 @@ def exercise(proposal, original_terms, original_command, requested_key, requeste
 
     try:
         set_issued_date("2027-03-13")
-        assert call(v2_line)[0] == 503
-        assert call(v2_line.removesuffix("/supplier-confirmation") + "/delivery-reliability")[0] == 503
-        assert call(v2_orders + "/confirmation-preview", {"text": excerpt})[0] == 503
+        assert call(issued_line)[0] == 503
+        assert call(issued_line.removesuffix("/supplier-confirmation") + "/delivery-reliability")[0] == 503
+        assert call(orders + "/confirmation-preview", {"text": excerpt})[0] == 503
     finally:
         set_issued_date(requested_delivery["date"])
 

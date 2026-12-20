@@ -91,16 +91,14 @@ fn valid_sources(mail: Option<&MailSource>, pdf: Option<&PdfSource>) -> bool {
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default)]
 pub(super) struct State {
     revision: i32,
-    // The v1 response exposes no buyer request, even when issuance has one.
-    requested_delivery_date: Option<()>,
     confirmed_delivery_date: Option<String>,
 }
 
 #[derive(Serialize)]
-pub(super) struct StateV2 {
+pub(super) struct CurrentState {
     revision: i32,
     requested_delivery: Option<RequestedDeliveryEvidence>,
     confirmed_delivery_date: Option<String>,
@@ -113,7 +111,7 @@ struct RequestedDeliveryEvidence {
     terms_revision: i32,
 }
 
-impl StateV2 {
+impl CurrentState {
     pub(super) fn new(
         requested_delivery: Option<RequestedDelivery>,
         current: DeliveryEvidence,
@@ -160,7 +158,6 @@ impl Recorded {
     pub(super) fn state(self) -> State {
         State {
             revision: self.revision,
-            requested_delivery_date: None,
             confirmed_delivery_date: Some(self.confirmed_delivery_date),
         }
     }
@@ -291,9 +288,9 @@ impl Review {
 }
 
 #[derive(Serialize)]
-pub(super) struct ReviewV2 {
+pub(super) struct ReviewedPaste {
     pub(super) review: Review,
-    pub(super) current_confirmation: Option<StateV2>,
+    pub(super) current_confirmation: Option<CurrentState>,
 }
 
 #[derive(Serialize)]

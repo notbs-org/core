@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
   title: Workspace inbox
-  version: 1.1.0
+  version: 1.1.1
   description: >
-    Opt-in Registry projection of Inventory's frozen material shortage alerts.
+    The workspace inbox: Inventory's frozen material shortage alerts and derived notifications.
     Without include=all, all operations require inventory.material-plan.read and
-    manufacturing.plan.read in the selected tenant and company, exactly as in 1.0.
+    manufacturing.plan.read in the selected tenant and company.
     With include=all (list and count), any member of the company also gets what the Workspace
     derives with their token from the open work of their areas and the owners' logs
     (RecordNotification): nothing is stored but their personal state, each occurrence has a

@@ -29,7 +29,7 @@ impl Target {
             allocation,
             ..
         } = self;
-        format!("/v2/inventory/reservations/{order}/{line}/material-plan/allocations/{allocation}")
+        format!("/v1/inventory/reservations/{order}/{line}/material-plan/allocations/{allocation}")
     }
 
     fn decode(self, scope: Scope, bytes: &[u8]) -> Result<Allocation, StatusCode> {

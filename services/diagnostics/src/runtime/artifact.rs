@@ -1,7 +1,7 @@
 //! Platform #244 observation-v2.json wire types and inventory validation.
 
 use super::{ServiceMap, events::Feed, valid_service_name};
-use crate::preview::{FRESH_MS, MAX_TIMESTAMP};
+use crate::observation::{FRESH_MS, MAX_TIMESTAMP};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;

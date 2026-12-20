@@ -20,7 +20,6 @@ def exercise(proposal, planned_quotes):
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Purchase terms tests require an isolated, named Compose project")
     path = f"/v1/procurement/proposals/by-plan/{proposal['plan_id']}/terms"
-    v2_path = path.replace("/v1/", "/v2/", 1)
     observer = token(subject="synthetic-procurement-observer")
 
     def terms(command=None, **kwargs):
@@ -28,7 +27,7 @@ def exercise(proposal, planned_quotes):
         return request(path, data, origin=PROCUREMENT, timeout=11, **kwargs)
 
     def reviewed(query="", **kwargs):
-        return request(v2_path + query, origin=PROCUREMENT, timeout=11, **kwargs)
+        return request(path + query, origin=PROCUREMENT, timeout=11, **kwargs)
 
     def check_review(snapshot, evidence=None):
         status, headers, body = reviewed(f"?expected_revision={snapshot['revision']}", bearer=observer)
@@ -39,8 +38,6 @@ def exercise(proposal, planned_quotes):
         ]}
         return body
 
-    assert terms()[0] == 404
-    assert terms(bearer=None)[0] == 401
     assert reviewed()[0] == 404
     assert reviewed(bearer=None)[0] == 401
     status, _, partners = request("/v1/partners?role=supplier")
@@ -82,7 +79,7 @@ def exercise(proposal, planned_quotes):
     assert status == 201
     invalid["lines"][0]["supplier_id"] = foreign_supplier["id"]
     assert terms(invalid)[0] == 400
-    assert terms()[0] == 404
+    assert reviewed()[0] == 404
 
     ordered_differently = {**command, "lines": list(reversed(command["lines"]))}
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -167,9 +164,8 @@ def exercise(proposal, planned_quotes):
 
     manage("restart", "procurement")
     wait_until_ready(PROCUREMENT)
-    assert terms(bearer=observer)[2] == latest
     assert reviewed(bearer=observer)[::2] == (200, latest_review)
-    assert terms(scope=(OTHER_TENANT, EXTERNAL_ORGANIZATION))[0] == 404
+    assert reviewed(scope=(OTHER_TENANT, EXTERNAL_ORGANIZATION))[0] == 404
     changed = deepcopy(winner)
     changed["lines"][0]["requested_delivery_date"] = "2027-03-13"
     assert terms(changed)[0] == 409
@@ -182,11 +178,10 @@ def exercise(proposal, planned_quotes):
         assert terms(winner)[::2] == (200, dated_terms)
         assert terms(revised_date)[::2] == (200, revised)
         assert terms(omitted)[::2] == (200, latest)
-        assert terms()[2] == latest
         assert reviewed(bearer=observer)[::2] == (200, latest_review)
         new_intent = {**new, "command_id": str(uuid4()), "expected_revision": latest["revision"]}
         assert terms(new_intent)[0] == 503
-        assert terms()[2] == latest
+        assert reviewed()[2] == latest_review
     finally:
         manage("start", "master-data")
     wait_until_ready()
@@ -194,7 +189,7 @@ def exercise(proposal, planned_quotes):
     assert status == 200 and untouched == proposal and untouched["status"] == "draft"
     check_superseded(proposal, latest, approval_command)
     check_revision_race(proposal, latest)
-    status, _, after_race = terms()
+    status, _, after_race = reviewed()
     assert status == 200 and after_race["revision"] == latest["revision"] + 1
     check_review(after_race, evidence)  # The source now precedes even the previous revision.
     print("Draft terms verified dates, exact cents, scope, revision conflicts and outage-safe replay passed")

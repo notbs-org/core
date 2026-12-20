@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.27.0
+  version: 1.28.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -101,7 +101,7 @@ paths:
     parameters: *purchaseOrderByIdParameters
     get:
       operationId: checkPurchaseOrderDocumentAttachment
-      description: Requires procurement.purchase-order.read and procurement.purchase-order.issue. Checks an existing v1 issued order in the verified scope. Does not issue, modify or transmit the purchase order or create a document link.
+      description: Requires procurement.purchase-order.read and procurement.purchase-order.issue. Checks an issued order in the verified scope. Does not issue, modify or transmit the purchase order or create a document link.
       responses:
         '204': { $ref: '#/components/responses/DocumentAttachmentAllowed' }
         '400': { description: Invalid scope selectors or order UUID. }
@@ -325,7 +325,7 @@ paths:
         supplier-quote-net-line revision 2 (half-up, ties away from zero), and rounds
         the exact net once at currency scale. The client supplies only the quote terms.
         No draft or reservation is created. This preview cannot be saved as reviewed
-        through the legacy save operation, which calculates with revision 1.
+        through the plain save operation, which calculates with revision 1.
         Request bodies are limited to 4096 bytes.
       requestBody:
         required: true
@@ -643,20 +643,31 @@ paths:
     get:
       operationId: getDraftPurchaseTermsByPlan
       description: >
-        Requires procurement.proposal.read for the verified tenant and organization.
-        Returns the latest saved terms, not live partner data. A proposal without
-        saved terms has no revision to retrieve; use expected_revision 0 for the first save.
+        Requires procurement.proposal.read in the verified tenant and organization.
+        Returns the latest saved terms and the buyer's request state for every exact
+        SKU and material revision, from one coherent snapshot. Use the returned terms
+        revision as expected_revision for a separate, explicit save. A conflict
+        requires reading and reviewing again. No approval or issuance is performed.
+        This read uses stored supplier and price snapshots and does not consult Master Data.
+      parameters:
+        - in: query
+          name: expected_revision
+          description: If supplied, require this revision to still be the latest saved terms revision.
+          schema: { $ref: '#/components/schemas/PositiveRevision' }
       responses:
         '200':
-          description: Latest saved terms for the authorized scope
+          description: Latest saved terms with verified buyer request evidence for each line
+          headers:
+            Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/PurchaseTerms' }
-        '400': { description: Invalid scope selectors or plan reference }
+              schema: { $ref: '#/components/schemas/DraftPurchaseTerms' }
+        '400': { description: 'Invalid scope selectors, plan ID or query parameters' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Missing proposal read grant for the requested scope }
-        '404': { description: No saved terms for that plan in the authorized scope }
-        '503': { description: Procurement storage unavailable }
+        '403': { description: Missing scoped proposal read grant }
+        '404': { description: No saved terms for this plan in the verified scope }
+        '409': { description: Latest saved terms revision differs from expected_revision }
+        '503': { description: Operation capacity exhausted or stored evidence invalid or unavailable }
     post:
       operationId: saveDraftPurchaseTermsByPlan
       description: >
@@ -670,7 +681,7 @@ paths:
         exact row. Omit it to preserve the preceding revision's request and provenance,
         or leave the request unknown on the first revision. Explicit null is invalid.
         The date is bound to the approved revision before being copied to issuance.
-        It is not returned in existing v1 responses. An ordinary edit starts a new
+        GET terms returns it as requested_delivery. An ordinary edit starts a new
         revision without configured quote selections; existing selections remain historical.
         This saves the entire set of terms as a new revision, starting at 1, without
         modifying the proposal or its draft status. No approval, supplier communication,
@@ -793,8 +804,7 @@ paths:
         batch; changed intent or another issue attempt conflicts. Each supplier order
         in a new batch gets an immutable Procurement number in the same commit, returned
         in Purchase-Order-Numbers on issue and replay. Existing batches are not renumbered. A compatible selected
-        quote is frozen on the issued line; the v1 response and receipt-source projection
-        retain their existing fields and meaning. Review-only price evidence blocks issuance.
+        quote is frozen on the issued line. Review-only price evidence blocks issuance.
         This does not transmit to a supplier,
         reserve a budget balance, receive goods, or post inventory.
       requestBody:
@@ -829,17 +839,17 @@ paths:
     post:
       operationId: previewSupplierConfirmation
       description: >
-        Read-only review of pasted text for one issued purchase line. Requires
-        procurement.purchase-order.read in the verified tenant and organization.
-        Within the issued batch for this plan, matches an exact supplier code from
-        the issuance snapshot, purchase order UUID and purchase line UUID. The
-        text does not authenticate the supplier. Exposes issued quantity for
-        comparison, without exposing the original requested or prior confirmed
-        date in v1. Read the separate supplier-confirmation
-        resource for the current confirmed date and its revision. Even a complete match is non-binding: this
-        review saves nothing, generates no command and calls no other service.
-        Identical input against the same issued batch has the same result.
-        JSON bodies are limited to 8192 bytes and responses are not cacheable.
+        Requires procurement.purchase-order.read in the verified tenant and organization.
+        Uses the v1 paste format and limits (8192-byte JSON body, 4096-byte text, 32 lines),
+        extraction, line-number evidence and exact supplier/order/line match. The text
+        does not authenticate the supplier. For a match, adds the current confirmation
+        revision and date, and the original request verified against the approved
+        issuance evidence. The proposed date is review.extracted.proposed_delivery_date;
+        it is not saved. A missing, invalid or ambiguous proposal date stays unknown.
+        Dates contain no time or timezone. Consumers may subtract the requested date
+        from the proposed date as calendar days when both are known for this line:
+        2027-03-17 minus 2027-03-12 is five calendar days later.
+        This preview saves nothing, generates no command and calls no other service.
       requestBody:
         required: true
         content:
@@ -854,7 +864,7 @@ paths:
                 Delivery date: 2027-03-17
       responses:
         '200':
-          description: Extracted evidence and review gaps, with issued line details only for an exact match
+          description: Source evidence and review gaps, with current state only for an exact match
           headers:
             Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
           content:
@@ -864,7 +874,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Missing scoped purchase order read grant }
         '404': { description: No issued batch for this plan in the verified scope }
-        '503': { description: Review capacity exhausted or issued purchase evidence unavailable }
+        '503': { description: Review capacity exhausted or stored evidence invalid or unavailable }
   /v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/supplier-confirmation:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -874,10 +884,14 @@ paths:
       - $ref: '#/components/parameters/ReceiptPurchaseLine'
     get:
       operationId: getSupplierConfirmation
-      description: Requires procurement.purchase-order.read in the verified scope. Read the current date and revision before confirming a reviewed change.
+      description: >
+        Requires procurement.purchase-order.read in the verified tenant and organization.
+        Returns the exact issued line's verified original request and current supplier
+        confirmation. Use the returned confirmation revision as expected_revision for a
+        separately reviewed apply command. A conflict requires reading and reviewing again.
       responses:
         '200':
-          description: Current supplier confirmation state
+          description: Current supplier confirmation state with original buyer request evidence
           headers:
             Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
           content:
@@ -887,7 +901,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Missing scoped purchase order read grant }
         '404': { description: No matching issued line in the verified scope }
-        '503': { description: Operation capacity exhausted or stored evidence unavailable }
+        '503': { description: Operation capacity exhausted or stored evidence invalid or unavailable }
     post:
       operationId: applySupplierConfirmation
       description: >
@@ -933,6 +947,36 @@ paths:
         '404': { description: No matching issued line or no readable linked document version in the verified scope }
         '409': { description: 'Stale revision, supplier, quantity or document source mismatch, or conflicting command ID reuse' }
         '503': { description: 'Operation capacity exhausted, persistence unavailable, or Documents unavailable for source verification; retry the identical command' }
+  /v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/delivery-reliability:
+    parameters:
+      - $ref: '#/components/parameters/ReceiptTenant'
+      - $ref: '#/components/parameters/ReceiptOrganization'
+      - $ref: '#/components/parameters/ReceiptPlan'
+      - $ref: '#/components/parameters/ReceiptPurchaseOrder'
+      - $ref: '#/components/parameters/ReceiptPurchaseLine'
+    get:
+      operationId: getPurchaseLineDeliveryReliability
+      description: >
+        Requires procurement.purchase-order.read in the verified tenant and organization.
+        Reads one exact immutable issued line, the verified buyer-requested date and the
+        first and latest buyer-reviewed supplier confirmations. Accepts no query parameters
+        or historical cutoff. The assessment is unknown: Inventory's committed checkpoint
+        has no per-receipt acceptance timeline or cutoff watermark, and the supplier date
+        has no business timezone. No on-time quantity, in-full result or due/open status
+        is asserted. This operation neither reads from Inventory nor changes any business state.
+      responses:
+        '200':
+          description: Exact issued line and its confirmation evidence, with explicit unknown reliability
+          headers:
+            Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PurchaseLineDeliveryReliability' }
+        '400': { description: 'Invalid scope selectors, path IDs or unexpected query parameters' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Missing scoped purchase order read grant }
+        '404': { description: No matching issued line in the verified scope }
+        '503': { description: Operation capacity exhausted or stored evidence invalid or unavailable }
   /v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/expected-supply:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -2934,15 +2978,6 @@ components:
       type: string
       format: date
       pattern: '^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\s\S])'
-    SupplierConfirmationState:
-      type: object
-      additionalProperties: false
-      required: [revision, requested_delivery_date, confirmed_delivery_date]
-      properties:
-        revision: { type: integer, minimum: 0, maximum: 2147483647 }
-        requested_delivery_date: { type: 'null', description: Unavailable in the v1 response, even if issuance has a stored buyer request. }
-        confirmed_delivery_date:
-          oneOf: [{ $ref: '#/components/schemas/SupplierCalendarDate' }, { type: 'null' }]
     ApplySupplierConfirmation:
       type: object
       additionalProperties: false
@@ -3041,7 +3076,7 @@ components:
         - properties: { status: { const: invalid }, value: { type: 'null' }, source_lines: { minItems: 1, maxItems: 1 } }
         - properties: { status: { const: ambiguous }, value: { type: 'null' }, source_lines: { minItems: 2 } }
         - properties: { status: { const: extracted }, value: { type: string }, source_lines: { minItems: 1, maxItems: 1 } }
-    SupplierConfirmationReview:
+    SupplierConfirmationExtract:
       type: object
       additionalProperties: false
       required: [plan_id, extracted, resolution]
@@ -3359,7 +3394,7 @@ components:
         article_version: { $ref: '#/components/schemas/OrderedArticleVersion' }
         price_break_from:
           description: >
-            The unit price came from the article's purchase quantity break starting at this quantity (#803),
+            The unit price came from the article's purchase quantity break starting at this quantity,
             kept as proposed. Absent for the single price, a stated price and text lines; cleared when a
             supplier confirmation changes the line's quantity or price.
           $ref: '#/components/schemas/CountQuantity'
@@ -3749,3 +3784,149 @@ components:
         command_id: { $ref: '#/components/schemas/CanonicalId' }
         expected_revision: { type: integer, minimum: 1 }
         reason: { type: string, minLength: 1, maxLength: 500, pattern: '^\S(?:[^\x00-\x1f\x7f]*\S)?(?![\s\S])' }
+    PurchaseLineDeliveryReliability:
+      type: object
+      additionalProperties: false
+      required: [plan_id, batch_id, line, requested_delivery, original_confirmation, latest_confirmation, assessment_version, status, unavailable_sources]
+      properties:
+        plan_id: { $ref: '#/components/schemas/CanonicalId' }
+        batch_id: { $ref: '#/components/schemas/CanonicalId' }
+        line: { $ref: '#/components/schemas/SupplierConfirmationExtract/properties/resolution/oneOf/1/properties/line' }
+        requested_delivery:
+          description: The original buyer request verified against approved issuance, or null if unrecorded.
+          oneOf:
+            - $ref: '#/components/schemas/RequestedDelivery'
+            - type: 'null'
+        original_confirmation:
+          description: Revision 1, the first recorded supplier commitment for the whole line; null if unrecorded.
+          oneOf:
+            - $ref: '#/components/schemas/RecordedSupplierCommitment'
+              properties:
+                revision: { const: 1 }
+            - type: 'null'
+        latest_confirmation:
+          description: Latest recorded confirmation, null if unrecorded. Equal to original at revision 1. A later revision may restate the same date and does not replace the original baseline.
+          oneOf:
+            - $ref: '#/components/schemas/RecordedSupplierCommitment'
+            - type: 'null'
+        assessment_version: { type: integer, const: 1 }
+        status: { type: string, const: unknown }
+        unavailable_sources:
+          description: Required sources for evaluating the confirmed date against actual accepted deliveries at a cutoff.
+          const: [accepted_receipt_timeline_at_cutoff, business_date_cutoff]
+      if: { properties: { original_confirmation: { type: 'null' } } }
+      then: { properties: { latest_confirmation: { type: 'null' } } }
+      else: { properties: { latest_confirmation: { type: object } } }
+    RecordedSupplierCommitment:
+      type: object
+      additionalProperties: false
+      required: [revision, confirmed_delivery_date, recorded_at, actor_id, command_id]
+      properties:
+        revision: { $ref: '#/components/schemas/PositiveRevision' }
+        confirmed_delivery_date: { $ref: '#/components/schemas/SupplierCalendarDate' }
+        recorded_at:
+          type: string
+          format: date-time
+          description: UTC time the buyer recorded the revision; not the time the supplier made the promise.
+        actor_id:
+          $ref: '#/components/schemas/CanonicalId'
+          description: Verified buyer who recorded the confirmation. The recorded evidence does not authenticate the supplier.
+        command_id: { $ref: '#/components/schemas/CanonicalId' }
+    DraftPurchaseTerms:
+      type: object
+      additionalProperties: false
+      required: [proposal_id, plan_id, status, revision, currency, lines, total]
+      properties:
+        proposal_id: { $ref: '#/components/schemas/PurchaseTerms/properties/proposal_id' }
+        plan_id: { $ref: '#/components/schemas/PurchaseTerms/properties/plan_id' }
+        status: { $ref: '#/components/schemas/PurchaseTerms/properties/status' }
+        revision: { $ref: '#/components/schemas/PositiveRevision' }
+        currency: { $ref: '#/components/schemas/PurchaseTerms/properties/currency' }
+        total: { $ref: '#/components/schemas/PurchaseTerms/properties/total' }
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Sorted by SKU, then material revision (null first), covering all immutable shortage rows.
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, revision, unit, pieces, supplier, unit_price, line_total, requested_delivery]
+            properties:
+              sku: { $ref: '#/components/schemas/Sku' }
+              revision: { $ref: '#/components/schemas/OptionalRevision' }
+              unit: { type: string, const: EA }
+              pieces: { $ref: '#/components/schemas/Pieces' }
+              supplier: { $ref: '#/components/schemas/PurchaseTerms/properties/lines/items/properties/supplier' }
+              unit_price: { $ref: '#/components/schemas/UnitPrice' }
+              line_total: { $ref: '#/components/schemas/Amount' }
+              requested_delivery:
+                description: >
+                  Buyer request for this exact row at the returned terms revision. Null means
+                  no request was recorded. Omission on save retains any previous request and its
+                  original actor and source revision; the source revision cannot be newer than
+                  the returned terms revision. Incomplete or contradictory evidence fails the
+                  entire read rather than returning a null date or a partial set of lines.
+                oneOf:
+                  - $ref: '#/components/schemas/RequestedDelivery'
+                  - type: 'null'
+    SupplierConfirmationState:
+      type: object
+      additionalProperties: false
+      required: [revision, requested_delivery, confirmed_delivery_date]
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Current line confirmation revision, or zero when no confirmation has been recorded.
+        requested_delivery:
+          description: >
+            Immutable buyer request from the issued line, verified against its approved terms
+            snapshot; null if no request was recorded. No date is inferred from the paste or
+            from any other line, owner or date.
+          oneOf:
+            - $ref: '#/components/schemas/RequestedDelivery'
+            - type: 'null'
+        confirmed_delivery_date:
+          description: Current supplier-confirmed calendar date, or null when no confirmation has been recorded.
+          oneOf:
+            - $ref: '#/components/schemas/SupplierCalendarDate'
+            - type: 'null'
+      if: { properties: { revision: { const: 0 } } }
+      then: { properties: { confirmed_delivery_date: { type: 'null' } } }
+      else: { properties: { confirmed_delivery_date: { type: string } } }
+    RequestedDelivery:
+      type: object
+      additionalProperties: false
+      required: [date, actor_id, terms_revision]
+      properties:
+        date:
+          $ref: '#/components/schemas/SupplierCalendarDate'
+          description: Buyer's requested calendar date, without time or timezone.
+        actor_id:
+          $ref: '#/components/schemas/CanonicalId'
+          description: Verified actor who recorded the original buyer request.
+        terms_revision:
+          $ref: '#/components/schemas/PositiveRevision'
+          description: Terms revision where the request was recorded; can precede the revision that carries it.
+    SupplierConfirmationReview:
+      type: object
+      additionalProperties: false
+      required: [review, current_confirmation]
+      properties:
+        review: { $ref: '#/components/schemas/SupplierConfirmationExtract' }
+        current_confirmation:
+          description: State at the time of this preview for the exact matched line; null when there is no match.
+          oneOf:
+            - $ref: '#/components/schemas/SupplierConfirmationState'
+            - type: 'null'
+      if:
+        properties:
+          review:
+            properties:
+              resolution:
+                properties:
+                  status: { const: matched }
+      then: { properties: { current_confirmation: { type: object } } }
+      else: { properties: { current_confirmation: { type: 'null' } } }

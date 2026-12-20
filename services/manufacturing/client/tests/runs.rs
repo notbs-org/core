@@ -62,7 +62,7 @@ fn exchange_bounded(
 }
 
 const MEASURED_CAP: usize = 32 * 1024;
-const DEFINITION_PATH: &str = "/v2/manufacturing/measured-definitions/KG-BOARD/A";
+const DEFINITION_PATH: &str = "/v1/manufacturing/measured-definitions/KG-BOARD/A";
 
 fn kg(value: &str) -> Value {
     json!({"value": value, "unit": "KG"})

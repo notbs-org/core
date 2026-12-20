@@ -29,8 +29,8 @@ Schemas: [Inventory v2](inventory-exact-planned-draft-v2.json),
 
 | Route | Grant |
 |---|---|
-| `/v2/inventory/reservations/{order_id}/{line_id}/material-plan` (+ `/procurement-handoff`) | `inventory.material-plan.send` / plan read |
-| `.../demands/{demand_id}/buy-allocations` (POST), `/v2/inventory/.../allocations/{allocation_id}` (GET) | `inventory.material-plan.allocate-buy` |
+| `/v1/inventory/reservations/{order_id}/{line_id}/material-plan` (+ `/procurement-handoff`) | `inventory.material-plan.send` / plan read |
+| `.../demands/{demand_id}/buy-allocations` (POST), `/v1/inventory/.../allocations/{allocation_id}` (GET) | `inventory.material-plan.allocate-buy` |
 | `/v3/procurement/plans/{plan_id}/purchase-drafts` (+ `/{draft_id}/terms`, `/approval`, `/issue`) | proposal terms / `procurement.approval.<stage_key>` / `procurement.purchase-order.issue` |
 | `/v3/procurement/purchase-orders/{purchase_order_id}` (+ `/receipt-source`) | `procurement.purchase-order.read` / `.receipt-source.read` |
 | `.../purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/receipts/intent`, `/receipts` | `inventory.purchase-receipt.post` |

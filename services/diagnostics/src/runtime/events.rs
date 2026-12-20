@@ -6,7 +6,7 @@ use super::{
     valid_service_name,
 };
 use crate::{
-    preview::{Anchor, CursorContext, FRESH_MS, LogPage, RETENTION_MS, Window},
+    observation::{Anchor, CursorContext, FRESH_MS, LogPage, RETENTION_MS, Window},
     read_config,
 };
 use axum::http::StatusCode;

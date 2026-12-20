@@ -6,9 +6,11 @@ mod events;
 mod tests;
 
 use crate::{
-    Diagnostics, PROBE_TIMEOUT, catalog, platform_denial,
-    preview::{CursorContext, LOGS_READ, PAGE_LIMIT, RUNTIME_READ, Source, has_scope, no_store},
-    unix_ms,
+    Diagnostics, PROBE_TIMEOUT, catalog,
+    observation::{
+        CursorContext, LOGS_READ, PAGE_LIMIT, RUNTIME_READ, Source, has_scope, no_store,
+    },
+    platform_denial, unix_ms,
 };
 use artifact::{Artifact, Instance, Scan, ServiceState, Versions};
 use axum::{
@@ -196,8 +198,7 @@ pub(super) async fn inventory(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    // The preview demo already has the legacy runtime grant. Require catalog
-    // access as well before exposing detailed v2 inventory.
+    // Runtime details name services, so catalog access is required as well.
     let auth = state
         .auth
         .authorize_platform(&headers, RUNTIME_READ)

@@ -187,11 +187,9 @@ def check_article_classification(api):
         "$ref": "#/components/schemas/ClassifiedArticlePage",
     }
     query = {p["name"]: p for p in path["parameters"] if p.get("in") == "query"}
-    assert set(query) == {"attribute_id", "type", "value", "criteria", "after", "limit"}
-    assert query["type"]["schema"]["enum"] == ["text", "enum", "multi_select"]
+    assert set(query) == {"criteria", "after", "limit"}
     assert not query["criteria"].get("required")
     criteria = query["criteria"]["content"]["application/json"]["schema"]
-    assert (criteria["type"], criteria["minItems"], criteria["maxItems"]) == ("array", 1, 4)
     filters = Draft202012Validator({**criteria, "components": api["components"]},
                                   format_checker=FormatChecker())
     text = {"attribute_id": str(uuid4()), "type": "text", "value": "M8"}
@@ -203,7 +201,8 @@ def check_article_classification(api):
                         "min": -(2**31), "max": 2**31 - 1}
     decimal_interval = {"attribute_id": mass, "type": "decimal_interval",
                         "min": "9.999999", "max": "999999999999999999.999999", "unit": "G"}
-    for valid in ([text, enum], [integer], [decimal], [text, enum, integer, decimal],
+    contains = {"attribute_id": mass, "type": "multi_select", "value": "oiled"}
+    for valid in ([text], [enum], [contains], [text, enum], [integer], [decimal], [text, enum, integer, decimal],
                   [boolean], [{**boolean, "value": True}], [boolean, enum, decimal],
                   [integer_interval], [decimal_interval],
                   [text, enum, integer_interval, decimal_interval],
@@ -211,7 +210,7 @@ def check_article_classification(api):
                   [{key: value for key, value in integer_interval.items() if key != "min"}]):
         filters.validate(valid)
     for invalid in (
-        [], [text], [enum], [text, enum, integer, decimal, text],
+        [], [text, enum, integer, decimal, text], [contains, text], [{**contains, "value": "Oiled"}],
         [{**integer, "value": "0"}], [{**integer, "value": 2**31}],
         [{**integer, "unit": "G"}], [{**decimal, "unit": None}], [{**decimal, "value": 8.5}],
         [{**decimal, "value": "8.50"}], [{**decimal, "value": "0.0000001"}],
@@ -377,7 +376,7 @@ def check_stock_run_apis(manufacturing, inventory):
 
 
 def check_measured_planning_contract(manufacturing):
-    root = "/v2/manufacturing/measured-definitions/{sku}/{revision}"
+    root = "/v1/manufacturing/measured-definitions/{sku}/{revision}"
     allowance = manufacturing["paths"][root + "/planned-yield"]["put"]
     preview = manufacturing["paths"][root + "/requirements:preview"]["post"]
     assert allowance["operationId"] == "setMeasuredPlannedYield"
@@ -1152,9 +1151,7 @@ for name in ("organizations", "users"):
     schema = {"$ref": f"{directory_path.as_uri()}#/paths/{pointer}/get/responses/200/content/application~1json/schema"}
     Draft202012Validator(schema, registry=resources, format_checker=FormatChecker()).validate(example)
 validate_url((ROOT / "openapi/manufacturing-v1.yaml").as_uri())
-manufacturing_v2_path = ROOT / "openapi/manufacturing-v2.yaml"
-validate_url(manufacturing_v2_path.as_uri())
-check_measured_planning_contract(yaml.safe_load(manufacturing_v2_path.read_text()))
+check_measured_planning_contract(yaml.safe_load((ROOT / "openapi/manufacturing-v1.yaml").read_text()))
 validate_url((ROOT / "openapi/diagnostics-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/registry-observer-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/registry-workspace-attention-v1.yaml").as_uri())
@@ -1212,16 +1209,10 @@ replace_policy.validate(command)
 for invalid in ({"endpoint": "http://example.invalid"}, {"routes": {"fast": "local-assistant"}},
                 {"routes": {}}, {"expected_revision": "not-a-revision"}, {"monthly_limit_micro_eur": 0}):
     assert not replace_policy.is_valid(command | invalid)
-validate_url((ROOT / "openapi/diagnostics-restart-preview-v1.yaml").as_uri())
-# Syntax validation of the proposed artifact views is not implementation evidence.
-validate_url((ROOT / "openapi/diagnostics-runtime-preview-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/sales-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/documents-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/inventory-v1.yaml").as_uri())
-validate_url((ROOT / "openapi/inventory-v2.yaml").as_uri())
 validate_url((ROOT / "openapi/procurement-v1.yaml").as_uri())
-procurement_v2_path = ROOT / "openapi/procurement-v2.yaml"
-validate_url(procurement_v2_path.as_uri())
 budget_policy = load(ROOT / "examples/procurement/budget-policy-v1.json")
 budget_wire = validator("procurement-budget-policy-v1.json")
 budget_wire.validate(budget_policy)
@@ -1363,7 +1354,7 @@ confirmation_input.validate(confirmation_example)
 for invalid in ({}, {"text": ""}, {"text": "x" * 4097}, {**confirmation_example, "tenant_id": str(uuid4())}):
     assert not confirmation_input.is_valid(invalid)
 
-confirmation_review = api_validator(procurement_api, "SupplierConfirmationReview")
+confirmation_review = api_validator(procurement_api, "SupplierConfirmationExtract")
 confirmation_line = {
     "purchase_order_id": str(uuid4()), "purchase_line_id": str(uuid4()),
     "supplier": {"id": str(uuid4()), "code": "SUP-1042", "name": "Synthetic supplier"},
@@ -1416,23 +1407,16 @@ for field in confirmation_command:
 for invalid in ({"actor_id": str(uuid4())}, {"confirmed_pieces": "20.0"}, {"expected_revision": -1},
                 {"confirmed_delivery_date": "2027-02-29"}, {"source_excerpt": ""}):
     assert not apply_confirmation.is_valid({**confirmation_command, **invalid})
-current_confirmation = api_validator(procurement_api, "SupplierConfirmationState")
-current_confirmation.validate({"revision": 0, "requested_delivery_date": None, "confirmed_delivery_date": None})
-current_confirmation.validate({"revision": 1, "requested_delivery_date": None, "confirmed_delivery_date": "2027-03-17"})
-assert not current_confirmation.is_valid({
-    "revision": 1, "requested_delivery_date": "2027-03-16", "confirmed_delivery_date": "2027-03-17",
-})
 confirmation_result = api_validator(procurement_api, "SupplierConfirmationResult")
 confirmation_result.validate({
     "command_id": confirmation_command["command_id"], "revision": 1, "previous_confirmed_delivery_date": None,
     "confirmed_delivery_date": "2027-03-17", "recorded_at": "2026-12-05T12:15:00Z",
 })
 
-procurement_v2 = yaml.safe_load(procurement_v2_path.read_text())
-v2_registry = registry.with_resources(
+procurement_path = ROOT / "openapi/procurement-v1.yaml"
+procurement_registry = registry.with_resources(
     (path.as_uri(), DRAFT202012.create_resource(api))
-    for path, api in ((procurement_v2_path, procurement_v2),
-                      (ROOT / "openapi/procurement-v1.yaml", procurement_api),
+    for path, api in ((procurement_path, procurement_api),
                       (ROOT / "openapi/inventory-v1.yaml", inventory_api))
 )
 
@@ -1458,7 +1442,7 @@ assert load(ROOT / "examples/identity/novamotion-session-scope-names.json") == [
      "tenant_name": "NovaMotion", "organization_name": company["name"]}
     for company in companies["companies"]
 ]
-quote_registry = v2_registry.with_resource(OPENAPI.as_uri(), DRAFT202012.create_resource(master_data_api))
+quote_registry = procurement_registry.with_resource(OPENAPI.as_uri(), DRAFT202012.create_resource(master_data_api))
 roles_path = master_data_api["paths"]["/v1/articles/{id}/unit-roles"]
 assert roles_path["get"]["operationId"] == "getArticleUnitRoles"
 assert roles_path["post"]["operationId"] == "reviseArticleUnitRoles"
@@ -1636,52 +1620,47 @@ for status in ("200", "201"):
         "$ref": "#/components/responses/PlannedLineConfiguredQuote",
     }
 
-v2_preview_path = "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/confirmation-preview"
-v2_read_path = (
-    "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/"
+preview_path = "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/confirmation-preview"
+read_path = (
+    "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/"
     "{purchase_order_id}/lines/{purchase_line_id}/supplier-confirmation"
 )
-v2_terms_path = "/v2/procurement/proposals/by-plan/{plan_id}/terms"
-v2_reliability_path = v2_read_path.removesuffix("/supplier-confirmation") + "/delivery-reliability"
-assert set(procurement_v2["paths"]) == {
-    v2_preview_path, v2_read_path, v2_terms_path, v2_reliability_path,
-}
+terms_path = "/v1/procurement/proposals/by-plan/{plan_id}/terms"
+reliability_path = read_path.removesuffix("/supplier-confirmation") + "/delivery-reliability"
 for path, method, operation in (
-    (v2_preview_path, "post", "previewSupplierConfirmationV2"),
-    (v2_read_path, "get", "getSupplierConfirmationV2"),
-    (v2_reliability_path, "get", "getPurchaseLineDeliveryReliabilityV2"),
+    (preview_path, "post", "previewSupplierConfirmation"),
+    (read_path, "get", "getSupplierConfirmation"),
+    (reliability_path, "get", "getPurchaseLineDeliveryReliability"),
 ):
-    endpoint = procurement_v2["paths"][path]
-    assert set(endpoint) == {"parameters", method}
+    endpoint = procurement_api["paths"][path]
     assert endpoint[method]["operationId"] == operation
     assert set(endpoint[method]["responses"]) == {"200", "400", "401", "403", "404", "503"}
 
 
-def procurement_v2_validator(path, method):
-    response = procurement_v2["paths"][path][method]["responses"]["200"]
+def procurement_validator(path, method):
+    response = procurement_api["paths"][path][method]["responses"]["200"]
     ref = response["content"]["application/json"]["schema"]["$ref"]
-    return Draft202012Validator({"$ref": procurement_v2_path.as_uri() + ref},
-                                registry=v2_registry, format_checker=FormatChecker())
+    return Draft202012Validator({"$ref": procurement_path.as_uri() + ref},
+                                registry=procurement_registry, format_checker=FormatChecker())
 
 
-state_v2 = procurement_v2_validator(v2_read_path, "get")
+confirmation_state = procurement_validator(read_path, "get")
 unknown = {"revision": 0, "requested_delivery": None, "confirmed_delivery_date": None}
-state_v2.validate(unknown)
+confirmation_state.validate(unknown)
 original = {"date": "2027-03-12", "actor_id": str(uuid4()), "terms_revision": 1}
 known = {"revision": 2, "requested_delivery": original, "confirmed_delivery_date": "2027-03-16"}
-state_v2.validate(known)
-state_v2.validate({**known, "requested_delivery": None})
-assert not state_v2.is_valid({**known, "revision": 0})
-assert not state_v2.is_valid({**known, "confirmed_delivery_date": None})
+confirmation_state.validate(known)
+confirmation_state.validate({**known, "requested_delivery": None})
+assert not confirmation_state.is_valid({**known, "revision": 0})
+assert not confirmation_state.is_valid({**known, "confirmed_delivery_date": None})
 for invalid in ({"date": "2027-02-29"}, {"terms_revision": 0}, {"actor_id": str(UUID(int=0))}):
-    assert not state_v2.is_valid({**known, "requested_delivery": {**original, **invalid}})
+    assert not confirmation_state.is_valid({**known, "requested_delivery": {**original, **invalid}})
 for field in original:
-    assert not state_v2.is_valid({**known, "requested_delivery": {
+    assert not confirmation_state.is_valid({**known, "requested_delivery": {
         key: value for key, value in original.items() if key != field
     }})
-assert not current_confirmation.is_valid(known)
 
-reliability_v2 = procurement_v2_validator(v2_reliability_path, "get")
+delivery_reliability = procurement_validator(reliability_path, "get")
 friday_commitment = {
     "revision": 1, "confirmed_delivery_date": "2027-03-19", "recorded_at": "2027-03-17T12:15:00Z",
     "actor_id": str(uuid4()), "command_id": str(uuid4()),
@@ -1697,8 +1676,8 @@ unknown_reliability = {
     "latest_confirmation": monday_amendment, "assessment_version": 1, "status": "unknown",
     "unavailable_sources": ["accepted_receipt_timeline_at_cutoff", "business_date_cutoff"],
 }
-reliability_v2.validate(unknown_reliability)
-reliability_v2.validate({**unknown_reliability, "requested_delivery": None,
+delivery_reliability.validate(unknown_reliability)
+delivery_reliability.validate({**unknown_reliability, "requested_delivery": None,
                          "original_confirmation": None, "latest_confirmation": None})
 for invalid in (
     {"original_confirmation": monday_amendment}, {"latest_confirmation": None},
@@ -1706,13 +1685,13 @@ for invalid in (
     {"as_of": "2027-03-22T23:59:59Z"}, {"unavailable_sources": []},
     *({"status": status} for status in ("on_time", "not_yet_due", "overdue_open")),
 ):
-    assert not reliability_v2.is_valid({**unknown_reliability, **invalid})
+    assert not delivery_reliability.is_valid({**unknown_reliability, **invalid})
 
-review_v2 = procurement_v2_validator(v2_preview_path, "post")
-review_v2.validate({"review": confirmed, "current_confirmation": known})
-review_v2.validate({"review": incomplete_confirmation, "current_confirmation": None})
-assert not review_v2.is_valid({"review": confirmed, "current_confirmation": None})
-assert not review_v2.is_valid({"review": incomplete_confirmation, "current_confirmation": known})
+confirmation_preview = procurement_validator(preview_path, "post")
+confirmation_preview.validate({"review": confirmed, "current_confirmation": known})
+confirmation_preview.validate({"review": incomplete_confirmation, "current_confirmation": None})
+assert not confirmation_preview.is_valid({"review": confirmed, "current_confirmation": None})
+assert not confirmation_preview.is_valid({"review": incomplete_confirmation, "current_confirmation": known})
 
 draft_terms = api_validator(procurement_api, "SavePurchaseTerms")
 terms_command = {"command_id": str(uuid4()), "expected_revision": 0, "lines": [
@@ -1734,12 +1713,11 @@ for extra in ("pieces", "currency", "line_total", "requested_delivery", "actor_i
     invalid["lines"][0][extra] = "1"
     assert not draft_terms.is_valid(invalid)
 
-terms_endpoint = procurement_v2["paths"][v2_terms_path]
-assert set(terms_endpoint) == {"parameters", "get"}
-assert terms_endpoint["get"]["operationId"] == "getDraftPurchaseTermsByPlanV2"
+terms_endpoint = procurement_api["paths"][terms_path]
+assert terms_endpoint["get"]["operationId"] == "getDraftPurchaseTermsByPlan"
 assert set(terms_endpoint["get"]["responses"]) == {"200", "400", "401", "403", "404", "409", "503"}
-terms_v2 = procurement_v2_validator(v2_terms_path, "get")
-terms_v1 = api_validator(procurement_api, "PurchaseTerms")
+reviewed_terms_schema = procurement_validator(terms_path, "get")
+saved_terms = api_validator(procurement_api, "PurchaseTerms")
 terms_row = {
     "sku": "NM-ENDPLATE", "revision": None, "unit": "EA", "pieces": "12",
     "supplier": confirmation_line["supplier"], "unit_price": "30.10", "line_total": "361.20",
@@ -1752,15 +1730,15 @@ reviewed_terms = {**legacy_terms, "lines": [
     {**terms_row, "requested_delivery": None},
     {**terms_row, "revision": "B", "requested_delivery": original},
 ]}
-terms_v1.validate(legacy_terms)
-terms_v2.validate(reviewed_terms)
-assert not terms_v1.is_valid(reviewed_terms)
-assert not terms_v2.is_valid(legacy_terms)
+saved_terms.validate(legacy_terms)
+reviewed_terms_schema.validate(reviewed_terms)
+assert not saved_terms.is_valid(reviewed_terms)
+assert not reviewed_terms_schema.is_valid(legacy_terms)
 for invalid in ({}, {"date": "2027-03-12"}, {**original, "date": "2027-02-29"},
                 {**original, "terms_revision": 0}, {**original, "actor_id": str(UUID(int=0))}):
     bad_terms = deepcopy(reviewed_terms)
     bad_terms["lines"][1]["requested_delivery"] = invalid
-    assert not terms_v2.is_valid(bad_terms)
+    assert not reviewed_terms_schema.is_valid(bad_terms)
 
 sales_event = load(ROOT / "examples/nats/sales-order-confirmed-v1.json")
 sales_wire = validator("nats-sales-order-confirmed-v1.json")

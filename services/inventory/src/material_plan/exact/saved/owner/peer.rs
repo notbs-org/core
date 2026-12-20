@@ -26,7 +26,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) fn router(inventory: Inventory, procurement_actor: Uuid) -> Router {
     Router::new()
         .route(
-            "/v2/inventory/reservations/{order_id}/{line_id}/material-plan/allocations/{allocation_id}",
+            "/v1/inventory/reservations/{order_id}/{line_id}/material-plan/allocations/{allocation_id}",
             get(allocation),
         )
         .with_state((inventory, procurement_actor))

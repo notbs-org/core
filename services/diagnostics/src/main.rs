@@ -3,7 +3,7 @@ mod catalog;
 mod heartbeat;
 mod jetstream;
 mod mongo;
-mod preview;
+mod observation;
 mod restart;
 mod runtime;
 mod versions;
@@ -46,7 +46,6 @@ struct Diagnostics {
     probes: Arc<Semaphore>,
     catalog: Option<Arc<catalog::Catalog>>,
     mongo: Option<mongo::Observer>,
-    preview: Option<Arc<preview::Source>>,
     runtime: Option<Arc<runtime::Observer>>,
 }
 
@@ -242,11 +241,6 @@ async fn main() -> io::Result<()> {
         &required("NABS_IDENTITY_POLICY")?,
         &required("NABS_ISSUER_JWKS")?,
     )?;
-    let preview = match env::var("NABS_DIAGNOSTICS_PROJECT") {
-        Ok(project) => Some(Arc::new(preview::Source::new(project)?)),
-        Err(env::VarError::NotPresent) => None,
-        Err(error) => return Err(io::Error::other(error)),
-    };
     let catalog = catalog::Catalog::load()?.map(Arc::new);
     let runtime = runtime::Observer::load(catalog.as_deref())?.map(Arc::new);
     let mongo = mongo::Observer::load().await?;
@@ -276,10 +270,8 @@ async fn main() -> io::Result<()> {
             .route("/v1/admin/services", get(catalog::services))
             .route("/v1/admin/databases", get(mongo::databases))
             .route("/v1/admin/nats", get(jetstream::diagnostics))
-            .route("/v1/admin/runtime", get(preview::runtime))
-            .route("/v1/admin/diagnostic-logs", get(preview::logs))
-            .route("/v2/admin/runtime", get(runtime::inventory))
-            .route("/v2/admin/diagnostic-logs", get(runtime::logs))
+            .route("/v1/admin/runtime", get(runtime::inventory))
+            .route("/v1/admin/diagnostic-logs", get(runtime::logs))
             .with_state(Diagnostics {
                 auth,
                 broker,
@@ -287,7 +279,6 @@ async fn main() -> io::Result<()> {
                 probes: Arc::new(Semaphore::new(4)),
                 catalog,
                 mongo,
-                preview,
                 runtime,
             })
             .merge(restart)

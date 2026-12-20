@@ -169,7 +169,7 @@ def check_owner_get(exchange, access, tenant, organization):
     def get(status, order=order, line=line, allocation=buy, **changes):
         connection = HTTPConnection('127.0.0.1', exchange['port'], timeout=5)
         try:
-            path = f'/v2/inventory/reservations/{order}/{line}/material-plan/allocations/{allocation}'
+            path = f'/v1/inventory/reservations/{order}/{line}/material-plan/allocations/{allocation}'
             connection.request('GET', path, headers={k: v for k, v in
                                (headers | changes).items() if v is not None})
             reply = connection.getresponse()

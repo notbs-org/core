@@ -5,10 +5,7 @@ use crate::{
     material_plan::canonical_uuid,
     purchase_batch::ConfirmationLine,
     purchase_store,
-    supplier_confirmation::{
-        Command, Confirmation, Recorded, Review, ReviewV2, State as ConfirmationState, StateV2,
-        Target,
-    },
+    supplier_confirmation::{Command, Confirmation, CurrentState, Recorded, ReviewedPaste, Target},
     supplier_confirmation_source::DocumentsOwner,
     supplier_confirmation_store::{CommitmentEvidence, Save},
     terms::RequestedDelivery,
@@ -40,15 +37,7 @@ pub(super) fn routes(documents: Option<Arc<DocumentsOwner>>) -> Router<Api> {
                 .layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
         .route(
-            "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/confirmation-preview",
-            post(preview_v2).layer(DefaultBodyLimit::max(BODY_LIMIT)),
-        )
-        .route(
-            "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/supplier-confirmation",
-            get(current_v2),
-        )
-        .route(
-            "/v2/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/delivery-reliability",
+            "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/{purchase_order_id}/lines/{purchase_line_id}/delivery-reliability",
             get(delivery_reliability),
         )
 }
@@ -88,30 +77,7 @@ async fn current(
     State(api): State<Api>,
     headers: HeaderMap,
     Path(path): Path<LinePath>,
-) -> Result<Json<ConfirmationState>, StatusCode> {
-    let identity = purchase_identity(&api.auth, &headers, false)?;
-    let target = path.target()?;
-    bounded(
-        &api.operations.clone(),
-        Instant::now() + LOOKUP_TIMEOUT,
-        async move {
-            issued_line(&api, identity, target).await?;
-            Ok(Json(
-                api.terms
-                    .confirmations()
-                    .state(identity.into(), target)
-                    .await?,
-            ))
-        },
-    )
-    .await
-}
-
-async fn current_v2(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    Path(path): Path<LinePath>,
-) -> Result<Json<StateV2>, StatusCode> {
+) -> Result<Json<CurrentState>, StatusCode> {
     let identity = purchase_identity(&api.auth, &headers, false)?;
     let target = path.target()?;
     bounded(
@@ -140,7 +106,7 @@ async fn verified_state(
     scope: Scope,
     issued: &purchase_store::Record,
     line: &ConfirmationLine,
-) -> Result<StateV2, StatusCode> {
+) -> Result<CurrentState, StatusCode> {
     let target = Target {
         plan_id: issued.batch().plan_id(),
         purchase_order_id: line.purchase_order_id,
@@ -157,7 +123,7 @@ async fn verified_state(
             issued.batch().issued_at(),
         )
         .await?;
-    Ok(StateV2::new(requested, current))
+    Ok(CurrentState::new(requested, current))
 }
 
 #[derive(Serialize)]
@@ -288,24 +254,7 @@ async fn preview(
     State(api): State<Api>,
     Path(plan): Path<String>,
     request: Request,
-) -> Result<Json<Review>, StatusCode> {
-    let (scope, plan_id, confirmation) = preview_input(&api, &plan, request).await?;
-    bounded(
-        &api.operations,
-        Instant::now() + LOOKUP_TIMEOUT,
-        async move {
-            let batch = api.terms.purchases().get(scope, plan_id).await?;
-            Ok(Json(confirmation.review(&batch)?))
-        },
-    )
-    .await
-}
-
-async fn preview_v2(
-    State(api): State<Api>,
-    Path(plan): Path<String>,
-    request: Request,
-) -> Result<Json<ReviewV2>, StatusCode> {
+) -> Result<Json<ReviewedPaste>, StatusCode> {
     let (scope, plan_id, confirmation) = preview_input(&api, &plan, request).await?;
     bounded(
         &api.operations.clone(),
@@ -317,7 +266,7 @@ async fn preview_v2(
                 Some(line) => Some(verified_state(&api, scope, &issued, line).await?),
                 None => None,
             };
-            Ok(Json(ReviewV2 {
+            Ok(Json(ReviewedPaste {
                 review,
                 current_confirmation,
             }))

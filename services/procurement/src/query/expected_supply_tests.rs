@@ -225,7 +225,7 @@ async fn mongo_serves_scoped_issuance_and_latest_delivery_without_an_open_balanc
         serde_json::to_value(record).unwrap()
     };
     let reliability = format!(
-        "/v2/procurement/proposals/by-plan/{plan}/purchase-orders/{}/lines/{}/delivery-reliability",
+        "/v1/procurement/proposals/by-plan/{plan}/purchase-orders/{}/lines/{}/delivery-reliability",
         target.purchase_order_id, target.purchase_line_id
     );
     let (status, mut assessment) = get(&reliability, local()).await;

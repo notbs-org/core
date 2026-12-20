@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Reviewed Article observer discovery and lifecycle intent
-  version: 1.2.0
+  version: 1.2.1
   description: |
     Backend-only proof for one SDK bundle and one host-approved tenant and
     organization. All replies are no-store; errors have empty bodies.
@@ -9,7 +9,6 @@ info:
     actor. Discovery requires registry.observer.discover. A verified grant
     in another scope never exposes the registration.
     No response authorizes runtime activation or materializes a broker grant.
-    Do not use the historical synthetic grantPlan from a v1.1.0 response.
 security:
   - bearer: []
 paths:

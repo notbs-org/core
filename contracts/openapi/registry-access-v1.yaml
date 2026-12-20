@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Users and roles
-  version: 1.1.0
+  version: 1.1.1
   description: >
-    Registry manages who may do what in a company (core#716). Keycloak keeps the accounts
+    Registry manages who may do what in a company. Keycloak keeps the accounts
     (name, e-mail, password, enabled); Registry keeps the roles and the role assignments per
     company. Every operation requires registry.users.manage in the selected tenant and
     organization. A change applies to every owner within takes_effect_within_seconds: Registry

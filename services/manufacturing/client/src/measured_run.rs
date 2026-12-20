@@ -527,7 +527,7 @@ fn definition_path<E>(sku: &str, revision: &str) -> Result<String, Error<E>> {
     check_sku(sku).map_err(Error::InvalidInput)?;
     check_revision(revision).map_err(Error::InvalidInput)?;
     Ok(format!(
-        "/v2/manufacturing/measured-definitions/{sku}/{revision}"
+        "/v1/manufacturing/measured-definitions/{sku}/{revision}"
     ))
 }
 
@@ -535,7 +535,7 @@ fn completion_path<E>(run: Uuid) -> Result<String, Error<E>> {
     if run.is_nil() {
         return Err(Error::InvalidInput(InputError::RunId));
     }
-    Ok(format!("/v2/manufacturing/measured-runs/{run}/completion"))
+    Ok(format!("/v1/manufacturing/measured-runs/{run}/completion"))
 }
 
 fn measured_request<M: From<Method>, E>(

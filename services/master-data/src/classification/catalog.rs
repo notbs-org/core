@@ -22,20 +22,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SingleType {
-    Text,
-    Enum,
-    MultiSelect,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CatalogQuery {
-    attribute_id: Option<String>,
-    #[serde(rename = "type")]
-    kind: Option<SingleType>,
-    value: Option<String>,
     criteria: Option<String>,
     after: Option<String>,
     limit: Option<u8>,
@@ -48,57 +36,51 @@ pub(super) struct Criterion {
     predicate: Predicate,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MultiSelect {
+    MultiSelect,
+}
+
+/// Contains one choice of a multi-select slot; only valid as the single criterion.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contains {
+    attribute_id: String,
+    #[serde(rename = "type")]
+    _kind: MultiSelect,
+    value: String,
+}
+
 impl CatalogQuery {
     fn filters(self) -> Result<CatalogFilter> {
-        let criteria = match (self.criteria, self.attribute_id, self.kind, self.value) {
-            (None, None, None, None) => Vec::new(),
-            (None, Some(attribute_id), Some(kind), Some(value)) => {
-                let nominal = match kind {
-                    SingleType::Text => Nominal::Text { value },
-                    SingleType::Enum => Nominal::Enum { value },
-                    SingleType::MultiSelect => {
-                        let attribute = article_id(&attribute_id).ok_or(Rejection::BadQuery)?;
-                        if !valid_choice_id(&value) {
-                            return Err(Rejection::BadQuery);
-                        }
-                        return Ok(CatalogFilter::Contains {
-                            attribute,
-                            choice: value,
-                        });
-                    }
-                };
-                vec![Criterion {
-                    attribute_id,
-                    predicate: Predicate::Exact(nominal),
-                }]
-            }
-            (Some(json), None, None, None) if json.len() <= 8192 => {
-                let criteria: Vec<Object<Criterion>> =
-                    serde_json::from_str(&json).map_err(|_| Rejection::BadQuery)?;
-                match criteria.as_slice() {
-                    [
-                        Object(Criterion {
-                            predicate:
-                                Predicate::Exact(
-                                    Nominal::Integer { .. }
-                                    | Nominal::Decimal { .. }
-                                    | Nominal::Boolean { .. },
-                                )
-                                | Predicate::Interval(_),
-                            ..
-                        }),
-                    ] => {}
-                    [_, _, ..] if criteria.len() <= 4 => {}
-                    _ => return Err(Rejection::BadQuery),
-                }
-                criteria
-                    .into_iter()
-                    .map(|Object(criterion)| criterion)
-                    .collect()
-            }
-            _ => return Err(Rejection::BadQuery),
+        let Some(json) = self.criteria else {
+            return Ok(CatalogFilter::Criteria(Vec::new()));
         };
-        criteria_filter(criteria)
+        if json.len() > 8192 {
+            return Err(Rejection::BadQuery);
+        }
+        if let Ok([Object(contains)]) = serde_json::from_str::<[Object<Contains>; 1]>(&json) {
+            let attribute = article_id(&contains.attribute_id).ok_or(Rejection::BadQuery)?;
+            if !valid_choice_id(&contains.value) {
+                return Err(Rejection::BadQuery);
+            }
+            return Ok(CatalogFilter::Contains {
+                attribute,
+                choice: contains.value,
+            });
+        }
+        let criteria: Vec<Object<Criterion>> =
+            serde_json::from_str(&json).map_err(|_| Rejection::BadQuery)?;
+        if criteria.is_empty() {
+            return Err(Rejection::BadQuery);
+        }
+        criteria_filter(
+            criteria
+                .into_iter()
+                .map(|Object(criterion)| criterion)
+                .collect(),
+        )
     }
 }
 
@@ -284,6 +266,37 @@ mod tests {
     }
 
     #[test]
+    fn one_criterion_of_any_kind_is_a_filter() {
+        let id = Uuid::new_v4();
+        let query = |criteria: serde_json::Value| CatalogQuery {
+            criteria: Some(criteria.to_string()),
+            after: None,
+            limit: None,
+        };
+        let text = query(json!([{"attribute_id": id, "type": "text", "value": "M8"}]));
+        assert!(
+            matches!(text.filters(), Ok(CatalogFilter::Criteria(criteria)) if criteria.len() == 1)
+        );
+        let contains =
+            query(json!([{"attribute_id": id, "type": "multi_select", "value": "oiled"}]));
+        assert!(matches!(
+            contains.filters(),
+            Ok(CatalogFilter::Contains { attribute, choice }) if attribute == id && choice == "oiled"
+        ));
+        for bad in [
+            json!([]),
+            json!([{"attribute_id": id, "type": "multi_select", "value": "Oiled"}]),
+            json!([{"attribute_id": id, "type": "multi_select", "values": ["oiled"]}]),
+            json!([
+                {"attribute_id": id, "type": "multi_select", "value": "oiled"},
+                {"attribute_id": Uuid::new_v4(), "type": "text", "value": "M8"},
+            ]),
+        ] {
+            assert!(matches!(query(bad).filters(), Err(Rejection::BadQuery)));
+        }
+    }
+
+    #[test]
     fn interval_criteria_reject_duplicate_and_unexpected_fields() {
         let id = Uuid::new_v4();
         for fields in [r#""max":1,"max":2"#, r#""max":1,"value":0"#] {
@@ -291,9 +304,6 @@ mod tests {
                 criteria: Some(format!(
                     r#"[{{"attribute_id":"{id}","type":"integer_interval","min":0,{fields}}}]"#
                 )),
-                attribute_id: None,
-                kind: None,
-                value: None,
                 after: None,
                 limit: None,
             };

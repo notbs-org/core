@@ -1,7 +1,11 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.17.0
+  version: 0.18.0
+  description: >
+    Articles, their versions, classification, units, pack rules, suppliers and customers, and the
+    company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
+    multi-select classification are enabled per request with the X-Nabs-Classification-* headers.
 servers:
   - url: http://127.0.0.1:8080
 security:
@@ -251,45 +255,29 @@ paths:
       - $ref: '#/components/parameters/ClassificationTypes'
       - $ref: '#/components/parameters/ClassificationMultiSelect'
       - in: query
-        name: attribute_id
-        description: Immutable definition ID from the selected class revision.
-        schema: { $ref: '#/components/schemas/ClassificationId' }
-      - in: query
-        name: type
-        description: Explicit nominal type; supply together with attribute_id and value.
-        schema: { type: string, enum: [text, enum, multi_select] }
-      - in: query
-        name: value
-        description: >
-          Exact case-sensitive value, without trimming, normalization or conversion.
-          For multi_select, this is one canonical choice ID, not an array.
-        schema: { $ref: '#/components/schemas/ClassificationText' }
-      - in: query
         name: criteria
         description: >
-          One URL-encoded JSON array (at most 8192 bytes after URL decoding).
-          Do not combine with attribute_id, type or value. Each definition ID
-          must be distinct and belong to the selected class revision. All
+          One URL-encoded JSON array of 1 to 4 criteria (at most 8192 bytes after URL decoding).
+          Each definition ID must be distinct and belong to the selected class revision. All
           criteria must match the named slots of the same assignment, regardless of order.
-          A single criterion is supported for integer, decimal, boolean or interval filters;
-          use the legacy parameters for a single text or enum filter. Boolean criteria
-          require the type opt-in header (422 otherwise). Explicit interval criterion types
-          opt into interval matching.
+          Text and enum values match exactly and case-sensitively, without trimming or
+          normalization. Boolean criteria require the boolean header (422 otherwise).
+          A multi-select criterion names one choice ID and must be the only criterion.
         content:
           application/json:
             schema:
-              type: array
-              minItems: 1
-              maxItems: 4
-              if: { maxItems: 1 }
-              then:
-                items:
-                  properties:
-                    type: { enum: [integer, decimal, boolean, integer_interval, decimal_interval] }
-              items:
-                oneOf:
-                  - $ref: '#/components/schemas/ClassificationExactCriterion'
-                  - $ref: '#/components/schemas/ClassificationIntervalCriterion'
+              oneOf:
+                - type: array
+                  minItems: 1
+                  maxItems: 4
+                  items:
+                    oneOf:
+                      - $ref: '#/components/schemas/ClassificationExactCriterion'
+                      - $ref: '#/components/schemas/ClassificationIntervalCriterion'
+                - type: array
+                  minItems: 1
+                  maxItems: 1
+                  items: { $ref: '#/components/schemas/ClassificationContainsCriterion' }
       - in: query
         name: after
         description: Exclusive Article ID position; reuse the same scope, class revision and filter.
@@ -303,7 +291,7 @@ paths:
         Requires master-data.classification.read and master-data.article.read in the verified scope.
         Lists Articles whose current assignment is pinned to the exact published class revision in
         the path. A historical class revision remains eligible; historical assignments do not.
-        Omit criteria and all three legacy attribute parameters to list by class revision alone, including
+        Omit criteria to list by class revision alone, including
         assignments where an optional value is unknown. A value filter matches only an explicitly
         recorded text, enum, signed 32-bit integer, canonical decimal or boolean value. Decimals require
         the exact registered unit code of the definition. Integer and decimal interval criteria
@@ -311,10 +299,9 @@ paths:
         are required and min must be less than or equal to max. No rounding, unit conversion,
         similarity or substitution inference. An unknown value never matches, even for zero
         or false or an interval containing zero.
-        For a multi-select slot, use attribute_id, type=multi_select and value (one allowed choice ID)
-        with the multi-select opt-in header. Match when the named slot contains that exact ID,
-        even if it also contains other IDs. Omitted slots and recorded empty selections never match.
-        Multi-select containment is available only as a single filter, not in criteria.
+        A multi-select criterion needs the multi-select header and matches when the named slot
+        contains that exact choice ID, even if it also contains other IDs. Omitted slots and
+        recorded empty selections never match.
         Definition bounds restrict recorded values. Exact filters and intervals need not lie
         within those bounds; only recorded values can match.
         A company-defined lifecycle enum can be filtered like any other enum on the class.
@@ -2588,8 +2575,8 @@ components:
       in: header
       name: X-Nabs-Classification-Types
       description: >
-        Opt into the boolean v1 variant. One header with the exact value boolean opts in;
-        absence or any other value retains legacy behavior. This is not a permission.
+        One header with the exact value boolean enables boolean definitions and values.
+        Without it they are unavailable. Grants no permission.
       schema: { type: string, const: boolean }
     ClassificationConstraints:
       in: header
@@ -3163,6 +3150,14 @@ components:
             type: { const: decimal }
             value: { $ref: '#/components/schemas/ClassificationDecimal' }
             unit: { $ref: '#/components/schemas/PackUnitCode' }
+    ClassificationContainsCriterion:
+      type: object
+      additionalProperties: false
+      required: [attribute_id, type, value]
+      properties:
+        attribute_id: { $ref: '#/components/schemas/ClassificationId' }
+        type: { const: multi_select }
+        value: { $ref: '#/components/schemas/ClassificationChoiceId' }
     ClassificationIntervalCriterion:
       oneOf:
         - type: object

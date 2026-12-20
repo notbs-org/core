@@ -36,19 +36,19 @@ const MICROS_PER_UNIT: u128 = 1_000_000;
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
-            "/v2/manufacturing/measured-definitions/{sku}/{revision}",
+            "/v1/manufacturing/measured-definitions/{sku}/{revision}",
             get(get_definition).put(release),
         )
         .route(
-            "/v2/manufacturing/measured-definitions/{sku}/{revision}/planned-yield",
+            "/v1/manufacturing/measured-definitions/{sku}/{revision}/planned-yield",
             put(planning::set_yield),
         )
         .route(
-            "/v2/manufacturing/measured-definitions/{sku}/{revision}/requirements:preview",
+            "/v1/manufacturing/measured-definitions/{sku}/{revision}/requirements:preview",
             post(planning::preview),
         )
         .route(
-            "/v2/manufacturing/measured-runs/{run_id}/completion",
+            "/v1/manufacturing/measured-runs/{run_id}/completion",
             get(get_completion).post(complete),
         )
         .layer(DefaultBodyLimit::max(16 * 1024))

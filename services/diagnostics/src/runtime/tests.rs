@@ -193,7 +193,7 @@ fn release_evidence_has_independent_freshness_and_no_image_tag_fallback() {
 fn log_page(
     value: &Value,
     source: &Source,
-    anchor: Option<crate::preview::Anchor>,
+    anchor: Option<crate::observation::Anchor>,
 ) -> Result<Value, StatusCode> {
     let artifact = decode(value).unwrap();
     let now = NOW + 100;
@@ -237,7 +237,7 @@ fn log_page(
 
 #[test]
 fn event_pages_use_policy_replica_generation_and_retained_start() {
-    let source = Source::new(PROJECT.into()).unwrap();
+    let source = Source::at_path(PROJECT.into(), PathBuf::from(ARTIFACT_PATH)).unwrap();
     let mut value = sample();
     let latest = log_page(&value, &source, None).unwrap();
     assert_eq!(latest["state"], "available");

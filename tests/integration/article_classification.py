@@ -73,6 +73,10 @@ def exercise(request):
         return f"/v1/classification/classes/{key}/revisions/{revision}"
 
     def catalog_path(revision, **query):
+        # A single filter is one criterion; criteria and page parameters pass through.
+        criterion = {key: query.pop(key) for key in ("attribute_id", "type", "value") if key in query}
+        if criterion:
+            query["criteria"] = json.dumps([criterion])
         path = f"{class_path(screw_class, revision)}/articles"
         return f"{path}?{urlencode(query)}" if query else path
 
@@ -385,7 +389,6 @@ def exercise(request):
         "{}",
         " " * 8193 + conjunction["criteria"],
         json.dumps([]),
-        json.dumps([m8]),
         json.dumps([m8, stainless] * 2 + [m8]),
         json.dumps([m8, {**m8, "attribute_id": thread.upper(), "value": "M10"}]),
         json.dumps([list(m8.values()), stainless]),
@@ -397,7 +400,6 @@ def exercise(request):
     for changes in ({"attribute_id": poles}, {"type": "text"}, {"value": "Copper"}):
         wrong = json.dumps([m8, {**stainless, **changes}])
         assert request(catalog_path(1, criteria=wrong), bearer=catalog_reader)[0] == 422
-    assert request(catalog_path(1, **m8, **conjunction), bearer=catalog_reader)[0] == 400
     assert request(multi + "&" + urlencode(conjunction), bearer=catalog_reader)[0] == 400
 
     catalog = catalog_path(1, **m8)
@@ -411,7 +413,7 @@ def exercise(request):
     for changes in ({"attribute_id": poles}, {"type": "enum"}, {"attribute_id": material}):
         assert request(catalog_path(1, **{**m8, **changes}), bearer=catalog_reader)[0] == 422
     assert request(catalog_path(2, **{**m8, "attribute_id": inspection}), bearer=catalog_reader)[0] == 422
-    for query in ("attribute_id=bad&type=text&value=M8", "type=text&value=M8", "limit=51",
+    for query in ("attribute_id=bad&type=text&value=M8", "type=text&value=M8", "criteria=[]", "limit=51",
                   "after=bad", "type=integer", "value=M8&value=M10", "tenant_id=ignored"):
         assert request(f"{catalog_path(1)}?{query}", bearer=catalog_reader)[0] == 400
     for value_that_does_not_match in ("m8", "M8 ", "0", "unknown"):
@@ -1039,7 +1041,8 @@ def exercise(request):
     surface_catalog = f"{finish_class_path}/articles"
 
     def contains(path=surface_catalog, attribute=finish, choice="oiled", **query):
-        return f"{path}?{urlencode(dict(attribute_id=attribute, type='multi_select', value=choice, **query))}"
+        criterion = {"attribute_id": attribute, "type": "multi_select", "value": choice}
+        return f"{path}?{urlencode(dict(criteria=json.dumps([criterion]), **query))}"
 
     oiled_path, oiled_board = register_article("Oiled and sanded board")
     plain_path, plain_board = register_article("Board with confirmed untreated surface")
@@ -1091,12 +1094,12 @@ def exercise(request):
     assert request(contains(choice="Oiled"), bearer=catalog_reader, **membership_opt_in)[0] == 400
     assert request(contains(choice="unknown"), bearer=catalog_reader, **membership_opt_in)[0] == 422
     assert request(contains(attribute=material), bearer=catalog_reader, **membership_opt_in)[0] == 422
-    assert request(contains(criteria="[]"), bearer=catalog_reader, **membership_opt_in)[0] == 400
     unsupported_criterion = {"attribute_id": finish, "type": "multi_select", "values": ["oiled"]}
     other_criterion = {"attribute_id": sample_finish, "type": "text", "value": "oiled"}
     assert request(f"{surface_catalog}?{urlencode(exact_query(unsupported_criterion, other_criterion))}",
                    bearer=catalog_reader, **membership_opt_in)[0] == 400
-    assert request(f"{surface_catalog}?{urlencode({'attribute_id': finish, 'type': 'enum', 'value': 'oiled'})}",
+    enum_criterion = {"attribute_id": finish, "type": "enum", "value": "oiled"}
+    assert request(f"{surface_catalog}?{urlencode(exact_query(enum_criterion))}",
                    bearer=catalog_reader, **membership_opt_in)[0] == 422
     exact_matches = sorted([article_match(oiled_board, 1), article_match(second_board, 1)], key=lambda row: row["id"])
     cursor = exact_matches[0]["id"]

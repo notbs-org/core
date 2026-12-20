@@ -48,11 +48,11 @@ type Written = (StatusCode, Json<Posting>);
 pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     router
         .route(
-            "/v2/inventory/measured-runs/{run_id}/posting",
+            "/v1/inventory/measured-runs/{run_id}/posting",
             get(get_posting).post(post),
         )
         .route(
-            "/v2/inventory/warehouses/{warehouse_id}/exact-stock",
+            "/v1/inventory/warehouses/{warehouse_id}/exact-stock",
             get(observe),
         )
 }
@@ -301,7 +301,7 @@ async fn post(
         &peer,
         scope,
         bearer,
-        format!("/v2/manufacturing/measured-runs/{run}/completion"),
+        format!("/v1/manufacturing/measured-runs/{run}/completion"),
         COMPLETION_LIMIT,
     )
     .await?;

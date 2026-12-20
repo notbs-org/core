@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.9.0
-  description: Gross planning against a stored, revisioned manufacturing structure, plus proposed synthetic run release and measurement contracts, plus revision-aware BOM authoring, multi-level explosion and where-used navigation (additive in 1.1.0), plus assembly orders that build a Sales order line from its released BOM (additive in 1.7.0), with the article name, which articles are assemblable, and structured refusal facts (additive in 1.8.0), plus the company's assembly setting, the Sales order number on assembly orders and assembly orders cancelled with their Sales order (additive in 1.9.0). Manufacturing posts no stock itself; Inventory books assembly orders.
+  version: 1.10.0
+  description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
 paths:
@@ -726,6 +726,183 @@ paths:
         '404': { description: No such tool. }
         '422': { description: 'Unknown, missing or invalid arguments.' }
         '503': { description: Persistence unavailable. }
+  /v1/manufacturing/measured-definitions/{sku}/{revision}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: sku, required: true, schema: { $ref: '#/components/schemas/Sku' } }
+      - { in: path, name: revision, required: true, schema: { $ref: '#/components/schemas/Revision' } }
+    get:
+      operationId: getMeasuredDefinition
+      description: Requires manufacturing.measured-run.read. Read the released definition at the exact revision.
+      responses:
+        '200': { $ref: '#/components/responses/Definition' }
+        '400': { description: Invalid scope or definition key }
+        '401': { description: Invalid or missing token }
+        '403': { description: Missing scoped read grant }
+        '404': { description: Definition absent in the verified scope }
+        '503': { description: Evidence unavailable }
+    put:
+      operationId: releaseMeasuredDefinition
+      description: >
+        Requires manufacturing.measured-run.read and manufacturing.measured-run.release.
+        For first release Master Data authorizes Article and Article unit-role reads under the
+        same actor and scope. Release an immutable definition; no stock is written.
+        Pin the current KG stock increment and unit-role revision for each usable Article.
+        The path identifies the good output and its revision. A null input revision is unversioned;
+        a non-null input revision must name the good output of an already released measured definition
+        with a compatible stock pin. Only the listed residue SKUs are eligible as stockable
+        unversioned outputs here. One occurrence per SKU across all roles.
+        Replay the same contents as the original actor, or choose a new revision for changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [inputs, stockable_residues]
+              properties:
+                inputs:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  items: { $ref: '#/components/schemas/Item' }
+                stockable_residues:
+                  type: array
+                  maxItems: 8
+                  items: { $ref: '#/components/schemas/Sku' }
+      responses:
+        '200': { $ref: '#/components/responses/Definition' }
+        '201': { $ref: '#/components/responses/Definition' }
+        '400': { description: 'Invalid scope, path key or JSON' }
+        '401': { description: Invalid or missing token }
+        '403': { description: Required Manufacturing or Master Data grant denied }
+        '409': { description: Definition already released with a different intent or actor }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: 'Invalid materials, incompatible input revision or stock unit configuration' }
+        '503': { description: Evidence or confirmed outcome unavailable; retry the same revision and body }
+  /v1/manufacturing/measured-definitions/{sku}/{revision}/planned-yield:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: sku, required: true, schema: { $ref: '#/components/schemas/Sku' } }
+      - { in: path, name: revision, required: true, schema: { $ref: '#/components/schemas/Revision' } }
+    put:
+      operationId: setMeasuredPlannedYield
+      description: >
+        Requires manufacturing.measured-run.read and manufacturing.measured-run.release.
+        Set an immutable planning allowance for an existing released definition with exactly
+        one direct KG input. The yield is the planned ratio of good output mass to gross
+        input mass (0.7 means 70% yield, with a 30% allowance on gross input).
+        Existing definitions have no implicit yield. Replay the same yield as the original
+        actor; to change the allowance, release and configure a new definition revision.
+        This writes only the planning allowance, leaving the released definition, actuals
+        and stock unchanged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlannedYield' }
+      responses:
+        '200': { $ref: '#/components/responses/PlannedYield' }
+        '201': { $ref: '#/components/responses/PlannedYield' }
+        '400': { description: 'Invalid scope, path key or JSON' }
+        '401': { description: Invalid or missing token }
+        '403': { description: Required Manufacturing grant denied }
+        '404': { description: Definition absent in the verified scope }
+        '409': { description: Allowance already set at this pin with a different value or actor }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: Invalid planned yield or definition has more than one direct input }
+        '503': { description: Evidence or confirmed outcome unavailable; retry the same revision and body }
+  /v1/manufacturing/measured-definitions/{sku}/{revision}/requirements:preview:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: sku, required: true, schema: { $ref: '#/components/schemas/Sku' } }
+      - { in: path, name: revision, required: true, schema: { $ref: '#/components/schemas/Revision' } }
+    post:
+      operationId: previewMeasuredRequirements
+      description: >
+        Requires manufacturing.measured-run.read. This read-only calculation uses the exact
+        definition revision, its frozen Article and stock increment pins, and its explicitly
+        configured planned yield. The positive KG target must be a multiple of the good output
+        increment. Divide the target by the yield exactly and round up once to the next multiple
+        of the direct input increment, keeping exact multiples unchanged. For example, 70 kg
+        at 0.7 requires 100 kg and 71 kg at 0.7 with a 0.125 kg input increment requires
+        101.5 kg. The result is gross direct input demand. There is no conversion, recursive
+        expansion, residue credit, stock check, reservation, demand creation, order or posting.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [target_output]
+              properties:
+                target_output: { $ref: '#/components/schemas/KgQuantity' }
+      responses:
+        '200':
+          description: Revision-pinned gross direct input requirement
+          headers:
+            Cache-Control: { required: true, schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeasuredRequirement' }
+        '400': { description: 'Invalid scope, path key or JSON' }
+        '401': { description: Invalid or missing token }
+        '403': { description: Missing scoped read grant }
+        '404': { description: Definition absent in the verified scope }
+        '409': { description: Released definition has no configured planned yield }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: 'Invalid target quantity or unit, incompatible output increment, or gross result outside the quantity range' }
+        '503': { description: Evidence unavailable }
+  /v1/manufacturing/measured-runs/{run_id}/completion:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: run_id, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    get:
+      operationId: getMeasuredRunCompletion
+      description: Requires manufacturing.measured-run.read. Immutable measurements are independent of Inventory settlement.
+      responses:
+        '200': { $ref: '#/components/responses/Completion' }
+        '400': { description: Invalid scope or run ID }
+        '401': { description: Invalid or missing token }
+        '403': { description: Missing scoped read grant }
+        '404': { description: Completion absent in the verified scope }
+        '503': { description: Evidence unavailable }
+    post:
+      operationId: recordMeasuredRunCompletion
+      description: >
+        Requires manufacturing.measured-run.read and manufacturing.measured-run.complete.
+        Use the released definition SKU and exact revision. Measure positive actuals for all inputs,
+        the good output and each listed stockable residue; match the frozen increment per material
+        without conversion or rounding. Explicit nonnegative KG variance must equal total input
+        minus good and residue output; it has no stock identity. The warehouse identifies the
+        intended Inventory pool. Replay ignores ordering of inputs and residues and requires the
+        same actor and measurements. Manufacturing commits no stock here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Actuals' }
+      responses:
+        '200': { $ref: '#/components/responses/Completion' }
+        '201': { $ref: '#/components/responses/Completion' }
+        '400': { description: 'Invalid scope, run ID or JSON' }
+        '401': { description: Invalid or missing token }
+        '403': { description: Required Manufacturing grant denied }
+        '404': { description: No released definition at the exact pin in the verified scope }
+        '409': { description: Run ID already used for a different intent or actor }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: 'Invalid measurement, unmatched material identity, incompatible increment or unreconciled variance' }
+        '503': { description: Evidence or confirmed outcome unavailable; read by run ID or retry exactly }
 components:
   securitySchemes:
     AccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -811,6 +988,27 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/AssemblyOrder' }
+    PlannedYield:
+      description: Immutable planned yield for the definition SKU and revision in the path
+      headers:
+        Cache-Control: { required: true, schema: { const: no-store } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/PlannedYield' }
+    Definition:
+      description: Released material definition and stock pins
+      headers:
+        Cache-Control: { required: true, schema: { const: no-store } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Definition' }
+    Completion:
+      description: Immutable measured material actuals
+      headers:
+        Cache-Control: { required: true, schema: { const: no-store } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Completion' }
   schemas:
     AssemblyPieces:
       description: Whole pieces.
@@ -1250,3 +1448,120 @@ components:
         next_after: { type: [string, 'null'] }
         complete: { type: boolean }
         incomplete_reason: { type: string }
+    Id: { $ref: './inventory-v1.yaml#/components/schemas/CanonicalId' }
+    Sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
+    Revision: { $ref: '#/components/schemas/StockRunRevision' }
+    Item:
+      type: object
+      additionalProperties: false
+      required: [sku, revision]
+      properties:
+        sku: { $ref: '#/components/schemas/Sku' }
+        revision:
+          oneOf:
+            - { $ref: '#/components/schemas/Revision' }
+            - { type: 'null' }
+    KgQuantity:
+      type: object
+      additionalProperties: false
+      required: [value, unit]
+      properties:
+        value: { type: string, pattern: '^(0|[1-9][0-9]{0,17})(\.[0-9]{0,5}[1-9])?(?![\s\S])' }
+        unit: { const: KG }
+    MaterialPin:
+      type: object
+      additionalProperties: false
+      required: [item, role, article_id, unit_roles_revision, stock_increment]
+      properties:
+        item: { $ref: '#/components/schemas/Item' }
+        role: { enum: [input, good_output, stockable_residue] }
+        article_id: { $ref: '#/components/schemas/Id' }
+        unit_roles_revision: { type: integer, format: int32, minimum: 1 }
+        stock_increment: { $ref: '#/components/schemas/KgQuantity' }
+    PlannedYield:
+      type: object
+      additionalProperties: false
+      required: [planned_yield]
+      properties:
+        planned_yield:
+          description: Canonical dimensionless decimal greater than zero and at most one, with up to six fractional digits.
+          type: string
+          pattern: '^(1|0\.[0-9]{0,5}[1-9])(?![\s\S])'
+    MeasuredRequirement:
+      type: object
+      additionalProperties: false
+      required: [definition_sku, definition_revision, planned_yield, target_output, input, gross_input, rounded_up]
+      properties:
+        definition_sku: { $ref: '#/components/schemas/Sku' }
+        definition_revision: { $ref: '#/components/schemas/Revision' }
+        planned_yield: { $ref: '#/components/schemas/PlannedYield/properties/planned_yield' }
+        target_output: { $ref: '#/components/schemas/KgQuantity' }
+        input: { $ref: '#/components/schemas/MaterialPin' }
+        gross_input: { $ref: '#/components/schemas/KgQuantity' }
+        rounded_up:
+          type: boolean
+          description: True only when the returned gross input exceeds target output divided by planned yield.
+    Definition:
+      type: object
+      additionalProperties: false
+      required: [sku, revision, released_by, materials]
+      properties:
+        sku: { $ref: '#/components/schemas/Sku' }
+        revision: { $ref: '#/components/schemas/Revision' }
+        released_by: { $ref: '#/components/schemas/Id' }
+        materials:
+          type: array
+          minItems: 2
+          maxItems: 25
+          items: { $ref: '#/components/schemas/MaterialPin' }
+    Measurement:
+      type: object
+      additionalProperties: false
+      required: [item, quantity]
+      properties:
+        item: { $ref: '#/components/schemas/Item' }
+        quantity: { $ref: '#/components/schemas/KgQuantity' }
+    Actuals:
+      type: object
+      additionalProperties: false
+      required: [definition_sku, definition_revision, warehouse_id, inputs, good_output, stockable_residues, unexplained_variance]
+      properties:
+        definition_sku: { $ref: '#/components/schemas/Sku' }
+        definition_revision: { $ref: '#/components/schemas/Revision' }
+        warehouse_id: { $ref: '#/components/schemas/Id' }
+        inputs:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: { $ref: '#/components/schemas/Measurement' }
+        good_output: { $ref: '#/components/schemas/KgQuantity' }
+        stockable_residues:
+          type: array
+          maxItems: 8
+          items: { $ref: '#/components/schemas/Measurement' }
+        unexplained_variance: { $ref: '#/components/schemas/KgQuantity' }
+    MaterialActual:
+      type: object
+      additionalProperties: false
+      required: [pin, quantity]
+      properties:
+        pin: { $ref: '#/components/schemas/MaterialPin' }
+        quantity: { $ref: '#/components/schemas/KgQuantity' }
+    Completion:
+      type: object
+      additionalProperties: false
+      required: [run_id, tenant_id, organization_id, warehouse_id, recorded_by, definition_sku, definition_revision, materials, unexplained_variance]
+      properties:
+        run_id: { $ref: '#/components/schemas/Id' }
+        tenant_id: { $ref: '#/components/schemas/Id' }
+        organization_id: { $ref: '#/components/schemas/Id' }
+        warehouse_id: { $ref: '#/components/schemas/Id' }
+        recorded_by: { $ref: '#/components/schemas/Id' }
+        definition_sku: { $ref: '#/components/schemas/Sku' }
+        definition_revision: { $ref: '#/components/schemas/Revision' }
+        materials:
+          type: array
+          minItems: 2
+          maxItems: 25
+          items: { $ref: '#/components/schemas/MaterialActual' }
+        unexplained_variance: { $ref: '#/components/schemas/KgQuantity' }

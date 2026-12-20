@@ -13,6 +13,5 @@ cargo test --locked -p inventory
 ```
 
 See the [local setup](../../README.md#run-the-backend-for-development) and [service configuration](../../compose.inventory.yaml).
-The [Inventory API](../../contracts/openapi/inventory-v1.yaml) and
-[inventory-v2](../../contracts/openapi/inventory-v2.yaml) define the operations.
+The [Inventory API](../../contracts/openapi/inventory-v1.yaml) defines the operations.
 See [service boundaries](../../docs/architecture.md) and [events](../../docs/specifications/nats-messaging.md).

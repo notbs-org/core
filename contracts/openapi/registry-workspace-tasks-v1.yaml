@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Workspace tasks
-  version: 1.0.0
+  version: 1.0.1
   description: >
-    "Meine Aufgaben" (#826). Work belongs to an area (a role); a person can take an item over and
+    The personal task list. Work belongs to an area (a role); a person can take an item over and
     it stays visible to the whole area. Items are derived from the owners' own lists with the
     caller's token, so a person only sees items of records they may read, and only steps they
     may do. Finishing the step in the system closes the item. With one active person in an area

@@ -263,27 +263,6 @@ async fn lookup(
     Ok(Json(draft.into()))
 }
 
-async fn latest_terms(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    Path(plan): Path<String>,
-) -> Result<Json<Terms>, StatusCode> {
-    let scope = authorize(&api.auth, &headers, READ_PERMISSION)?;
-    let id = plan_id(&plan)?;
-    let terms = bounded(
-        &api.operations,
-        Instant::now() + LOOKUP_TIMEOUT,
-        async move {
-            api.terms
-                .latest(scope.into(), id)
-                .await?
-                .ok_or(StatusCode::NOT_FOUND)
-        },
-    )
-    .await?;
-    Ok(Json(terms))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TermsSelection {
@@ -717,13 +696,9 @@ pub(super) async fn serve() -> io::Result<()> {
             .merge(purchase_directory_http::routes())
             .route(
                 "/v1/procurement/proposals/by-plan/{plan_id}/terms",
-                get(latest_terms)
+                get(reviewed_terms)
                     .post(save_terms)
                     .layer(DefaultBodyLimit::max(TERMS_BODY_LIMIT)),
-            )
-            .route(
-                "/v2/procurement/proposals/by-plan/{plan_id}/terms",
-                get(reviewed_terms),
             )
             .route(
                 "/v1/procurement/proposals/by-plan/{plan_id}/approval",

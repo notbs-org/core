@@ -16,8 +16,8 @@ from smoke import mongo_tool
 
 SERVICES = "/v1/admin/services"
 DATABASES = "/v1/admin/databases"
-RUNTIME = "/v2/admin/runtime"
-EVENTS = "/v2/admin/diagnostic-logs?service=manufacturing"
+RUNTIME = "/v1/admin/runtime"
+EVENTS = "/v1/admin/diagnostic-logs?service=manufacturing"
 MANUFACTURING = {
     "id": "manufacturing",
     "display_name": "Manufacturing",
@@ -209,11 +209,10 @@ def check_runtime_access(runtime, logs):
             assert query(token(subject=subject), path)[0] == 403, (path, subject)
         for key, value in (("x-nabs-tenant", TENANT), ("x-nabs-organization", ORGANIZATION)):
             assert query(credential, path, headers={key: value})[0] == 400
-    assert query(token(subject=SCOPED_DEMO_SUBJECT), "/v1/admin/runtime")[0] == 200
     assert query(runtime, RUNTIME + "?project=other")[0] == 400
     for suffix in ("&source=/var/log/messages", "&limit=101", "&service=worker"):
         assert query(logs, EVENTS + suffix)[0] == 400
-    assert query(logs, "/v2/admin/diagnostic-logs?service=outside-catalog")[0] == 404
+    assert query(logs, "/v1/admin/diagnostic-logs?service=outside-catalog")[0] == 404
 
 
 def check_runtime_projection(directory, runtime, logs):
@@ -263,7 +262,7 @@ def check_runtime_projection(directory, runtime, logs):
     assert [event["code"] for event in feed["page"]["records"]] == ["manufacturing_listening"]
     cursor = feed["page"]["after_cursor"]
     assert query(logs, EVENTS + "&cursor=" + cursor)[1]["page"]["records"] == []
-    assert query(logs, "/v2/admin/diagnostic-logs?service=worker&cursor=" + cursor)[0] == 410
+    assert query(logs, "/v1/admin/diagnostic-logs?service=worker&cursor=" + cursor)[0] == 410
 
     publish(project="different-diagnostics-project")
     assert query(runtime, RUNTIME)[1]["state"] == "unavailable"
