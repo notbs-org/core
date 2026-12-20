@@ -337,6 +337,14 @@ fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Option<Quantity> {
 
 /// A date as people in Germany write it: `2026-12-31` (or a time on that day) as `31.12.2026`.
 /// Anything else is kept as it is.
+/// A sentence that ends in an abbreviation, such as "Fr., 25.12.", takes no second period.
+pub(super) fn one_period(mut sentence: String) -> String {
+    if sentence.ends_with("..") && !sentence.ends_with("...") {
+        sentence.pop();
+    }
+    sentence
+}
+
 pub(super) fn de_date(text: &str) -> String {
     let day = text.get(..10).unwrap_or(text);
     match day.as_bytes() {
@@ -416,10 +424,10 @@ impl<'a> Run<'a> {
 
 impl Run<'_> {
     pub(super) fn say(&mut self, english: String, german: String) {
-        self.sentences.push(match self.language {
+        self.sentences.push(one_period(match self.language {
             Language::English => english,
             Language::German => german,
-        });
+        }));
     }
 
     /// Whether the caller may use the tool; a missing grant is reported in the answer.
@@ -966,6 +974,11 @@ mod tests {
         assert_eq!(de_date("2026-12-31 or later"), "2026-12-31 or later");
         let day = time::Date::from_calendar_date(2026, time::Month::December, 31).unwrap();
         assert_eq!(de_day(day), "Do., 31.12.");
+        assert_eq!(
+            one_period(format!("nach {}.", de_day(day))),
+            "nach Do., 31.12."
+        );
+        assert_eq!(one_period("Warte...".into()), "Warte...");
     }
 
     #[test]

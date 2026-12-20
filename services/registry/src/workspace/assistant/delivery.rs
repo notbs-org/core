@@ -705,8 +705,7 @@ pub(super) async fn order_on_day(
         ),
         Some(date) => run.say(
             format!("No. Order {number} can be delivered on {date} at the earliest, after {en_day}."),
-            // "Fr., 25.12." already ends the sentence with its period.
-            format!("Nein. Auftrag {number} kann frühestens am {} geliefert werden, nach {de_day}", de_date(date)),
+            format!("Nein. Auftrag {number} kann frühestens am {} geliefert werden, nach {de_day}.", de_date(date)),
         ),
         None => run.say(
             format!("Order {number} cannot be dated yet, so {en_day} cannot be promised."),

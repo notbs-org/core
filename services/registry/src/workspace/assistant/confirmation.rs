@@ -2,7 +2,7 @@
 //! never a goal, a URL, or an instruction to a model.
 use super::{
     Answer, Catalog, Kind, Outcome, Owners, Prepared, Step,
-    process::{Language, Run},
+    process::{Language, Run, one_period},
 };
 use crate::workspace::{Grants, owner::Owner};
 use axum::http::{HeaderValue, StatusCode};
@@ -466,10 +466,10 @@ fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) {
     if proposal(run, order, lines) {
         return;
     }
-    run.sentences.push(format!(
+    run.sentences.push(one_period(format!(
         "{} · {}.",
         order.purchase_order_number, order.supplier.name
-    ));
+    )));
     for line in lines {
         let item = &line.supplier_article_number;
         let (before, after) = (describe(&line.ordered), describe(&line.confirmed));
