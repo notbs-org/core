@@ -81,8 +81,23 @@ struct Api {
     terms: terms_store::Store,
     approvals: approval_store::Store,
     budget_policy: Option<Arc<Policy>>,
+    /// Days an assembly takes once its last component is there.
+    assembly_lead_time_days: u16,
     auth: Auth,
     operations: Arc<Semaphore>,
+}
+
+/// Days from an assembly order's last component to the finished piece, for delivery dates:
+/// `PROCUREMENT_ASSEMBLY_LEAD_TIME_DAYS`, two days unless configured.
+fn assembly_lead_time_days() -> io::Result<u16> {
+    match env::var("PROCUREMENT_ASSEMBLY_LEAD_TIME_DAYS") {
+        Err(_) => Ok(2),
+        Ok(value) => value
+            .parse::<u16>()
+            .ok()
+            .filter(|days| *days <= 365)
+            .ok_or_else(|| io::Error::other("Invalid PROCUREMENT_ASSEMBLY_LEAD_TIME_DAYS")),
+    }
 }
 
 #[derive(Serialize)]
@@ -646,6 +661,7 @@ pub(super) async fn serve() -> io::Result<()> {
     let invoice_exports =
         crate::supplier_invoices::exports::Exports::open(store.database()).await?;
     let inventory = crate::order_purchasing::owners::Inventory::from_env()?;
+    let assembly_lead_time_days = assembly_lead_time_days()?;
     crate::master_data::configure()?;
     let letterheads = crate::letterhead::Letterheads::open(store.database()).await?;
     let ready = store.clone();
@@ -746,6 +762,7 @@ pub(super) async fn serve() -> io::Result<()> {
                 terms,
                 approvals,
                 budget_policy,
+                assembly_lead_time_days,
                 auth,
                 operations,
             })

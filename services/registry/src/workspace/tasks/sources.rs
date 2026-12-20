@@ -219,6 +219,7 @@ struct Draft<'a> {
     area: Option<String>,
     params: Vec<(&'static str, String)>,
     detail: Option<Title>,
+    refs: Vec<RecordRef>,
     due: Option<String>,
     severity: Severity,
     since: Option<String>,
@@ -247,6 +248,7 @@ impl Draft<'_> {
                     text,
                 },
                 detail: self.detail,
+                refs: self.refs,
                 due: self.due,
                 severity: self.severity,
                 taken_over_by: None,
@@ -288,6 +290,7 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
                     params: BTreeMap::new(),
                     text: summary,
                 }),
+                refs: Vec::new(),
                 due: None,
                 severity: if high {
                     Severity::Warning
@@ -334,6 +337,7 @@ pub(super) fn quotations(items: &[Value], convert: bool, now: &Now) -> Vec<Open>
                         ("customer", customer),
                     ],
                     detail: None,
+                    refs: Vec::new(),
                     due: None,
                     severity: Severity::Warning,
                     since: text(quotation, "/decision/decided_at"),
@@ -348,6 +352,7 @@ pub(super) fn quotations(items: &[Value], convert: bool, now: &Now) -> Vec<Open>
                     area: None,
                     params: vec![("customer", customer)],
                     detail: None,
+                    refs: Vec::new(),
                     due: None,
                     severity: Severity::Info,
                     since: text(quotation, "/created_at"),
@@ -389,9 +394,22 @@ pub(super) fn orders(board: &Value, now: &Now) -> Option<(Vec<Open>, bool)> {
             (_, "at_risk") => &ORDER_AT_RISK,
             _ => continue,
         };
-        let detail = card
-            .pointer("/reasons/0")
-            .and_then(|reason| serde_json::from_value::<Title>(reason.clone()).ok());
+        let reason = card.pointer("/reasons/0");
+        let detail = reason.and_then(|reason| serde_json::from_value::<Title>(reason.clone()).ok());
+        // The reason's record (e.g. the late purchase order) and the records it names.
+        let refs: Vec<RecordRef> = reason
+            .into_iter()
+            .flat_map(|reason| {
+                let record = reason.get("record").into_iter();
+                let more = reason
+                    .get("refs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten();
+                record.chain(more)
+            })
+            .filter_map(|record| serde_json::from_value::<RecordRef>(record.clone()).ok())
+            .collect();
         let number = record.number.clone().unwrap_or_default();
         open.push(
             Draft {
@@ -403,6 +421,7 @@ pub(super) fn orders(board: &Value, now: &Now) -> Option<(Vec<Open>, bool)> {
                 record,
                 area: None,
                 detail,
+                refs,
                 due: date(text(card, "/due")),
                 severity: match severity {
                     "blocked" => Severity::Problem,
@@ -456,6 +475,7 @@ pub(super) fn purchase_orders(items: &[Value], now: &Now) -> Vec<Open> {
             area: None,
             params: params.clone(),
             detail: None,
+            refs: Vec::new(),
             due: due.clone(),
             severity,
             since: since.clone(),
@@ -505,6 +525,7 @@ pub(super) fn supplier_invoices(items: &[Value], now: &Now) -> Vec<Open> {
                         ),
                     ],
                     detail: None,
+                    refs: Vec::new(),
                     due: date(text(invoice, "/invoice/due_date")),
                     severity,
                     since: None,
@@ -533,6 +554,7 @@ pub(super) fn sales_invoices(items: &[Value], now: &Now) -> Vec<Open> {
                         ("customer", text(invoice, "/customer").unwrap_or_default()),
                     ],
                     detail: None,
+                    refs: Vec::new(),
                     due: date(text(invoice, "/due_date")),
                     severity: Severity::Problem,
                     since: text(invoice, "/issued_at"),
@@ -551,6 +573,7 @@ pub(super) fn proposal(id: Uuid, summary: &str, now: &Now) -> Open {
         area: None,
         params: vec![("summary", summary.to_owned())],
         detail: None,
+        refs: Vec::new(),
         due: None,
         severity: Severity::Info,
         since: None,

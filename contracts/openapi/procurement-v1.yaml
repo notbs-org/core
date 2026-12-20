@@ -1058,11 +1058,18 @@ paths:
         rest comes, in Inventory's allocation order (the line keeps its place among the order
         lines waiting for the article), from free stock (today) and the open purchase orders
         (the supplier's confirmed date, else the expected date), or from a new purchase sent
-        today (today plus the preferred supplier's lead time), whichever is earlier. Without a
-        lead time the line date is null with the reason, never guessed. delivery_date is the
-        latest line date, null if any line has none; it is meant for the order's existing
-        delivery date (changeSalesOrder). Every source names its quantity and date. A read;
-        nothing is reserved, ordered or written. Dates are UTC calendar days.
+        today (today plus the preferred supplier's lead time). The open purchase orders are the
+        order's plan: a new purchase only dates what no existing supply covers, so a
+        supplier's later confirmed date shows. Pieces an open assembly order builds for a line
+        (Inventory's in_assembly) are not bought: an assembly source dates them as the day the
+        assembly order's last component line is there (today at the earliest) plus the
+        assembly lead time (PROCUREMENT_ASSEMBLY_LEAD_TIME_DAYS, two days unless configured),
+        and names that component and the purchase order it is on. Component lines are listed
+        with their assembly_order_id. Without a lead time, or with a component without a date,
+        the line date is null with the reason, never guessed. delivery_date is the latest line
+        date, null if any line has none; it is meant for the order's existing delivery date
+        (changeSalesOrder). Every source names its quantity and date. A read; nothing is
+        reserved, ordered or written. Dates are UTC calendar days.
       responses:
         '200':
           description: The proposed delivery date of the order.
@@ -1422,9 +1429,9 @@ paths:
       operationId: getProcurementTimeline
       description: >
         Requires procurement.purchase-order.read. For order-purchase-order: the purchase
-        order's timeline (drafted, issued with its PDF, the supplier's confirmation as source
-        supplier_confirmation, a warning when its date is later than expected or it changed
-        lines, cancelled) with a link to its Sales order. For sales-order: Procurement's part of
+        order's timeline (drafted, issued with its PDF, every supplier confirmation as source
+        supplier_confirmation, also those a later one replaced, with a warning and late_parts
+        when a date is later than expected or it changed lines, cancelled) with a link to its Sales order. For sales-order: Procurement's part of
         the order file, the entries of every purchase order raised for that order (an empty
         timeline when there is none), with each purchase order as a link. Reads never write.
       responses:
@@ -1502,7 +1509,8 @@ paths:
         Requires procurement.purchase-order.read and procurement.purchase-order.confirmation.write.
         Records the supplier's order confirmation of an issued or partly received order: the
         confirmed delivery date, optionally per line, and the supplier's reference. A later
-        confirmation replaces the earlier one. The order is overdue once the latest confirmed
+        confirmation replaces the earlier one for every date; the timeline keeps each (the
+        newest 20 replaced ones). The order is overdue once the latest confirmed
         date has passed. A retry of the same command by the same actor returns the order; a
         stale revision or an order that is not open is a conflict.
         Amending quantities or prices also requires procurement.purchase-order.issue.
@@ -3501,13 +3509,36 @@ components:
             date: { type: string, format: date }
             supplier: { $ref: '#/components/schemas/OrderPurchaseSupplier' }
             lead_time_days: { type: integer, minimum: 0, maximum: 365 }
+        - type: object
+          additionalProperties: false
+          required: [source, quantity, date, assembly_order_id, lead_time_days, parts_date, latest_part]
+          description: Pieces an open assembly order builds, there the assembly lead time after its last component.
+          properties:
+            source: { const: assembly }
+            quantity: { $ref: '#/components/schemas/CountQuantity' }
+            date: { type: string, format: date }
+            assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
+            lead_time_days: { type: integer, minimum: 0, maximum: 365 }
+            parts_date: { type: string, format: date, description: The day the last component is there. }
+            latest_part:
+              type: object
+              additionalProperties: false
+              required: [sku, product_revision, purchase_order_id, purchase_order_number, date_basis]
+              description: The component that is there last, and the purchase order it comes on (null when it does not come on one).
+              properties:
+                sku: { type: string }
+                product_revision: { $ref: '#/components/schemas/OptionalRevision' }
+                purchase_order_id: { oneOf: [{ $ref: '#/components/schemas/CanonicalId' }, { type: 'null' }] }
+                purchase_order_number: { oneOf: [{ $ref: '#/components/schemas/PurchaseOrderNumber' }, { type: 'null' }] }
+                date_basis: { oneOf: [{ enum: [confirmed, expected] }, { type: 'null' }] }
     DeliveryDateLine:
       allOf:
         - { $ref: '#/components/schemas/OrderPart' }
         - type: object
           required: [name, quantity, delivery_date, unknown, sources]
           properties:
-            line_id: { $ref: '#/components/schemas/CanonicalId', description: The Sales order line; only for an order. }
+            line_id: { $ref: '#/components/schemas/CanonicalId', description: The Sales order line (for a component, its reservation line); only for an order. }
+            assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: A component line of this assembly order; only for an order. }
             name: { oneOf: [{ type: string, minLength: 1, maxLength: 200 }, { type: 'null' }] }
             quantity: { $ref: '#/components/schemas/CountQuantity' }
             delivery_date:
@@ -3515,7 +3546,7 @@ components:
               oneOf: [{ type: string, format: date }, { type: 'null' }]
             unknown:
               description: Why delivery_date is null; null when it is known.
-              oneOf: [{ enum: [unknown_article, no_lead_time, supplier_unavailable] }, { type: 'null' }]
+              oneOf: [{ enum: [unknown_article, no_lead_time, supplier_unavailable, component_undated] }, { type: 'null' }]
             sources: { type: array, maxItems: 1001, items: { $ref: '#/components/schemas/DeliveryDateSource' } }
       unevaluatedProperties: false
     DeliveryDateProposal:

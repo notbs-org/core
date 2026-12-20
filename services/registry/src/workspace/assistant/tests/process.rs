@@ -398,3 +398,93 @@ async fn without_a_configured_sales_owner_the_question_keeps_its_existing_route(
     assert_eq!(reason(&body), "model_disabled");
     assert_eq!(owner.count(), 0);
 }
+
+const ASSEMBLY_ID: &str = "00000000-0000-4000-8000-0000000000b1";
+
+/// Order 42 waits for its machine's motor: confirmed two days late on PO-00000007.
+fn late_assembly(earliest: &str) -> Value {
+    json!({"sales_order_id": ORDER_ID, "sales_revision": 3, "blocked": false,
+        "today": "2026-12-15", "delivery_date": earliest, "lines": [
+        {"line_id": LINE_ID, "sku": "NM-1000", "product_revision": "A", "name": "Machine NM",
+         "quantity": each("1"), "delivery_date": earliest, "unknown": null, "sources": [
+            {"source": "assembly", "quantity": each("1"), "date": earliest,
+             "assembly_order_id": ASSEMBLY_ID, "lead_time_days": 2, "parts_date": "2099-01-06",
+             "latest_part": {"sku": "SPR-2005", "product_revision": null,
+                             "purchase_order_id": PURCHASE_ORDER_ID,
+                             "purchase_order_number": "PO-00000007", "date_basis": "confirmed"}}]},
+        {"line_id": OTHER_LINE_ID, "sku": "SPR-2005", "product_revision": null, "name": "Motor",
+         "quantity": each("1"), "delivery_date": "2099-01-06", "unknown": null,
+         "assembly_order_id": ASSEMBLY_ID, "sources": [
+            {"source": "purchase_order", "quantity": each("1"), "date": "2099-01-06",
+             "date_basis": "confirmed", "purchase_order_id": PURCHASE_ORDER_ID,
+             "purchase_order_number": "PO-00000007"}]}
+    ]})
+}
+
+#[tokio::test]
+async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_late_part() {
+    let proposal =
+        "/v1/procurement/sales-orders/00000000-0000-4000-8000-0000000000c1/delivery-date-proposal";
+    let mut order = directory();
+    order["items"][0]["order"]["delivery_date"] = json!("2099-01-07");
+    let owner = owner(vec![
+        ("/v1/sales/order-directory/combined", 200, order),
+        (proposal, 200, late_assembly("2099-01-08")),
+        (
+            "/v1/manufacturing/assembly-orders",
+            200,
+            json!({"items": [{"id": ASSEMBLY_ID, "assembly_order_number": "AO-00000012"}]}),
+        ),
+    ])
+    .await;
+    let mut config = config(&owner, None);
+    config["manufacturing"] = json!(owner.addr);
+    let permissions = [PROCESS.as_slice(), &["master-data.partner.read"]].concat();
+    let gateway = Gateway::start_with_config(&permissions, config, None).await;
+    let (status, body) = gateway
+        .send(
+            TENANT,
+            &json!({"text": "Können wir Auftrag 42 am Freitag liefern?"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"], "deterministic");
+    assert_eq!(body["usage"]["model_calls"], 0);
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.starts_with("Nein. Auftrag SO-00000042 kann frühestens am 2099-01-08 geliefert werden, nach Freitag "),
+        "{answer}"
+    );
+    assert!(
+        answer.contains(
+            "1 EA NM-1000 A Machine NM: 2099-01-08 (1 EA montiert in AO-00000012 bis 2099-01-08: \
+             SPR-2005 auf PO-00000007 bestätigt für 2099-01-06, plus 2 Tage Montage)"
+        ),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("Vereinbart ist der 2099-01-07."),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("„Liefertermin für Auftrag SO-00000042 vorschlagen“"),
+        "{answer}"
+    );
+    // The evidence: the purchase order with the supplier's date and the assembly order.
+    assert_eq!(source(&body, "purchase_order")["label"], "PO-00000007");
+    assert_eq!(source(&body, "assembly_order")["label"], "AO-00000012");
+    assert!(body.get("proposal").is_none_or(Value::is_null), "{body}");
+
+    // On a day after the earliest date the answer is yes.
+    let (_, body) = gateway
+        .send(
+            TENANT,
+            &json!({"text": "Can we deliver order 42 on 2099-01-09?"}),
+        )
+        .await;
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.starts_with("Yes. Order SO-00000042 can be delivered on Friday 2099-01-09: everything is there by 2099-01-08."),
+        "{answer}"
+    );
+}

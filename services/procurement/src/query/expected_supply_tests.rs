@@ -85,6 +85,7 @@ async fn mongo_serves_scoped_issuance_and_latest_delivery_without_an_open_balanc
                 .unwrap(),
             inventory: crate::order_purchasing::owners::Inventory::none(),
             print_on_issue: false,
+            assembly_lead_time_days: 2,
             letterheads: crate::letterhead::Letterheads::open(store.database())
                 .await
                 .unwrap(),

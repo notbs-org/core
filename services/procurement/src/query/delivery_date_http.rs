@@ -11,7 +11,9 @@ use crate::{
     material_plan::revision,
     order_purchasing::{
         OrderState, Part, Pieces,
-        delivery::{Demand, Origin, Source, Supply, Undated, line_date, order_date},
+        delivery::{
+            Demand, LineDate, Origin, Source, Supply, Undated, assembly, line_date, order_date,
+        },
         owners::{self, ArticleStock},
     },
 };
@@ -66,6 +68,10 @@ struct Wanted {
     need: i64,
     /// `None`: a new line, behind everything that waits already.
     queued: Option<(Uuid, Uuid)>,
+    /// Pieces open assembly orders build for the line; they are not bought.
+    assembled: i64,
+    /// A component line: the assembly order it feeds and the line that builds.
+    component_of: Option<(Uuid, Uuid)>,
 }
 
 #[derive(Serialize)]
@@ -79,6 +85,9 @@ struct LineView {
     delivery_date: Option<String>,
     unknown: Option<Undated>,
     sources: Vec<Source>,
+    /// A component line: the assembly order it feeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assembly_order_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -131,6 +140,8 @@ async fn propose_for_lines(
             reserved: 0,
             need: line.quantity.0,
             queued: None,
+            assembled: 0,
+            component_of: None,
         })
         .collect();
     let deadline = Instant::now() + LOOKUP_TIMEOUT;
@@ -170,6 +181,8 @@ async fn propose_for_order(
                 reserved: line.reserved.0,
                 need: line.outstanding.0,
                 queued: Some((order_id, line.line_id)),
+                assembled: line.in_assembly.0.min(line.outstanding.0),
+                component_of: line.assembly_order_id.zip(line.assembly_line_id),
             })
             .collect();
         let proposed = propose(&api, &bearer, scope, wanted, false, deadline).await?;
@@ -272,6 +285,56 @@ fn waiting_ahead(stock: Option<&ArticleStock>, queued: Option<(Uuid, Uuid)>) -> 
         .sum()
 }
 
+/// The assembly sources of the line at `index`: one per open assembly order that builds it,
+/// dated by that order's component lines.
+fn assembled_date(
+    today: Date,
+    lead_time_days: u16,
+    wanted: &[Wanted],
+    dates: &[LineDate],
+    index: usize,
+) -> Result<Vec<Source>, Undated> {
+    let line = &wanted[index];
+    let mut orders: Vec<Uuid> = wanted
+        .iter()
+        .filter_map(|other| other.component_of)
+        .filter(|(_, builds)| Some(*builds) == line.line_id)
+        .map(|(order, _)| order)
+        .collect();
+    orders.sort_unstable();
+    orders.dedup();
+    // Without component lines nothing is known about the assembly yet.
+    if orders.is_empty() {
+        return Err(Undated::Component);
+    }
+    let count = i64::try_from(orders.len()).map_err(|_| Undated::Component)?;
+    let mut left = line.assembled;
+    let mut sources = Vec::with_capacity(orders.len());
+    for (n, order) in orders.iter().enumerate() {
+        let components: Vec<(&str, Option<&str>, &LineDate)> = wanted
+            .iter()
+            .zip(dates)
+            .filter(|(other, _)| other.component_of.map(|(id, _)| id) == Some(*order))
+            .map(|(other, date)| {
+                (
+                    other.part.sku.as_str(),
+                    other.part.product_revision.as_deref(),
+                    date,
+                )
+            })
+            .collect();
+        // Coverage does not split the open pieces by assembly order; the last takes the rest.
+        let share = if n + 1 == orders.len() {
+            left
+        } else {
+            line.assembled / count
+        };
+        left -= share;
+        sources.push(assembly(today, share, *order, lead_time_days, &components)?);
+    }
+    Ok(sources)
+}
+
 async fn propose(
     api: &Api,
     bearer: &HeaderValue,
@@ -281,6 +344,7 @@ async fn propose(
     deadline: Instant,
 ) -> Result<Proposed, StatusCode> {
     let today = today();
+    let lead_time_days = api.assembly_lead_time_days;
     let mut parts: Vec<Part> = wanted.iter().map(|line| line.part.clone()).collect();
     parts.sort();
     parts.dedup();
@@ -331,7 +395,10 @@ async fn propose(
     let mut asked_before: HashMap<Part, i64> = HashMap::new();
     let mut dates = Vec::with_capacity(wanted.len());
     let mut lines = Vec::with_capacity(wanted.len());
-    for line in wanted {
+    let mut assembled = Vec::new();
+    // A question may buy anew where that is earlier; an order keeps its purchase orders.
+    let rebuy = any_revision;
+    for line in &wanted {
         let stock = stocks.get(&line.part).and_then(Option::as_ref);
         let mut ahead = waiting_ahead(stock, line.queued);
         if line.queued.is_none() {
@@ -350,27 +417,62 @@ async fn propose(
                     .ok_or(Undated::SupplierUnavailable),
             },
         };
+        // Pieces in assembly are dated by their components below.
+        let bought = line.need - line.assembled;
+        let purchase = if bought > 0 {
+            purchase
+        } else {
+            Err(Undated::NoLeadTime)
+        };
         let dated = line_date(
             today,
             Demand {
                 reserved: line.reserved,
-                need: line.need,
+                need: bought,
                 ahead,
                 supply: supplies.get(&line.part).map_or(&[][..], Vec::as_slice),
                 purchase,
+                rebuy,
             },
         );
+        if line.assembled > 0 {
+            assembled.push(dates.len());
+        }
         lines.push(LineView {
             line_id: line.line_id,
             name: article.map(|article| article.name.clone()),
-            sku: line.part.sku,
-            product_revision: line.part.product_revision,
+            sku: line.part.sku.clone(),
+            product_revision: line.part.product_revision.clone(),
             quantity: Pieces(line.reserved + line.need),
             delivery_date: dated.date.map(|date| date.to_string()),
             unknown: dated.unknown,
             sources: dated.sources.clone(),
+            assembly_order_id: line.component_of.map(|(order, _)| order),
         });
         dates.push(dated);
+    }
+    for index in assembled {
+        let built = assembled_date(today, lead_time_days, &wanted, &dates, index);
+        let (line, view) = (&mut dates[index], &mut lines[index]);
+        match built {
+            Ok(sources) => {
+                for source in sources {
+                    let ready = match &source {
+                        Source::Assembly { date: ready, .. } => ready.parse::<Date>().ok(),
+                        _ => None,
+                    };
+                    line.date = line.date.zip(ready).map(|(date, ready)| date.max(ready));
+                    line.sources.push(source);
+                }
+            }
+            Err(reason) => {
+                line.date = None;
+                line.unknown = Some(reason);
+            }
+        }
+        view.delivery_date = line.date.map(|date| date.to_string());
+        view.unknown = line.unknown;
+        view.sources.clone_from(&line.sources);
     }
     Ok(Proposed {
         today: today.to_string(),
@@ -447,5 +549,52 @@ mod tests {
         let first = Some((Uuid::from_u128(1), Uuid::from_u128(101)));
         assert_eq!(waiting_ahead(Some(&stock), first), 0);
         assert_eq!(waiting_ahead(None, None), 0);
+    }
+
+    #[test]
+    fn an_assembled_line_waits_for_the_last_component_of_its_assembly_order() {
+        let today = Date::constant(2026, 12, 15);
+        let part = |sku: &str| Part {
+            sku: sku.into(),
+            product_revision: None,
+            offered_version: None,
+        };
+        let (machine, order) = (Uuid::from_u128(1), Uuid::from_u128(40));
+        let wanted = |sku: &str, line: u128, assembled, component_of| Wanted {
+            line_id: Some(Uuid::from_u128(line)),
+            part: part(sku),
+            reserved: 0,
+            need: 2,
+            queued: None,
+            assembled,
+            component_of,
+        };
+        let lines = [
+            wanted("MCH-1", 1, 2, None),
+            wanted("SPR-MOTOR", 2, 0, Some((order, machine))),
+            wanted("SPR-FRAME", 3, 0, Some((order, machine))),
+        ];
+        let dated = |date: Option<Date>| LineDate {
+            date,
+            unknown: None,
+            sources: Vec::new(),
+        };
+        let dates = [
+            dated(Some(today)),
+            dated(Some(Date::constant(2026, 12, 24))),
+            dated(Some(today)),
+        ];
+        let sources = assembled_date(today, 2, &lines, &dates, 0).unwrap();
+        assert!(matches!(
+            &sources[..],
+            [Source::Assembly { date, parts_date, assembly_order_id, latest_part, .. }]
+                if date == "2026-12-26" && parts_date == "2026-12-24"
+                    && *assembly_order_id == order && latest_part.sku == "SPR-MOTOR"
+        ));
+        // A machine line without component lines cannot be dated yet.
+        assert_eq!(
+            assembled_date(today, 2, &lines[..1], &dates[..1], 0),
+            Err(Undated::Component)
+        );
     }
 }

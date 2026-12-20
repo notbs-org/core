@@ -153,6 +153,9 @@ struct Cancelled {
     command_id: Uuid,
 }
 
+/// Replaced confirmations an order keeps for its file.
+const MAX_EARLIER_CONFIRMATIONS: i32 = 20;
+
 /// The supplier's order confirmation: when it will deliver, for the order and per line.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +223,9 @@ struct Record {
     cancelled: Option<Cancelled>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmed: Option<Confirmed>,
+    /// The confirmations a later one replaced, oldest first: the order's file keeps each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier_confirmations: Vec<Confirmed>,
     /// The latest confirmed delivery date of the order or any of its lines; the due date once
     /// confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -905,6 +911,7 @@ impl Store {
                 issued: None,
                 cancelled: None,
                 confirmed: None,
+                earlier_confirmations: Vec::new(),
                 confirmed_date: None,
                 events: Vec::new(),
                 schema_version: SCHEMA_VERSION,
@@ -1389,6 +1396,17 @@ impl Store {
                     "confirmed": bson::to_bson(&confirmed).map_err(|_| rule(Failure::Unavailable))?,
                 };
                 let mut update = Document::new();
+                let mut push = Document::new();
+                // The replaced confirmation stays in the file; the newest few are enough.
+                if let Some(earlier) = &record.confirmed {
+                    push.insert(
+                        "earlierConfirmations",
+                        doc! {
+                            "$each": [bson::to_bson(earlier).map_err(|_| rule(Failure::Unavailable))?],
+                            "$slice": -MAX_EARLIER_CONFIRMATIONS,
+                        },
+                    );
+                }
                 if !confirmation.amendments.is_empty() {
                     let issued = record.issued.as_ref().ok_or(rule(Failure::Conflict))?;
                     let (lines, total, changed_count) =
@@ -1422,10 +1440,13 @@ impl Store {
                             },
                         )
                         .map_err(|_| rule(Failure::Invalid))?;
-                        update.insert("$push", doc! {"events":outbox(event).map_err(rule)?});
+                        push.insert("events", outbox(event).map_err(rule)?);
                     }
                 }
                 update.insert("$set", set);
+                if !push.is_empty() {
+                    update.insert("$push", push);
+                }
                 update
             }
             Change::Cancel(reason) => {
@@ -1721,6 +1742,7 @@ mod tests {
                 command_id: Uuid::from_u128(10),
             }),
             confirmed: None,
+            earlier_confirmations: Vec::new(),
             confirmed_date: None,
             events: Vec::new(),
             schema_version: SCHEMA_VERSION,
@@ -1803,11 +1825,35 @@ mod tests {
         assert_eq!(confirmed.title.params["expected_date"], "2027-01-03");
         assert_eq!(confirmed.record.number.as_deref(), Some("PO-00000042"));
         assert_eq!(confirmed.refs[0].kind, "sales-order");
+        assert_eq!(confirmed.title.params["late_parts"], "MB-GUIDE");
         let issued = &entries[1];
         assert_eq!(
             issued.actor.as_ref().and_then(|a| a.name.as_deref()),
             Some("Alex Example")
         );
+        // A later confirmation back on time replaces it; the file keeps both.
+        let late = order.confirmed.take().unwrap();
+        order.earlier_confirmations.push(late);
+        order.confirmed = Some(Confirmed {
+            delivery_date: "2027-01-03".into(),
+            confirmed_at: DateTime::from_millis(4000),
+            command_id: Uuid::from_u128(12),
+            ..order.earlier_confirmations[0].clone()
+        });
+        let entries = order.entries().unwrap();
+        let confirmations: Vec<_> = entries
+            .iter()
+            .filter(|e| e.title.key == "order-purchase-order.confirmed")
+            .map(|e| (e.title.params["delivery_date"].as_str(), e.severity))
+            .collect();
+        assert_eq!(
+            confirmations,
+            [
+                ("2027-01-10", nabs_record_file::Severity::Warning),
+                ("2027-01-03", nabs_record_file::Severity::Info)
+            ]
+        );
+        assert_ne!(entries[2].id, entries[3].id);
     }
 
     #[test]

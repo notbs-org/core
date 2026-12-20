@@ -6,6 +6,11 @@
 //! reserved or on order (else blocked) and whether a purchase order is due after the order
 //! (at risk). Procurement is read with the caller's token; without it the order stays in
 //! procurement and the board names Procurement as incomplete.
+//!
+//! An order line built by an open assembly order is at risk when the assembly is ready after
+//! the delivery date: Procurement dates it as the day its last component is there (a supplier's
+//! confirmed date, else the expected one) plus the assembly lead time. Manufacturing names the
+//! assembly order. The supplier's date is entered once, on the purchase order.
 use crate::{
     READ, Sales, invoice, scope, storage,
     store::{
@@ -40,6 +45,7 @@ use crate::domain::{ShipmentStatus, Status, fulfillment, parse_date};
 const OWNER_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const PROCUREMENT: (&str, &str) = ("procurement:8094", "procurement");
+const MANUFACTURING: (&str, &str) = ("manufacturing:8090", "manufacturing");
 /// Registry knows who took over an open step (#826); it is optional, so without it cards have
 /// no assignee.
 const REGISTRY: (&str, &str) = ("registry-peer:8096", "registry-peer:8096");
@@ -47,6 +53,7 @@ const REGISTRY: (&str, &str) = ("registry-peer:8096", "registry-peer:8096");
 const MAX_ORDERS: usize = 300;
 const PARALLEL_LOOKUPS: usize = 8;
 
+const ASSEMBLY_ORDER: &str = "assembly-order";
 const RECEIVED: &str = "received";
 const PROCUREMENT_STAGE: &str = "procurement";
 const SHIPMENT: &str = "shipment";
@@ -86,6 +93,22 @@ pub(crate) struct Supply {
     /// Those parts: SKU and missing pieces, in the order of the Sales lines.
     missing_parts: Vec<(String, i64)>,
     purchases: Vec<Purchase>,
+    /// Open assembly orders of the order with the day they are ready.
+    assemblies: Vec<Assembly>,
+}
+
+/// An open assembly order and when it can be finished, as Procurement dates it.
+pub(crate) struct Assembly {
+    record: RecordRef,
+    /// The day the finished pieces are there.
+    ready: String,
+    lead_time_days: String,
+    /// The component that comes last, the day it is there and the purchase order it is on.
+    part: String,
+    parts_date: String,
+    purchase: Option<RecordRef>,
+    /// `confirmed` by the supplier or `expected`.
+    date_basis: Option<String>,
 }
 
 pub(crate) struct Purchase {
@@ -110,6 +133,7 @@ fn reason(severity: Health, key: &str, text: String, params: &[(&str, &str)]) ->
             text,
         },
         record: None,
+        refs: Vec::new(),
     }
 }
 
@@ -207,6 +231,24 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                 ],
                 found.record.clone(),
             ),
+            "sales-order.reason.assembly-after-due" => {
+                let ready = param(found, "ready_date").unwrap_or_default();
+                let part = param(found, "part").unwrap_or_default();
+                step(
+                    "sales-order.next.propose-date",
+                    format!(
+                        "Propose {ready} as the new delivery date to the customer, or ask {supplier} to deliver {part} earlier"
+                    ),
+                    &[
+                        ("ready_date", &ready),
+                        ("due_date", &due),
+                        ("purchase_order", &number),
+                        ("supplier", &supplier),
+                        ("part", &part),
+                    ],
+                    None,
+                )
+            }
             "sales-order.reason.purchase-overdue" => step(
                 "sales-order.next.chase-purchase-order",
                 format!("Ask {supplier} when {number} arrives; it was due on {supply_date}"),
@@ -407,6 +449,45 @@ fn stage_of(
             ));
             starts.push((Health::Blocked, confirmed.clone()));
         }
+        // A late part of an assembly: one reason naming the assembly order and the part.
+        let mut held = Vec::new();
+        for built in &supply.assemblies {
+            let Some(due) = due.as_deref().filter(|due| built.ready.as_str() > *due) else {
+                continue;
+            };
+            let number = built.record.number.clone().unwrap_or_default();
+            let order = built
+                .purchase
+                .as_ref()
+                .and_then(|purchase| purchase.number.clone())
+                .unwrap_or_default();
+            let basis = built.date_basis.clone().unwrap_or_default();
+            let mut found = reason(
+                Health::AtRisk,
+                "sales-order.reason.assembly-after-due",
+                format!(
+                    "Assembly order {number} is ready on {} after the delivery date {due}: {} arrives on {} ({basis} on {order}), plus {} days of assembly",
+                    built.ready, built.part, built.parts_date, built.lead_time_days
+                ),
+                &[
+                    ("assembly_order", &number),
+                    ("ready_date", &built.ready),
+                    ("due_date", due),
+                    ("part", &built.part),
+                    ("supply_date", &built.parts_date),
+                    ("date_basis", &basis),
+                    ("purchase_order", &order),
+                    ("lead_time_days", &built.lead_time_days),
+                ],
+            );
+            found.record.clone_from(&built.purchase);
+            found.refs.push(built.record.clone());
+            if let Some(purchase) = &built.purchase {
+                held.push(purchase.id);
+            }
+            card.reason(found);
+            starts.push((Health::AtRisk, confirmed.clone()));
+        }
         for purchase in &supply.purchases {
             let number = purchase.record.number.clone().unwrap_or_default();
             let mut start = None;
@@ -421,7 +502,11 @@ fn stage_of(
             } else {
                 None
             };
-            if let Some(due) = due.as_deref().filter(|due| purchase.due.as_str() > *due) {
+            if let Some(due) = due
+                .as_deref()
+                .filter(|due| purchase.due.as_str() > *due)
+                .filter(|_| !held.contains(&purchase.record.id))
+            {
                 start = confirmed.clone();
                 found = Some(reason(
                     Health::AtRisk,
@@ -484,6 +569,101 @@ struct PartAvailability {
     needed: Pieces,
     reserved: Pieces,
     missing: Pieces,
+    #[serde(default)]
+    in_assembly: Option<Pieces>,
+}
+
+/// What a line of Procurement's delivery date proposal says about assembly.
+#[derive(Deserialize)]
+struct ProposedLine {
+    #[serde(default)]
+    sources: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Proposal {
+    lines: Vec<ProposedLine>,
+}
+
+#[derive(Deserialize)]
+struct LatestPart {
+    sku: String,
+    purchase_order_id: Option<Uuid>,
+    purchase_order_number: Option<String>,
+    date_basis: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AssemblySource {
+    date: String,
+    assembly_order_id: Uuid,
+    lead_time_days: u16,
+    parts_date: String,
+    latest_part: LatestPart,
+}
+
+#[derive(Deserialize)]
+struct AssemblyOrder {
+    id: Uuid,
+    assembly_order_number: String,
+}
+
+#[derive(Deserialize)]
+struct AssemblyPage {
+    items: Vec<AssemblyOrder>,
+}
+
+/// The open assembly orders of an order, dated by Procurement and named by Manufacturing.
+/// Without either read nothing is known about them; the order is not put at risk on a guess.
+async fn assemblies(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Vec<Assembly> {
+    let (proposal, named) = tokio::join!(
+        fetch::<Proposal>(
+            format!("/v1/procurement/sales-orders/{order}/delivery-date-proposal"),
+            None,
+            bearer,
+            scope,
+        ),
+        fetch_from::<AssemblyPage>(
+            MANUFACTURING,
+            "/v1/manufacturing/assembly-orders".to_owned(),
+            Some(serde_json::json!({"sales_order_id": order.to_string(), "state": "open"})),
+            bearer,
+            scope,
+        ),
+    );
+    let Some(proposal) = proposal else {
+        return Vec::new();
+    };
+    let named = named.map_or_else(Vec::new, |page| page.items);
+    proposal
+        .lines
+        .into_iter()
+        .flat_map(|line| line.sources)
+        .filter(|source| source.get("source").and_then(|s| s.as_str()) == Some("assembly"))
+        .filter_map(|source| serde_json::from_value::<AssemblySource>(source).ok())
+        .map(|source| {
+            let number = named
+                .iter()
+                .find(|order| order.id == source.assembly_order_id)
+                .map(|order| order.assembly_order_number.as_str());
+            let part = source.latest_part;
+            Assembly {
+                record: RecordRef::new(ASSEMBLY_ORDER, source.assembly_order_id, number),
+                ready: source.date,
+                lead_time_days: source.lead_time_days.to_string(),
+                part: part.sku,
+                parts_date: source.parts_date,
+                purchase: part.purchase_order_id.map(|id| {
+                    RecordRef::new(
+                        crate::store::timeline::PURCHASE_ORDER,
+                        id,
+                        part.purchase_order_number.as_deref(),
+                    )
+                }),
+                date_basis: part.date_basis,
+            }
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -563,6 +743,15 @@ async fn supply(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Option<
         ),
     );
     let (availability, purchases) = (availability?, purchases?);
+    let assembling = availability
+        .parts
+        .iter()
+        .any(|part| part.in_assembly.as_ref().and_then(Pieces::count) > Some(0));
+    let assemblies = if assembling {
+        assemblies(order, bearer, scope).await
+    } else {
+        Vec::new()
+    };
     let mut parts = (0, 0);
     let mut missing = 0;
     let mut missing_parts = Vec::new();
@@ -606,6 +795,7 @@ async fn supply(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Option<
         missing,
         missing_parts,
         purchases,
+        assemblies,
     })
 }
 
@@ -960,6 +1150,7 @@ mod tests {
             missing: 1,
             missing_parts: vec![("BRG-6204".into(), 4)],
             purchases: vec![purchase("2027-01-10", false)],
+            assemblies: Vec::new(),
         };
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(card.stage, PROCUREMENT_STAGE);
@@ -983,6 +1174,7 @@ mod tests {
             missing: 0,
             missing_parts: Vec::new(),
             purchases: Vec::new(),
+            assemblies: Vec::new(),
         };
         let ready = derive(&order, &[], Some(&on_time), today()).unwrap();
         assert_eq!(
@@ -1011,6 +1203,7 @@ mod tests {
             missing: 1,
             missing_parts: vec![("BRG-6204".into(), 4)],
             purchases: vec![purchase("2027-01-10", false)],
+            assemblies: Vec::new(),
         };
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         let (key, params) = next(&card);
@@ -1060,5 +1253,70 @@ mod tests {
         assert_eq!(next(&late).0, "sales-order.next.ship-late");
         let unknown = derive(&confirmed("2027-01-05"), &[], None, today()).unwrap();
         assert_eq!(unknown.next_step, None);
+    }
+
+    fn assembly(ready: &str) -> Assembly {
+        Assembly {
+            record: RecordRef::new(ASSEMBLY_ORDER, Uuid::from_u128(60), Some("AO-00000012")),
+            ready: ready.into(),
+            lead_time_days: "2".into(),
+            part: "SPR-2005".into(),
+            parts_date: "2027-01-04".into(),
+            purchase: Some(purchase("2027-01-04", false).record),
+            date_basis: Some("confirmed".into()),
+        }
+    }
+
+    #[test]
+    fn a_late_part_of_an_assembly_puts_the_order_at_risk_once_with_the_assembly_order() {
+        let order = confirmed("2027-01-05");
+        let late = Supply {
+            parts: Some((1, 3)),
+            // The part itself comes before the delivery date; the assembly does not.
+            purchases: vec![purchase("2027-01-04", false)],
+            assemblies: vec![assembly("2027-01-06")],
+            ..Supply::default()
+        };
+        let card = derive(&order, &[], Some(&late), today()).unwrap();
+        assert_eq!(card.severity, Health::AtRisk);
+        let [found] = &card.reasons[..] else {
+            panic!("one reason: {:?}", card.reasons)
+        };
+        assert_eq!(found.title.key, "sales-order.reason.assembly-after-due");
+        assert_eq!(found.title.params["assembly_order"], "AO-00000012");
+        assert_eq!(found.title.params["ready_date"], "2027-01-06");
+        assert_eq!(found.title.params["purchase_order"], "PO-00000007");
+        assert_eq!(found.title.params["date_basis"], "confirmed");
+        assert_eq!(
+            found.title.text,
+            "Assembly order AO-00000012 is ready on 2027-01-06 after the delivery date 2027-01-05: SPR-2005 arrives on 2027-01-04 (confirmed on PO-00000007), plus 2 days of assembly"
+        );
+        assert_eq!(found.record.as_ref().unwrap().id, Uuid::from_u128(40));
+        assert_eq!(found.refs[0].number.as_deref(), Some("AO-00000012"));
+        // Since the order's confirmation: a repeated supplier confirmation is the same exception.
+        assert_eq!(card.severity_since.as_deref(), Some("2026-12-02T10:00:00Z"));
+        let (key, params) = next(&card);
+        assert_eq!(key, "sales-order.next.propose-date");
+        assert_eq!(params["ready_date"], "2027-01-06");
+
+        // The part after the delivery date as well: still one reason for one root cause.
+        let later = Supply {
+            purchases: vec![purchase("2027-01-08", false)],
+            assemblies: vec![assembly("2027-01-10")],
+            ..Supply::default()
+        };
+        let card = derive(&order, &[], Some(&later), today()).unwrap();
+        assert_eq!(card.reasons.len(), 1);
+
+        // Back in time, or the order moved to the ready date: nothing at risk.
+        for (due, ready) in [("2027-01-05", "2027-01-05"), ("2027-01-06", "2027-01-06")] {
+            let supply = Supply {
+                purchases: vec![purchase("2027-01-03", false)],
+                assemblies: vec![assembly(ready)],
+                ..Supply::default()
+            };
+            let card = derive(&confirmed(due), &[], Some(&supply), today()).unwrap();
+            assert_eq!(card.severity, Health::Ok, "{due} {ready}");
+        }
     }
 }

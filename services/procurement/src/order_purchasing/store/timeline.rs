@@ -1,6 +1,6 @@
 //! The timelines of purchase orders for Sales orders, read from what each order keeps: drafted,
 //! issued, the supplier's confirmation and a cancellation. Nothing is written.
-use super::{DB_TIMEOUT, Failure, Record, State, Store, rfc3339, scoped};
+use super::{Confirmed, DB_TIMEOUT, Failure, Record, State, Store, rfc3339, scoped};
 use crate::Scope;
 use futures_util::TryStreamExt;
 use mongodb::bson::doc;
@@ -87,41 +87,9 @@ impl Record {
                 }),
             ));
         }
-        if let Some(confirmed) = &self.confirmed {
-            // The supplier's date against the date the order expected; later is a deviation.
-            let later = confirmed.delivery_date > self.expected_date
-                || confirmed
-                    .lines
-                    .iter()
-                    .any(|line| line.delivery_date > self.expected_date);
-            let mut entry = Entry::new(
-                &record,
-                "confirmed",
-                &rfc3339(confirmed.confirmed_at)?,
-                Source::SupplierConfirmation,
-                "order-purchase-order.confirmed",
-                format!(
-                    "{supplier} confirmed delivery for {} (expected {})",
-                    confirmed.delivery_date, self.expected_date
-                ),
-            )
-            .by(
-                Some(&confirmed.actor_id.to_string()),
-                confirmed.actor_name.as_deref(),
-            )
-            .param("supplier", supplier)
-            .param("delivery_date", &confirmed.delivery_date)
-            .param("expected_date", &self.expected_date);
-            if let Some(reference) = &confirmed.supplier_reference {
-                entry = entry.param("supplier_reference", reference);
-            }
-            if !confirmed.amendments.is_empty() {
-                entry = entry.param("amended_lines", confirmed.amendments.len().to_string());
-            }
-            if later || !confirmed.amendments.is_empty() {
-                entry = entry.severity(Severity::Warning);
-            }
-            entries.push(with_order(entry));
+        // Every confirmation the supplier sent, also those a later one replaced.
+        for confirmed in self.earlier_confirmations.iter().chain(&self.confirmed) {
+            entries.push(with_order(self.confirmation(&record, confirmed)?));
         }
         if let Some(cancelled) = &self.cancelled {
             entries.push(with_order(
@@ -142,6 +110,68 @@ impl Record {
             ));
         }
         Ok(entries)
+    }
+
+    /// One supplier confirmation. A date later than the order expected, for the order or one
+    /// of its lines, is a deviation and names the parts that come late.
+    fn confirmation(&self, record: &RecordRef, confirmed: &Confirmed) -> Result<Entry, Failure> {
+        let supplier = &self.supplier.name;
+        let latest = confirmed
+            .lines
+            .iter()
+            .map(|line| &line.delivery_date)
+            .chain([&confirmed.delivery_date])
+            .max()
+            .unwrap_or(&confirmed.delivery_date);
+        let late_lines: Vec<_> = self
+            .lines
+            .iter()
+            .filter(|line| {
+                let date = confirmed
+                    .lines
+                    .iter()
+                    .find(|confirmed| confirmed.line_id == line.line_id)
+                    .map_or(&confirmed.delivery_date, |confirmed| {
+                        &confirmed.delivery_date
+                    });
+                *date > self.expected_date
+            })
+            .collect();
+        let late: Vec<&str> = late_lines
+            .iter()
+            .filter_map(|line| line.line.part.as_ref().map(|part| part.sku.as_str()))
+            .collect();
+        let mut entry = Entry::new(
+            record,
+            &format!("confirmed:{}", confirmed.command_id),
+            &rfc3339(confirmed.confirmed_at)?,
+            Source::SupplierConfirmation,
+            "order-purchase-order.confirmed",
+            format!(
+                "{supplier} confirmed delivery for {latest} (expected {})",
+                self.expected_date
+            ),
+        )
+        .by(
+            Some(&confirmed.actor_id.to_string()),
+            confirmed.actor_name.as_deref(),
+        )
+        .param("supplier", supplier)
+        .param("delivery_date", latest)
+        .param("expected_date", &self.expected_date);
+        if let Some(reference) = &confirmed.supplier_reference {
+            entry = entry.param("supplier_reference", reference);
+        }
+        if !late.is_empty() {
+            entry = entry.param("late_parts", late.join(", "));
+        }
+        if !confirmed.amendments.is_empty() {
+            entry = entry.param("amended_lines", confirmed.amendments.len().to_string());
+        }
+        if !late_lines.is_empty() || !confirmed.amendments.is_empty() {
+            entry = entry.severity(Severity::Warning);
+        }
+        Ok(entry)
     }
 
     fn link(&self) -> Link {

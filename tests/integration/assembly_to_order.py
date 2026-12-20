@@ -70,6 +70,88 @@ def released_bom():
     return bom
 
 
+def order_card(order_id):
+    """The order's card as on the order board, as the salesperson sees it."""
+    status, _, stage = sales(f"/v1/sales/stage/sales-order/{order_id}")
+    assert status == 200 and stage["incomplete"] == [], (status, stage)
+    return stage["item"]
+
+
+def at_risk_cards(order_id):
+    status, _, board = sales(f"/v1/sales/board/sales-order?{urlencode({'severity': 'at_risk'})}")
+    assert status == 200, (status, board)
+    return [card for card in board["items"] if card["record"]["id"] == order_id]
+
+
+def late_part_held_up(order_id, order_number, po_id, assembly_id, assembly_number, due):
+    """A late part of an assembly puts the order at risk once, with its reason and evidence;
+    a repeated confirmation changes nothing; a date back in time resolves it."""
+    path = f"/v1/procurement/order-purchase-orders/{po_id}"
+    status, _, po = call(path)
+    assert status == 200 and po["confirmation"] is None, (status, po)
+    expected = date.fromisoformat(po["expected_date"])
+    assert expected + timedelta(days=2) <= date.fromisoformat(due), (po, due)
+    [frame_line] = [line for line in po["lines"] if line["sku"] == FRAME]
+    assert order_card(order_id)["severity"] != "at_risk"
+
+    def confirm(day, revision):
+        body = {"command_id": str(uuid4()), "expected_revision": revision, "delivery_date": day.isoformat(),
+                "lines": [{"line_id": frame_line["line_id"], "delivery_date": day.isoformat()}]}
+        status, _, confirmed = call(path + "/supplier-confirmation", body)
+        assert status == 200 and confirmed["confirmation"]["delivery_date"] == day.isoformat(), confirmed
+        return confirmed
+
+    def risk(card):
+        return [reason for reason in card["reasons"] if reason["severity"] == "at_risk"]
+
+    late = expected + timedelta(days=2)
+    ready = (late + timedelta(days=2)).isoformat()
+    confirmed = confirm(late, po["revision"])
+
+    def held_up():
+        card = order_card(order_id)
+        return card if card["severity"] == "at_risk" else None
+    card = eventually(held_up, "order at risk after the late confirmation")
+    [reason] = risk(card)
+    assert reason["key"] == "sales-order.reason.assembly-after-due", card
+    assert reason["params"]["assembly_order"] == assembly_number and reason["params"]["part"] == FRAME, reason
+    assert reason["params"]["purchase_order"] == po["purchase_order_number"], reason
+    assert (reason["params"]["ready_date"], reason["params"]["due_date"]) == (ready, due), reason
+    assert reason["params"]["date_basis"] == "confirmed" and reason["params"]["lead_time_days"] == "2", reason
+    assert reason["record"]["id"] == po_id and [ref["id"] for ref in reason["refs"]] == [assembly_id], reason
+    assert card["next_step"]["key"] == "sales-order.next.propose-date", card
+    assert card["next_step"]["params"]["ready_date"] == ready, card
+    [listed] = at_risk_cards(order_id)
+    since = listed["severity_since"]
+    # The same reason from the delivery date Procurement proposes for the order.
+    status, _, proposal = call(f"/v1/procurement/sales-orders/{order_id}/delivery-date-proposal")
+    assert status == 200 and proposal["delivery_date"] == ready, (status, proposal)
+    assembled = [source for line in proposal["lines"] for source in line["sources"] if source["source"] == "assembly"]
+    assert [(s["assembly_order_id"], s["latest_part"]["sku"], s["latest_part"]["purchase_order_id"])
+            for s in assembled] == [(assembly_id, FRAME, po_id)], proposal
+
+    # The supplier sends the same confirmation again: still one at-risk order, same since.
+    confirmed = confirm(late, confirmed["revision"])
+    card = order_card(order_id)
+    assert len(risk(card)) == 1 and card["severity_since"] == since, card
+    assert [card["severity_since"] for card in at_risk_cards(order_id)] == [since]
+
+    # The order file records each confirmation; the late one names the late part.
+    status, _, file = sales(f"{ORDERS}/{order_id}/file")
+    assert status == 200, (status, file)
+    entries = [entry for entry in file["entries"] if entry["title"]["key"] == "order-purchase-order.confirmed"
+               and entry["record"]["id"] == po_id]
+    assert len(entries) == 2 and all(entry["severity"] == "warning" for entry in entries), entries
+    assert all(entry["title"]["params"]["late_parts"] == FRAME for entry in entries), entries
+
+    # The supplier is back on time: the risk resolves itself.
+    confirm(expected, confirmed["revision"])
+    eventually(lambda: None if order_card(order_id)["severity"] == "at_risk" else True, "risk resolved")
+    assert at_risk_cards(order_id) == []
+    print(f"Late part passed: {FRAME} on {po['purchase_order_number']} 2 days late → {order_number} at risk"
+          f" through {assembly_number} once → back in time, resolved")
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the assembly scenario against a fresh, explicitly named test stack")
@@ -187,6 +269,11 @@ def main():
         assert status == 200 and issued["state"] == "issued", issued
     assert all(part["missing"] == each(0) for part in availability(order_id).values())
 
+    # 5b. The frame supplier confirms two days late. The date is entered once, on the purchase
+    # order; the order is at risk because the assembly can only start when the frame is there.
+    frame_po = lines[FRAME][0]
+    late_part_held_up(order_id, order_number, frame_po["purchase_order_id"], assembly_id, number, due)
+
     # 6. Goods receipt: all filters and the spare part, but only one frame for now.
     def receive(draft, quantities):
         eventually(lambda: in_inventory(draft["purchase_order_id"]), "issued purchase order in Inventory")
@@ -199,7 +286,6 @@ def main():
             (sku, order_id) for sku, quantity in quantities.items() if quantity}, receipt
         return receipt
 
-    frame_po = lines[FRAME][0]
     for draft in drafted["purchase_orders"]:
         if draft is not frame_po:
             receive(draft, {line["sku"]: int(line["quantity"]["value"]) for line in draft["lines"]})

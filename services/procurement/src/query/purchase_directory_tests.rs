@@ -76,6 +76,7 @@ async fn start(
             .unwrap(),
         inventory: crate::order_purchasing::owners::Inventory::none(),
         print_on_issue: false,
+        assembly_lead_time_days: 2,
         letterheads: crate::letterhead::Letterheads::open(store.database())
             .await
             .unwrap(),

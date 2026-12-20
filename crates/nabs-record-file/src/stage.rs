@@ -95,6 +95,9 @@ pub struct Reason {
     pub title: Title,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<RecordRef>,
+    /// Further records the reason names, e.g. the assembly order a late part holds up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<RecordRef>,
 }
 
 impl RecordStage {
@@ -202,6 +205,7 @@ mod tests {
                     text: String::new(),
                 },
                 record: None,
+                refs: Vec::new(),
             });
         }
         card

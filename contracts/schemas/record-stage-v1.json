@@ -22,7 +22,8 @@
         "key": { "type": "string" },
         "params": { "type": "object", "additionalProperties": { "type": "string" } },
         "text": { "type": "string" },
-        "record": { "$ref": "record-timeline-v1.json#/$defs/RecordRef" }
+        "record": { "$ref": "record-timeline-v1.json#/$defs/RecordRef" },
+        "refs": { "description": "Further records the reason names, e.g. the assembly order a late part holds up.", "type": "array", "items": { "$ref": "record-timeline-v1.json#/$defs/RecordRef" } }
       }
     },
     "RecordStage": {

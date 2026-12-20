@@ -114,6 +114,11 @@ pub(super) struct CoverageLine {
     /// Pieces open assembly orders build for the line: assembled, not bought.
     #[serde(default)]
     pub in_assembly: Pieces,
+    /// A component line: the assembly order it feeds and the Sales order line that builds.
+    #[serde(default)]
+    pub assembly_order_id: Option<Uuid>,
+    #[serde(default)]
+    pub assembly_line_id: Option<Uuid>,
 }
 
 /// Inventory's stock coverage of a Sales order.
@@ -823,6 +828,8 @@ pub(super) mod tests {
             in_stock: Some(Pieces(reserved + 1)),
             available: Pieces(1),
             in_assembly: Pieces(0),
+            assembly_order_id: None,
+            assembly_line_id: None,
         }
     }
 

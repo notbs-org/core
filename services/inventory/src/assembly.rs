@@ -859,12 +859,21 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
     })
 }
 
-/// Units the Sales order lines of `order` have in open assembly orders, per line.
+/// What the assembly orders of one Sales order build.
+#[derive(Default)]
+pub(crate) struct Assembling {
+    /// Units the Sales order lines have in open assembly orders, per line.
+    pub(crate) open: HashMap<Uuid, i32>,
+    /// The Sales order line each assembly order builds.
+    pub(crate) line_of: HashMap<Uuid, Uuid>,
+}
+
+/// The assembly orders of `order`: open units per line and the line each one builds.
 pub(crate) async fn in_assembly_by_line(
     db: &Database,
     scope: Scope,
     order: Uuid,
-) -> Result<HashMap<Uuid, i32>> {
+) -> Result<Assembling> {
     let open: Vec<Record> = records(db)
         .find(doc! {
             "_id.tenantId": scope.tenant.to_string(),
@@ -875,12 +884,14 @@ pub(crate) async fn in_assembly_by_line(
         .await?
         .try_collect()
         .await?;
-    let mut lines = HashMap::new();
+    let mut assembling = Assembling::default();
     for record in open {
-        let sum: &mut i32 = lines.entry(record.line_id).or_default();
+        let id = Uuid::parse_str(&record.key.assembly_order_id).map_err(|_| inconsistent())?;
+        assembling.line_of.insert(id, record.line_id);
+        let sum: &mut i32 = assembling.open.entry(record.line_id).or_default();
         *sum = sum.checked_add(record.open()).ok_or_else(inconsistent)?;
     }
-    Ok(lines)
+    Ok(assembling)
 }
 
 /// Serial numbers assembled for the lines of `order`, oldest first, per line.

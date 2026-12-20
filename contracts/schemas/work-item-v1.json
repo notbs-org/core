@@ -27,6 +27,7 @@
         "area": { "description": "The role whose area owns the item, e.g. purchasing; personal for the person's own (assistant proposals).", "type": "string" },
         "title": { "description": "key is task.<kind>; params fill it; text is the English fallback.", "$ref": "#/$defs/Title" },
         "detail": { "description": "A second line, e.g. the reason an order is blocked (record-stage-v1 reason key) or a mail summary.", "$ref": "#/$defs/Title" },
+        "refs": { "description": "The records the detail is about, as evidence: the reason's record first (e.g. the late purchase order with the supplier's confirmation), then the records it names (e.g. the assembly order).", "type": "array", "items": { "$ref": "record-timeline-v1.json#/$defs/RecordRef" } },
         "due": { "type": "string", "format": "date" },
         "severity": { "$ref": "#/$defs/Severity" },
         "taken_over_by": { "$ref": "#/$defs/TakenOver" },

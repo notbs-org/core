@@ -2,7 +2,9 @@
 //! deliver quotation 12?" and "When can we deliver order 42?". Procurement proposes the date
 //! from stock, open purchase orders and lead times; the answer names every source. For an
 //! order the assistant also prepares setting the order's existing delivery date to that day,
-//! which a person confirms. Asking reserves and orders nothing.
+//! which a person confirms. "Can we deliver order 42 on Friday?" compares that date with the
+//! day asked and names what holds the order up: a late purchase order, or an assembly order
+//! waiting for its last part. Asking reserves and orders nothing.
 use super::{
     actions::{Kind, Prepared, Shape, order_entry, quotation_number},
     process::{Article, Language, Run, chosen, part, quantity, text},
@@ -11,6 +13,8 @@ use super::{
 use crate::workspace::intent;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use time::{Date, Month, OffsetDateTime, Weekday};
 use uuid::Uuid;
 
 const MAX_QUANTITY: u32 = 1000;
@@ -153,8 +157,11 @@ async fn dates(run: &mut Run<'_>, lines: Vec<Value>) -> Result<Option<Value>, St
     }
 }
 
+/// Assembly order numbers by id, where Manufacturing named them.
+type Names = HashMap<String, String>;
+
 /// One source of a line, as `1 EA from stock` or `2 EA on PO-00000007 (confirmed 2027-01-05)`.
-fn source(row: &Value) -> Option<(String, String)> {
+fn source(row: &Value, names: &Names) -> Option<(String, String)> {
     let amount = quantity(&row["quantity"])?;
     let date = text(&row["date"])?;
     Some(match text(&row["source"])? {
@@ -173,6 +180,37 @@ fn source(row: &Value) -> Option<(String, String)> {
             (
                 format!("{amount} on {number} ({english} {date})"),
                 format!("{amount} aus {number} ({german} {date})"),
+            )
+        }
+        "assembly" => {
+            let order = text(&row["assembly_order_id"])
+                .and_then(|id| names.get(id))
+                .map_or("an assembly order", String::as_str);
+            let order_de = text(&row["assembly_order_id"])
+                .and_then(|id| names.get(id))
+                .map_or("einem Montageauftrag", String::as_str);
+            let days = row["lead_time_days"].as_u64()?;
+            let parts = text(&row["parts_date"])?;
+            let latest = &row["latest_part"];
+            let sku = text(&latest["sku"]).unwrap_or("?");
+            let (english, german) = match text(&latest["purchase_order_number"]) {
+                Some(number) if latest["date_basis"] == "confirmed" => (
+                    format!("confirmed on {number} for {parts}"),
+                    format!("auf {number} bestätigt für {parts}"),
+                ),
+                Some(number) => (
+                    format!("expected on {number} on {parts}"),
+                    format!("auf {number} erwartet am {parts}"),
+                ),
+                None => (format!("there on {parts}"), format!("da am {parts}")),
+            };
+            (
+                format!(
+                    "{amount} assembled in {order} by {date}: {sku} {english}, plus {days} days of assembly"
+                ),
+                format!(
+                    "{amount} montiert in {order_de} bis {date}: {sku} {german}, plus {days} Tage Montage"
+                ),
             )
         }
         "new_purchase" => {
@@ -198,12 +236,16 @@ fn reason(code: Option<&str>) -> (&'static str, &'static str) {
             "sein Vorzugslieferant ist kein Lieferant mehr",
         ),
         Some("unknown_article") => ("there is no such article", "es gibt keinen solchen Artikel"),
+        Some("component_undated") => (
+            "a component of its assembly has no date",
+            "ein Bauteil seiner Montage hat keinen Termin",
+        ),
         _ => ("it cannot be known yet", "das ist noch nicht bekannt"),
     }
 }
 
-/// The date and its sources, line by line. Returns the proposed date, if there is one.
-fn say_dates(run: &mut Run<'_>, proposal: &Value) -> Option<String> {
+/// The date and its sources, line by line.
+fn say_lines(run: &mut Run<'_>, proposal: &Value, names: &Names) {
     let mut english = Vec::new();
     let mut german = Vec::new();
     for line in proposal["lines"].as_array().into_iter().flatten() {
@@ -218,7 +260,7 @@ fn say_dates(run: &mut Run<'_>, proposal: &Value) -> Option<String> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(source)
+                    .filter_map(|row| source(row, names))
                     .unzip();
                 english.push(format!("{name}: {date} ({})", en.join(", ")));
                 german.push(format!("{name}: {date} ({})", de.join(", ")));
@@ -236,6 +278,11 @@ fn say_dates(run: &mut Run<'_>, proposal: &Value) -> Option<String> {
             format!("{}.", german.join("; ")),
         );
     }
+}
+
+/// The date and its sources, line by line. Returns the proposed date, if there is one.
+fn say_dates(run: &mut Run<'_>, proposal: &Value) -> Option<String> {
+    say_lines(run, proposal, &Names::new());
     let date = text(&proposal["delivery_date"]).map(str::to_owned);
     match &date {
         Some(date) => run.say(
@@ -345,6 +392,343 @@ pub(super) async fn for_quotation(run: &mut Run<'_>, number: &str) -> Result<(),
     Ok(())
 }
 
+/// Procurement's date for an order: of its open lines once confirmed, else of its goods lines.
+/// `None` after explaining why there is none.
+async fn order_proposal(
+    run: &mut Run<'_>,
+    number: &str,
+    order: &Value,
+    id: Uuid,
+) -> Result<Option<Value>, StatusCode> {
+    let status = text(&order["status"]).unwrap_or("?");
+    match status {
+        "confirmed" => {
+            let (outcome, proposal) = run
+                .read(Tool::OrderDeliveryDate, json!({"order_id": id}))
+                .await?;
+            match outcome {
+                Outcome::Found => Ok(Some(proposal)),
+                Outcome::Forbidden => {
+                    run.refused("Procurement");
+                    Ok(None)
+                }
+                _ => {
+                    run.say(
+                        format!("Inventory has no open lines of order {number}."),
+                        format!("Das Lager kennt keine offenen Positionen von Auftrag {number}."),
+                    );
+                    Ok(None)
+                }
+            }
+        }
+        "draft" => {
+            let lines = match order["lines"].as_array() {
+                Some(_) => goods(&order["lines"]),
+                None => goods(&json!([order["line"]])),
+            };
+            if lines.is_empty() {
+                run.say(
+                    format!("Order {number} has only services; they need no material."),
+                    format!(
+                        "Auftrag {number} enthält nur Dienstleistungen; sie brauchen kein Material."
+                    ),
+                );
+                return Ok(None);
+            }
+            dates(run, lines).await
+        }
+        _ => {
+            run.say(
+                format!("Order {number} is {status}; there is nothing to deliver."),
+                format!("Auftrag {number} ist {status}; es ist nichts zu liefern."),
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// A day in a question: a weekday (the next one, today included), today, tomorrow or a date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Day {
+    Weekday(Weekday),
+    Today,
+    Tomorrow,
+    Date(Date),
+    /// Day and month: this year, or next year once it has passed.
+    OfMonth(u8, Month),
+}
+
+impl Day {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let text = ["the ", "den ", "dem "]
+            .iter()
+            .find_map(|article| text.strip_prefix(article))
+            .unwrap_or(text);
+        let weekday = match text {
+            "monday" | "montag" => Some(Weekday::Monday),
+            "tuesday" | "dienstag" => Some(Weekday::Tuesday),
+            "wednesday" | "mittwoch" => Some(Weekday::Wednesday),
+            "thursday" | "donnerstag" => Some(Weekday::Thursday),
+            "friday" | "freitag" => Some(Weekday::Friday),
+            "saturday" | "samstag" | "sonnabend" => Some(Weekday::Saturday),
+            "sunday" | "sonntag" => Some(Weekday::Sunday),
+            _ => None,
+        };
+        if let Some(weekday) = weekday {
+            return Some(Self::Weekday(weekday));
+        }
+        match text {
+            "today" | "heute" => return Some(Self::Today),
+            "tomorrow" | "morgen" => return Some(Self::Tomorrow),
+            _ => {}
+        }
+        let number = |part: &str, len: std::ops::RangeInclusive<usize>| {
+            (len.contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| part.parse::<u16>().ok())
+                .flatten()
+        };
+        let month = |value: u16| Month::try_from(u8::try_from(value).ok()?).ok();
+        // 2026-12-25
+        let parts: Vec<&str> = text.split('-').collect();
+        if let [year, m, d] = parts[..] {
+            let date = Date::from_calendar_date(
+                i32::from(number(year, 4..=4)?),
+                month(number(m, 2..=2)?)?,
+                u8::try_from(number(d, 2..=2)?).ok()?,
+            )
+            .ok()?;
+            return Some(Self::Date(date));
+        }
+        // 25.12.2026 or 25.12.
+        let parts: Vec<&str> = text.split('.').collect();
+        match parts[..] {
+            [d, m, ""] => {
+                let (d, m) = (
+                    u8::try_from(number(d, 1..=2)?).ok()?,
+                    month(number(m, 1..=2)?)?,
+                );
+                // A day that exists in some year.
+                Date::from_calendar_date(2024, m, d).ok()?;
+                Some(Self::OfMonth(d, m))
+            }
+            [d, m, year] => Date::from_calendar_date(
+                i32::from(number(year, 4..=4)?),
+                month(number(m, 1..=2)?)?,
+                u8::try_from(number(d, 1..=2)?).ok()?,
+            )
+            .ok()
+            .map(Self::Date),
+            _ => None,
+        }
+    }
+
+    /// The calendar day meant on `today`.
+    fn on(self, today: Date) -> Option<Date> {
+        match self {
+            Self::Today => Some(today),
+            Self::Tomorrow => today.next_day(),
+            Self::Date(date) => Some(date),
+            Self::Weekday(weekday) => {
+                let mut day = today;
+                while day.weekday() != weekday {
+                    day = day.next_day()?;
+                }
+                Some(day)
+            }
+            Self::OfMonth(d, m) => {
+                let this = Date::from_calendar_date(today.year(), m, d).ok();
+                match this {
+                    Some(date) if date >= today => Some(date),
+                    _ => Date::from_calendar_date(today.year() + 1, m, d).ok(),
+                }
+            }
+        }
+    }
+}
+
+/// "Can we deliver order 42 on Friday?": the prefix, what may join the number and the day, the
+/// suffix and the language.
+const ON_DAY: &[(&str, &[&str], &str, Language)] = &[
+    (
+        "can we deliver order ",
+        &["on ", "by "],
+        "",
+        Language::English,
+    ),
+    (
+        "could we deliver order ",
+        &["on ", "by "],
+        "",
+        Language::English,
+    ),
+    ("can we ship order ", &["on ", "by "], "", Language::English),
+    (
+        "can order ",
+        &[
+            "be delivered on ",
+            "be delivered by ",
+            "ship on ",
+            "ship by ",
+        ],
+        "",
+        Language::English,
+    ),
+    (
+        "können wir auftrag ",
+        &["am ", "bis zum ", "bis "],
+        " liefern",
+        Language::German,
+    ),
+    (
+        "könnten wir auftrag ",
+        &["am ", "bis zum ", "bis "],
+        " liefern",
+        Language::German,
+    ),
+    (
+        "kann auftrag ",
+        &["am ", "bis zum ", "bis "],
+        " geliefert werden",
+        Language::German,
+    ),
+];
+
+/// "Can we deliver order 42 on Friday?" in lower case: the order number and the day.
+pub(super) fn on_day(lower: &str) -> Option<(String, Day, Language)> {
+    ON_DAY.iter().find_map(|(prefix, joins, suffix, language)| {
+        let rest = lower.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        let rest = rest.strip_prefix("nr. ").unwrap_or(rest);
+        let (number, rest) = rest.split_once(' ')?;
+        let day = joins
+            .iter()
+            .find_map(|join| rest.strip_prefix(join))
+            .and_then(Day::parse)?;
+        Some((super::tools::order_number(number)?, day, *language))
+    })
+}
+
+fn weekday_name(day: Date, language: Language) -> &'static str {
+    let index = usize::from(day.weekday().number_days_from_monday());
+    match language {
+        Language::English => [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ][index],
+        Language::German => [
+            "Montag",
+            "Dienstag",
+            "Mittwoch",
+            "Donnerstag",
+            "Freitag",
+            "Samstag",
+            "Sonntag",
+        ][index],
+    }
+}
+
+/// The assembly orders a proposal names, by number, read from Manufacturing.
+async fn assembly_names(
+    run: &mut Run<'_>,
+    proposal: &Value,
+    order: Uuid,
+) -> Result<Names, StatusCode> {
+    let assembled = proposal["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|line| line["sources"].as_array().into_iter().flatten())
+        .any(|source| source["source"] == "assembly");
+    if !assembled || !run.owners.serves(Tool::AssemblyOrders.owner()) {
+        return Ok(Names::new());
+    }
+    let (outcome, page) = run
+        .read(Tool::AssemblyOrders, json!({"sales_order_id": order}))
+        .await?;
+    if outcome != Outcome::Found {
+        return Ok(Names::new());
+    }
+    Ok(page["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                text(&item["id"])?.to_owned(),
+                text(&item["assembly_order_number"])?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
+/// "Can we deliver order 42 on Friday?": yes or no from Procurement's date for the order, with
+/// every line's date and what it comes from, and the next step when it is no.
+pub(super) async fn order_on_day(
+    run: &mut Run<'_>,
+    number: &str,
+    day: Day,
+) -> Result<(), StatusCode> {
+    if !run.granted.contains(&Tool::OrderDeliveryDate.catalog()) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let today = OffsetDateTime::now_utc().date();
+    let asked = day.on(today).ok_or(StatusCode::BAD_REQUEST)?;
+    let Some(order) = order_entry(run, number).await? else {
+        return Ok(());
+    };
+    let id = order["id"]
+        .as_str()
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let Some(proposal) = order_proposal(run, number, &order, id).await? else {
+        return Ok(());
+    };
+    let names = assembly_names(run, &proposal, id).await?;
+    let (en_day, de_day) = (
+        format!("{} {asked}", weekday_name(asked, Language::English)),
+        format!("{} {asked}", weekday_name(asked, Language::German)),
+    );
+    let earliest = text(&proposal["delivery_date"]);
+    match earliest {
+        Some(date) if date <= asked.to_string().as_str() => run.say(
+            format!("Yes. Order {number} can be delivered on {en_day}: everything is there by {date}."),
+            format!("Ja. Auftrag {number} kann am {de_day} geliefert werden: alles ist bis {date} da."),
+        ),
+        Some(date) => run.say(
+            format!("No. Order {number} can be delivered on {date} at the earliest, after {en_day}."),
+            format!("Nein. Auftrag {number} kann frühestens am {date} geliefert werden, nach {de_day}."),
+        ),
+        None => run.say(
+            format!("Order {number} cannot be dated yet, so {en_day} cannot be promised."),
+            format!("Auftrag {number} lässt sich noch nicht terminieren; {de_day} kann nicht zugesagt werden."),
+        ),
+    }
+    say_lines(run, &proposal, &names);
+    if let Some(agreed) = text(&order["delivery_date"]) {
+        run.say(
+            format!("The agreed delivery date is {agreed}."),
+            format!("Vereinbart ist der {agreed}."),
+        );
+    }
+    if let Some(date) = earliest.filter(|date| *date > asked.to_string().as_str()) {
+        run.say(
+            format!(
+                "Next: propose {date} to the customer (\"Propose a delivery date for order {number}\") or ask the supplier to deliver earlier. Asking changed nothing."
+            ),
+            format!(
+                "Nächster Schritt: dem Kunden den {date} vorschlagen („Liefertermin für Auftrag {number} vorschlagen“) oder den Lieferanten um frühere Lieferung bitten. Die Frage hat nichts geändert."
+            ),
+        );
+    }
+    Ok(())
+}
+
 /// "When can we deliver order 42?": the date, and with `propose` a prepared change of the
 /// order's delivery date to it.
 pub(super) async fn prepare_order(
@@ -363,53 +747,8 @@ pub(super) async fn prepare_order(
     let revision = order["revision"]
         .as_u64()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let status = text(&order["status"]).unwrap_or("?");
-    let proposal = match status {
-        "confirmed" => {
-            let (outcome, proposal) = run
-                .read(Tool::OrderDeliveryDate, json!({"order_id": id}))
-                .await?;
-            match outcome {
-                Outcome::Found => proposal,
-                Outcome::Forbidden => {
-                    run.refused("Procurement");
-                    return Ok(());
-                }
-                _ => {
-                    run.say(
-                        format!("Inventory has no open lines of order {number}."),
-                        format!("Das Lager kennt keine offenen Positionen von Auftrag {number}."),
-                    );
-                    return Ok(());
-                }
-            }
-        }
-        "draft" => {
-            let lines = match order["lines"].as_array() {
-                Some(_) => goods(&order["lines"]),
-                None => goods(&json!([order["line"]])),
-            };
-            if lines.is_empty() {
-                run.say(
-                    format!("Order {number} has only services; they need no material."),
-                    format!(
-                        "Auftrag {number} enthält nur Dienstleistungen; sie brauchen kein Material."
-                    ),
-                );
-                return Ok(());
-            }
-            let Some(proposal) = dates(run, lines).await? else {
-                return Ok(());
-            };
-            proposal
-        }
-        _ => {
-            run.say(
-                format!("Order {number} is {status}; there is nothing to deliver."),
-                format!("Auftrag {number} ist {status}; es ist nichts zu liefern."),
-            );
-            return Ok(());
-        }
+    let Some(proposal) = order_proposal(run, number, &order, id).await? else {
+        return Ok(());
     };
     let Some(date) = say_dates(run, &proposal) else {
         return Ok(());
@@ -546,5 +885,51 @@ mod tests {
             [json!({"sku": "NM-1000", "product_revision": "A",
                     "quantity": {"value": "2", "unit": "EA"}})]
         );
+    }
+
+    #[test]
+    fn a_day_in_a_question_is_a_weekday_today_tomorrow_or_a_date() {
+        let monday = Date::from_calendar_date(2026, Month::December, 21).unwrap();
+        let friday = Date::from_calendar_date(2026, Month::December, 25).unwrap();
+        let (number, day, language) = on_day("können wir auftrag 42 am freitag liefern").unwrap();
+        assert_eq!(
+            (number.as_str(), language),
+            ("SO-00000042", Language::German)
+        );
+        assert_eq!(day.on(monday), Some(friday));
+        assert_eq!(day.on(friday), Some(friday));
+        for (question, expected) in [
+            ("can we deliver order 42 on friday", friday),
+            ("can we deliver order so-00000042 by 2026-12-25", friday),
+            (
+                "can order 42 be delivered on tomorrow",
+                monday.next_day().unwrap(),
+            ),
+            ("kann auftrag 42 bis zum 25.12. geliefert werden", friday),
+            ("können wir auftrag 42 bis 25.12.2026 liefern", friday),
+            ("können wir auftrag nr. 42 heute liefern", monday),
+        ] {
+            let found = on_day(question).map(|(_, day, _)| day.on(monday));
+            if question.ends_with("heute liefern") {
+                // Without "am" or "bis" it is not this question.
+                assert_eq!(found, None, "{question}");
+            } else {
+                assert_eq!(found, Some(Some(expected)), "{question}");
+            }
+        }
+        // A passed day and month is next year's.
+        let (_, day, _) = on_day("kann auftrag 42 am 01.01. geliefert werden").unwrap();
+        assert_eq!(
+            day.on(monday),
+            Date::from_calendar_date(2027, Month::January, 1).ok()
+        );
+        for other in [
+            "can we deliver order 42",
+            "can we deliver order 42 on someday",
+            "können wir auftrag 42 am 31.02. liefern",
+            "can we deliver order x on friday",
+        ] {
+            assert_eq!(on_day(other), None, "{other}");
+        }
     }
 }

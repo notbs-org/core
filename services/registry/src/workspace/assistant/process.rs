@@ -91,6 +91,8 @@ enum Question {
     DeliveryDate(u32, Article),
     /// When the goods of a quotation could be delivered.
     QuotationDeliveryDate(String),
+    /// Whether a Sales order, by its business number, can be delivered on a day.
+    OrderOnDay(String, delivery::Day),
     /// What is below its minimum stock and what to buy.
     Reorder,
 }
@@ -116,6 +118,7 @@ impl Recognized {
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) => Tool::ArticleStock,
             Question::DeliveryDate(..) | Question::QuotationDeliveryDate(_) => Tool::DeliveryDate,
+            Question::OrderOnDay(..) => Tool::OrderDeliveryDate,
             Question::Reorder => Tool::ReorderProposal,
         }
     }
@@ -125,6 +128,8 @@ impl Recognized {
         owners.serves(self.primary().owner())
             && (!matches!(self.question, Question::QuotationDeliveryDate(_))
                 || owners.serves(Tool::QuotationByNumber.owner()))
+            && (!matches!(self.question, Question::OrderOnDay(..))
+                || owners.serves(Tool::SalesOrderByNumber.owner()))
     }
 }
 
@@ -264,6 +269,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
         return Some(Recognized {
             question: Question::LatePurchaseOrders,
             language: *language,
+        });
+    }
+    if let Some((number, day, language)) = delivery::on_day(&lower) {
+        return Some(Recognized {
+            question: Question::OrderOnDay(number, day),
+            language,
         });
     }
     if let Some(language) = stock::reorder_question(&lower) {
@@ -490,6 +501,9 @@ pub(in crate::workspace) async fn answer(
             delivery::for_quotation(&mut run, &number).await?;
         }
         Question::Reorder => stock::answer_reorder(&mut run).await?,
+        Question::OrderOnDay(number, day) => {
+            delivery::order_on_day(&mut run, &number, day).await?;
+        }
     }
     Ok(run.finish())
 }

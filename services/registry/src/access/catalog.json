@@ -172,7 +172,8 @@
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
       "documents.metadata.write", "documents.link.write", "documents.mail.read", "documents.mail.send",
       "documents.mail.process",
-      "manufacturing.assembly-order.read"
+      "manufacturing.assembly-order.read",
+      "procurement.purchase-order.read"
     ]},
     {"id": "purchasing", "name": "Purchasing", "de": "Einkauf", "permissions": [
       "procurement.proposal.read", "procurement.proposal.terms.write", "procurement.manual-draft.read",

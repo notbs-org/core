@@ -908,12 +908,22 @@ paths:
         for the order are read with the caller's token (procurement.purchase-order.read and
         inventory.reservation.read): a part neither reserved nor ordered blocks the order; a
         purchase order due after the delivery date, an overdue purchase order, a passed
-        delivery date or an overdue invoice put it at risk. Facts that cannot be read are
-        named in incomplete. next_step is a short hint derived from the same facts, most
+        delivery date or an overdue invoice put it at risk. A line built by an open assembly
+        order is at risk when the assembly is ready after the delivery date
+        (sales-order.reason.assembly-after-due): Procurement's delivery date proposal for the
+        order dates it as the day its last component is there plus the assembly lead time, and
+        Manufacturing names the assembly order (manufacturing.assembly-order.read; without it
+        the reason has no number). Its params name assembly_order, ready_date, due_date, part,
+        supply_date, date_basis, purchase_order and lead_time_days; record is the purchase order
+        holding the part up and refs the assembly order. That purchase order adds no second
+        reason. The severity starts with the order's confirmation, so a repeated supplier
+        confirmation is the same exception. Facts that cannot be read are named in incomplete. next_step is a short hint derived from the same facts, most
         pressing first: confirm a draft, order a part nobody ordered (sku, missing), send a
         drafted purchase order (supplier), ask the supplier of a purchase order due after the
-        delivery date or overdue (purchase_order, supplier, supply_date, due_date), agree a new
-        date or ship a late order, remind an overdue invoice; else the stage's own step (wait
+        delivery date or overdue (purchase_order, supplier, supply_date, due_date), propose
+        the ready date of a late assembly as the new delivery date (sales-order.next.propose-date:
+        ready_date, due_date, purchase_order, supplier, part), agree a new date or ship a late
+        order, remind an overdue invoice; else the stage's own step (wait
         for goods, ship, invoice, wait for payment). assignee names who took the card's current step over (Registry's
         work items, read with the caller's token; left out when Registry is not there). Columns
         and summary count the orders matching customer_id and the due range; stage and severity

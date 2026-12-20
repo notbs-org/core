@@ -60,6 +60,9 @@ struct Line {
     /// The assembly order that consumes this component; the line is no Sales order line.
     #[serde(skip_serializing_if = "Option::is_none")]
     assembly_order_id: Option<Uuid>,
+    /// The Sales order line that assembly order builds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assembly_line_id: Option<Uuid>,
 }
 
 fn pieces(value: i32) -> Option<Quantity> {
@@ -121,6 +124,7 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
         in_stock: in_stock.map(pieces).map(|q| q.ok_or(())).transpose()?,
         available: pieces(available).ok_or(())?,
         in_assembly: None,
+        assembly_line_id: None,
         assembly_order_id: row
             .get_str("assemblyOrderId")
             .ok()
@@ -211,9 +215,12 @@ pub(crate) async fn get(
         if let Some(mut line) =
             line(row, balance.as_ref()).map_err(|()| StatusCode::SERVICE_UNAVAILABLE)?
         {
-            if let Some(n) = assembling.get(&line.line_id).filter(|n| **n > 0) {
+            if let Some(n) = assembling.open.get(&line.line_id).filter(|n| **n > 0) {
                 line.in_assembly = Some(pieces(*n).ok_or(StatusCode::SERVICE_UNAVAILABLE)?);
             }
+            line.assembly_line_id = line
+                .assembly_order_id
+                .and_then(|order| assembling.line_of.get(&order).copied());
             lines.push(line);
         }
     }

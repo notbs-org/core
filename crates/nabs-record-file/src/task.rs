@@ -30,6 +30,10 @@ pub struct WorkItem {
     /// A second line, e.g. why an order is blocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<Title>,
+    /// The records the detail is about, as evidence: e.g. the late purchase order with the
+    /// supplier's confirmation and the assembly order it holds up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<RecordRef>,
     /// `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
@@ -70,6 +74,7 @@ mod tests {
                 text: "Confirm order".into(),
             },
             detail: None,
+            refs: Vec::new(),
             due: None,
             severity: Severity::Info,
             taken_over_by: None,

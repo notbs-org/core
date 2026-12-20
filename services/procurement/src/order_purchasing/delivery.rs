@@ -6,7 +6,13 @@
 //! supplier's lead time). Received goods go to the orders already waiting for the article
 //! first, so a new line queues behind them; an order line keeps its place in Inventory's queue.
 //! Without a lead time the new purchase has no date, and the line date is unknown rather than
-//! guessed. The order date is the latest line date. Computing it reads and reserves nothing.
+//! guessed. For a confirmed order the open purchase orders are the plan: a new purchase only
+//! dates what no existing supply covers, so a supplier's later date shows instead of being
+//! hidden by a purchase nobody placed.
+//!
+//! Pieces an open assembly order builds are not bought: they are there when the assembly order's
+//! last component is there, plus the assembly lead time. The order date is the latest line date.
+//! Computing it reads and reserves nothing.
 use super::Pieces;
 use crate::terms::Supplier;
 use jiff::{ToSpan, civil::Date};
@@ -67,6 +73,27 @@ pub(crate) enum Source {
         supplier: Supplier,
         lead_time_days: u16,
     },
+    /// Built by an open assembly order: its last component's day plus the assembly lead time.
+    Assembly {
+        quantity: Pieces,
+        date: String,
+        assembly_order_id: Uuid,
+        lead_time_days: u16,
+        /// The day the last component is there.
+        parts_date: String,
+        /// That component, and the purchase order it comes on, if it does.
+        latest_part: LatestPart,
+    },
+}
+
+/// The component of an assembly order that is there last.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct LatestPart {
+    pub sku: String,
+    pub product_revision: Option<String>,
+    pub purchase_order_id: Option<Uuid>,
+    pub purchase_order_number: Option<String>,
+    pub date_basis: Option<DateBasis>,
 }
 
 /// Why a line has no date.
@@ -79,6 +106,9 @@ pub(crate) enum Undated {
     NoLeadTime,
     /// The preferred supplier is no longer a supplier of this company.
     SupplierUnavailable,
+    /// A component of an assembly order for the line has no date.
+    #[serde(rename = "component_undated")]
+    Component,
 }
 
 /// What one line needs and what can serve it.
@@ -92,6 +122,9 @@ pub(crate) struct Demand<'a> {
     pub supply: &'a [Supply],
     /// The preferred supplier and its lead time, for buying new.
     pub purchase: Result<(&'a Supplier, u16), Undated>,
+    /// Whether buying new may beat existing supply that covers the line: for a question, not
+    /// for a confirmed order, whose open purchase orders are its plan.
+    pub rebuy: bool,
 }
 
 /// The date of one line and the figures it is made of.
@@ -180,7 +213,7 @@ pub(crate) fn line_date(today: Date, demand: Demand<'_>) -> LineDate {
         (supplier, days, date)
     });
     match (existing, &bought) {
-        (Some(date), Ok((_, _, Some(new)))) if date > *new => {}
+        (Some(date), Ok((_, _, Some(new)))) if demand.rebuy && date > *new => {}
         (Some(date), _) => {
             sources.extend(taken.iter().map(|(supply, n)| used(today, supply, *n)));
             return LineDate {
@@ -217,6 +250,69 @@ pub(crate) fn line_date(today: Date, demand: Demand<'_>) -> LineDate {
             sources,
         },
     }
+}
+
+/// When an assembly order builds `quantity` pieces: the day its last component is there (today
+/// at the earliest) plus `lead_time_days`. `components` are its dated component lines.
+pub(crate) fn assembly(
+    today: Date,
+    quantity: i64,
+    assembly_order_id: Uuid,
+    lead_time_days: u16,
+    components: &[(&str, Option<&str>, &LineDate)],
+) -> Result<Source, Undated> {
+    let mut latest: Option<(Date, usize)> = None;
+    for (index, (_, _, line)) in components.iter().enumerate() {
+        let date = line.date.ok_or(Undated::Component)?;
+        if latest.is_none_or(|(day, _)| date > day) {
+            latest = Some((date, index));
+        }
+    }
+    let parts_date = latest.map_or(today, |(date, _)| date.max(today));
+    let date = parts_date
+        .checked_add(i64::from(lead_time_days).days())
+        .map_err(|_| Undated::Component)?;
+    let latest_part = match latest.map(|(_, index)| components[index]) {
+        Some((sku, product_revision, line)) => {
+            // The source that comes last is the one that holds the component up.
+            let late = line
+                .sources
+                .iter()
+                .filter_map(|source| match source {
+                    Source::PurchaseOrder {
+                        date,
+                        date_basis,
+                        purchase_order_id,
+                        purchase_order_number,
+                        ..
+                    } => Some((date, *date_basis, *purchase_order_id, purchase_order_number)),
+                    _ => None,
+                })
+                .max_by(|a, b| a.0.cmp(b.0));
+            LatestPart {
+                sku: sku.to_owned(),
+                product_revision: product_revision.map(str::to_owned),
+                purchase_order_id: late.map(|late| late.2),
+                purchase_order_number: late.and_then(|late| late.3.clone()),
+                date_basis: late.map(|late| late.1),
+            }
+        }
+        None => LatestPart {
+            sku: String::new(),
+            product_revision: None,
+            purchase_order_id: None,
+            purchase_order_number: None,
+            date_basis: None,
+        },
+    };
+    Ok(Source::Assembly {
+        quantity: pieces(quantity),
+        date: date.to_string(),
+        assembly_order_id,
+        lead_time_days,
+        parts_date: parts_date.to_string(),
+        latest_part,
+    })
 }
 
 /// The date of the whole order: the latest line date, unknown if any line is unknown.
@@ -277,6 +373,7 @@ mod tests {
                 ahead,
                 supply,
                 purchase,
+                rebuy: true,
             },
         )
     }
@@ -366,6 +463,7 @@ mod tests {
                 ahead: 0,
                 supply: &[],
                 purchase: Err(Undated::NoLeadTime),
+                rebuy: true,
             },
         );
         assert_eq!(reserved.date, Some(TODAY));
@@ -373,6 +471,106 @@ mod tests {
         assert_eq!(
             order_date(&[first, reserved, second]),
             Some(Date::constant(2026, 12, 18))
+        );
+    }
+
+    #[test]
+    fn an_order_keeps_its_open_purchase_orders_instead_of_buying_again() {
+        let supplier = supplier();
+        // The supplier confirmed two days after the lead time; buying new would be earlier.
+        let late = [order(7, Date::constant(2026, 12, 24), 1, true)];
+        let demand = |rebuy| Demand {
+            reserved: 0,
+            need: 1,
+            ahead: 0,
+            supply: &late,
+            purchase: Ok((&supplier, 7)),
+            rebuy,
+        };
+        assert_eq!(
+            line_date(TODAY, demand(true)).date,
+            Some(Date::constant(2026, 12, 22))
+        );
+        let planned = line_date(TODAY, demand(false));
+        assert_eq!(planned.date, Some(Date::constant(2026, 12, 24)));
+        assert!(matches!(
+            planned.sources[..],
+            [Source::PurchaseOrder {
+                date_basis: DateBasis::Confirmed,
+                ..
+            }]
+        ));
+        // What nothing covers is still bought new.
+        let short = line_date(
+            TODAY,
+            Demand {
+                need: 3,
+                ..demand(false)
+            },
+        );
+        assert_eq!(short.date, Some(Date::constant(2026, 12, 22)));
+    }
+
+    #[test]
+    fn an_assembly_is_ready_the_lead_time_after_its_last_component() {
+        let supplier = supplier();
+        let motor = date(
+            1,
+            0,
+            &[order(7, Date::constant(2026, 12, 24), 1, true)],
+            Ok((&supplier, 30)),
+        );
+        let frame = date(1, 0, &[stock(1)], Ok((&supplier, 30)));
+        let built = assembly(
+            TODAY,
+            2,
+            Uuid::from_u128(40),
+            2,
+            &[
+                ("SPR-FRAME", None, &frame),
+                ("SPR-MOTOR", Some("A"), &motor),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            built,
+            Source::Assembly {
+                quantity: Pieces(2),
+                date: "2026-12-26".into(),
+                assembly_order_id: Uuid::from_u128(40),
+                lead_time_days: 2,
+                parts_date: "2026-12-24".into(),
+                latest_part: LatestPart {
+                    sku: "SPR-MOTOR".into(),
+                    product_revision: Some("A".into()),
+                    purchase_order_id: Some(Uuid::from_u128(7)),
+                    purchase_order_number: Some("PO-00000007".into()),
+                    date_basis: Some(DateBasis::Confirmed),
+                },
+            }
+        );
+        // Everything reserved: the lead time from today. A component without a date: no date.
+        let Source::Assembly { date: ready, .. } = assembly(
+            TODAY,
+            1,
+            Uuid::from_u128(40),
+            2,
+            &[("SPR-FRAME", None, &frame)],
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(ready, "2026-12-17");
+        let undated = date(1, 0, &[], Err(Undated::NoLeadTime));
+        assert_eq!(
+            assembly(
+                TODAY,
+                1,
+                Uuid::from_u128(40),
+                2,
+                &[("SPR-X", None, &undated)]
+            ),
+            Err(Undated::Component)
         );
     }
 }

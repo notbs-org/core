@@ -766,7 +766,7 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
         }],
         Tool::DeliveryDate | Tool::OrderDeliveryDate => {
             let order = canonical(&data["sales_order_id"]);
-            vec![Citation {
+            let mut cited = vec![Citation {
                 service: Owner::Procurement.service(),
                 resource: "delivery_date_proposal",
                 id: order.map(|id| id.to_string()).unwrap_or_default(),
@@ -777,7 +777,23 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
                 page: None,
                 support: None,
                 basis: Basis::CurrentFact,
-            }]
+            }];
+            // The purchase orders a date rests on, also the one holding up an assembly.
+            for source in list(data, "lines").flat_map(|line| list(line, "sources")) {
+                let row = if source["source"] == "assembly" {
+                    &source["latest_part"]
+                } else {
+                    source
+                };
+                let mut row = row.clone();
+                row["sales_order_id"] = data["sales_order_id"].clone();
+                if let Some(found) = purchase_order(&row)
+                    && !cited.iter().any(|seen| seen.id == found.id)
+                {
+                    cited.push(found);
+                }
+            }
+            cited
         }
         Tool::InvoiceByNumber => canonical(&data["id"])
             .into_iter()

@@ -224,6 +224,8 @@ def initialize():
                 *quote_permissions, "sales.order.read", "sales.order.draft.create", "sales.order.confirm",
                 "sales.invoice.issue", "sales.invoice.read", "sales.payment.record", "sales.invoice.export",
                 "sales.order.service-done", "master-data.partner.read", "master-data.article.read",
+                # What holds an order up: its purchase orders, reservations and assembly orders.
+                PURCHASE_READ, "inventory.reservation.read", "manufacturing.assembly-order.read",
             ]},
         ]},
         "synthetic-reader": {"actor_id": "254474cf-c105-473e-9843-38dd023d8a39",

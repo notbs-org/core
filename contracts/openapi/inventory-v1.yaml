@@ -2228,6 +2228,7 @@ components:
               available: { $ref: '#/components/schemas/CoverageQuantity', description: Free pieces of the offered release or a newer minor of the same article and major. }
               in_assembly: { $ref: '#/components/schemas/CoverageQuantity', description: Pieces open assembly orders build for the line; they are not bought. }
               assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: The assembly order this component line feeds; it is no Sales order line. }
+              assembly_line_id: { $ref: '#/components/schemas/CanonicalId', description: The Sales order line that assembly order builds. }
     ReceiptQuantity:
       description: Whole pieces in the count unit.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'

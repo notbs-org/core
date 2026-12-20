@@ -2,13 +2,13 @@
   "kind": "sales-order",
   "columns": [
     { "id": "received", "key": "sales-order.stage.received", "text": "Order received", "count": 1 },
-    { "id": "procurement", "key": "sales-order.stage.procurement", "text": "Procurement", "count": 1 },
+    { "id": "procurement", "key": "sales-order.stage.procurement", "text": "Procurement", "count": 2 },
     { "id": "shipment", "key": "sales-order.stage.shipment", "text": "Shipment", "count": 0 },
     { "id": "invoicing", "key": "sales-order.stage.invoicing", "text": "Invoicing", "count": 0 },
     { "id": "payment", "key": "sales-order.stage.payment", "text": "Payment", "count": 0 },
     { "id": "done", "key": "sales-order.stage.done", "text": "Done", "count": 0 }
   ],
-  "summary": { "ok": 1, "at_risk": 0, "blocked": 1 },
+  "summary": { "ok": 1, "at_risk": 1, "blocked": 1 },
   "items": [
     {
       "record": { "kind": "sales-order", "id": "6d1f1d3e-4b8c-4f0a-9a51-2f6f1b0c0a12", "number": "SO-00000012" },
@@ -32,6 +32,34 @@
         "key": "sales-order.next.order-part",
         "params": { "sku": "BRG-6204", "missing": "4", "more_parts": "0" },
         "text": "Order 4 x BRG-6204: nobody reserved or ordered it yet; create the purchase order from the purchase proposal"
+      }
+    },
+    {
+      "record": { "kind": "sales-order", "id": "7e2a2e4f-5c9d-4a1b-8b62-3a7a2c1d1b23", "number": "SO-00000042" },
+      "title": "Synthetic Customer",
+      "subtitle": "49800.00 EUR",
+      "stage": "procurement",
+      "severity": "at_risk",
+      "severity_since": "2026-12-10T09:00:00Z",
+      "reasons": [
+        {
+          "severity": "at_risk", "key": "sales-order.reason.assembly-after-due",
+          "params": {
+            "assembly_order": "AO-00000012", "ready_date": "2027-01-07", "due_date": "2027-01-05", "part": "SPR-2005",
+            "supply_date": "2027-01-05", "date_basis": "confirmed", "purchase_order": "PO-00000031", "lead_time_days": "2"
+          },
+          "text": "Assembly order AO-00000012 is ready on 2027-01-07 after the delivery date 2027-01-05: SPR-2005 arrives on 2027-01-05 (confirmed on PO-00000031), plus 2 days of assembly",
+          "record": { "kind": "order-purchase-order", "id": "1c8b4d3f-6e5a-4f8b-9d2c-0f3e4a5b6c7d", "number": "PO-00000031" },
+          "refs": [{ "kind": "assembly-order", "id": "2d9c5e4a-7f6b-4a9c-8e3d-1a4f5b6c7d8e", "number": "AO-00000012" }]
+        }
+      ],
+      "due": "2027-01-05",
+      "progress": { "done": 1, "total": 3 },
+      "file": "/v1/sales/orders/7e2a2e4f-5c9d-4a1b-8b62-3a7a2c1d1b23/file",
+      "next_step": {
+        "key": "sales-order.next.propose-date",
+        "params": { "ready_date": "2027-01-07", "due_date": "2027-01-05", "purchase_order": "PO-00000031", "supplier": "Synthetic Drives", "part": "SPR-2005" },
+        "text": "Propose 2027-01-07 as the new delivery date to the customer, or ask Synthetic Drives to deliver SPR-2005 earlier"
       }
     }
   ],

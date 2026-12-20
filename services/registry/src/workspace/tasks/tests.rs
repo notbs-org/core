@@ -307,6 +307,56 @@ fn board_cards_become_confirm_blocked_and_at_risk_items() {
 }
 
 #[test]
+fn a_late_assembly_part_is_one_at_risk_item_with_its_evidence() {
+    let po = Uuid::from_u128(40).to_string();
+    let ao = Uuid::from_u128(60).to_string();
+    let card = json!({
+        "record": {"kind": "sales-order", "id": Uuid::from_u128(3).to_string(), "number": "SO-00000003"},
+        "title": "Synthetic Customer",
+        "stage": "procurement",
+        "severity": "at_risk",
+        "severity_since": "2026-03-01T10:00:00Z",
+        "reasons": [{
+            "severity": "at_risk", "key": "sales-order.reason.assembly-after-due",
+            "params": {"assembly_order": "AO-00000012", "ready_date": "2026-04-01", "due_date": "2026-03-30",
+                       "part": "SPR-2005", "supply_date": "2026-03-30", "date_basis": "confirmed",
+                       "purchase_order": "PO-00000007", "lead_time_days": "2"},
+            "text": "Assembly order AO-00000012 is ready on 2026-04-01 after the delivery date 2026-03-30",
+            "record": {"kind": "order-purchase-order", "id": po, "number": "PO-00000007"},
+            "refs": [{"kind": "assembly-order", "id": ao, "number": "AO-00000012"}]
+        }],
+        "due": "2026-03-30",
+        "file": ""
+    });
+    // The order shows on both boards it is read from: still one item.
+    let board = json!({"items": [card.clone(), card], "truncated": false, "incomplete": []});
+    let (open, _) = sources::orders(&board, &now()).unwrap();
+    let mut ids: Vec<&str> = open.iter().map(|o| o.item.id.as_str()).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), 1);
+    let item = &open[0].item;
+    assert_eq!(item.kind, "sales-order-at-risk");
+    assert_eq!(item.area, "sales");
+    assert_eq!(
+        item.detail.as_ref().unwrap().key,
+        "sales-order.reason.assembly-after-due"
+    );
+    let evidence: Vec<(&str, Option<&str>)> = item
+        .refs
+        .iter()
+        .map(|r| (r.kind.as_str(), r.number.as_deref()))
+        .collect();
+    assert_eq!(
+        evidence,
+        [
+            ("order-purchase-order", Some("PO-00000007")),
+            ("assembly-order", Some("AO-00000012"))
+        ]
+    );
+    assert_eq!(item.since.as_deref(), Some("2026-03-01T10:00:00Z"));
+}
+
+#[test]
 fn quotations_invoices_and_proposals() {
     let quotation = json!({
         "id": Uuid::from_u128(7).to_string(), "status": "accepted", "quotation_number": "SQ-00000007",
