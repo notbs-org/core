@@ -5,6 +5,7 @@
 //! one names a Master Data article and is priced from its Master Data sales price and its
 //! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
 use crate::domain::{ArticleVersion, CreateDraft, Customer, PriceBreak, Product};
+use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use nabs_identity::Scope;
@@ -32,13 +33,13 @@ pub(crate) async fn resolve(
     headers: &HeaderMap,
     scope: Scope,
     draft: &CreateDraft,
-) -> Result<(Customer, Product), StatusCode> {
+) -> Result<(Customer, Product), Refusal> {
     let wanted = [(draft.sku.as_str(), Some(draft.product_revision.as_str()))];
     let (customer, products) = snapshots(headers, scope, draft.customer_id, &wanted).await?;
     let product = products
         .into_iter()
         .find(|product| product.is(&draft.sku, Some(&draft.product_revision)))
-        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+        .ok_or(Refusal::from(StatusCode::UNPROCESSABLE_ENTITY))?;
     Ok((customer, product))
 }
 
@@ -61,7 +62,7 @@ pub(crate) async fn snapshots(
     scope: Scope,
     customer_id: Uuid,
     wanted: &[Wanted<'_>],
-) -> Result<(Customer, Vec<Product>), StatusCode> {
+) -> Result<(Customer, Vec<Product>), Refusal> {
     let bearer = bearer(headers)?;
     let scope = owner_scope(scope);
     let (partner, products) = tokio::try_join!(
@@ -72,10 +73,9 @@ pub(crate) async fn snapshots(
         || partner.organization_id != scope.organization_id
         || partner.schema_version != 1
     {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+        return Err(StatusCode::SERVICE_UNAVAILABLE.into());
     }
-    let customer =
-        Customer::from_partner(partner, customer_id).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let customer = Customer::from_partner(partner, customer_id)?;
     Ok((customer, products))
 }
 

@@ -249,6 +249,7 @@ impl SavedQuotation {
             &issuance.quotation_number,
             &issuance.issued_at,
             &issuance.valid_until,
+            &self.offer,
         );
         Some((
             &issuance.quotation_number,
@@ -718,6 +719,15 @@ impl Store {
             converted_at: timestamp(now)?,
             delivery_date: input.delivery_date.clone(),
         };
+        // Without a date of its own, the order keeps the date the customer asked for in the
+        // quotation while that date has not passed.
+        let delivery_date = input.delivery_date.clone().or_else(|| {
+            saved
+                .offer
+                .delivery_date()
+                .filter(|date| valid_delivery_date(date, now.date()))
+                .map(str::to_owned)
+        });
         // Every line, price, discount and total comes from the accepted snapshot.
         let order = Draft::from_quotation(
             input.order_id(),
@@ -728,7 +738,7 @@ impl Store {
                 quotation_number: issuance.quotation_number,
                 accepted_revision: input.expected_revision,
             },
-            input.delivery_date.clone(),
+            delivery_date,
         );
         let mut order = SavedOrder::converted(scope, order);
         // The accepted quotation is the customer's order: confirm it in the same write.

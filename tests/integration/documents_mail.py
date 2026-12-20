@@ -382,6 +382,11 @@ def exercise_thread(call, ports):
     assert received["mailbox_id"] == "default" and received["sender_known"] is True
     assert received["attachments"][0]["kind"] == "pdf"
     assert [entry["action"] for entry in received["history"]] == ["received", "matched"]
+    # A record and the record it came from read as one conversation.
+    together = f"{conversation},sales-order:{uuid4()}"
+    assert [item["id"] for item in call.ok(200, "GET", together)["items"]] == [received["id"], ours["id"]]
+    six = ",".join([f"sales-order:{uuid4()}"] * 6)
+    call.fails(422, "GET", f"/v1/documents/mail?reference={six}")
     analysis = received["analysis"]
     assert (analysis["type"], analysis["step"], analysis["role"], analysis["source"], analysis["model_state"]) == (
         "supplier_confirmation", "purchase-orders", "purchasing", "rules", "disabled"), analysis

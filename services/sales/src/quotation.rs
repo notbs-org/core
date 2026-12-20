@@ -1,7 +1,9 @@
 use crate::{
     PageQuery, Sales, catalog, command_rejection,
-    domain::{Offer, OfferInput, OrderView, parse_date},
-    named_scope, scope, storage,
+    domain::{Offer, OfferInput, OrderView, parse_date, valid_delivery_date},
+    named_scope,
+    refusal::Refusal,
+    scope, storage,
     store::{NumberFilter, Pending},
 };
 use axum::{
@@ -39,9 +41,17 @@ pub(crate) fn router() -> Router<Sales> {
         .layer(DefaultBodyLimit::max(32 * 1024))
 }
 
-async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<Offer, StatusCode> {
+async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<Offer, Refusal> {
     if !input.is_valid() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+    }
+    if let Some(date) = input.delivery_date.as_deref() {
+        if parse_date(date).is_none() {
+            return Err(StatusCode::BAD_REQUEST.into());
+        }
+        if !valid_delivery_date(date, OffsetDateTime::now_utc().date()) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+        }
     }
     let wanted: Vec<catalog::Wanted> = input
         .lines
@@ -50,7 +60,7 @@ async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<
         .collect();
     let (customer, products) =
         catalog::snapshots(headers, scope, input.customer_id, &wanted).await?;
-    Offer::new(input, customer, &products).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+    Offer::new(input, customer, &products).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY.into())
 }
 
 #[derive(Deserialize)]
@@ -221,7 +231,7 @@ async fn create(
     State(app): State<Sales>,
     headers: HeaderMap,
     input: Result<Json<CreateQuotation>, JsonRejection>,
-) -> Result<(StatusCode, Json<Quotation>), StatusCode> {
+) -> Result<(StatusCode, Json<Quotation>), Refusal> {
     let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
     let Json(input) = input.map_err(command_rejection)?;
     check_id(input.id)?;
@@ -234,7 +244,7 @@ async fn create(
         return saved
             .create_retry(scope, &input.offer)
             .map(|original| (StatusCode::OK, Json(original)))
-            .ok_or(StatusCode::CONFLICT);
+            .ok_or(StatusCode::CONFLICT.into());
     }
 
     let offer = price(&input.offer, &headers, scope).await?;
@@ -253,7 +263,7 @@ async fn create(
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             .create_retry(scope, &input.offer)
             .map(|original| (StatusCode::OK, Json(original)))
-            .ok_or(StatusCode::CONFLICT),
+            .ok_or(StatusCode::CONFLICT.into()),
     }
 }
 
@@ -389,7 +399,7 @@ async fn update(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     input: Result<Json<UpdateQuotation>, JsonRejection>,
-) -> Result<Json<Quotation>, StatusCode> {
+) -> Result<Json<Quotation>, Refusal> {
     let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
     let Json(input) = input.map_err(command_rejection)?;
     check_id(id)?;
@@ -401,14 +411,15 @@ async fn update(
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
     if !saved.can_edit(input.expected_revision) {
-        return Err(StatusCode::CONFLICT);
+        return Err(StatusCode::CONFLICT.into());
     }
     let offer = price(&input.offer, &headers, scope).await?;
-    app.orders
+    Ok(app
+        .orders
         .update_quotation(scope, id, input.expected_revision, offer)
         .await
         .map_err(storage)?
-        .response()
+        .response()?)
 }
 
 async fn issue(

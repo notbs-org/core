@@ -1,9 +1,10 @@
-//! Printable Sales documents (quotation, order confirmation, delivery note): an A4 business
-//! letter built from a saved snapshot only, so the same revision or shipment with the same
-//! letterhead revision always renders the same bytes. The layout follows DIN 5008 form B: the
-//! sender line above the address window, the information block to its right, the logo top
+//! Printable Sales documents (quotation, order confirmation, delivery note, invoice): an A4
+//! business letter built from a saved snapshot only, so the same revision or shipment with the
+//! same letterhead revision always renders the same bytes. The layout follows DIN 5008 form B:
+//! the sender line above the address window, the information block to its right, the logo top
 //! right, fold marks on the left edge and the company details in a three-column footer. Text
 //! uses the standard Helvetica fonts in WinAnsi encoding; characters outside it print as `?`.
+//! A document speaks the customer's document language: German for `de`, English otherwise.
 use super::{Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Status, invoice::Invoice};
 use nabs_letter::{
     BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, date, fit, width, win_ansi,
@@ -22,9 +23,95 @@ const QUANTITY: f32 = 350.0;
 const UNIT_PRICE: f32 = 420.0;
 const DISCOUNT: f32 = 460.0;
 
+/// The language a document is printed in: the customer's document language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Language {
+    German,
+    English,
+}
+
+impl Language {
+    pub(crate) fn of(customer: &Customer) -> Self {
+        if customer.profile.language == "de" {
+            Self::German
+        } else {
+            Self::English
+        }
+    }
+
+    /// The English or the German wording.
+    fn say(self, english: &'static str, german: &'static str) -> &'static str {
+        match self {
+            Self::English => english,
+            Self::German => german,
+        }
+    }
+
+    /// `1,234.50` in English, `1.234,50` in German.
+    fn amount(self, text: &str) -> String {
+        let printed = amount(text);
+        match self {
+            Self::English => printed,
+            Self::German => printed
+                .chars()
+                .map(|c| match c {
+                    ',' => '.',
+                    '.' => ',',
+                    other => other,
+                })
+                .collect(),
+        }
+    }
+
+    /// A decimal number or quantity: `2.5 H` in English, `2,5 H` in German.
+    fn number(self, text: String) -> String {
+        match self {
+            Self::English => text,
+            Self::German => text.replace('.', ","),
+        }
+    }
+
+    /// A timestamp or `YYYY-MM-DD` day: `2027-01-13` in English, `13.01.2027` in German, with
+    /// `time` followed by the UTC time.
+    fn date(self, timestamp: &str, time: bool) -> String {
+        let printed = date(timestamp, time);
+        match (self, printed.get(..10), printed.get(10..)) {
+            (Self::German, Some(day), Some(rest)) if super::parse_date(day).is_some() => {
+                format!("{}.{}.{}{rest}", &day[8..10], &day[5..7], &day[..4])
+            }
+            _ => printed,
+        }
+    }
+
+    fn money(self, value: &Money) -> String {
+        format!("{} {}", self.amount(&value.amount()), value.currency())
+    }
+
+    fn price(self, value: &UnitPrice) -> String {
+        self.amount(&value.amount.to_string())
+    }
+
+    /// `per 100 EA` for a price per more than one unit; nothing for a price per one.
+    fn basis(self, value: &UnitPrice) -> Option<String> {
+        let one = value.per.value.units() == 10i128.pow(u32::from(value.per.value.scale()));
+        (!one).then(|| {
+            format!(
+                "{} {}",
+                self.say("per", "je"),
+                self.number(value.per.to_string())
+            )
+        })
+    }
+
+    fn percent(self, value: &Decimal) -> String {
+        format!("{} %", self.number(value.to_string()))
+    }
+}
+
 /// What a document prints around the offer: its title and number, the facts in the header and
 /// the closing terms.
 pub(crate) struct Heading {
+    language: Language,
     title: &'static str,
     number: String,
     facts: Vec<(&'static str, String)>,
@@ -35,65 +122,99 @@ pub(crate) struct Heading {
 }
 
 impl Heading {
-    /// The issued quotation.
-    pub(crate) fn quotation(number: &str, issued_at: &str, valid_until: &str) -> Self {
+    /// The issued quotation, with the delivery date the customer asked for when there is one.
+    pub(crate) fn quotation(
+        number: &str,
+        issued_at: &str,
+        valid_until: &str,
+        offer: &Offer,
+    ) -> Self {
+        let language = Language::of(offer.customer());
+        let say = |english, german| language.say(english, german);
+        let until = language.date(valid_until, true);
+        let mut facts = vec![
+            (say("Number", "Nummer"), number.to_owned()),
+            (say("Date", "Datum"), language.date(issued_at, false)),
+            (say("Valid until", "Gültig bis"), until.clone()),
+        ];
+        let mut terms = vec![match language {
+            Language::English => format!("This quotation is valid until {until}."),
+            Language::German => format!("Dieses Angebot ist gültig bis {until}."),
+        }];
+        if let Some(day) = offer.delivery_date() {
+            let day = language.date(day, false);
+            facts.push((say("Requested date", "Wunschtermin"), day.clone()));
+            terms.push(match language {
+                Language::English => format!("Requested delivery date: {day}."),
+                Language::German => format!("Gewünschter Liefertermin: {day}."),
+            });
+        }
         Self {
-            title: "Quotation",
+            language,
+            title: say("Quotation", "Angebot"),
             number: number.to_owned(),
-            facts: vec![
-                ("Number", number.to_owned()),
-                ("Date", date(issued_at, false)),
-                ("Valid until", date(valid_until, true)),
-            ],
+            facts,
             notice: None,
             ship_to: false,
-            terms: vec![format!(
-                "This quotation is valid until {}.",
-                date(valid_until, true)
-            )],
+            terms,
         }
     }
 
     /// The order confirmation of a confirmed (or later cancelled) order at its current revision.
     /// `number` is the order number, or the order ID for orders confirmed before numbering.
     pub(crate) fn order_confirmation(number: &str, order: &Draft) -> Self {
-        let delivery = order
-            .delivery_date()
-            .map_or_else(|| "to be agreed".to_owned(), str::to_owned);
+        let language = Language::of(order.offer().customer());
+        let say = |english, german| language.say(english, german);
+        let day = order.delivery_date().map(|day| language.date(day, false));
         let mut facts = vec![
-            ("Order", number.to_owned()),
+            (say("Order", "Auftrag"), number.to_owned()),
             (
-                "Date",
-                date(order.confirmed_at().unwrap_or_default(), false),
+                say("Date", "Datum"),
+                language.date(order.confirmed_at().unwrap_or_default(), false),
             ),
-            ("Revision", order.revision().to_string()),
-            ("Delivery date", delivery.clone()),
+            (say("Revision", "Revision"), order.revision().to_string()),
+            (
+                say("Delivery date", "Liefertermin"),
+                day.clone()
+                    .unwrap_or_else(|| say("to be agreed", "nach Vereinbarung").to_owned()),
+            ),
         ];
         if let Some(quotation) = order.quotation_number() {
-            facts.push(("Your quotation", quotation.to_owned()));
+            facts.push((say("Your quotation", "Ihr Angebot"), quotation.to_owned()));
         }
         let notice = (order.status() == Status::Cancelled)
             .then(|| order.cancellation())
             .flatten()
             .map(|cancellation| {
                 format!(
-                    "CANCELLED on {}: {}",
-                    date(&cancellation.cancelled_at, false),
+                    "{} {}: {}",
+                    say("CANCELLED on", "STORNIERT am"),
+                    language.date(&cancellation.cancelled_at, false),
                     cancellation.reason
                 )
             });
-        let delivery = match order.delivery_date() {
-            Some(day) => format!("Requested delivery date: {day}."),
-            None => "The delivery date is still to be agreed.".to_owned(),
+        let delivery = match (language, day) {
+            (Language::English, Some(day)) => format!("Requested delivery date: {day}."),
+            (Language::German, Some(day)) => format!("Gewünschter Liefertermin: {day}."),
+            (_, None) => say(
+                "The delivery date is still to be agreed.",
+                "Der Liefertermin wird noch vereinbart.",
+            )
+            .to_owned(),
         };
         Self {
-            title: "Order confirmation",
+            language,
+            title: say("Order confirmation", "Auftragsbestätigung"),
             number: number.to_owned(),
             facts,
             notice,
             ship_to: false,
             terms: vec![
-                "We confirm your order with the following lines.".to_owned(),
+                say(
+                    "We confirm your order with the following lines.",
+                    "Wir bestätigen Ihren Auftrag mit den folgenden Positionen.",
+                )
+                .to_owned(),
                 delivery,
             ],
         }
@@ -101,69 +222,79 @@ impl Heading {
 
     /// The delivery note of one shipment of an order.
     pub(crate) fn delivery_note(note: &DeliveryNote) -> Self {
+        let language = Language::of(note.order.offer().customer());
+        let say = |english, german| language.say(english, german);
         let number = note.shipment.delivery_note_number.clone();
         let mut facts = vec![
-            ("Delivery note", number.clone()),
-            ("Date", date(&note.shipment.shipped_at, false)),
-            ("Order", note.order_number.to_owned()),
+            (say("Delivery note", "Lieferschein"), number.clone()),
+            (
+                say("Date", "Datum"),
+                language.date(&note.shipment.shipped_at, false),
+            ),
+            (say("Order", "Auftrag"), note.order_number.to_owned()),
         ];
         if let Some(day) = note.order.delivery_date() {
-            facts.push(("Delivery date", day.to_owned()));
+            facts.push((
+                say("Delivery date", "Liefertermin"),
+                language.date(day, false),
+            ));
         }
         let state = if note.complete {
-            "This delivery completes your order."
+            say(
+                "This delivery completes your order.",
+                "Mit dieser Lieferung ist Ihr Auftrag vollständig geliefert.",
+            )
         } else {
-            "Partial delivery: the open quantities follow in a later delivery."
+            say(
+                "Partial delivery: the open quantities follow in a later delivery.",
+                "Teillieferung: Die offenen Mengen folgen mit einer späteren Lieferung.",
+            )
         };
+        let order = &note.order_number;
         Self {
-            title: "Delivery note",
+            language,
+            title: say("Delivery note", "Lieferschein"),
             number,
             facts,
             notice: None,
             ship_to: true,
             terms: vec![
-                format!(
-                    "We deliver the following goods for order {}.",
-                    note.order_number
-                ),
+                match language {
+                    Language::English => {
+                        format!("We deliver the following goods for order {order}.")
+                    }
+                    Language::German => {
+                        format!("Wir liefern die folgenden Waren zu Auftrag {order}.")
+                    }
+                },
                 state.to_owned(),
             ],
         }
     }
 }
 
-fn money(value: &Money) -> String {
-    format!("{} {}", amount(&value.amount()), value.currency())
-}
-
-fn price(value: &UnitPrice) -> String {
-    amount(&value.amount.to_string())
-}
-
-/// `per 100 EA` for a price per more than one unit; nothing for a price per one.
-fn basis(value: &UnitPrice) -> Option<String> {
-    let one = value.per.value.units() == 10i128.pow(u32::from(value.per.value.scale()));
-    (!one).then(|| format!("per {}", value.per))
-}
-
-fn percent(value: &Decimal) -> String {
-    format!("{value} %")
-}
-
 impl Heading {
     /// The letter head of this document to `customer`.
     fn letter(&self, customer: &Customer) -> Letter {
+        let say = |english, german| self.language.say(english, german);
         let (label, address) = if self.ship_to {
-            ("Ship to", &customer.profile.delivery_address)
+            (
+                say("Ship to", "Lieferanschrift"),
+                &customer.profile.delivery_address,
+            )
         } else {
-            ("Customer", &customer.profile.address)
+            (say("Customer", "Kunde"), &customer.profile.address)
         };
         let mut facts: Vec<(String, String)> = self
             .facts
             .iter()
             .map(|(label, value)| ((*label).to_owned(), value.clone()))
             .collect();
-        facts.push(("Customer no.".to_owned(), customer.code.clone()));
+        facts.push((
+            say("Customer no.", "Kunden-Nr.").to_owned(),
+            customer.code.clone(),
+        ));
+        let attention = say("Attn.", "z. Hd.");
         Letter {
             title: self.title.to_owned(),
             number: self.number.clone(),
@@ -176,7 +307,7 @@ impl Heading {
                     .profile
                     .contact
                     .iter()
-                    .map(|contact| format!("Attn. {contact}"))
+                    .map(|contact| format!("{attention} {contact}"))
                     .chain([
                         address.street.clone(),
                         format!("{} {}", address.postal_code, address.city),
@@ -238,32 +369,39 @@ fn article_name(pages: &mut Document, y: f32, name: &[Vec<u8>]) -> f32 {
     NAME_LEADING * name.len().saturating_sub(1) as f32
 }
 
-fn table_head(pages: &mut Document) {
+fn table_head(pages: &mut Document, language: Language) {
+    let say = |english, german| language.say(english, german);
     let y = pages.y;
     pages.left(BOLD, 9.0, POSITION, y, "Pos.");
-    pages.left(BOLD, 9.0, ARTICLE, y, "Article");
-    pages.right(BOLD, 9.0, QUANTITY, y, "Quantity");
-    pages.right(BOLD, 9.0, UNIT_PRICE, y, "Unit price");
-    pages.right(BOLD, 9.0, DISCOUNT, y, "Disc.");
-    pages.right(BOLD, 9.0, RIGHT, y, "Net");
+    pages.left(BOLD, 9.0, ARTICLE, y, say("Article", "Artikel"));
+    pages.right(BOLD, 9.0, QUANTITY, y, say("Quantity", "Menge"));
+    pages.right(BOLD, 9.0, UNIT_PRICE, y, say("Unit price", "Einzelpreis"));
+    pages.right(BOLD, 9.0, DISCOUNT, y, say("Disc.", "Rabatt"));
+    pages.right(BOLD, 9.0, RIGHT, y, say("Net", "Netto"));
     pages.accent(true);
     pages.rule(y - 6.0, 0.8);
     pages.accent(false);
     pages.y = y - 20.0;
 }
 
-fn row(pages: &mut Document, position: usize, line: &Line, detail: Option<&str>) {
+fn row(
+    pages: &mut Document,
+    language: Language,
+    position: usize,
+    line: &Line,
+    detail: Option<&str>,
+) {
     let name = wrap(line.name(), REGULAR, 9.0, QUANTITY - ARTICLE - 60.0);
     let height = ROW + if detail.is_some() { NAME_LEADING } else { 0.0 };
     if pages.reserve(height + NAME_LEADING * (name.len() - 1) as f32) {
-        table_head(pages);
+        table_head(pages, language);
     }
     let y = pages.y;
     pages.left(REGULAR, 9.0, POSITION, y, &position.to_string());
     let grown = article_name(pages, y, &name);
     pages.grey(true);
     let reference = match line.product_revision() {
-        Some(revision) => format!("{} rev. {revision}", line.sku()),
+        Some(revision) => format!("{} {} {revision}", line.sku(), revision_label(language)),
         None => match &line.article_version {
             Some(version) => format!("{} {}", line.sku(), version.label),
             None => line.sku().to_owned(),
@@ -273,20 +411,34 @@ fn row(pages: &mut Document, position: usize, line: &Line, detail: Option<&str>)
     if let Some(detail) = detail {
         pages.left(REGULAR, 8.0, ARTICLE, y - 21.0 - grown, detail);
     }
-    if let Some(basis) = basis(line.unit_price()) {
+    if let Some(basis) = language.basis(line.unit_price()) {
         pages.right(REGULAR, 7.5, UNIT_PRICE, y - 10.0, &basis);
     }
     pages.grey(false);
-    pages.right(REGULAR, 9.0, QUANTITY, y, &line.quantity().to_string());
-    pages.right(REGULAR, 9.0, UNIT_PRICE, y, &price(line.unit_price()));
+    let quantity = language.number(line.quantity().to_string());
+    pages.right(REGULAR, 9.0, QUANTITY, y, &quantity);
+    pages.right(
+        REGULAR,
+        9.0,
+        UNIT_PRICE,
+        y,
+        &language.price(line.unit_price()),
+    );
     if let Some(discount) = line.discount_percent() {
-        pages.right(REGULAR, 9.0, DISCOUNT, y, &percent(discount));
+        pages.right(REGULAR, 9.0, DISCOUNT, y, &language.percent(discount));
     }
-    pages.right(REGULAR, 9.0, RIGHT, y, &money(line.net()));
+    pages.right(REGULAR, 9.0, RIGHT, y, &language.money(line.net()));
     pages.y = y - height - grown;
 }
 
+/// `rev.` before a Manufacturing product revision.
+fn revision_label(language: Language) -> &'static str {
+    language.say("rev.", "Rev.")
+}
+
 fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
+    let language = heading.language;
+    let say = |english, german| language.say(english, german);
     pages.reserve(120.0);
     pages.rule(pages.y + ROW - 14.0, 0.5);
     let mut y = pages.y - 4.0;
@@ -296,17 +448,31 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
         y -= 15.0;
     };
     if let Some((rate, discount)) = offer.discount() {
-        sum(pages, REGULAR, "Subtotal", money(offer.subtotal()));
-        let label = format!("Discount {}", percent(rate));
-        sum(pages, REGULAR, &label, format!("-{}", money(discount)));
+        let subtotal = say("Subtotal", "Zwischensumme");
+        sum(pages, REGULAR, subtotal, language.money(offer.subtotal()));
+        let label = format!("{} {}", say("Discount", "Rabatt"), language.percent(rate));
+        sum(
+            pages,
+            REGULAR,
+            &label,
+            format!("-{}", language.money(discount)),
+        );
     }
-    sum(pages, BOLD, "Total (net)", money(offer.total_amount()));
+    let total = say("Total (net)", "Gesamt (netto)");
+    sum(pages, BOLD, total, language.money(offer.total_amount()));
     y -= 20.0;
-    let payment = format!(
-        "Payment within {} days net. All amounts in {}, excluding taxes.",
+    let (days, currency) = (
         offer.customer().profile.payment_days,
-        offer.total_amount().currency()
+        offer.total_amount().currency(),
     );
+    let payment = match language {
+        Language::English => {
+            format!("Payment within {days} days net. All amounts in {currency}, excluding taxes.")
+        }
+        Language::German => format!(
+            "Zahlbar innerhalb von {days} Tagen netto. Alle Beträge in {currency} zuzüglich Steuern."
+        ),
+    };
     for text in heading.terms.iter().chain([&payment]) {
         let bytes = fit(text, REGULAR, 9.0, RIGHT - LEFT);
         pages.text(REGULAR, 9.0, LEFT, y, &bytes);
@@ -317,27 +483,34 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
 /// Renders the document as PDF bytes, with the letterhead it was issued with, if any.
 pub(crate) fn render(heading: &Heading, offer: &Offer, letterhead: Option<&Letterhead>) -> Vec<u8> {
     let mut pages = Document::new(heading.letter(offer.customer()), letterhead);
-    table_head(&mut pages);
+    table_head(&mut pages, heading.language);
     for (index, line) in offer.lines().iter().enumerate() {
-        row(&mut pages, index + 1, line, None);
+        row(&mut pages, heading.language, index + 1, line, None);
     }
     totals(&mut pages, heading, offer);
     pages.finish()
 }
 
 pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>) -> Vec<u8> {
+    let language = Language::of(&invoice.customer);
+    let say = |english, german| language.say(english, german);
+    let due = language.date(&invoice.due_date, false);
     let heading = Heading {
+        language,
         title: if invoice.final_invoice {
-            "Final invoice"
+            say("Final invoice", "Schlussrechnung")
         } else {
-            "Partial invoice"
+            say("Partial invoice", "Teilrechnung")
         },
         number: invoice.invoice_number.clone(),
         facts: vec![
-            ("Invoice", invoice.invoice_number.clone()),
-            ("Date", date(&invoice.issued_at, false)),
-            ("Order", invoice.order_number.clone()),
-            ("Due date", invoice.due_date.clone()),
+            (say("Invoice", "Rechnung"), invoice.invoice_number.clone()),
+            (
+                say("Date", "Datum"),
+                language.date(&invoice.issued_at, false),
+            ),
+            (say("Order", "Auftrag"), invoice.order_number.clone()),
+            (say("Due date", "Fällig am"), due.clone()),
         ],
         notice: None,
         terms: Vec::new(),
@@ -352,16 +525,18 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             LEFT,
             pages.y,
             &format!(
-                "Delivery note {} dated {}",
+                "{} {} {} {}",
+                say("Delivery note", "Lieferschein"),
                 note.delivery_note_number,
-                date(&note.shipped_at, false)
+                say("dated", "vom"),
+                language.date(&note.shipped_at, false)
             ),
         );
         pages.y -= 13.0;
     }
     pages.reserve(65.0);
     pages.y -= 10.0;
-    table_head(&mut pages);
+    table_head(&mut pages, language);
     for (index, item) in invoice.lines.iter().enumerate() {
         // Print the frozen net, including the discount already allocated to this delivery.
         let line = Line {
@@ -377,35 +552,50 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             price_break_from: None,
             manual_price: false,
         };
-        let mut detail = format!("VAT {}", percent(&item.vat_percent));
+        let vat = say("VAT", "USt.");
+        let mut detail = format!("{vat} {}", language.percent(&item.vat_percent));
         if item.order_discount.minor_units() > 0 {
             detail.push_str(&format!(
-                "   Order discount deducted: {}",
-                money(&item.order_discount)
+                "   {}: {}",
+                say("Order discount deducted", "Auftragsrabatt abgezogen"),
+                language.money(&item.order_discount)
             ));
         }
-        row(&mut pages, index + 1, &line, Some(&detail));
+        row(&mut pages, language, index + 1, &line, Some(&detail));
     }
     pages.reserve(60.0);
     pages.rule(pages.y + 6.0, 0.5);
     pages.y -= 10.0;
-    pages.left(REGULAR, 10.0, LEFT, pages.y, "Total net");
-    pages.right(REGULAR, 10.0, RIGHT, pages.y, &money(&invoice.net));
+    let total_net = say("Total net", "Summe netto");
+    pages.left(REGULAR, 10.0, LEFT, pages.y, total_net);
+    pages.right(REGULAR, 10.0, RIGHT, pages.y, &language.money(&invoice.net));
     for tax in &invoice.taxes {
         pages.reserve(20.0);
         pages.y -= 16.0;
-        let label = format!("VAT {} on {}", percent(&tax.percent), money(&tax.taxable));
+        let label = format!(
+            "{} {} {} {}",
+            say("VAT", "USt."),
+            language.percent(&tax.percent),
+            say("on", "auf"),
+            language.money(&tax.taxable)
+        );
         pages.left(REGULAR, 10.0, LEFT, pages.y, &label);
-        pages.right(REGULAR, 10.0, RIGHT, pages.y, &money(&tax.amount));
+        pages.right(REGULAR, 10.0, RIGHT, pages.y, &language.money(&tax.amount));
     }
     pages.reserve(55.0);
     pages.y -= 20.0;
-    pages.left(BOLD, 11.0, LEFT, pages.y, "Invoice total");
-    pages.right(BOLD, 11.0, RIGHT, pages.y, &money(&invoice.total));
-    let terms = format!(
-        "Payment due by {} ({} days). Please quote {}.",
-        invoice.due_date, invoice.payment_days, invoice.invoice_number
-    );
+    let total = say("Invoice total", "Rechnungsbetrag");
+    pages.left(BOLD, 11.0, LEFT, pages.y, total);
+    pages.right(BOLD, 11.0, RIGHT, pages.y, &language.money(&invoice.total));
+    let (days, number) = (invoice.payment_days, &invoice.invoice_number);
+    let terms = match language {
+        Language::English => {
+            format!("Payment due by {due} ({days} days). Please quote {number}.")
+        }
+        Language::German => {
+            format!("Zahlbar bis {due} ({days} Tage). Bitte geben Sie {number} an.")
+        }
+    };
     pages.left(REGULAR, 9.0, LEFT, pages.y - 25.0, &terms);
     pages.finish()
 }
@@ -423,11 +613,12 @@ fn invoice_prints_frozen_amounts_delivery_dates_and_terms() {
     let text = String::from_utf8_lossy(&pdf);
     for expected in [
         "INV-00000001",
-        "DN-00000001 dated 2026-12-16",
-        "2027-01-16",
-        "VAT 19 % on 8.14 EUR",
-        "1.55 EUR",
-        "9.69 EUR",
+        "Teilrechnung INV-00000001",
+        "Lieferschein DN-00000001 vom 16.12.2026",
+        "16.01.2027",
+        "USt. 19 % auf 8,14 EUR",
+        "1,55 EUR",
+        "9,69 EUR",
         &profile.legal_name,
     ] {
         assert!(text.contains(expected), "{expected}");
@@ -441,14 +632,15 @@ const DELIVERED_TOTAL: f32 = 480.0;
 /// One printed line of serial numbers under a delivered line.
 const SERIAL_ROW: f32 = 10.0;
 
-fn delivery_head(pages: &mut Document) {
+fn delivery_head(pages: &mut Document, language: Language) {
+    let say = |english, german| language.say(english, german);
     let y = pages.y;
     pages.left(BOLD, 9.0, POSITION, y, "Pos.");
-    pages.left(BOLD, 9.0, ARTICLE, y, "Article");
-    pages.right(BOLD, 9.0, ORDERED, y, "Ordered");
-    pages.right(BOLD, 9.0, DELIVERED, y, "Delivered");
-    pages.right(BOLD, 9.0, DELIVERED_TOTAL, y, "In total");
-    pages.right(BOLD, 9.0, RIGHT, y, "Open");
+    pages.left(BOLD, 9.0, ARTICLE, y, say("Article", "Artikel"));
+    pages.right(BOLD, 9.0, ORDERED, y, say("Ordered", "Bestellt"));
+    pages.right(BOLD, 9.0, DELIVERED, y, say("Delivered", "Geliefert"));
+    pages.right(BOLD, 9.0, DELIVERED_TOTAL, y, say("In total", "Gesamt"));
+    pages.right(BOLD, 9.0, RIGHT, y, say("Open", "Offen"));
     pages.accent(true);
     pages.rule(y - 6.0, 0.8);
     pages.accent(false);
@@ -475,21 +667,22 @@ pub(crate) fn render_delivery_note(
     letterhead: Option<&Letterhead>,
 ) -> Vec<u8> {
     let heading = Heading::delivery_note(note);
+    let language = heading.language;
     let mut pages = Document::new(heading.letter(note.order.offer().customer()), letterhead);
-    delivery_head(&mut pages);
+    delivery_head(&mut pages, language);
     for (index, line) in note.lines.iter().enumerate() {
         let serials = serial_lines(&line.serial_numbers);
         let name = wrap(&line.name, REGULAR, 9.0, ORDERED - ARTICLE - 60.0);
         let extra = SERIAL_ROW * serials.len() as f32 + NAME_LEADING * (name.len() - 1) as f32;
         if pages.reserve(ROW + extra) {
-            delivery_head(&mut pages);
+            delivery_head(&mut pages, language);
         }
         let y = pages.y;
         pages.left(REGULAR, 9.0, POSITION, y, &(index + 1).to_string());
         let grown = article_name(&mut pages, y, &name);
         pages.grey(true);
         let reference = match &line.product_revision {
-            Some(revision) => format!("{} rev. {revision}", line.sku),
+            Some(revision) => format!("{} {} {revision}", line.sku, revision_label(language)),
             None => line.sku.clone(),
         };
         pages.left(REGULAR, 7.5, ARTICLE, y - 10.0 - grown, &reference);
@@ -498,19 +691,18 @@ pub(crate) fn render_delivery_note(
             pages.text(REGULAR, 7.5, ARTICLE, below, bytes);
         }
         pages.grey(false);
-        let or_dash = |quantity: &Option<nabs_values::Quantity>| {
-            quantity
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), ToString::to_string)
+        let quantity = |quantity: &nabs_values::Quantity| language.number(quantity.to_string());
+        let or_dash = |value: &Option<nabs_values::Quantity>| {
+            value.as_ref().map_or_else(|| "-".to_owned(), quantity)
         };
         pages.right(REGULAR, 9.0, ORDERED, y, &or_dash(&line.ordered));
-        pages.right(BOLD, 9.0, DELIVERED, y, &line.delivered.to_string());
+        pages.right(BOLD, 9.0, DELIVERED, y, &quantity(&line.delivered));
         pages.right(
             REGULAR,
             9.0,
             DELIVERED_TOTAL,
             y,
-            &line.delivered_total.to_string(),
+            &quantity(&line.delivered_total),
         );
         pages.right(REGULAR, 9.0, RIGHT, y, &or_dash(&line.open));
         pages.y = y - ROW - extra;
@@ -524,10 +716,15 @@ pub(crate) fn render_delivery_note(
         y -= 13.0;
     }
     y -= 30.0;
-    pages.left(REGULAR, 9.0, LEFT, y, "Goods received in good order:");
+    let received = language.say(
+        "Goods received in good order:",
+        "Ware in einwandfreiem Zustand erhalten:",
+    );
+    pages.left(REGULAR, 9.0, LEFT, y, received);
     pages.line((LEFT, y - 30.0), (LEFT + 200.0, y - 30.0), 0.5);
     pages.grey(true);
-    pages.left(REGULAR, 7.0, LEFT, y - 40.0, "Date, signature");
+    let signature = language.say("Date, signature", "Datum, Unterschrift");
+    pages.left(REGULAR, 7.0, LEFT, y - 40.0, signature);
     pages.grey(false);
     pages.finish()
 }
@@ -541,6 +738,11 @@ mod tests {
     use serde_json::json;
 
     fn offer(lines: usize) -> Offer {
+        offer_in(lines, "en", None)
+    }
+
+    /// An offer to a customer with this document language and requested delivery date.
+    fn offer_in(lines: usize, language: &str, delivery_date: Option<&str>) -> Offer {
         let customer: Customer = serde_json::from_value(json!({
             "id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
             "revision": 1,
@@ -552,7 +754,7 @@ mod tests {
                 "delivery_address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
                 "payment_days": 30,
                 "currency": "EUR",
-                "language": "de",
+                "language": language,
             },
         }))
         .unwrap();
@@ -562,6 +764,7 @@ mod tests {
                                  "quantity": {"value": "3", "unit": "EA"},
                                  "discount_percent": "5"}); lines],
             "discount_percent": "2",
+            "delivery_date": delivery_date,
         }))
         .unwrap();
         let product = Product::revision_of(
@@ -575,10 +778,15 @@ mod tests {
     }
 
     fn heading() -> Heading {
+        quotation(&offer(1))
+    }
+
+    fn quotation(offer: &Offer) -> Heading {
         Heading::quotation(
             "SQ-00000042",
             "2026-12-14T09:30:00Z",
             "2027-01-13T23:00:00Z",
+            offer,
         )
     }
 
@@ -881,7 +1089,71 @@ mod tests {
     }
 
     #[test]
+    fn a_german_customer_gets_german_documents_with_the_requested_date() {
+        use crate::domain::QuotationSource;
+        use uuid::Uuid;
+        let offer = offer_in(2, "de", Some("2027-02-15"));
+        let text = String::from_utf8_lossy(&render(&quotation(&offer), &offer, None)).into_owned();
+        for expected in [
+            "Angebot SQ-00000042",
+            "Gültig bis",
+            "13.01.2027 23:00 UTC",
+            "Wunschtermin",
+            "15.02.2027",
+            "Kunden-Nr.",
+            "Einzelpreis",
+            "2.490,00",
+            "7.096,50 EUR",
+            "NM-1000 Rev. A",
+            "Gewünschter Liefertermin: 15.02.2027.",
+        ] {
+            assert!(shows(&text, &win_ansi(expected)), "{expected}");
+        }
+        assert!(!text.contains("(Quotation") && !text.contains("(Article)"));
+        let english = offer_in(1, "en", Some("2027-02-15"));
+        let text =
+            String::from_utf8_lossy(&render(&quotation(&english), &english, None)).into_owned();
+        assert!(text.contains("(Requested delivery date: 2027-02-15.)"));
+
+        let order = Draft::from_quotation(
+            Uuid::from_u128(2),
+            &offer,
+            "2026-12-14T09:30:00Z".into(),
+            QuotationSource {
+                id: Uuid::from_u128(1),
+                quotation_number: "SQ-00000042".into(),
+                accepted_revision: 2,
+            },
+            Some("2027-02-15".into()),
+        )
+        .confirmed("2026-12-14T10:00:00Z".into(), Uuid::from_u128(3));
+        assert_eq!(
+            order.offer().delivery_date(),
+            None,
+            "the order keeps its own date"
+        );
+        let heading = Heading::order_confirmation("SO-00000007", &order);
+        let text = String::from_utf8_lossy(&render(&heading, order.offer(), None)).into_owned();
+        for expected in [
+            "Auftragsbestätigung SO-00000007",
+            "Liefertermin",
+            "Ihr Angebot",
+        ] {
+            assert!(shows(&text, &win_ansi(expected)), "{expected}");
+        }
+        assert!(text.contains("(15.02.2027)"));
+    }
+
+    #[test]
     fn formats_amounts_for_print() {
+        let german = Language::German;
+        assert_eq!(german.amount("1234567.5"), "1.234.567,50");
+        assert_eq!(
+            german.date("2027-01-13T23:00:00Z", true),
+            "13.01.2027 23:00 UTC"
+        );
+        assert_eq!(german.date("2027-02-15", false), "15.02.2027");
+        assert_eq!(german.number("2.5 H".into()), "2,5 H");
         assert_eq!(amount("0.5"), "0.50");
         assert_eq!(amount("1234567.125"), "1,234,567.125");
         assert_eq!(amount("100"), "100.00");

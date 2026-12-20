@@ -253,19 +253,27 @@ impl Customer {
         &self.name
     }
 
+    /// The customer Sales can quote and sell to: an active customer with a profile in EUR.
     pub(crate) fn from_partner(
         partner: nabs_partner_catalog::Partner,
         expected: Uuid,
-    ) -> Option<Self> {
-        let profile = partner
-            .profile
-            .filter(|profile| profile.details.currency == "EUR")?;
-        (partner.id == expected
+    ) -> Result<Self, NotQuotable> {
+        let profile = partner.profile.ok_or(NotQuotable::Customer)?;
+        if !(partner.id == expected
             && partner.revision > 0
             && partner
                 .roles
                 .contains(&nabs_partner_catalog::Role::Customer))
-        .then_some(Self {
+        {
+            return Err(NotQuotable::Customer);
+        }
+        if profile.details.currency != "EUR" {
+            return Err(NotQuotable::Currency {
+                customer: partner.code,
+                currency: profile.details.currency,
+            });
+        }
+        Ok(Self {
             id: partner.id,
             revision: partner.revision,
             code: partner.code,
@@ -280,6 +288,15 @@ impl Customer {
             },
         })
     }
+}
+
+/// Why a partner cannot be quoted or sold to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotQuotable {
+    /// Not an active customer with a profile.
+    Customer,
+    /// The customer bills in a currency other than EUR.
+    Currency { customer: String, currency: String },
 }
 
 /// The release offered to the customer, independent of later catalog changes.

@@ -1,7 +1,9 @@
 //! Why a command of the order flow was refused, in words a screen can show. A refusal the
 //! handler answered with a bare status gets a problem whose `type` ends in a stable code and
 //! whose `detail` says what to change; every other response passes unchanged.
+use crate::domain::NotQuotable;
 use axum::{
+    Json,
     body::HttpBody,
     extract::{MatchedPath, Request},
     http::{StatusCode, header},
@@ -58,15 +60,66 @@ fn explained(method: &str, route: Option<&str>, response: Response) -> Response 
     Response::from_parts(parts, body)
 }
 
+/// A refused command: a bare status that [`explain`] words, or a problem that names the
+/// records it is about.
+pub(crate) struct Refusal(Box<Response>);
+
+impl From<StatusCode> for Refusal {
+    fn from(status: StatusCode) -> Self {
+        Self(Box::new(status.into_response()))
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
+impl From<NotQuotable> for Refusal {
+    fn from(reason: NotQuotable) -> Self {
+        match reason {
+            NotQuotable::Customer => StatusCode::UNPROCESSABLE_ENTITY.into(),
+            NotQuotable::Currency { customer, currency } => customer_currency(&customer, &currency),
+        }
+    }
+}
+
+/// The customer bills in a currency Sales does not sell in; `customer` and `currency` name it
+/// for a client that words the refusal itself.
+fn customer_currency(customer: &str, currency: &str) -> Refusal {
+    let status = StatusCode::UNPROCESSABLE_ENTITY;
+    let body = serde_json::json!({
+        "type": format!("{PROBLEMS}{CUSTOMER_CURRENCY}"),
+        "title": "Customer currency not supported",
+        "status": status.as_u16(),
+        "detail": format!("{customer} bills in {currency}. Quotations and orders are only \
+            possible for customers billing in EUR; change the customer's currency to EUR."),
+        "customer": customer,
+        "currency": currency,
+    });
+    Refusal(Box::new(
+        (
+            status,
+            [(header::CONTENT_TYPE, "application/problem+json")],
+            Json(body),
+        )
+            .into_response(),
+    ))
+}
+
+/// The code of a refusal for a customer whose profile currency is not EUR.
+const CUSTOMER_CURRENCY: &str = "sales-customer-currency-unsupported";
+
 #[cfg(test)]
 const CONTRACT: &str = include_str!("../../../contracts/openapi/sales-v1.yaml");
 
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 
-const QUOTATION_LINES: &str = "The customer, an article or a quantity cannot be quoted. The \
-    customer must be an active customer, every article sellable with a sales price in EUR, and \
-    every quantity between 1 and 1000.";
+const QUOTATION_LINES: &str = "The customer, an article, a quantity or the requested delivery \
+    date cannot be quoted. The customer must be an active customer, every article sellable with \
+    a sales price in EUR, every quantity between 1 and 1000, and the delivery date today or later.";
 const DECISION: &str = "Only an issued quotation that is still valid can be accepted or \
     declined, at its current revision. Reload the quotation to see its status.";
 
@@ -149,6 +202,31 @@ mod tests {
         );
         let own = (status, Body::from("own")).into_response();
         assert_eq!(body(explained(method, Some(route), own)).await, "own");
+    }
+
+    #[tokio::test]
+    async fn a_foreign_currency_customer_is_named_with_the_currency() {
+        let refused = Refusal::from(NotQuotable::Currency {
+            customer: "K-10002".into(),
+            currency: "CHF".into(),
+        })
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let problem: serde_json::Value = serde_json::from_slice(&body(refused).await).unwrap();
+        assert_eq!(problem["type"], format!("{PROBLEMS}{CUSTOMER_CURRENCY}"));
+        assert_eq!(
+            (&problem["customer"], &problem["currency"]),
+            (&"K-10002".into(), &"CHF".into())
+        );
+        assert!(
+            problem["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("K-10002 bills in CHF.")
+        );
+        assert!(CONTRACT.contains(CUSTOMER_CURRENCY));
+        let other = Refusal::from(NotQuotable::Customer).into_response();
+        assert!(body(other).await.is_empty());
     }
 
     #[test]

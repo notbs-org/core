@@ -30,6 +30,9 @@ pub(crate) struct OfferInput {
     pub lines: Vec<LineInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discount_percent: Option<Decimal>,
+    /// The delivery date the customer asked for, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_date: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -80,6 +83,7 @@ impl TryFrom<LegacyOfferInput> for OfferInput {
                 discount_percent: None,
             }],
             discount_percent: None,
+            delivery_date: None,
         })
     }
 }
@@ -178,6 +182,9 @@ pub(crate) struct Offer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discount: Option<Discount>,
     total: Money,
+    /// The delivery date the customer asked for in the quotation; an order keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_date: Option<String>,
 }
 
 /// What MongoDB holds: the current shape, or one `line` with its net as `total` from before
@@ -196,6 +203,8 @@ struct StoredOffer {
     discount: Option<Discount>,
     #[serde(deserialize_with = "stored::<_, Money, LegacyEur>")]
     total: Money,
+    #[serde(default)]
+    delivery_date: Option<String>,
 }
 
 fn legacy_line<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Line>, D::Error> {
@@ -217,6 +226,7 @@ impl TryFrom<StoredOffer> for Offer {
                 subtotal,
                 discount: saved.discount,
                 total: saved.total,
+                delivery_date: saved.delivery_date,
             }),
             (None, Some(line), None) if saved.discount.is_none() => {
                 if line.quantity.unit.as_str() != EACH {
@@ -256,7 +266,10 @@ impl Offer {
             .iter()
             .map(|line| Line::quoted(Uuid::new_v4(), line, products))
             .collect::<Result<Vec<_>, OfferError>>()?;
-        Ok(Self::total(customer, lines, input.discount_percent)?)
+        Ok(Self {
+            delivery_date: input.delivery_date.clone(),
+            ..Self::total(customer, lines, input.discount_percent)?
+        })
     }
 
     /// A single catalog-priced line without discounts.
@@ -291,21 +304,26 @@ impl Offer {
             subtotal,
             discount,
             total,
+            delivery_date: None,
         })
     }
 
     /// The same offer with other lines, totalled again with the same document discount.
     pub(super) fn with_lines(&self, lines: Vec<Line>) -> Result<Self, ValueError> {
-        Self::total(
-            self.customer.clone(),
-            lines,
-            self.discount.as_ref().map(|discount| discount.percent),
-        )
+        Ok(Self {
+            delivery_date: self.delivery_date.clone(),
+            ..Self::total(
+                self.customer.clone(),
+                lines,
+                self.discount.as_ref().map(|discount| discount.percent),
+            )?
+        })
     }
 
     /// A copy with new line IDs, for the order made from an accepted quotation.
     pub(crate) fn copy_for_order(&self) -> Self {
         let mut copy = self.clone();
+        copy.delivery_date = None;
         for line in &mut copy.lines {
             line.id = Uuid::new_v4();
         }
@@ -314,6 +332,11 @@ impl Offer {
 
     pub(crate) fn customer(&self) -> &Customer {
         &self.customer
+    }
+
+    /// The delivery date the customer asked for in the quotation, `YYYY-MM-DD`.
+    pub(crate) fn delivery_date(&self) -> Option<&str> {
+        self.delivery_date.as_deref()
     }
 
     pub(crate) fn lines(&self) -> &[Line] {

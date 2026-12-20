@@ -249,21 +249,21 @@ async fn create(
     State(app): State<Sales>,
     headers: HeaderMap,
     payload: Result<Json<DraftInput>, JsonRejection>,
-) -> Reply {
+) -> Result<(StatusCode, Json<View>), crate::refusal::Refusal> {
     let scope = scope(&app.auth, &headers, CREATE)?;
     let Json(input) = payload.map_err(command_rejection)?;
     if input.id.is_nil()
         || input.customer_id.is_nil()
         || !(2..=MAX_LINES).contains(&input.lines.len())
     {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     if !input.lines.iter().all(|line| {
         valid_sku(&line.sku)
             && valid_product_revision(&line.product_revision)
             && valid_pieces(&line.quantity)
     }) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     let orders = collection(app.orders.database());
     let order_key = key(scope, input.id);
@@ -272,7 +272,7 @@ async fn create(
         .await
         .map_err(storage)?
     {
-        return create_retry(saved, scope, &input);
+        return Ok(create_retry(saved, scope, &input)?);
     }
     let wanted: Vec<catalog::Wanted> = input
         .lines
@@ -313,9 +313,9 @@ async fn create(
         Ok(_) => Ok(order.response(StatusCode::CREATED, false)),
         Err(error) if duplicate_key(&error) => {
             let saved = load(&app.orders, scope, order.input.id).await?;
-            create_retry(saved, scope, &order.input)
+            Ok(create_retry(saved, scope, &order.input)?)
         }
-        Err(error) => Err(storage(error)),
+        Err(error) => Err(storage(error).into()),
     }
 }
 

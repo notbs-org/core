@@ -11,7 +11,7 @@ from delivery import eventually
 from identity_fixture import ACTOR, ORGANIZATION, OTHER_ORGANIZATION, OTHER_TENANT, TENANT, token
 from sales_confirmation import COMPOSE, mongo_confirmation
 from sales_drafts import ORDERS, ORIGIN, directory, post
-from smoke import is_problem, mongo_eval, request, wait_until_ready
+from smoke import is_problem, mongo_eval, printed, request, wait_until_ready
 
 
 QUOTES = "/v1/sales/quotations"
@@ -290,7 +290,9 @@ def verify_multi_line(customer_id):
         {"sku": "NM-2000", "product_revision": "A", "quantity": each("3"), "discount_percent": "12.5"},
         {**line, "quantity": each("1"),
          "unit_price": {"amount": "1999.995", "currency": "EUR", "per": each("1")}},
-    ]}
+    ], "delivery_date": "2099-03-15"}
+    assert new_offer({**offer, "delivery_date": "2000-01-01"})[0] == 422
+    assert new_offer({**offer, "delivery_date": "15.03.2099"})[0] == 400
     assert new_offer({**offer, "lines": [line] * 51})[0] == 422
     assert new_offer({**offer, "lines": [{**line, "sku": "NM-9999"}]})[0] == 422
     assert new_offer({**offer, "discount_percent": "100.5"})[0] == 422
@@ -298,6 +300,7 @@ def verify_multi_line(customer_id):
     assert new_offer({**offer, "lines": [line] * 50})[0] == 201
     status, _, draft = new_offer(offer)
     assert status == 201 and draft["offer"]["currency"] == "EUR"
+    assert draft["offer"]["delivery_date"] == "2099-03-15"
     lines = draft["offer"]["lines"]
     assert [item["net"] for item in lines] == [eur("4980.00"), eur("2336.25"), eur("2000.00")]
     assert [item["unit_price"]["amount"] for item in lines] == ["2490", "890", "1999.995"]
@@ -313,7 +316,9 @@ def verify_multi_line(customer_id):
     assert status == 200 and issued["offer"] == draft["offer"]
     status, headers, document = pdf(path)
     assert status == 200 and headers["Content-Type"] == "application/pdf" and headers["Cache-Control"] == "no-store"
-    assert b"(8,850.44 EUR)" in document and b"(-465.81 EUR)" in document and pdf(path)[2] == document
+    # CUS-ATLAS reads German documents.
+    assert b"(8.850,44 EUR)" in document and b"(-465,81 EUR)" in document and pdf(path)[2] == document
+    assert b"(Wunschtermin)" in document and b"(15.03.2099)" in document
     status, _, accepted = sales(path + "/accept", {"expected_revision": 2})
     assert status == 200 and accepted["status"] == "accepted"
     convert_multi_line(path, accepted)
@@ -326,8 +331,8 @@ def order_pdf(order_id):
 def convert_multi_line(path, accepted):
     """Every quoted line converts; the order is confirmed, changed and cancelled before shipment."""
     offer = accepted["offer"]
-    command = {"expected_revision": 3, "command_id": str(uuid4()), "order_id": str(uuid4()),
-               "delivery_date": "2099-03-15"}
+    # Without a date of its own the order keeps the date the customer asked for.
+    command = {"expected_revision": 3, "command_id": str(uuid4()), "order_id": str(uuid4())}
     past = {**command, "delivery_date": "2000-01-01"}
     status, _, problem = sales(path + "/conversion", past)
     assert status == 422 and is_problem(problem, 422)
@@ -354,7 +359,7 @@ def convert_multi_line(path, accepted):
     status, headers, document = order_pdf(order["id"])
     assert status == 200 and headers["Content-Type"] == "application/pdf"
     assert headers["Content-Disposition"] == f'inline; filename="{number}-r2.pdf"'
-    for text in (f"(Order confirmation {number})".encode(), b"(2099-03-15)", b"(8,850.44 EUR)",
+    for text in (printed(f"Auftragsbestätigung {number}"), b"(15.03.2099)", b"(8.850,44 EUR)",
                  accepted["quotation_number"].encode()):
         assert text in document, text
     assert order_pdf(order["id"])[2] == document
@@ -387,7 +392,7 @@ def convert_multi_line(path, accepted):
     assert event["messageType"].endswith(".sales.event.order.changed.v1")
     assert event["payload"]["revision"] == 3 and len(event["payload"]["lines"]) == 3
     status, headers, document = order_pdf(order["id"])
-    assert status == 200 and b"(12,207.50 EUR)" in document and b"(2099-04-01)" in document
+    assert status == 200 and b"(12.207,50 EUR)" in document and b"(01.04.2099)" in document
     assert headers["Content-Disposition"] == f'inline; filename="{number}-r3.pdf"'
 
     cancel = {"command_id": str(uuid4()), "expected_revision": 3, "reason": "Customer withdrew the order"}
@@ -401,7 +406,7 @@ def convert_multi_line(path, accepted):
                                                "expected_revision": 4})[0] == 422
     assert sales(order_path + "/change", {**change, "command_id": str(uuid4()),
                                          "expected_revision": 4})[0] == 422
-    assert b"(CANCELLED on " in order_pdf(order["id"])[2]
+    assert b"(STORNIERT am " in order_pdf(order["id"])[2]
     assert sales(path)[2]["conversion"]["order_id"] == order["id"]
 
 

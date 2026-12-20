@@ -89,15 +89,15 @@ async fn create(
     State(app): State<Sales>,
     headers: HeaderMap,
     input: Result<Json<CreateDraft>, JsonRejection>,
-) -> Result<(StatusCode, Json<OrderView>), StatusCode> {
+) -> Result<(StatusCode, Json<OrderView>), refusal::Refusal> {
     let scope = scope(&app.auth, &headers, CREATE)?;
     let Json(input) = input.map_err(command_rejection)?;
     if !input.is_valid() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     // An identical retry returns the original snapshots even if an upstream owner is down.
     if let Some(old) = app.orders.get(scope, input.id).await.map_err(storage)? {
-        return retry(old, scope, &input);
+        return Ok(retry(old, scope, &input)?);
     }
     let (customer, product) = catalog::resolve(&headers, scope, &input).await?;
     let created_at = OffsetDateTime::now_utc()
@@ -118,7 +118,7 @@ async fn create(
             if order.is_same_command_as(&saved) {
                 Ok((StatusCode::OK, Json(saved.draft_view())))
             } else {
-                Err(StatusCode::CONFLICT)
+                Err(StatusCode::CONFLICT.into())
             }
         }
     }

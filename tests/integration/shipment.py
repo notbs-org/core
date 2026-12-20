@@ -13,7 +13,7 @@ from goods_receipt import SKU, each, expected_in_inventory, order_due
 from identity_fixture import ORGANIZATION, TENANT, token
 from order_purchasing import INVENTORY, PROCUREMENT, call, price, set_commercial, supplier
 from sales_drafts import ORDERS, ORIGIN as SALES
-from smoke import is_problem, request, wait_until_ready
+from smoke import is_problem, printed, request, wait_until_ready
 
 
 SHIPPER = "synthetic-shipper"
@@ -180,7 +180,7 @@ def main():
     assert status == 200 and headers["Content-Type"] == "application/pdf", status
     assert headers["Content-Disposition"] == f'inline; filename="{first["delivery_note_number"]}.pdf"'
     assert pdf.startswith(b"%PDF-") and f'({first["delivery_note_number"]})'.encode() in pdf
-    assert b"(Partial delivery: the open quantities follow in a later delivery.)" in pdf
+    assert printed("Teillieferung: Die offenen Mengen folgen mit einer späteren Lieferung.") in pdf
     assert delivery_note(order["id"], first_id)[2] == pdf
     assert delivery_note(order["id"], str(uuid4()))[0] == 404
     assert delivery_note(order["id"], first_id, subject="synthetic-goods-receiver")[0] == 403
@@ -201,7 +201,7 @@ def main():
     shipped = eventually(lambda: sales_order(order["id"], "shipped", 2), "complete shipment in Sales")
     assert shipped["fulfillment"]["lines"][0]["open"] == each(0)
     status, _, pdf = delivery_note(order["id"], second_id)
-    assert status == 200 and b"(This delivery completes your order.)" in pdf
+    assert status == 200 and printed("Mit dieser Lieferung ist Ihr Auftrag vollständig geliefert.") in pdf
     print("Shipment checks passed")
 
 

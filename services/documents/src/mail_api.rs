@@ -1416,7 +1416,8 @@ pub(crate) struct ListQuery {
     direction: Option<String>,
     address: Option<String>,
     about: Option<String>,
-    /// Mail in both directions about one record, as kind:id.
+    /// Mail in both directions about one record, as kind:id; up to five records separated by
+    /// commas for the conversation of a record and the records it came from.
     reference: Option<String>,
     /// Mail naming one of our record numbers, e.g. PO-00000007; with `reference`, either.
     number: Option<String>,
@@ -1432,6 +1433,10 @@ pub(crate) struct ListQuery {
 struct Page {
     items: Vec<MailView>,
 }
+
+/// How many records one conversation read may name: an order and the quotation it came from,
+/// with room for a few more.
+const MAX_REFERENCES: usize = 5;
 
 pub(crate) async fn list(
     State(app): State<App>,
@@ -1464,8 +1469,14 @@ pub(crate) async fn list(
         filter.insert("about_key", entity.key());
     }
     let mut keys = Vec::new();
-    if let Some(reference) = query.reference.as_deref() {
-        keys.push(entity_key(reference)?);
+    if let Some(references) = query.reference.as_deref() {
+        let references: Vec<&str> = references.split(',').collect();
+        if references.len() > MAX_REFERENCES {
+            return Err(invalid("reference names at most five records"));
+        }
+        for reference in references {
+            keys.push(entity_key(reference)?);
+        }
     }
     if let Some(number) = query.number.as_deref() {
         let number = number.trim().to_ascii_uppercase();

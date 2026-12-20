@@ -48,6 +48,13 @@ def request(path, data=None, bearer=DEFAULT_BEARER, scope=(TENANT, ORGANIZATION)
         return response.status, response.headers, json.loads(body) if body else None
 
 
+def printed(text):
+    """How a PDF content stream shows one string: literal when ASCII, else WinAnsi hex."""
+    if text.isascii():
+        return "({})".format(text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")).encode()
+    return f"<{text.encode('cp1252').hex().upper()}>".encode()
+
+
 def is_problem(body, status):
     return isinstance(body, dict) and body.get("status") == status and {"type", "title"} <= set(body)
 

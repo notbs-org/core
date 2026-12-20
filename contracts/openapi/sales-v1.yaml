@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.18.0
+  version: 4.19.0
   description: Scoped quotations and orders with up to 50 lines in exact ADR 0009 values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. The opt-in partial-order reference is separate. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -48,7 +48,7 @@ paths:
       - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
     get:
       operationId: printSalesInvoice
-      description: Requires sales.invoice.read. Prints the issued snapshot and its saved letterhead revision. Documents uses this route for printable sales-invoice mail attachments.
+      description: Requires sales.invoice.read. Prints the issued snapshot and its saved letterhead revision in the customer's document language (German for de, else English). Documents uses this route for printable sales-invoice mail attachments.
       responses:
         '200':
           description: Invoice PDF
@@ -333,7 +333,7 @@ paths:
         '201': { $ref: '#/components/responses/Quotation' }
         '200': { $ref: '#/components/responses/Quotation' }
         '409': { description: Quotation ID in use by another actor or command }
-        '422': { description: 'Invalid customer, product revision or quantity' }
+        '422': { $ref: '#/components/responses/QuotationRefused' }
         default: { $ref: '#/components/responses/QuotationFailure' }
     get:
       operationId: listSalesQuotations
@@ -406,7 +406,7 @@ paths:
         '200': { $ref: '#/components/responses/Quotation' }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '409': { $ref: '#/components/responses/QuotationConflict' }
-        '422': { description: 'Invalid customer, product revision or quantity' }
+        '422': { $ref: '#/components/responses/QuotationRefused' }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/document-attach-check:
     parameters:
@@ -479,7 +479,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: convertSalesQuotation
-      description: Requires sales.quotation.convert, sales.order.draft.create and sales.order.confirm. Creates the confirmed order from the accepted revision with every line, quantity, price, line and document discount and the totals; nothing is entered again and no second confirmation is needed. The order gets its number and its order-confirmed event in the same write, like POST /v1/sales/orders/{id}/confirmation under the conversion's command ID. An optional delivery date (not in the past) is set on the order. The order ID defaults to the command ID. A retry must repeat the same command, order ID and delivery date and returns the current order.
+      description: Requires sales.quotation.convert, sales.order.draft.create and sales.order.confirm. Creates the confirmed order from the accepted revision with every line, quantity, price, line and document discount and the totals; nothing is entered again and no second confirmation is needed. The order gets its number and its order-confirmed event in the same write, like POST /v1/sales/orders/{id}/confirmation under the conversion's command ID. An optional delivery date (not in the past) is set on the order; without one the order keeps the quotation's requested delivery date while it has not passed. The order ID defaults to the command ID. A retry must repeat the same command, order ID and delivery date and returns the current order.
       requestBody:
         required: true
         content:
@@ -499,7 +499,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     get:
       operationId: getSalesQuotationPdf
-      description: Requires sales.quotation.read. The printable quotation (A4 PDF) of an issued quotation, rendered from the frozen issued snapshot and its number, date and validity, with the letterhead (logo, sender line, company footer) of the company profile revision it was issued with. The bytes are the same on every read, also after the profile changed. Drafts have no document (409). Not stored in Documents.
+      description: Requires sales.quotation.read. The printable quotation (A4 PDF) of an issued quotation, rendered from the frozen issued snapshot and its number, date, validity and requested delivery date, in the customer's document language (German for de, else English), with the letterhead (logo, sender line, company footer) of the company profile revision it was issued with. The bytes are the same on every read, also after the profile changed. Drafts have no document (409). Not stored in Documents.
       responses:
         '200':
           description: The quotation document
@@ -858,7 +858,7 @@ paths:
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
     get:
       operationId: getSalesOrderConfirmationPdf
-      description: Requires sales.order.read. The order confirmation (A4 PDF) of a confirmed or cancelled order at its current revision, with every line, the totals and the delivery date; a cancelled order is marked as cancelled. It prints the letterhead of the company profile revision recorded at confirmation. Drafts have none (409). Not stored in Documents.
+      description: Requires sales.order.read. The order confirmation (A4 PDF) of a confirmed or cancelled order at its current revision, with every line, the totals and the delivery date, in the customer's document language (German for de, else English); a cancelled order is marked as cancelled. It prints the letterhead of the company profile revision recorded at confirmation. Drafts have none (409). Not stored in Documents.
       responses:
         '200':
           description: The order confirmation document
@@ -1018,7 +1018,7 @@ paths:
         Requires sales.order.read. The delivery note (A4 PDF) of one shipment of the order, as
         Inventory reported it in inventory.event.shipment.recorded.v1: the delivery address,
         the order number and per shipped line what was ordered, delivered now, delivered in
-        total and is still open; no prices. It prints the letterhead the order was confirmed with. The same shipment always renders the same bytes.
+        total and is still open; no prices, in the customer's document language (German for de, else English). It prints the letterhead the order was confirmed with. The same shipment always renders the same bytes.
         A shipment shows here shortly after Inventory recorded it. Not stored in Documents.
       responses:
         '200':
@@ -1255,6 +1255,15 @@ components:
     QuotationMissing: { description: No matching quotation in the authorized scope }
     QuotationConflict: { description: Stale revision or lifecycle transition not permitted }
     QuotationExpired: { description: The issued quotation is past valid_until and can no longer be accepted or declined }
+    QuotationRefused:
+      description: >
+        Invalid customer, article, quantity or requested delivery date (sales-quotation-lines),
+        or the customer bills in a currency other than EUR: then the problem type ends in
+        sales-customer-currency-unsupported and the problem names the customer's code in
+        `customer` and its currency in `currency`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/CustomerCurrencyProblem' }
     QuotationFailure: { description: 'Invalid request (400), identity or permission denied (401 or 403), body over 32 KiB (413), wrong media type (415), invalid offer or unknown customer or article (422), or storage or owner unavailable (503)' }
     Draft:
       description: Saved draft with captured references
@@ -1584,6 +1593,16 @@ components:
           description: Overrides the catalog sales price for this line (the line is marked manual_price). Omitted, the line uses the sales price of the product revision or Master Data article when the draft is saved, or the Master Data quantity break the line quantity reaches.
           $ref: '#/components/schemas/QuotationUnitPrice'
         discount_percent: { $ref: '#/components/schemas/DiscountPercent' }
+    CustomerCurrencyProblem:
+      type: object
+      required: [type, title, status, detail]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        customer: { type: string, description: The customer's code, for example K-10002 }
+        currency: { type: string, description: The customer's currency, for example CHF }
     QuotationOfferInput:
       type: object
       additionalProperties: false
@@ -1599,6 +1618,9 @@ components:
         discount_percent:
           description: Document discount on the sum of the line nets.
           $ref: '#/components/schemas/DiscountPercent'
+        delivery_date:
+          description: The delivery date the customer asked for, today or later. Printed on the quotation; the order converted from it keeps this date unless the conversion names another or the date has passed.
+          $ref: '#/components/schemas/DeliveryDate'
     OfferedArticleVersion:
       description: Master Data release when the goods line was priced. Retained on conversion and quantity changes. Absent for services, Manufacturing revisions and older lines.
       type: object
@@ -1653,6 +1675,9 @@ components:
         total:
           description: Net total after the document discount.
           $ref: '#/components/schemas/Money'
+        delivery_date:
+          description: The delivery date the customer asked for in the quotation; absent when none was given.
+          $ref: '#/components/schemas/DeliveryDate'
     CreateQuotation:
       type: object
       additionalProperties: false

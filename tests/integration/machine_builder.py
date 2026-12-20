@@ -28,7 +28,7 @@ from identity_fixture import ORGANIZATION, TENANT, token
 from order_purchasing import INVENTORY, PROCUREMENT, call
 from sales_drafts import ORDERS, ORIGIN as SALES
 from shipment import delivery_note
-from smoke import base, is_problem, request, wait_until_ready
+from smoke import base, is_problem, printed, request, wait_until_ready
 
 SEED = Path(__file__).resolve().parents[2] / "tools/seed/seed_master_data.py"
 sys.path.insert(0, str(SEED.parent))
@@ -306,6 +306,13 @@ def main():
         status, _, problem = sales("/v1/sales/quotations", {"id": str(uuid4()), "offer": {
             "customer_id": customer["id"], "lines": [wrong]}})
         assert status == 422 and is_problem(problem, 422), (wrong, status, problem)
+    # A customer billing in CHF cannot be quoted yet; the refusal names the customer and currency.
+    franc = partner(next(code for code, row in sorted(partners.items())
+                         if "customer" in row["roles"] and row["profile"]["currency"] == "CHF"))
+    status, _, problem = sales("/v1/sales/quotations", {"id": str(uuid4()), "offer": {
+        **offer, "customer_id": franc["id"]}})
+    assert status == 422 and problem["type"].endswith("/sales-customer-currency-unsupported"), problem
+    assert (problem["customer"], problem["currency"]) == (franc["code"], "CHF"), problem
     status, _, quote = sales("/v1/sales/quotations", {"id": quote_id, "offer": offer})
     assert status == 201, (status, quote)
     nets = [cents(2 * Decimal(machine["sales_price"]["amount"])),
@@ -342,7 +349,8 @@ def main():
     machine_line, spare_line, screw_line, service_line = (line["id"] for line in order["lines"])
     for pdf in (document(path), document(f"{ORDERS}/{order['id']}")):
         assert f"({MACHINE} {lines[0]['article_version']['label']})".encode() in pdf
-        assert b"(per 100 EA)" in pdf and f"({nets[2]} EUR)".encode() in pdf
+        german = nets[2].replace(".", ",")
+        assert b"(je 100 EA)" in pdf and f"({german} EUR)".encode() in pdf
 
     # 3. What is missing: no machine in stock, a few spare parts and screws at most. The screws
     # are counted in EA, not in their price basis.
@@ -442,7 +450,7 @@ def main():
     status, headers, pdf = delivery_note(order["id"], first_id)
     assert status == 200 and headers["Content-Type"] == "application/pdf" and pdf.startswith(b"%PDF-"), status
     assert f'({first["delivery_note_number"]})'.encode() in pdf
-    assert b"(Partial delivery: the open quantities follow in a later delivery.)" in pdf
+    assert printed("Teillieferung: Die offenen Mengen folgen mit einer späteren Lieferung.") in pdf
     assert f"(S/N: {first_serial})".encode() in pdf
 
     # The supplier delivers a newer compatible release on the second trip.
@@ -509,7 +517,7 @@ def main():
     assert sales(done_path, {})[2]["fulfillment"]["services"] == [service_state]
     assert done["revision"] == shipped["revision"], done
     status, _, pdf = delivery_note(order["id"], second_id)
-    assert status == 200 and b"(This delivery completes your order.)" in pdf
+    assert status == 200 and printed("Mit dieser Lieferung ist Ihr Auftrag vollständig geliefert.") in pdf
     assert f"(S/N: {second_serial})".encode() in pdf
     for draft in (machine_po, spare_po):
         done = eventually(lambda: purchase_order(draft["purchase_order_id"], "received"), "purchase order received")

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.12.0
+  version: 1.13.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
 security:
   - AccessToken: []
@@ -574,7 +574,7 @@ paths:
         - { name: direction, in: query, schema: { type: string, enum: [inbound, outbound] } }
         - { name: address, in: query, description: 'Mail where this address is the sender or a recipient, for example a partner contact', schema: { type: string } }
         - { name: about, in: query, description: 'Sent mail about one record, as kind:id', schema: { type: string } }
-        - { name: reference, in: query, description: 'Mail in both directions belonging to one record, as kind:id: the conversation at the record', schema: { type: string } }
+        - { name: reference, in: query, description: 'Mail in both directions belonging to a record, as kind:id: the conversation at the record. Up to five records separated by commas, for example an order and the quotation it came from, read as one conversation', schema: { type: string } }
         - { name: number, in: query, description: 'Mail naming one of our record numbers, e.g. PO-00000007, also before it is tied to a record; with reference, either', schema: { type: string } }
         - { name: customer_order, in: query, description: 'Received mail whose analysis found this customer order number (case-insensitive), to see whether an order came in before', schema: { type: string, minLength: 3, maxLength: 40 } }
         - { name: before, in: query, description: 'Only mail stored before this time; pass the last item''s created_at for the next page', schema: { type: string, format: date-time } }
