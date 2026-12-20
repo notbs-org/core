@@ -1633,7 +1633,9 @@ paths:
       description: >
         Requires inventory.reservation.read in the verified organization. Per warehouse: the
         stock of one article, the open order lines waiting for it in the order received goods
-        are allocated to them, and the issued purchase orders still bringing it. A read only.
+        are allocated to them, and the issued purchase orders still bringing it. A pool nobody
+        has stocked yet but that an order line waits for or an issued purchase order brings reads
+        as empty, without physical stock. A read only.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -1648,7 +1650,7 @@ paths:
         '400': { description: Invalid scope or query }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing reservation read grant }
-        '404': { description: No stock pool of this article in the authorized scope }
+        '404': { description: 'No stock pool, waiting order line or issued purchase order of this article in the authorized scope' }
         '503': { description: Inventory storage unavailable or stored rows inconsistent }
   /v1/inventory/article-stock/revisions:
     get:
@@ -1681,7 +1683,7 @@ paths:
         '400': { description: Invalid scope or query }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing reservation read grant }
-        '404': { description: No stock pool of this article in the authorized scope }
+        '404': { description: 'No stock pool, waiting order line or issued purchase order of this article in the authorized scope' }
         '503': { description: Inventory storage unavailable or stored rows inconsistent }
   /v1/inventory/reservations/{order_id}/{line_id}:
     get:

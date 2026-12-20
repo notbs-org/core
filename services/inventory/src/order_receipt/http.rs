@@ -501,20 +501,96 @@ async fn balances_of(
         "_id.catalogSku": sku,
         "_id.unit": count_unit(),
     };
-    let limit = match revision {
+    let limit = match &revision {
         Some(revision) => {
-            filter.insert("_id.productRevision", revision);
+            filter.insert("_id.productRevision", revision.clone());
             MAX_BALANCES
         }
         None => MAX_REVISIONS * MAX_BALANCES,
     };
-    db.collection::<Document>("balances")
+    let balances: Vec<Document> = db
+        .collection::<Document>("balances")
         .find(filter)
         .sort(doc! {"_id.productRevision": 1, "_id.warehouseId": 1})
         .limit(limit)
         .await?
         .try_collect()
-        .await
+        .await?;
+    if !balances.is_empty() {
+        return Ok(balances);
+    }
+    unstocked(db, scope, sku, revision, limit).await
+}
+
+/// Pools nobody has stocked yet but an order line waits for or an issued purchase order
+/// brings, read as empty balances: a part bought for an assembly order has none before its
+/// first receipt.
+async fn unstocked(
+    db: &Database,
+    scope: nabs_identity::Scope,
+    sku: &str,
+    revision: Option<Bson>,
+    limit: i64,
+) -> mongodb::error::Result<Vec<Document>> {
+    let wanted = |stock: &Document| {
+        stock.get_str("tenantId") == Ok(scope.tenant.to_string().as_str())
+            && stock.get_str("organizationId") == Ok(scope.organization.to_string().as_str())
+            && stock.get_str("catalogSku") == Ok(sku)
+            && stock.get_str("unit") == Ok(count_unit())
+            && revision.as_ref().is_none_or(|revision| {
+                stock.get("productRevision").unwrap_or(&Bson::Null) == revision
+            })
+    };
+    let mut stocks: Vec<Document> = Vec::new();
+    let rows: Vec<Document> = preview::reservations(db)
+        .find(doc! {
+            "stock.tenantId": scope.tenant.to_string(),
+            "stock.organizationId": scope.organization.to_string(),
+            "stock.catalogSku": sku,
+            "sourceEventId": {"$exists": true}, "cancellation": {"$exists": false},
+            "outstanding": {"$gt": 0},
+        })
+        .projection(doc! {"stock": 1})
+        .limit(500)
+        .await?
+        .try_collect()
+        .await?;
+    let expected: Vec<ExpectedOrder> = orders(db)
+        .find(doc! {
+            "_id.tenantId": scope.tenant.to_string(),
+            "_id.organizationId": scope.organization.to_string(),
+            "lines.stock.catalogSku": sku,
+            "state": "open",
+        })
+        .limit(200)
+        .await?
+        .try_collect()
+        .await?;
+    let found = rows
+        .iter()
+        .filter_map(|row| row.get_document("stock").ok())
+        .chain(
+            expected
+                .iter()
+                .flat_map(|order| order.lines.iter().map(|line| &line.stock)),
+        );
+    for stock in found {
+        if wanted(stock) && !stocks.contains(stock) {
+            stocks.push(stock.clone());
+        }
+    }
+    let key = |stock: &Document| {
+        (
+            stock.get_str("productRevision").ok().map(str::to_owned),
+            stock.get_str("warehouseId").ok().map(str::to_owned),
+        )
+    };
+    stocks.sort_by_key(key);
+    Ok(stocks
+        .into_iter()
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .map(|stock| doc! {"_id": stock, "available": 0, "schemaVersion": 1})
+        .collect())
 }
 
 async fn warehouses_of(
