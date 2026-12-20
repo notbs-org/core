@@ -6,11 +6,11 @@ current goal and [docs/architecture.md](docs/architecture.md) for the boundaries
 
 ## Current focus
 
-Goal 1 (quotation → order → purchase → goods receipt → shipment → invoice) works end to end. Next is
-**Goal 2: own assembly to order** in [ROADMAP.md](ROADMAP.md): assembly order from the customer order's
-BOM, completion consumes components and adds the finished machine, and a late supplier part shows up
-as one exception. Keep it to assembly: no routings, machine capacity or shifts. Do not add demo-only
-code paths or industry-specific branches.
+Goal 1 (quotation → order → purchase → goods receipt → shipment → invoice) and Goal 2 (own assembly
+to order, switched on per company) work end to end. Next is **Goal 3: a small bookstore** in
+[ROADMAP.md](ROADMAP.md): the test that the system is industry-neutral. Shelves, books by ISBN with
+author and publisher as article attributes, reserve, hand over, reorder below a threshold. Nothing of
+manufacturing shows, and no bookstore-specific code goes into the services.
 
 ## Rules that matter
 

@@ -54,7 +54,7 @@ or `area:X0N` label. ● = part of Goal 1.
 | 03 | Inventory, stock and warehouse | ● |
 | 04 | Sales, quotations and orders | ● |
 | 05 | Procurement and suppliers | ● |
-| 06 | Manufacturing, BOM and production | Goal 2 |
+| 06 | Manufacturing, BOM and production | Goal 2 (done) |
 | 07 | Fulfillment, shipping and delivery | ● |
 | 08 | Resources, capacity and planning | |
 | 09 | Costing, actuals and forecasting | |
@@ -78,7 +78,8 @@ or `area:X0N` label. ● = part of Goal 1.
 Each goal is again a vertical cut a real business can use end to end, kept small and assistant-first.
 New capabilities start as a published contract (API first); the UI and the assistant use the same API.
 
-1. **Goal 2: Own assembly to order** (stages 06, 03, 08): the machine builder assembles machines for
+1. **Goal 2: Own assembly to order** (stages 06, 03, 08) — **done**
+   ([core#854](https://github.com/notbs-org/core/pull/854), [#856](https://github.com/notbs-org/core/pull/856), [#857](https://github.com/notbs-org/core/pull/857)): the machine builder assembles machines for
    customer orders from purchased parts. Order → BOM revision → missing parts bought → goods receipt →
    **assembly order → completion** (components consumed, finished machine with serial number) →
    shipment → invoice. One end-to-end test with fixed stock numbers, partial deliveries and repeated
