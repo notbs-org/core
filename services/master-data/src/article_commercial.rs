@@ -62,6 +62,8 @@ pub(crate) fn routes(auth: &Auth) -> Router<Store> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
+    /// Trading goods of any trade, bought and sold as they are (books, pens, tools).
+    Goods,
     Machine,
     SparePart,
     BoughtInPart,

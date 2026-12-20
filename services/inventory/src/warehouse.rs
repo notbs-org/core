@@ -9,6 +9,7 @@ mod measured_run;
 pub(crate) mod order_admission;
 mod relocation;
 mod reservation;
+pub(crate) mod shelf;
 mod stock;
 mod stock_count;
 pub(super) mod stock_run;
@@ -17,6 +18,7 @@ mod transfer;
 mod usage;
 
 pub(super) use http::routes;
+pub(crate) use http::shelf as shelf_http;
 pub(crate) use store::{lock_for_stock, provision, single_active};
 
 use serde::{Deserialize, Serialize};

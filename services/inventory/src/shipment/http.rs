@@ -4,6 +4,7 @@ use super::{
     Command, MAX_LINES, MAX_PIECES, MAX_SERIAL_NUMBERS, OpenLine, Rejected, Shipment,
     ShippedQuantity, articles, serial_number,
 };
+use crate::warehouse::shelf::ShelfRefused;
 use crate::{
     order_receipt::pieces,
     query::{Inventory, authorize, authorize_named},
@@ -45,6 +46,9 @@ fn id(value: &str) -> Result<Uuid, StatusCode> {
 }
 
 fn status(error: &mongodb::error::Error) -> StatusCode {
+    if let Some(rule) = error.get_custom::<ShelfRefused>() {
+        return rule.status();
+    }
     match error.get_custom::<Rejected>() {
         Some(Rejected::NotFound) => StatusCode::NOT_FOUND,
         Some(Rejected::Conflict | Rejected::SerialShipped(_)) => StatusCode::CONFLICT,
@@ -57,6 +61,9 @@ fn status(error: &mongodb::error::Error) -> StatusCode {
 
 /// A refused shipment; serial number refusals say what to correct.
 fn refusal(error: &mongodb::error::Error) -> Response {
+    if let Some(problem) = ShelfRefused::of(error) {
+        return problem;
+    }
     let detail = match error.get_custom::<Rejected>() {
         Some(Rejected::SerialNumbers(rule)) => (*rule).to_owned(),
         Some(Rejected::SerialShipped(serial)) => {
@@ -195,6 +202,9 @@ struct ShipLine {
     serial_numbers: Vec<String>,
     #[serde(default)]
     serials: Vec<Assigned>,
+    /// The shelf the pieces are handed over from.
+    #[serde(default)]
+    location_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +260,7 @@ impl Ship {
                 quantity: counted(&line.quantity, MAX_PIECES).ok_or(StatusCode::BAD_REQUEST)?,
                 serial_numbers,
                 version_ids,
+                location_id: line.location_id.as_deref().map(id).transpose()?,
             });
         }
         if serials.len() > MAX_SERIAL_NUMBERS {
@@ -455,6 +466,7 @@ mod tests {
                 serial_numbers: Vec::new(),
                 version_ids: Vec::new(),
                 components: Vec::new(),
+                location_id: None,
             }]
         );
         let numbered = |serials: serde_json::Value| {

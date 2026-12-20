@@ -1,0 +1,302 @@
+"""Goal 3 end to end: a small bookstore, the test that nothing in the services is made for machines.
+
+The bookstore demo company (tools/seed/bookstore.py) is loaded into its own tenant, twice; the
+second run changes nothing. Then its two people work through the public APIs: the back room adds a
+new book and a new pen (ISBN, author and publisher are class attributes of the book; the pen has
+colour and brand, no ISBN), reorders everything below its minimum in one purchase order from the
+wholesaler, receives it in two deliveries onto shelves and moves a copy between shelves; the sales
+floor finds the book by ISBN and author, reserves copies for a customer and hands them over from a
+shelf. Physical, reserved and available stock and the pieces per shelf are checked after every
+step, and every command is submitted twice. Own assembly stays off.
+
+Runs on the joined stack after machine_builder.py."""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlencode
+from uuid import uuid4
+
+from delivery import eventually
+from identity_fixture import (BACK_ROOM, BOOKSELLER, BOOKSTORE_TENANT, DEMO_SEED_SUBJECT, ORGANIZATION,
+                              token)
+from machine_builder import SEED
+from order_purchasing import INVENTORY, PROCUREMENT
+from sales_drafts import MANUFACTURING, ORIGIN as SALES
+from smoke import base as MASTER_DATA, is_problem, request, wait_until_ready
+
+sys.path.insert(0, str(SEED.parent))
+import bookstore  # noqa: E402
+
+SCOPE = (BOOKSTORE_TENANT, ORGANIZATION)
+
+
+def call(origin, path, body=None, *, subject, method=None):
+    payload = json.dumps(body).encode() if body is not None else None
+    return request(path, payload, bearer=token(subject=subject), scope=SCOPE, origin=origin, method=method)
+
+
+def back_room(origin, path, body=None, method=None):
+    return call(origin, path, body, subject=BACK_ROOM, method=method)
+
+
+def floor(origin, path, body=None, method=None):
+    return call(origin, path, body, subject=BOOKSELLER, method=method)
+
+
+def each(value):
+    return {"value": str(value), "unit": "EA"}
+
+
+def twice(send, expected=201):
+    """Submit a command, then the very same command again: the repeat changes nothing."""
+    status, _, first = send()
+    assert status == expected, (status, first)
+    status, _, again = send()
+    assert status == (200 if expected == 201 else expected), (status, again)
+    return first, again
+
+
+def load_company():
+    """The seed into an empty company, then again: the second run reports it as loaded."""
+    bearer = token(subject=DEMO_SEED_SUBJECT, exp=int(time.time()) + 3600)
+
+    def run():
+        result = subprocess.run(
+            [sys.executable, str(SEED), "--base-url", MASTER_DATA, "--inventory-url", INVENTORY,
+             "--sales-url", SALES, "--procurement-url", PROCUREMENT, "--tenant", BOOKSTORE_TENANT,
+             "--organization", ORGANIZATION, "--profile", "bookstore", "--into-empty-company", "--json"],
+            env={**os.environ, "NABS_SEED_TOKEN": bearer}, capture_output=True, text=True, timeout=600,
+            check=False)
+        assert result.returncode == 0, result.stderr[-3000:]
+        return json.loads(result.stdout)
+    first = run()
+    assert first["state"] == "loaded" and first["goods"] == 13 and first["machine"] == 0, first
+    assert first["shop"]["classes"] == 2 and first["shop"]["shelves"] == 5, first
+    again = run()
+    assert again["state"] == "already_loaded", again
+    return first
+
+
+def stock(sku):
+    """Physical, reserved and available pieces and the pieces per shelf code (None: on no shelf)."""
+    status, _, body = floor(INVENTORY, f"/v1/inventory/article-stock?{urlencode({'sku': sku})}")
+    if status == 404:
+        return {"in_stock": 0, "reserved": 0, "available": 0, "shelves": {}}
+    assert status == 200 and len(body["warehouses"]) == 1, (status, body)
+    [row] = body["warehouses"]
+    count = lambda quantity: int(quantity["value"])
+    shelves = {shelf["code"]: count(shelf["quantity"]) for shelf in row["shelves"]}
+    if count(row["unshelved"]):
+        shelves[None] = count(row["unshelved"])
+    assert sum(shelves.values()) == count(row["in_stock"]), row
+    return {"in_stock": count(row["in_stock"]), "reserved": count(row["reserved"]),
+            "available": count(row["available"]), "shelves": shelves}
+
+
+def expect(sku, in_stock, reserved, available, shelves):
+    found = stock(sku)
+    wanted = {"in_stock": in_stock, "reserved": reserved, "available": available, "shelves": shelves}
+    assert found == wanted, (sku, found, wanted)
+
+
+def article(sku):
+    status, _, body = back_room(MASTER_DATA, f"/v1/articles:find-by-sku?{urlencode({'sku': sku})}")
+    assert status == 200, (status, body)
+    return body
+
+
+def new_article(sku, name, vat, minimum, purchase, sales, supplier):
+    status, _, created = back_room(MASTER_DATA, "/v1/articles:register", {"sku": sku, "name": name})
+    assert status == 201, (status, created)
+    price = lambda amount: {"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "EA"}}
+    facts = {"expected_revision": created["revision"], "kind": "goods", "purchase_price": price(purchase),
+             "sales_price": price(sales), "minimum_stock": each(minimum), "vat_percent": vat,
+             "preferred_supplier": {"partner_id": supplier, "lead_time_days": 2}}
+    status, _, body = back_room(MASTER_DATA, f"/v1/articles/{created['id']}/set-commercial", facts)
+    assert status in (200, 204), (status, body)
+    return created
+
+
+def classify(created, class_key, values):
+    attribute = lambda key: bookstore.uuid("attribute", key)
+    body = {"class_id": bookstore.uuid("class", class_key), "class_revision": 1, "values": [
+        {"attribute_id": attribute(key), "nominal": {"type": "text", "value": value}} for key, value in values]}
+    path = f"/v1/articles/{created['id']}/classification/revisions/1"
+    status, _, saved = back_room(MASTER_DATA, path, body, method="PUT")
+    assert status == 201, (status, saved)
+    if class_key == "book":
+        # A book needs its ISBN, author and publisher.
+        status, _, refused = back_room(MASTER_DATA, f"/v1/articles/{created['id']}/classification/revisions/2", {
+            **body, "values": body["values"][1:]}, method="PUT")
+        assert status == 422, (status, refused)
+
+
+def found(query):
+    status, _, body = floor(MASTER_DATA, "/v1/articles:search-page", {"query": query, "limit": 10})
+    assert status == 200, (status, body)
+    return [item["sku"] for item in body["items"]]
+
+
+def shelves():
+    status, _, page = back_room(INVENTORY, "/v1/inventory/warehouses?limit=5")
+    assert status == 200 and len(page["rows"]) == 1, (status, page)
+    warehouse = page["rows"][0]["id"]
+    status, _, body = back_room(INVENTORY, f"/v1/inventory/warehouses/{warehouse}/shelves")
+    assert status == 200, (status, body)
+    return warehouse, {shelf["code"]: shelf for shelf in body["shelves"]}
+
+
+def move(sku, source, target, pieces, ids):
+    body = {"command_id": str(uuid4()), "sku": sku, "quantity": each(pieces)}
+    if source:
+        body["from_location_id"] = ids[source]
+    if target:
+        body["to_location_id"] = ids[target]
+    return body
+
+
+def nothing_of_manufacturing(skus):
+    status, _, settings = back_room(MANUFACTURING, "/v1/manufacturing/settings")
+    assert status == 200 and settings["assembly"] is False and not settings["released_boms"], settings
+    status, _, answer = back_room(MANUFACTURING, f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': ','.join(skus)})}")
+    assert status == 200 and not any(item["assemblable"] for item in answer["items"]), answer
+
+
+def reorder_rows(skus):
+    status, _, proposal = back_room(PROCUREMENT, "/v1/procurement/reorder-proposal")
+    assert status == 200, (status, proposal)
+    return {row["sku"]: int(row["reorder"]["value"]) for row in proposal["articles"] if row["sku"] in skus}, proposal
+
+
+def main():
+    for origin in (MASTER_DATA, SALES, PROCUREMENT, INVENTORY, MANUFACTURING):
+        wait_until_ready(origin)
+    load_company()
+    suffix = uuid4().hex[:6].upper()
+    book_sku, pen_sku = f"BUCH-T{suffix}", f"SW-T{suffix}"
+    isbn = bookstore.isbn(f"978-3-00-{int(suffix, 16) % 1000000:06d}")
+    author = f"Testautorin {suffix.lower()}"
+    warehouse, by_code = shelves()
+    ids = {code: shelf["location_id"] for code, shelf in by_code.items()}
+    assert {"VR-ROMANE", "VR-KASSE", "LAGER"} <= set(ids), by_code
+    # The seed's opening stock lies on its shelves.
+    assert {item["sku"]: int(item["quantity"]["value"]) for item in by_code["VR-KASSE"]["articles"]} == {
+        "GS-3001": 30, "SW-2001": 24, "SW-2002": 4, "SW-2003": 3}, by_code["VR-KASSE"]
+
+    # 1. The back room adds a book and a pen; the book has ISBN, author and publisher, the pen none
+    # of these but a colour and a brand. Both come from the wholesaler.
+    status, _, partners = back_room(MASTER_DATA, "/v1/partners?limit=50")
+    wholesaler = next(p for p in partners["items"] if p["code"] == bookstore.WHOLESALER)["id"]
+    book = new_article(book_sku, f"Testroman {suffix}", "7", 3, "12", "20", wholesaler)
+    pen = new_article(pen_sku, f"Bleistift HB {suffix}", "19", 5, "0.4", "1.2", wholesaler)
+    classify(book, "book", [("isbn", isbn), ("author", author), ("publisher", "Verlag Lindenblatt")])
+    classify(pen, "stationery", [("colour", "Grün"), ("brand", "Schreibgut")])
+    # The sales floor finds the book by its ISBN and by its author, as it finds any article by name.
+    assert found(isbn)[:1] == [book_sku], found(isbn)
+    assert book_sku in found(author) and pen_sku not in found(author)
+    assert found("Kranich") and set(found("Kranich")) <= {"BUCH-1003", "BUCH-1004", "BUCH-1008"}
+    expect(book_sku, 0, 0, 0, {})
+    nothing_of_manufacturing([book_sku, pen_sku, "BUCH-1001"])
+
+    # 2. Below the minimum: both are proposed for reordering, with the seed's articles that are low,
+    # in one purchase order from the wholesaler with several lines.
+    rows, proposal = reorder_rows({book_sku, pen_sku})
+    assert rows == {book_sku: 3, pen_sku: 5}, rows
+    [wholesale] = [order for order in proposal["purchase_orders"] if order["supplier"]["id"] == wholesaler]
+    skus = {line["sku"] for line in wholesale["lines"]}
+    assert {book_sku, pen_sku, "BUCH-1002", "SW-2003"} <= skus, wholesale
+    created, replayed = twice(lambda command={"command_id": str(uuid4())}: back_room(
+        PROCUREMENT, "/v1/procurement/reorder-purchase-orders", command))
+    assert replayed == created
+    [order] = [order for order in created["purchase_orders"]
+               if any(line.get("sku") == book_sku for line in order["lines"])]
+    assert order["supplier"]["id"] == wholesaler and len(order["lines"]) >= 4, order
+    assert any(line.get("sku") == pen_sku for line in order["lines"]), order
+    po_id = order["purchase_order_id"]
+    issue = {"command_id": str(uuid4()), "expected_revision": 1}
+    issued, _ = twice(lambda: back_room(PROCUREMENT, f"/v1/procurement/order-purchase-orders/{po_id}/issue", issue),
+                      expected=200)
+    assert issued["state"] == "issued" and issued["purchase_order_number"], issued
+    assert reorder_rows({book_sku, pen_sku})[0] == {}, "on order now"
+
+    # 3. Goods receipt in two deliveries onto shelves: two books and all pens first.
+    def expected_lines():
+        status, _, body = back_room(INVENTORY, f"/v1/inventory/purchase-orders/{po_id}/receipts")
+        return body if status == 200 else None
+    lines = {line["sku"]: line["line_id"] for line in eventually(expected_lines, "purchase order in Inventory")["lines"]}
+    path = f"/v1/inventory/purchase-orders/{po_id}/receipts"
+    refused = back_room(INVENTORY, path, {"command_id": str(uuid4()), "lines": [
+        {"line_id": lines[book_sku], "quantity": each(1), "location_id": str(uuid4())}]})
+    assert refused[0] == 422 and is_problem(refused[2], 422), refused
+    assert refused[2]["type"].endswith("inventory-unknown-shelf"), refused
+    first = {"command_id": str(uuid4()), "lines": [
+        {"line_id": lines[book_sku], "quantity": each(2), "location_id": ids["VR-ROMANE"]},
+        {"line_id": lines[pen_sku], "quantity": each(5), "location_id": ids["VR-KASSE"]}]}
+    twice(lambda: back_room(INVENTORY, path, first))
+    expect(book_sku, 2, 0, 2, {"VR-ROMANE": 2})
+    expect(pen_sku, 5, 0, 5, {"VR-KASSE": 5})
+    second = {"command_id": str(uuid4()), "lines": [
+        {"line_id": lines[book_sku], "quantity": each(1), "location_id": ids["LAGER"]}]}
+    twice(lambda: back_room(INVENTORY, path, second))
+    expect(book_sku, 3, 0, 3, {"VR-ROMANE": 2, "LAGER": 1})
+
+    # 4. The copy from the back room goes onto the sales floor; more than lies there is refused.
+    shelve = move(book_sku, "LAGER", "VR-ROMANE", 1, ids)
+    moved, _ = twice(lambda: back_room(INVENTORY, "/v1/inventory/shelf-moves", shelve))
+    assert [(s["code"], s["quantity"]["value"]) for s in moved["shelves"]] == [("VR-ROMANE", "3")], moved
+    status, _, problem = back_room(INVENTORY, "/v1/inventory/shelf-moves", move(book_sku, "LAGER", "VR-ROMANE", 1, ids))
+    assert status == 409 and "Only 0 pieces lie on shelf LAGER" in problem["detail"], (status, problem)
+    expect(book_sku, 3, 0, 3, {"VR-ROMANE": 3})
+
+    # 5. A customer reserves two copies and a pen at the counter: an order, confirmed at once.
+    customers = [p for p in partners["items"] if "customer" in p["roles"]]
+    quote_id = str(uuid4())
+    status, _, quote = floor(SALES, "/v1/sales/quotations", {"id": quote_id, "offer": {
+        "customer_id": customers[0]["id"],
+        "lines": [{"sku": book_sku, "quantity": each(2)}, {"sku": pen_sku, "quantity": each(1)}]}})
+    assert status == 201, (status, quote)
+    quote_path = f"/v1/sales/quotations/{quote_id}"
+    valid_until = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    assert floor(SALES, quote_path + "/issue", {"expected_revision": 1, "valid_until": valid_until})[0] == 200
+    assert floor(SALES, quote_path + "/accept", {"expected_revision": 2})[0] == 200
+    conversion = {"command_id": str(uuid4()), "expected_revision": 3,
+                  "delivery_date": (date.today() + timedelta(days=2)).isoformat()}
+    sale, _ = twice(lambda: floor(SALES, quote_path + "/conversion", conversion))
+    assert sale["status"] == "confirmed", sale
+    order_id = sale["id"]
+    book_line, pen_line = (line["id"] for line in sale["lines"])
+
+    def reserved():
+        return stock(book_sku)["reserved"] == 2 and stock(pen_sku)["reserved"] == 1
+    eventually(reserved, "copies reserved for the customer")
+    expect(book_sku, 3, 2, 1, {"VR-ROMANE": 3})
+    expect(pen_sku, 5, 1, 4, {"VR-KASSE": 5})
+    # Only one copy is free: the book is below its minimum of three again, the pen too.
+    assert reorder_rows({book_sku, pen_sku})[0] == {book_sku: 2, pen_sku: 1}
+
+    # 6. Hand over at the counter: from the shelf the copies lie on. The back room holds none.
+    ship = f"/v1/inventory/sales-orders/{order_id}/shipments"
+    status, _, problem = floor(INVENTORY, ship, {"command_id": str(uuid4()), "lines": [
+        {"line_id": book_line, "quantity": each(2), "location_id": ids["LAGER"]}]})
+    assert status == 409 and "Only 0 pieces lie on shelf LAGER" in problem["detail"], (status, problem)
+    expect(book_sku, 3, 2, 1, {"VR-ROMANE": 3})
+    handover = {"command_id": str(uuid4()), "lines": [
+        {"line_id": book_line, "quantity": each(2), "location_id": ids["VR-ROMANE"]},
+        {"line_id": pen_line, "quantity": each(1), "location_id": ids["VR-KASSE"]}]}
+    handed, again = twice(lambda: floor(INVENTORY, ship, handover))
+    assert handed == again and handed["delivery_note_number"].startswith("DN-"), handed
+    expect(book_sku, 1, 0, 1, {"VR-ROMANE": 1})
+    expect(pen_sku, 4, 0, 4, {"VR-KASSE": 4})
+    # Handing over changes nothing of what is to be reordered: the reservation was already counted.
+    assert reorder_rows({book_sku, pen_sku})[0] == {book_sku: 2, pen_sku: 1}
+    nothing_of_manufacturing([book_sku, pen_sku])
+    print(f"Bookstore passed: {book_sku} (ISBN {isbn}) and {pen_sku} reordered on {issued['purchase_order_number']}"
+          f" with {len(order['lines'])} lines, received 2 + 1 onto shelves, moved, reserved 2 + 1 and handed over"
+          f" on {handed['delivery_note_number']}; nothing of manufacturing")
+
+
+if __name__ == "__main__":
+    main()

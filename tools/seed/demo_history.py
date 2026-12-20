@@ -348,10 +348,10 @@ class History:
             revision = location["warehouse_revision"]
             locations.append(location["id"])
         for index, (sku, quantity) in enumerate(skus):
-            self.inventory.call("POST", f"{path}/stock-placements", {
-                "movement_id": self.uuid("placement", sku), "location_id": locations[index % len(locations)],
-                "expected_revision": revision, "sku": sku, "direction": "put_away",
-                "quantity": str(quantity)}, expect=(200, 201))
+            self.inventory.call("POST", "/v1/inventory/shelf-moves", {
+                "command_id": self.uuid("placement", sku), "to_location_id": locations[index % len(locations)],
+                "warehouse_id": warehouse["id"], "sku": sku,
+                "quantity": {"value": str(quantity), "unit": "EA"}}, expect=(200, 201))
         self.count("bins", len(locations))
         self.count("bin_placements", len(skus))
 

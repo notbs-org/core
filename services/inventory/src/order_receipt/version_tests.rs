@@ -87,6 +87,7 @@ async fn ship_the_received_release_against_an_older_offer() {
             line_id,
             version_id: None,
             quantity: 3,
+            location_id: None,
         }],
     };
     let (received, created) = receive(&db, &receipt).await.unwrap();
@@ -110,6 +111,7 @@ async fn ship_the_received_release_against_an_older_offer() {
             serial_numbers: vec!["SN-1".into()],
             version_ids: vec![],
             components: vec![],
+            location_id: None,
         }],
     };
     let (view, created) = shipment::ship(&db, &ship).await.unwrap();
@@ -360,6 +362,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
                 line_id,
                 version_id: None,
                 quantity: ordered,
+                location_id: None,
             }],
         };
         (fact, receipt)
@@ -434,6 +437,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
             serial_numbers: vec![],
             version_ids: vec![],
             components: vec![],
+            location_id: None,
         }],
     };
     let view = serde_json::to_value(shipment::ship(&db, &ship).await.unwrap().0).unwrap();

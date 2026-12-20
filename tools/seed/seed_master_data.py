@@ -67,6 +67,8 @@ PROFILES = {
         "partners": {"customer": (10001, 56), "supplier": (20001, 26), "both": (30001, 4)},
         "articles": {"machine": (1001, 40), "spare_part": (2001, 160), "bought_in_part": (3001, 400)},
     },
+    # The bookstore (tools/seed/bookstore.py): books, stationery and shelves, no machines.
+    "bookstore": {"seed": 633_004, "language": "de"},
     "small-shop": {
         "seed": 633_002,
         "partners": {"customer": (10053, 9), "supplier": (20024, 5), "both": (30004, 1)},
@@ -171,6 +173,11 @@ def load_words(german=False):
 
 def generate(profile_name, words=None):
     """Return the deterministic partners and Articles of a profile."""
+    if profile_name == "bookstore":
+        import bookstore
+        data = bookstore.data()
+        validate(data)
+        return data
     profile = PROFILES[profile_name]
     german = profile.get("language") == "de"
     words = words or load_words(german)
@@ -307,7 +314,7 @@ def counts(data):
     kinds = [article["kind"] for article in data["articles"]]
     return {"partners": len(data["partners"]), "customers": roles.count("customer"),
             "suppliers": roles.count("supplier"), "articles": len(kinds),
-            **{kind: kinds.count(kind) for kind in SKU_PREFIX}}
+            **{kind: kinds.count(kind) for kind in (*SKU_PREFIX, "goods")}}
 
 
 class SeedError(Exception):
@@ -434,6 +441,10 @@ def flow(profile_name, data):
     About a third of the spare and bought-in parts are in stock; machines are not, so an order
     for one needs a purchase. The first quotation offers a machine with spare parts and
     commissioning, the second only parts in stock, so it can be shipped at once."""
+    if profile_name == "bookstore":
+        import bookstore
+        return {"stock": {sku: count for sku, (count, _) in bookstore.stock().items()},
+                "quotations": [{"id": bookstore.quotation_id()}]}
     rng = random.Random(PROFILES[profile_name]["seed"] + 1)
     stock = {}
     for article in data["articles"]:
@@ -482,12 +493,12 @@ def company_state(clients, data, plan, history=None):
     return "other" if used else "empty"
 
 
-def book_stock(client, stock, german=False):
+def book_stock(client, stock, german=False, warehouse=None):
     """Opening stock through a stock import: checked, then applied; unchanged rows book nothing.
     A company without a warehouse gets one, so that the stock has a place."""
     if not client.call("GET", "/v1/inventory/warehouses?limit=1")[1]["rows"]:
-        client.call("POST", "/v1/inventory/warehouses",
-                    {"code": "MAIN", "name": "Hauptlager" if german else "Main warehouse"}, expect=(201,))
+        code, name = warehouse or ("MAIN", "Hauptlager" if german else "Main warehouse")
+        client.call("POST", "/v1/inventory/warehouses", {"code": code, "name": name}, expect=(201,))
     reason = "Anfangsbestand" if german else "Opening stock"
     rows = ["sku,quantity,reason"] + [f"{sku},{quantity},{reason}" for sku, quantity in sorted(stock.items())]
     _, checked = client.call("POST", "/v1/inventory/stock-imports", "\n".join(rows).encode() + b"\n",
@@ -580,10 +591,19 @@ def main(argv=None):
                 stats = seed(clients["master"], data, max(1, args.workers))
                 ids = stats.pop("partner_ids")
                 summary.update(stats)
+                shop = args.profile == "bookstore"
                 if "inventory" in clients:
                     summary["stock_booked"] = book_stock(clients["inventory"], plan["stock"],
-                                                         PROFILES[args.profile].get("language") == "de")
-                if "sales" in clients:
+                                                         PROFILES[args.profile].get("language") == "de",
+                                                         ("LADEN", "Laden") if shop else None)
+                if shop:
+                    import bookstore
+                    warehouse = None
+                    if "inventory" in clients:
+                        rows = clients["inventory"].call("GET", "/v1/inventory/warehouses?limit=1")[1]["rows"]
+                        warehouse = rows[0]["id"] if rows else None
+                    summary["shop"] = bookstore.Bookstore(clients, ids).run(data, warehouse)
+                elif "sales" in clients:
                     summary["quotations_issued"] = open_quotations(clients["sales"], plan, ids)
                 if history is not None:
                     history.ids = ids
@@ -606,7 +626,7 @@ def main(argv=None):
         return summary
     print(f"Profile {summary['profile']}: {summary['partners']} partners "
           f"({summary['customers']} customers, {summary['suppliers']} suppliers), {summary['articles']} articles "
-          f"({summary['machine']} machines, {summary['spare_part']} spare parts, "
+          f"({summary['goods']} goods, {summary['machine']} machines, {summary['spare_part']} spare parts, "
           f"{summary['bought_in_part']} bought-in parts, {summary['service']} services)")
     if summary["state"] == "already_loaded":
         print("Already loaded: this profile is complete in the company; nothing changed")

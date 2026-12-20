@@ -471,6 +471,7 @@ async fn assign(
     let mut assignment = body(command)?;
     validate_assignment(&store, scope, id, revision, &headers, &assignment).await?;
     assignment.normalize();
+    let texts = assignment.texts();
     let saved = append_with_current(
         &store,
         scope,
@@ -478,6 +479,10 @@ async fn assign(
         (ASSIGNMENTS, CURRENT_ASSIGNMENTS),
     )
     .await?;
+    store
+        .set_attribute_texts(scope, id, texts)
+        .await
+        .map_err(Rejection::Database)?;
     Ok(assignment_response(
         StatusCode::CREATED,
         id,

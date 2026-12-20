@@ -454,6 +454,17 @@ impl Assignment {
             .any(|value| matches!(value.nominal, Nominal::Boolean { .. }))
     }
 
+    /// The text values, searched like a second name of the Article.
+    pub(super) fn texts(&self) -> Vec<String> {
+        self.values
+            .iter()
+            .filter_map(|value| match &value.nominal {
+                Nominal::Text { value } => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn has_multi_select(&self) -> bool {
         self.values
             .iter()

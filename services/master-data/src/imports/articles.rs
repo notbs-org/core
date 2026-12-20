@@ -141,6 +141,7 @@ fn key(row: &Row) -> String {
 
 fn kind(text: &str) -> Option<Kind> {
     match text.to_lowercase().replace([' ', '-'], "_").as_str() {
+        "goods" => Some(Kind::Goods),
         "machine" => Some(Kind::Machine),
         "spare_part" => Some(Kind::SparePart),
         "bought_in_part" => Some(Kind::BoughtInPart),
@@ -165,7 +166,8 @@ fn wanted(row: &Row, suppliers: &BTreeMap<String, Uuid>) -> Result<Wanted, Vec<S
         Some(text) => {
             let kind = kind(text);
             if kind.is_none() {
-                errors.push("kind: machine, spare_part, bought_in_part or service".to_owned());
+                errors
+                    .push("kind: goods, machine, spare_part, bought_in_part or service".to_owned());
             }
             kind
         }

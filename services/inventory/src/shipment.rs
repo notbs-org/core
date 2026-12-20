@@ -96,6 +96,9 @@ pub(crate) struct ShippedQuantity {
     pub version_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Vec<components::Component>>,
+    /// The shelf the pieces are taken from; none takes them from the pieces on no shelf first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<Uuid>,
 }
 
 /// One shipped unit by its serial number; an object so later facts about the unit can join it.
@@ -510,6 +513,13 @@ async fn ship_once(
             shipped.quantity,
             &shipped.serial_numbers,
         )?;
+        if let Some(location) = shipped.location_id {
+            let stock = row
+                .get_document("stock")
+                .map_err(|_| reject(Rejected::Inconsistent))?;
+            crate::warehouse::shelf::take_from(db, session, stock, location, shipped.quantity)
+                .await?;
+        }
         let versions = book_out(session, db, scope, row, &line, shipped.quantity).await?;
         let delivery = instances::Delivery {
             command,
@@ -732,6 +742,7 @@ mod tests {
                 serial_numbers: vec!["SN-1".into(), "SN-2".into()],
                 version_ids: vec![],
                 components: vec![],
+                location_id: None,
             }],
             lines: vec![ShipmentLine {
                 versions: vec![],

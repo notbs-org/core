@@ -84,6 +84,27 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
     *(f"manufacturing.bom-revision.{grant}" for grant in ("create", "draft", "release")),
     "manufacturing.settings.write",
 ]
+# The bookstore (tools/seed/bookstore.py, tests/integration/bookstore.py): its own tenant, loaded by
+# the demo seed principal, and its two people: the sales floor and the back room.
+BOOKSTORE_TENANT = "b0c5f7a2-6d18-4e39-8a41-2f7c9e1d3b65"
+BOOKSELLER = "synthetic-bookseller"
+BACK_ROOM = "synthetic-back-room"
+BOOKSTORE_PEOPLE = {
+    BOOKSELLER: ("b0c5f7a2-0001-4e39-8a41-2f7c9e1d3b65", [
+        "master-data.article.read", "master-data.partner.read", "master-data.classification.read",
+        "master-data.company-profile.read", "sales.quotation.read", "sales.quotation.draft.write",
+        "sales.quotation.issue", "sales.quotation.record-decision", "sales.quotation.convert", "sales.order.read",
+        "sales.order.draft.create", "sales.order.confirm",
+        "inventory.reservation.read", "inventory.shipment.write", "inventory.warehouse.read",
+        "inventory.warehouse-stock.read", "inventory.warehouse-stock.place"]),
+    BACK_ROOM: ("b0c5f7a2-0002-4e39-8a41-2f7c9e1d3b65", [
+        "master-data.article.read", "master-data.partner.read", "master-data.classification.read",
+        "master-data.classification.assign", "master-data.article-commercial.write", "master-data.article.register",
+        "master-data.company-profile.read", "inventory.reservation.read", "inventory.purchase-receipt.write",
+        "inventory.warehouse.read", "inventory.warehouse-stock.read", "inventory.warehouse-stock.place",
+        "procurement.purchase-order.read", "procurement.purchase-order.draft.write",
+        "procurement.purchase-order.issue", "manufacturing.assembly-order.read"]),
+}
 # The machine builder's people (tests/integration/machine_builder.py), again in the second tenant.
 MACHINE_BUILDER_SUBJECTS = ("synthetic-mb-steward", "synthetic-mb-sales", "synthetic-order-buyer",
                             "synthetic-goods-receiver", "synthetic-shipper")
@@ -573,7 +594,11 @@ def initialize():
            for subject, (actor, tenant, organization) in SEED_PRINCIPALS.items()},
         DEMO_SEED_SUBJECT: {"actor_id": "5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b704", "grants": [
             {"tenant_id": DEMO_TENANT, "organization_id": ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS},
-            {"tenant_id": DEMO_TENANT, "organization_id": OTHER_ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS}]},
+            {"tenant_id": DEMO_TENANT, "organization_id": OTHER_ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS},
+            {"tenant_id": BOOKSTORE_TENANT, "organization_id": ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS}]},
+        **{subject: {"actor_id": actor, "grants": [
+            {"tenant_id": BOOKSTORE_TENANT, "organization_id": ORGANIZATION, "permissions": permissions}]}
+           for subject, (actor, permissions) in BOOKSTORE_PEOPLE.items()},
         "synthetic-platform": {"actor_id": "263494cf-c105-473e-9843-38dd023d8a39",
                                "grants": [], "platform_permissions": ["platform.health.read"]},
         "synthetic-nats-operator": {"actor_id": "384d104a-f2cd-4ac7-a2d5-0d8e162da57c",

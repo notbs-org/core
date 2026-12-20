@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.16.0
+  version: 0.17.0
 servers:
   - url: http://127.0.0.1:8080
 security:
@@ -883,6 +883,8 @@ paths:
         and one-edit matches (terms with a letter and 4–32 characters).
         Results within a rank are ordered by ascending SKU.
         Multi-token matches require every term in the same Article field.
+        The text attribute values of the Article's current classification (an ISBN, an author,
+        a brand) are searched like a second name, so a book is found by its ISBN or author.
         No pagination, total, model, or search across other record types or scopes.
         An empty non-truncated result means no match; a truncated result may be incomplete.
         The query is carried in the body and responses are not cacheable.
@@ -1293,7 +1295,7 @@ paths:
     post:
       operationId: setArticleCommercial
       description: >
-        Requires master-data.article-commercial.write. Replaces the Article kind (machine, spare_part,
+        Requires master-data.article-commercial.write. Replaces the Article kind (goods: trading goods of any trade, machine, spare_part,
         bought_in_part, or service: work the company does itself, priced per hour (unit H), never
         stocked or bought, so it has no preferred supplier), its sales and purchase unit prices and its preferred supplier with lead time
         in whole days and optional supplier article number (1-64 characters, copied onto purchase lines), and its optional minimum stock in whole pieces (EA, never for a service; below
@@ -2420,7 +2422,7 @@ paths:
         Roles are only added, never removed.
 
 
-        Articles: `sku`, `name` and the commercial facts: `kind` (machine, spare_part,
+        Articles: `sku`, `name` and the commercial facts: `kind` (goods, machine, spare_part,
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
         and `unit` (default EA), `supplier_code` with `lead_time_days` together, optionally
         `supplier_article_number` (kept while the supplier stays the same), and `minimum_stock` in whole pieces. A missing

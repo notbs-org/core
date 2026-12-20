@@ -319,6 +319,9 @@ pub(crate) struct ReceivedQuantity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version_id: Option<Uuid>,
     pub quantity: i32,
+    /// The shelf the pieces go onto; none leaves them on no shelf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1088,6 +1091,16 @@ async fn receive_once(
                 Some(verified)
             }
         };
+        if let Some(location) = received.location_id {
+            crate::warehouse::shelf::receive_onto(
+                db,
+                session,
+                &line.stock,
+                location,
+                received.quantity,
+            )
+            .await?;
+        }
         let initial = command.initial.get(&line.sku);
         let (article_version, served) =
             book(session, db, scope, line, actual, initial, received.quantity).await?;
@@ -1350,6 +1363,7 @@ mod tests {
                 line_id: Uuid::from_u128(6),
                 version_id: None,
                 quantity: 2,
+                location_id: None,
             }],
             lines: Vec::new(),
             allocations: Vec::new(),

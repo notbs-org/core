@@ -14,6 +14,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use futures_util::TryStreamExt;
@@ -67,6 +68,12 @@ fn count(value: i32) -> Result<Quantity, StatusCode> {
 }
 
 fn status(error: &mongodb::error::Error) -> StatusCode {
+    if error
+        .get_custom::<crate::warehouse::shelf::ShelfRefused>()
+        .is_some()
+    {
+        return StatusCode::UNPROCESSABLE_ENTITY;
+    }
     match error.get_custom::<Rejected>() {
         Some(Rejected::NotFound) => StatusCode::NOT_FOUND,
         Some(Rejected::Conflict) => StatusCode::CONFLICT,
@@ -190,6 +197,8 @@ struct ReceiveLine {
     line_id: String,
     version_id: Option<String>,
     quantity: Quantity,
+    #[serde(default)]
+    location_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -214,6 +223,7 @@ impl Receive {
                 line_id,
                 version_id: line.version_id.as_deref().map(id).transpose()?,
                 quantity: counted(&line.quantity, MAX_PIECES).ok_or(StatusCode::BAD_REQUEST)?,
+                location_id: line.location_id.as_deref().map(id).transpose()?,
             });
         }
         Ok(lines)
@@ -225,18 +235,43 @@ async fn receive(
     headers: HeaderMap,
     Path(purchase_order_id): Path<String>,
     payload: Result<Json<Receive>, JsonRejection>,
-) -> Result<(StatusCode, Json<ReceiptView>), StatusCode> {
-    let (scope, actor_name) = authorize_named(&state.auth, &headers, RECEIVE)?;
-    if scope.actor.is_nil() {
-        return Err(StatusCode::FORBIDDEN);
+) -> Result<(StatusCode, Json<ReceiptView>), Refused> {
+    receive_checked(state, headers, purchase_order_id, payload).await
+}
+
+/// A refused receipt: a status, or a shelf that does not take the goods.
+enum Refused {
+    Status(StatusCode),
+    Shelf(crate::warehouse::shelf::ShelfRefused),
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::Shelf(rule) => rule.problem(),
+        }
     }
-    let purchase_order_id = id(&purchase_order_id)?;
-    let Json(request) = payload.map_err(|_| StatusCode::BAD_REQUEST)?;
+}
+
+async fn receive_checked(
+    state: Inventory,
+    headers: HeaderMap,
+    purchase_order_id: String,
+    payload: Result<Json<Receive>, JsonRejection>,
+) -> Result<(StatusCode, Json<ReceiptView>), Refused> {
+    let refuse = Refused::Status;
+    let (scope, actor_name) = authorize_named(&state.auth, &headers, RECEIVE).map_err(refuse)?;
+    if scope.actor.is_nil() {
+        return Err(refuse(StatusCode::FORBIDDEN));
+    }
+    let purchase_order_id = id(&purchase_order_id).map_err(refuse)?;
+    let Json(request) = payload.map_err(|_| refuse(StatusCode::BAD_REQUEST))?;
     let mut command = Command {
         scope,
         purchase_order_id,
-        receipt_id: id(&request.command_id)?,
-        lines: request.lines()?,
+        receipt_id: id(&request.command_id).map_err(refuse)?,
+        lines: request.lines().map_err(refuse)?,
         verified: Default::default(),
         initial: Default::default(),
         actor_name,
@@ -247,15 +282,29 @@ async fn receive(
             super::releases::verify(&state.db, &headers, &mut command),
         )
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+        .map_err(|_| refuse(StatusCode::SERVICE_UNAVAILABLE))?
+        .map_err(refuse)?;
     }
     tokio::time::timeout(
         DB_TIME,
         super::releases::initials(&state.db, &headers, &mut command),
     )
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
-    let (receipt, created) = bounded(super::receive(&state.db, &command)).await?;
+    .map_err(|_| refuse(StatusCode::SERVICE_UNAVAILABLE))?
+    .map_err(refuse)?;
+    let (receipt, created) =
+        match tokio::time::timeout(DB_TIME, super::receive(&state.db, &command)).await {
+            Err(_) => return Err(refuse(StatusCode::SERVICE_UNAVAILABLE)),
+            Ok(Err(error)) => {
+                return Err(
+                    match error.get_custom::<crate::warehouse::shelf::ShelfRefused>() {
+                        Some(rule) => Refused::Shelf(rule.clone()),
+                        None => refuse(status(&error)),
+                    },
+                );
+            }
+            Ok(Ok(booked)) => booked,
+        };
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -425,6 +474,10 @@ struct WarehouseStock {
     /// Open Sales order lines in the order received stock is allocated to them.
     orders: Vec<WaitingOrder>,
     purchase_orders: Vec<ExpectedReceipt>,
+    /// Where the physical stock lies: each shelf with pieces, in location code order.
+    shelves: Vec<crate::warehouse::shelf_http::ShelfView>,
+    /// Physical pieces on no shelf.
+    unshelved: Quantity,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -671,6 +724,10 @@ async fn warehouse_stock(
     };
     let pool = super::stock::Pool::read(balance)?;
     let (in_stock, available) = pool.totals();
+    let (shelves, unshelved) = crate::warehouse::shelf::of_pool(db, stock).await?;
+    let Some(shelves) = crate::warehouse::shelf_http::views(shelves) else {
+        return Ok(Err(BROKEN));
+    };
     let rows: Vec<Document> = preview::reservations(db)
         .find(waiting_filter(stock, false))
         .limit(500)
@@ -798,6 +855,8 @@ async fn warehouse_stock(
             on_order: quantity(on_order)?,
             orders: orders_view,
             purchase_orders,
+            shelves,
+            unshelved: quantity(unshelved)?,
         })
     })();
     Ok(view)
@@ -821,7 +880,8 @@ mod tests {
             [ReceivedQuantity {
                 line_id: Uuid::from_u128(6),
                 version_id: None,
-                quantity: 2
+                quantity: 2,
+                location_id: None
             }]
         );
         for bad in [

@@ -208,6 +208,7 @@ jobs:
           python3 tests/integration/shipment.py
           python3 tests/integration/machine_builder.py
           python3 tests/integration/assembly_to_order.py
+          python3 tests/integration/bookstore.py
       - name: Two companies side by side and the demo installation seed
         run: |
           python3 tests/integration/two_tenants.py

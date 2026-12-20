@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.25.0
+  version: 1.26.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -1265,6 +1265,57 @@ paths:
         '409': { description: 'Cancelled order, unverified article version, ambiguous stock, or command_id already used for other lines' }
         '422': { description: 'More than is still open on a line, or a line not on the order' }
         '503': { description: 'Inventory storage unavailable, busy or stored rows inconsistent' }
+  /v1/inventory/shelf-moves:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: moveOnShelves
+      description: >
+        Requires inventory.warehouse-stock.place and a person or agent actor. Shelves say where
+        the physical stock of an article lies in its warehouse; they are the active locations of
+        the warehouse layout. Moves whole pieces from one shelf (or from those on no shelf) onto
+        another (or off the shelves). Physical, reserved and available stock do not change.
+        Fewer pieces on the source is a conflict (409, inventory-shelf-short) that names what
+        lies there; an unknown or inactive shelf is refused (422, inventory-unknown-shelf). A
+        retry with the same command_id and facts returns the shelves (200) without moving again;
+        other facts are a conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MoveOnShelves' }
+      responses:
+        '201': { description: Moved; the article's shelves now., content: { application/json: { schema: { $ref: '#/components/schemas/ArticleShelves' } } } }
+        '200': { description: Moved earlier by this command; the article's shelves now., content: { application/json: { schema: { $ref: '#/components/schemas/ArticleShelves' } } } }
+        '400': { description: 'Invalid scope or body, the same shelf on both sides' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant or no actor }
+        '404': { description: No stock of this article in the authorized scope }
+        '409': { description: 'Fewer pieces on the source, or command_id used for another move' }
+        '422': { description: 'Unknown or inactive shelf, or several warehouses keep the article and none is named' }
+        '503': { description: Inventory storage unavailable or busy }
+  /v1/inventory/warehouses/{warehouse_id}/shelves:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: warehouse_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getWarehouseShelves
+      description: >
+        Requires inventory.warehouse-stock.read. Every active shelf (location) of the warehouse
+        in code order with the pieces of each article on it. A read only.
+      responses:
+        '200':
+          description: The shelves and what lies on them.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarehouseShelves' }
+        '400': { description: Invalid scope or warehouse }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '404': { description: No warehouse layout in the authorized scope }
+        '503': { description: Inventory storage unavailable }
   /v1/inventory/stock-corrections/preview:
     get:
       operationId: previewStockCorrection
@@ -2389,6 +2440,7 @@ components:
               line_id: { $ref: '#/components/schemas/CanonicalId' }
               version_id: { $ref: '#/components/schemas/CanonicalId', description: Actual release when the delivery differs. Requires read access to the ordered article in Master Data. }
               quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+              location_id: { $ref: '#/components/schemas/CanonicalId', description: 'The shelf (an active location of the warehouse layout) the pieces go onto. Left out, they lie on no shelf. An unknown or inactive shelf is refused (422, inventory-unknown-shelf).' }
     OrderedArticleVersion:
       description: Exact article release, independent of the Manufacturing product revision.
       type: object
@@ -2487,6 +2539,7 @@ components:
             properties:
               line_id: { $ref: '#/components/schemas/CanonicalId' }
               quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+              location_id: { $ref: '#/components/schemas/CanonicalId', description: 'The shelf the pieces are handed over from. Fewer pieces on it is a conflict (409, inventory-shelf-short) that names what lies there. Left out, the pieces come from those on no shelf first, then from the shelves in location code order.' }
               serial_numbers: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/SerialNumber' }, description: One per unit of a serial-numbered article. }
               serials:
                 type: array
@@ -2662,9 +2715,14 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [warehouse_id, in_stock, available, reserved, outstanding, on_order, orders, purchase_orders]
+            required: [warehouse_id, in_stock, available, reserved, outstanding, on_order, orders, purchase_orders, shelves, unshelved]
             properties:
               warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
+              shelves:
+                description: Where the physical stock lies, each shelf with pieces in location code order. The shelves never hold more than in_stock.
+                type: array
+                items: { $ref: '#/components/schemas/ShelfPieces' }
+              unshelved: { $ref: '#/components/schemas/ReceiptQuantity', description: Physical pieces on no shelf. }
               versions:
                 description: Exact releases in ascending major and minor order. Warehouse totals include all releases.
                 type: array
@@ -2714,6 +2772,63 @@ components:
                     ordered: { $ref: '#/components/schemas/ReceiptQuantity' }
                     received: { $ref: '#/components/schemas/ReceiptQuantity' }
                     open: { $ref: '#/components/schemas/ReceiptQuantity' }
+    ShelfPieces:
+      type: object
+      additionalProperties: false
+      required: [location_id, code, name, quantity]
+      properties:
+        location_id: { $ref: '#/components/schemas/CanonicalId' }
+        code: { type: string, minLength: 1, maxLength: 32 }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        quantity: { $ref: '#/components/schemas/ReceiptQuantity' }
+    MoveOnShelves:
+      type: object
+      additionalProperties: false
+      required: [command_id, sku, quantity]
+      properties:
+        command_id: { $ref: '#/components/schemas/CanonicalId', description: The move's ID; a retry with the same facts changes nothing. }
+        sku: { $ref: '#/components/schemas/ReceiptSku' }
+        product_revision: { oneOf: [{ $ref: '#/components/schemas/ReceiptRevision' }, { type: 'null' }] }
+        warehouse_id: { $ref: '#/components/schemas/CanonicalId', description: Needed only when more than one warehouse keeps the article. }
+        from_location_id: { $ref: '#/components/schemas/CanonicalId', description: The shelf the pieces come from. Left out, they come from the pieces on no shelf. }
+        to_location_id: { $ref: '#/components/schemas/CanonicalId', description: The shelf the pieces go onto. Left out, they are taken off the shelves. }
+        quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+    ArticleShelves:
+      type: object
+      additionalProperties: false
+      required: [sku, product_revision, warehouse_id, shelves, unshelved]
+      properties:
+        sku: { $ref: '#/components/schemas/ReceiptSku' }
+        product_revision: { oneOf: [{ $ref: '#/components/schemas/ReceiptRevision' }, { type: 'null' }] }
+        warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
+        shelves: { type: array, items: { $ref: '#/components/schemas/ShelfPieces' } }
+        unshelved: { $ref: '#/components/schemas/ReceiptQuantity' }
+    WarehouseShelves:
+      type: object
+      additionalProperties: false
+      required: [warehouse_id, shelves]
+      properties:
+        warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
+        shelves:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [location_id, code, name, articles]
+            properties:
+              location_id: { $ref: '#/components/schemas/CanonicalId' }
+              code: { type: string, minLength: 1, maxLength: 32 }
+              name: { type: string, minLength: 1, maxLength: 120 }
+              articles:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [sku, product_revision, quantity]
+                  properties:
+                    sku: { $ref: '#/components/schemas/ReceiptSku' }
+                    product_revision: { oneOf: [{ $ref: '#/components/schemas/ReceiptRevision' }, { type: 'null' }] }
+                    quantity: { $ref: '#/components/schemas/ReceiptQuantity' }
     CoverageQuantity:
       description: Whole pieces in the count unit.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'

@@ -21,6 +21,7 @@ use uuid::Uuid;
 mod count;
 mod fulfillment;
 mod kanban;
+pub(crate) mod shelf;
 
 pub(super) const READ: &str = "inventory.warehouse.read";
 const WRITE: &str = "inventory.warehouse.write";
@@ -35,6 +36,7 @@ const READ_RESERVATION: &str = "inventory.warehouse-stock.reservation.read";
 const SETTLE_RESERVATION: &str = "inventory.warehouse-stock.settle";
 
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
+    let router = shelf::routes(router);
     super::assistant_tools::routes(fulfillment::routes(kanban::routes(count::routes(router))))
         .route(
             "/v1/inventory/order-admissions/{order_id}/{line_id}",

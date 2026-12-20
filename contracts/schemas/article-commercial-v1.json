@@ -5,7 +5,7 @@
   "type": "object",
   "required": ["kind"],
   "properties": {
-    "kind": { "type": "string", "enum": ["machine", "spare_part", "bought_in_part", "service"] },
+    "kind": { "type": "string", "enum": ["goods", "machine", "spare_part", "bought_in_part", "service"] },
     "sales_price": { "$ref": "#/$defs/Price" },
     "purchase_price": { "$ref": "#/$defs/Price" },
     "sales_price_breaks": { "description": "Quantity breaks of sales_price. Absent means none.", "$ref": "#/$defs/PriceBreaks" },

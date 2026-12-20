@@ -11,6 +11,16 @@ services, warehouse, bins and texts, mostly German-speaking partners. `machine-b
 (Example Machine Works GmbH). Both tell the same story; `DEMO_COMPANIES` names them in the order the
 platform loads them, the German one into the installation's own company.
 
+## The bookstore
+
+`bookstore` is a third, smaller company (Buchhandlung am Beispielplatz), loaded by
+[`bookstore.py`](bookstore.py): two suppliers (a wholesaler for books and stationery, a card maker),
+six customers, eight books, four stationery articles and a gift card, all of the kind `goods`. Books
+belong to the class "Buch" with ISBN, author and publisher; stationery to "Schreibwaren" with colour
+and brand; the gift card to no class. The one warehouse ("Laden") has five shelves (sales floor and
+back room) and the opening stock lies on them. Every article has a minimum stock; a few are below it.
+One customer's order waits at the counter. Own assembly stays off.
+
 ## What each machine-builder company contains
 
 With Master Data only: the company profile, 56 customers, 26 suppliers and 4 partners that are both,

@@ -33,7 +33,13 @@ const PARTNER_READ: &str = "master-data.partner.read";
 const DEADLINE: Duration = Duration::from_secs(5);
 /// Keep only the best rows after each batch, even in a large catalogue.
 const SORT_BATCH: usize = 1000;
-const KINDS: [&str; 4] = ["machine", "spare_part", "bought_in_part", "service"];
+const KINDS: [&str; 5] = [
+    "goods",
+    "machine",
+    "spare_part",
+    "bought_in_part",
+    "service",
+];
 
 fn article_search() -> Spec {
     Spec {
@@ -272,6 +278,7 @@ fn breaks_text(breaks: &[PriceBreak]) -> Option<String> {
 
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
+        Kind::Goods => "goods",
         Kind::Machine => "machine",
         Kind::SparePart => "spare_part",
         Kind::BoughtInPart => "bought_in_part",

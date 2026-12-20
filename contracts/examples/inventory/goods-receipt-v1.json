@@ -239,7 +239,9 @@
               "unit": "EA"
             }
           }
-        ]
+        ],
+        "shelves": [],
+        "unshelved": {"value": "0", "unit": "EA"}
       }
     ]
   }

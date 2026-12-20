@@ -13,6 +13,8 @@ use uuid::Uuid;
 const ARTICLE_NAME_INDEX: &str = "article_scope_name_sku_v1";
 pub(crate) const ARTICLE_SKU_INDEX: &str = "article_scope_sku_v1";
 pub(crate) const SEARCH_KEYS: &str = "search_keys_v1";
+/// The text attribute values of the Article's current classification, searched like its name.
+pub(crate) const ATTRIBUTE_TEXT: &str = "attribute_text_v1";
 pub(crate) const SEARCH_INDEX: &str = "article_search_keys_scope_sku_v1";
 pub(crate) const SEARCH_NAME_INDEX: &str = "article_search_keys_scope_name_sku_v1";
 const SEARCH_LANE_LIMIT: usize = 64;
@@ -514,14 +516,17 @@ impl Store {
             candidates.insert(sku, ArticleSummary::from(article));
         }
         let mut truncated = false;
+        let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for lane in query.lanes() {
             let mut filter = Self::scope_selector(scope);
             filter.insert(SEARCH_KEYS, doc! { "$in": lane });
+            let mut projection = Self::article_summary_projection();
+            projection.insert(ATTRIBUTE_TEXT, 1);
             let mut cursor = self
                 .articles
-                .clone_with_type::<ArticleSummary>()
+                .clone_with_type::<Document>()
                 .find(filter)
-                .projection(Self::article_summary_projection())
+                .projection(projection)
                 .sort(doc! { "sku": 1 })
                 .collation(Self::binary_collation())
                 .hint(Hint::Name(SEARCH_INDEX.to_owned()))
@@ -536,13 +541,22 @@ impl Store {
                     truncated = true;
                     break;
                 }
-                let article = cursor.deserialize_current()?;
+                let row = cursor.deserialize_current()?;
+                let article: ArticleSummary = mongodb::bson::from_document(row.clone())
+                    .map_err(|error| Error::custom(error.to_string()))?;
+                texts.insert(article.sku.clone(), attribute_texts(&row));
                 candidates.entry(article.sku.clone()).or_insert(article);
             }
         }
+        let none = Vec::new();
         let mut ranked: Vec<_> = candidates
             .into_values()
-            .filter_map(|article| query.rank(&article).map(|rank| (rank, article)))
+            .filter_map(|article| {
+                let texts = texts.get(&article.sku).unwrap_or(&none);
+                query
+                    .rank_with(&article.sku, &article.name, texts)
+                    .map(|rank| (rank, article))
+            })
             .collect();
         ranked.sort_unstable_by(|(left_rank, left), (right_rank, right)| {
             left_rank
@@ -613,7 +627,15 @@ impl Store {
         else {
             return Ok(None);
         };
-        let keys = article_search::index_keys(&current.sku, name);
+        let texts = self
+            .articles
+            .clone_with_type::<Document>()
+            .find_one(filter.clone())
+            .projection(doc! { ATTRIBUTE_TEXT: 1 })
+            .await?
+            .map(|row| attribute_texts(&row))
+            .unwrap_or_default();
+        let keys = article_search::index_keys_with(&current.sku, name, &texts);
         self.articles
             .find_one_and_update(
                 filter,
@@ -621,6 +643,36 @@ impl Store {
             )
             .return_document(ReturnDocument::After)
             .await
+    }
+
+    /// Keeps the Article's searchable text attribute values in step with its classification.
+    pub(crate) async fn set_attribute_texts(
+        &self,
+        scope: Scope,
+        id: Uuid,
+        texts: Vec<String>,
+    ) -> mongodb::error::Result<()> {
+        let filter = Self::scoped_id(scope, id);
+        let Some(current) = self
+            .articles
+            .clone_with_type::<ArticleSummary>()
+            .find_one(filter.clone())
+            .projection(Self::article_summary_projection())
+            .await?
+        else {
+            return Ok(());
+        };
+        let keys = article_search::index_keys_with(&current.sku, &current.name, &texts);
+        // The name may change meanwhile; only the row with the name the keys were built from.
+        let mut guarded = filter;
+        guarded.insert("name", &current.name);
+        self.articles
+            .update_one(
+                guarded,
+                doc! { "$set": { ATTRIBUTE_TEXT: texts, SEARCH_KEYS: keys } },
+            )
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn article_exists(
@@ -658,4 +710,16 @@ impl Store {
             _ => InsertError::Database(error),
         }
     }
+}
+
+/// The stored text attribute values of an Article row; none when absent.
+pub(crate) fn attribute_texts(row: &Document) -> Vec<String> {
+    row.get_array(ATTRIBUTE_TEXT)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }

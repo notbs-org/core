@@ -110,8 +110,13 @@ impl Query {
             }))
     }
 
-    pub(crate) fn rank(&self, article: &ArticleSummary) -> Option<Rank> {
-        self.rank_fields(&article.sku, &article.name)
+    /// The best rank over SKU and name and the Article's text attribute values (an ISBN, an
+    /// author, a brand): each value is searched like a second name.
+    pub(crate) fn rank_with(&self, sku: &str, name: &str, texts: &[String]) -> Option<Rank> {
+        std::iter::once(self.rank_fields(sku, name))
+            .chain(texts.iter().map(|text| self.rank_fields(sku, text)))
+            .flatten()
+            .min()
     }
 
     pub(crate) fn rank_fields(&self, sku: &str, name: &str) -> Option<Rank> {
@@ -241,6 +246,15 @@ pub(crate) fn index_keys(sku: &str, name: &str) -> Vec<String> {
     keys.into_iter().collect()
 }
 
+/// The keys of SKU and name plus those of each text attribute value.
+pub(crate) fn index_keys_with(sku: &str, name: &str, texts: &[String]) -> Vec<String> {
+    let mut keys: BTreeSet<String> = index_keys(sku, name).into_iter().collect();
+    for text in texts {
+        keys.extend(index_keys(sku, text));
+    }
+    keys.into_iter().collect()
+}
+
 fn fuzzy_term(term: &str) -> bool {
     FUZZY_LENGTH.contains(&term.chars().count()) && term.chars().any(char::is_alphabetic)
 }
@@ -315,6 +329,27 @@ mod tests {
             .unwrap();
             assert!(query.lanes().flatten().any(|key| keys.contains(&key)));
         }
+    }
+
+    #[test]
+    fn text_attribute_values_are_found_like_a_second_name() {
+        let texts = vec!["978-3-00-000001-1".to_owned(), "Erika Beispiel".to_owned()];
+        let keys = index_keys_with("BK-1001", "Der stille Hafen", &texts);
+        for (text, expected) in [
+            ("978-3-00-000001-1", Rank::BinaryExact),
+            ("beispiel", Rank::Token),
+            ("Hafen", Rank::Token),
+        ] {
+            let query = Query::pageable(text).unwrap();
+            assert_eq!(
+                query.rank_with("BK-1001", "Der stille Hafen", &texts),
+                Some(expected),
+                "{text}"
+            );
+            assert!(query.page_keys(None).iter().any(|key| keys.contains(key)));
+        }
+        let query = Query::pageable("Beispiel").unwrap();
+        assert_eq!(query.rank_with("BK-1001", "Der stille Hafen", &[]), None);
     }
 
     #[test]
