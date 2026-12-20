@@ -1,9 +1,10 @@
 """Goal 3 end to end: a small bookstore, the test that nothing in the services is made for machines.
 
 The bookstore demo company (tools/seed/bookstore.py) is loaded into its own tenant, twice; the
-second run changes nothing. Then its two people work through the public APIs: the back room adds a
-new book and a new pen (ISBN, author and publisher are class attributes of the book; the pen has
-colour and brand, no ISBN), reorders everything below its minimum in one purchase order from the
+second run changes nothing. Its short history fills the customer and supplier files: the reading
+club's order is invoiced and paid, one purchase order at the wholesaler is overdue. Then its two
+people work through the public APIs: the back room adds a new book and a new pen (ISBN, author and
+publisher are class attributes of the book; the pen has colour and brand, no ISBN), reorders everything below its minimum in one purchase order from the
 wholesaler, receives it in two deliveries onto shelves and moves a copy between shelves; the sales
 floor finds the book by ISBN and author, reserves copies for a customer and hands them over from a
 shelf. Physical, reserved and available stock and the pieces per shelf are checked after every
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -78,6 +80,36 @@ def load_company():
     again = run()
     assert again["state"] == "already_loaded", again
     return first
+
+
+def partner_files():
+    """What the customer and supplier files (GET /v1/workspace/partners/{id}/file) are made of, read
+    from the owners' lists the Workspace reads: the reading club's revenue and timeline, and the
+    wholesaler's overdue purchase order and late delivery."""
+    seed = lambda origin, path: call(origin, path, subject=DEMO_SEED_SUBJECT)
+    status, _, partners = back_room(MASTER_DATA, "/v1/partners?limit=50")
+    assert status == 200, (status, partners)
+    ids = {partner["code"]: partner["id"] for partner in partners["items"]}
+    status, _, invoices = seed(SALES, f"/v1/sales/invoices?customer_id={ids['K-10006']}")
+    assert status == 200 and [item["status"] for item in invoices["items"]] == ["paid"], (status, invoices)
+    assert Decimal(invoices["items"][0]["net"]["amount"]) == 72, invoices
+    status, _, orders = seed(SALES, f"/v1/sales/order-directory/combined?customer_id={ids['K-10006']}")
+    assert status == 200 and len(orders["items"]) == 1, (status, orders)
+    status, _, invoices = seed(SALES, "/v1/sales/invoices?limit=50")
+    assert sorted(item["status"] for item in invoices["items"]) == ["open", "paid", "partly_paid"], invoices
+    status, _, purchases = seed(PROCUREMENT, f"/v1/procurement/order-purchase-orders?supplier_id={ids[bookstore.WHOLESALER]}")
+    assert status == 200, (status, purchases)
+    assert sorted(item["state"] for item in purchases["items"]) == [
+        "issued", "issued", "partly_received", "received", "received"], purchases
+    day = lambda offset: (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+    overdue = [item["confirmation"]["delivery_date"] for item in purchases["items"] if item["overdue"]]
+    assert overdue == [day(-5)], purchases
+    # One of the two received orders came after its confirmed date: delivery reliability is 1 of 2.
+    received = sorted(item["confirmation"]["delivery_date"] for item in purchases["items"]
+                      if item["state"] == "received")
+    assert received == [day(-3), day(1)], purchases
+    status, _, bills = seed(PROCUREMENT, f"/v1/procurement/supplier-invoices?supplier_id={ids[bookstore.WHOLESALER]}")
+    assert status == 200 and sorted(item["status"] for item in bills["items"]) == ["exception", "paid"], bills
 
 
 def stock(sku):
@@ -175,6 +207,7 @@ def main():
     for origin in (MASTER_DATA, SALES, PROCUREMENT, INVENTORY, MANUFACTURING):
         wait_until_ready(origin)
     load_company()
+    partner_files()
     suffix = uuid4().hex[:6].upper()
     book_sku, pen_sku = f"BUCH-T{suffix}", f"SW-T{suffix}"
     isbn = bookstore.isbn(f"978-3-00-{int(suffix, 16) % 1000000:06d}")
@@ -207,13 +240,14 @@ def main():
     assert rows == {book_sku: 3, pen_sku: 5}, rows
     [wholesale] = [order for order in proposal["purchase_orders"] if order["supplier"]["id"] == wholesaler]
     skus = {line["sku"] for line in wholesale["lines"]}
-    assert {book_sku, pen_sku, "BUCH-1002", "SW-2003"} <= skus, wholesale
+    # The seed's books below their minimum are on order already; its notebooks are not.
+    assert {book_sku, pen_sku, "SW-2003"} <= skus and "BUCH-1002" not in skus, wholesale
     created, replayed = twice(lambda command={"command_id": str(uuid4())}: back_room(
         PROCUREMENT, "/v1/procurement/reorder-purchase-orders", command))
     assert replayed == created
     [order] = [order for order in created["purchase_orders"]
                if any(line.get("sku") == book_sku for line in order["lines"])]
-    assert order["supplier"]["id"] == wholesaler and len(order["lines"]) >= 4, order
+    assert order["supplier"]["id"] == wholesaler and len(order["lines"]) >= 3, order
     assert any(line.get("sku") == pen_sku for line in order["lines"]), order
     po_id = order["purchase_order_id"]
     issue = {"command_id": str(uuid4()), "expected_revision": 1}

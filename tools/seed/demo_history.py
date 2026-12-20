@@ -131,10 +131,17 @@ def pdf(title, lines):
 
 
 def e_invoice(syntax, number, issued, due, seller, order_number, lines):
-    """A small synthetic e-invoice, CII or UBL, with 19% VAT. `lines` are (sku, name, quantity, price, price basis)."""
-    nets = [Decimal(cents(Decimal(quantity) * Decimal(price) / Decimal(basis))) for _, _, quantity, price, basis in lines]
+    """A small synthetic e-invoice, CII or UBL. `lines` are (sku, name, quantity, price, price basis) with 19% VAT,
+    or with the VAT percent as a sixth item."""
+    lines = [(*line[:5], line[5] if len(line) > 5 else "19") for line in lines]
+    nets = [Decimal(cents(Decimal(quantity) * Decimal(price) / Decimal(basis))) for _, _, quantity, price, basis, _ in lines]
     net = sum(nets, Decimal(0))
-    vat = Decimal(cents(net * Decimal("0.19")))
+    bases = {}
+    for (*_, percent), line_net in zip(lines, nets):
+        bases[percent] = bases.get(percent, Decimal(0)) + line_net
+    taxes = [(percent, basis, Decimal(cents(basis * Decimal(percent) / 100)))
+             for percent, basis in sorted(bases.items(), key=lambda item: Decimal(item[0]))]
+    vat = sum((amount for *_, amount in taxes), Decimal(0))
     gross = net + vat
     seller = escape(seller)
     if syntax == "cii":
@@ -147,11 +154,11 @@ def e_invoice(syntax, number, issued, due, seller, order_number, lines):
             f"</ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement><ram:SpecifiedLineTradeDelivery>"
             f"<ram:BilledQuantity unitCode=\"H87\">{quantity}</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>"
             f"<ram:SpecifiedLineTradeSettlement><ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode>"
-            f"<ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>19</ram:RateApplicablePercent>"
+            f"<ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>{percent}</ram:RateApplicablePercent>"
             f"</ram:ApplicableTradeTax><ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>"
             f"{line_net}</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>"
             f"</ram:SpecifiedLineTradeSettlement></ram:IncludedSupplyChainTradeLineItem>"
-            for n, ((sku, name, quantity, price, basis), line_net) in enumerate(zip(lines, nets), 1))
+            for n, ((sku, name, quantity, price, basis, percent), line_net) in enumerate(zip(lines, nets), 1))
         day = lambda value: value.replace("-", "")
         return (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -165,9 +172,11 @@ def e_invoice(syntax, number, issued, due, seller, order_number, lines):
             f"<ram:IssuerAssignedID>{order_number}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>"
             "</ram:ApplicableHeaderTradeAgreement><ram:ApplicableHeaderTradeDelivery/>"
             "<ram:ApplicableHeaderTradeSettlement><ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>"
-            f"<ram:ApplicableTradeTax><ram:CalculatedAmount>{vat}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>"
-            f"<ram:BasisAmount>{net}</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode>"
-            "<ram:RateApplicablePercent>19</ram:RateApplicablePercent></ram:ApplicableTradeTax>"
+            + "".join(
+                f"<ram:ApplicableTradeTax><ram:CalculatedAmount>{amount}</ram:CalculatedAmount>"
+                f"<ram:TypeCode>VAT</ram:TypeCode><ram:BasisAmount>{basis}</ram:BasisAmount>"
+                f"<ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>{percent}"
+                "</ram:RateApplicablePercent></ram:ApplicableTradeTax>" for percent, basis, amount in taxes) +
             "<ram:SpecifiedTradePaymentTerms><ram:Description>#SKONTO#TAGE=10#PROZENT=2.00#</ram:Description>"
             f'<ram:DueDateDateTime><udt:DateTimeString format="102">{day(due)}</udt:DateTimeString></ram:DueDateDateTime>'
             "</ram:SpecifiedTradePaymentTerms><ram:SpecifiedTradeSettlementHeaderMonetarySummation>"
@@ -181,10 +190,10 @@ def e_invoice(syntax, number, issued, due, seller, order_number, lines):
         f"<cac:InvoiceLine><cbc:ID>{n}</cbc:ID><cbc:InvoicedQuantity unitCode=\"H87\">{quantity}</cbc:InvoicedQuantity>"
         f"<cbc:LineExtensionAmount {amount(line_net)}</cbc:LineExtensionAmount><cac:Item><cbc:Name>{escape(name)}</cbc:Name>"
         f"<cac:BuyersItemIdentification><cbc:ID>{escape(sku)}</cbc:ID></cac:BuyersItemIdentification>"
-        "<cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>19</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID>"
+        f"<cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>{percent}</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID>"
         f"</cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount {amount(price)}"
         f"</cbc:PriceAmount><cbc:BaseQuantity unitCode=\"H87\">{basis}</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>"
-        for n, ((sku, name, quantity, price, basis), line_net) in enumerate(zip(lines, nets), 1))
+        for n, ((sku, name, quantity, price, basis, percent), line_net) in enumerate(zip(lines, nets), 1))
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" '
@@ -195,10 +204,12 @@ def e_invoice(syntax, number, issued, due, seller, order_number, lines):
         f"<cac:OrderReference><cbc:ID>{order_number}</cbc:ID></cac:OrderReference>"
         f"<cac:AccountingSupplierParty><cac:Party><cac:PartyLegalEntity><cbc:RegistrationName>{seller}"
         "</cbc:RegistrationName></cac:PartyLegalEntity></cac:Party></cac:AccountingSupplierParty>"
-        f"<cac:TaxTotal><cbc:TaxAmount {amount(vat)}</cbc:TaxAmount><cac:TaxSubtotal><cbc:TaxableAmount {amount(net)}"
-        f"</cbc:TaxableAmount><cbc:TaxAmount {amount(vat)}</cbc:TaxAmount><cac:TaxCategory><cbc:ID>S</cbc:ID>"
-        "<cbc:Percent>19</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>"
-        "</cac:TaxSubtotal></cac:TaxTotal>"
+        f"<cac:TaxTotal><cbc:TaxAmount {amount(vat)}</cbc:TaxAmount>"
+        + "".join(
+            f"<cac:TaxSubtotal><cbc:TaxableAmount {amount(basis)}</cbc:TaxableAmount><cbc:TaxAmount {amount(tax)}"
+            f"</cbc:TaxAmount><cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>{percent}</cbc:Percent><cac:TaxScheme>"
+            "<cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal>" for percent, basis, tax in taxes)
+        + "</cac:TaxTotal>"
         f"<cac:LegalMonetaryTotal><cbc:LineExtensionAmount {amount(net)}</cbc:LineExtensionAmount>"
         f"<cbc:TaxExclusiveAmount {amount(net)}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount {amount(gross)}"
         f"</cbc:TaxInclusiveAmount><cbc:PayableAmount {amount(gross)}</cbc:PayableAmount></cac:LegalMonetaryTotal>"

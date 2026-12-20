@@ -6,10 +6,17 @@ none. The shop's one warehouse has shelves (the locations of its layout), and mo
 stock lies on them. A wholesaler supplies books and stationery; below its minimum stock an article
 is proposed for reordering. Own assembly stays off, so nothing of manufacturing shows.
 
+With Sales, Inventory and Procurement the shop also gets a short history (`Bookstore.history`), through
+the same public APIs and helpers as the machine builders' (demo_history.py): orders handed over from the
+shelves and invoiced, purchase orders at the wholesaler in each state, and the wholesaler's invoices.
+
 Loaded by seed_master_data.py --profile bookstore with the same flags as the other profiles."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from urllib.parse import urlencode
 from uuid import NAMESPACE_URL, uuid5
+
+from demo_history import History, HistoryError, cents, e_invoice, eventually
 
 PROFILE = "bookstore"
 UNIT = "EA"
@@ -133,17 +140,42 @@ def quotation_id():
     return uuid("quotation", "pickup")
 
 
+BOOK_SKUS = {book[0] for book in BOOKS}
+# The history: customers' orders handed over from a shelf, invoiced and (partly) paid or still open:
+# key → (customer, {SKU: (pieces, shelf)}, how much of the invoice is paid: "all", an amount or None).
+SALES = {
+    "club": ("K-10006", {"BUCH-1003": (3, "VR-KRIMI")}, "all"),
+    "gifts": ("K-10002", {"BUCH-1005": (1, "VR-KINDER"), "BUCH-1006": (1, "VR-KINDER")}, "10"),
+    "novel": ("K-10004", {"BUCH-1001": (2, "VR-ROMANE")}, None),
+}
+# Purchase orders at the wholesaler: key → ({SKU: pieces}, confirmed delivery in days from today or
+# None, {SKU: (pieces received, shelf)}). The restock came on time, the late one three days late.
+PURCHASES = {
+    "restock": ({"BUCH-1001": 4, "BUCH-1003": 3, "BUCH-1005": 4, "SW-2001": 20, "SW-2004": 3}, 1,
+                {"BUCH-1001": (4, "VR-ROMANE"), "BUCH-1003": (3, "VR-KRIMI"), "BUCH-1005": (4, "VR-KINDER"),
+                 "SW-2001": (20, "LAGER"), "SW-2004": (3, "LAGER")}),
+    "late": ({"BUCH-1006": 3, "SW-2002": 2}, -3, {"BUCH-1006": (3, "VR-KINDER"), "SW-2002": (2, "LAGER")}),
+    "below-minimum": ({"BUCH-1002": 3, "BUCH-1008": 2}, 3, {}),
+    "overdue": ({"BUCH-1004": 3}, -5, {}),
+    "partly-received": ({"BUCH-1007": 4}, 1, {"BUCH-1007": (2, "LAGER")}),
+}
+# The wholesaler invoices both received orders: the restock matches and is paid; the late one bills
+# a book dearer than ordered and waits to be checked.
+SUPPLIER_INVOICES = (("restock", "paid", "cii"), ("late", "deviation", "ubl"))
+OFFER = ("K-10005", {"BUCH-1008": 2, "BUCH-1007": 1})
+
+
 class Bookstore:
-    """Classes, shelves, shelved opening stock and one order waiting at the counter."""
+    """Classes, shelves, shelved opening stock, a short history and one order waiting at the counter."""
 
     def __init__(self, clients, partner_ids):
+        self.clients = clients
         self.master, self.inventory = clients["master"], clients.get("inventory")
-        self.sales = clients.get("sales")
+        self.sales, self.procurement = clients.get("sales"), clients.get("procurement")
         self.partner_ids = partner_ids
         self.counts = {}
 
     def article(self, sku):
-        from urllib.parse import urlencode
         return self.master.call("GET", f"/v1/articles:find-by-sku?{urlencode({'sku': sku})}")[1]
 
     def set_commercial(self, item):
@@ -239,11 +271,111 @@ class Bookstore:
                                                            "delivery_date": due}, expect=(200, 201))
         self.counts["orders_waiting_for_pickup"] = 1
 
+    def present(self, history):
+        """"present", "absent" or "partial" (a run stopped half-way): the club's order comes first,
+        the open quotation last."""
+        found = lambda key: self.sales.call("GET", f"/v1/sales/quotations/{history.uuid('quotation', key)}",
+                                            expect=(200, 404))[0] == 200
+        return "present" if found("offer") else "partial" if found("club") else "absent"
+
+    def history(self, data, shelves):
+        """A few weeks of the shop: sales from the shelves, purchases at the wholesaler, its invoices.
+        Dates the commands take count from today; the services stamp their own times."""
+        history = History(self.clients, data, self.partner_ids, profile=PROFILE, language="de")
+        state = self.present(history)
+        if state == "partial":
+            raise HistoryError("the bookstore history stopped half-way earlier; reset the company and load again")
+        if state == "present":
+            return
+        for key, (customer, taken, paid) in SALES.items():
+            order = history.order(key, customer, [{"sku": sku, "quantity": each(pieces)}
+                                                  for sku, (pieces, _) in taken.items()], 2)
+            shipment = self.hand_over(history, order, key, taken, shelves)
+            invoice = history.invoice(order, key, [shipment], payment_days=14, percent="7")
+            total = invoice["total"]["amount"]
+            if paid:
+                amount = total if paid == "all" else cents(paid)
+                history.pay(invoice, key, amount, 0, f"{history.text['transfer']} {invoice['invoice_number']}")
+                history.count("invoices_paid" if paid == "all" else "invoices_partly_paid")
+            else:
+                history.count("invoices_open")
+        received = {}
+        for key, (pieces, days, shelved) in PURCHASES.items():
+            order = history.issue(history.stated_order(key, WHOLESALER, [
+                {"sku": sku, "quantity": each(count)} for sku, count in pieces.items()]), key)
+            history.confirm(order, key, days)
+            if shelved:
+                self.receive(history, order, key, shelved, shelves)
+                if all(shelved.get(sku, (0,))[0] == count for sku, count in pieces.items()):
+                    received[key] = order
+        for index, (key, case, syntax) in enumerate(SUPPLIER_INVOICES):
+            self.supplier_invoice(history, received[key], case, syntax, index)
+        customer, lines = OFFER
+        history.quotation("offer", customer, [{"sku": sku, "quantity": each(pieces)}
+                                              for sku, pieces in lines.items()], valid_days=14)
+        history.count("quotations_open")
+        self.counts.update(history.counts)
+
+    def hand_over(self, history, order, key, taken, shelves):
+        """Hand an order over at the counter from the shelves its copies lie on."""
+        by_sku = {line["sku"]: line["id"] for line in order["lines"]}
+
+        def ready():
+            lines = {line["line_id"]: line for line in history.shippable(order["id"])["lines"]}
+            return all(by_sku[sku] in lines and int(lines[by_sku[sku]]["ready"]["value"]) >= pieces
+                       for sku, (pieces, _) in taken.items())
+        eventually(ready, f"copies reserved for order {key}")
+        shipment = history.uuid("shipment", key)
+        self.inventory.call("POST", f"/v1/inventory/sales-orders/{order['id']}/shipments", {
+            "command_id": shipment, "lines": [
+                {"line_id": by_sku[sku], "quantity": each(pieces), "location_id": shelves[shelf]}
+                for sku, (pieces, shelf) in taken.items()]}, expect=(201,))
+        history.count("shipments")
+        return shipment
+
+    def receive(self, history, order, key, shelved, shelves):
+        """Goods received from the wholesaler straight onto shelves."""
+        path = f"/v1/inventory/purchase-orders/{order['purchase_order_id']}/receipts"
+        eventually(lambda: self.inventory.call("GET", path, expect=(200, 404))[0] == 200,
+                   f"purchase order {key} in Inventory")
+        self.inventory.call("POST", path, {"command_id": history.uuid("receipt", key), "lines": [
+            {"line_id": line["line_id"], "quantity": each(shelved[line["sku"]][0]),
+             "location_id": shelves[shelved[line["sku"]][1]]}
+            for line in order["lines"] if line["sku"] in shelved]}, expect=(201,))
+        history.count("goods_receipts")
+
+    def supplier_invoice(self, history, purchase, case, syntax, index):
+        """The wholesaler's e-invoice for a received order: books at 7 %, stationery at 19 % VAT."""
+        order = eventually(lambda: (lambda current: current if current["state"] == "received" else None)(
+            history.purchase_order(purchase["purchase_order_id"])), f"goods receipt of {case} in Procurement")
+        lines = [(line["sku"], line["name"], line["quantity"]["value"],
+                  cents(Decimal(line["unit_price"]["amount"]) * Decimal("1.05") + Decimal("0.01"))
+                  if case == "deviation" and n == 0 else line["unit_price"]["amount"],
+                  line["unit_price"]["per"]["value"], "7" if line["sku"] in BOOK_SKUS else "19")
+                 for n, line in enumerate(order["lines"])]
+        number = f"GH-{history.today.year}-{10417 + index}"
+        data = e_invoice(syntax, number, history.day(0), history.day(30), order["supplier"]["name"],
+                         order["purchase_order_number"], lines)
+        _, invoice = self.procurement.call(
+            "POST", f"/v1/procurement/supplier-invoices?{urlencode({'file_name': f'{number}.xml'})}", data,
+            expect=(200, 201), content_type="application/xml")
+        history.count("supplier_invoices")
+        if case == "paid":
+            path = f"/v1/procurement/supplier-invoices/{invoice['id']}"
+            _, invoice = self.procurement.call("POST", f"{path}/approval", {
+                "expected_revision": invoice["revision"], "reason": history.text["approve"]})
+            self.procurement.call("POST", f"{path}/payment", {
+                "expected_revision": invoice["revision"], "paid_on": history.day(0)})
+
     def run(self, data, warehouse):
         for item in data["articles"]:
             self.set_commercial(item)
         self.classes()
         if self.inventory is not None and warehouse:
-            self.shelve(warehouse, self.shelves(warehouse))
+            shelves = self.shelves(warehouse)
+            self.shelve(warehouse, shelves)
+            if self.sales is not None and self.procurement is not None:
+                self.history(data, shelves)
+        # Last: the seed counts the company as loaded once this order is.
         self.pickup_order()
         return self.counts

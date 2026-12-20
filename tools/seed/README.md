@@ -21,6 +21,22 @@ and brand; the gift card to no class. The one warehouse ("Laden") has five shelv
 back room) and the opening stock lies on them. Every article has a minimum stock; a few are below it.
 One customer's order waits at the counter. Own assembly stays off.
 
+With Sales, Inventory and Procurement as well, a short history through the same helpers as the machine
+builders' (`demo_history.py`):
+
+- **Sales:** three customers' orders handed over from the shelves and invoiced at 7 % VAT: the reading
+  club's paid, one partly paid, one open; an open quotation for a book on order.
+- **Purchasing at the wholesaler:** a restock of books and stationery received onto the shelves on time;
+  one received three days after its confirmed date (delivery reliability 1 of 2); the books below their
+  minimum ordered and confirmed; one overdue (confirmed five days ago); one partly received.
+- **Supplier invoices:** the wholesaler's e-invoices for the two received orders, books at 7 % and
+  stationery at 19 %: the restock matched and paid, the late one with a book dearer than ordered, to check.
+
+So the customer file shows revenue, open items and a timeline, and the wholesaler's file an overdue
+purchase order. As for the machine builders, records carry the day of the run; only the dates the commands
+take (confirmed delivery dates, payment and due dates) lie in the past or future, so no customer
+invoice is overdue yet.
+
 ## What each machine-builder company contains
 
 With Master Data only: the company profile, 56 customers, 26 suppliers and 4 partners that are both,
