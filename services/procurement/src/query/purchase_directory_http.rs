@@ -185,6 +185,12 @@ struct Page {
 struct Item {
     #[serde(flatten)]
     entry: Entry,
+    /// The latest delivery date the lines ask for.
+    expected_date: Option<String>,
+    /// The latest date the supplier confirmed, once every line is confirmed.
+    confirmed_date: Option<String>,
+    /// The due date (confirmed, else expected) has passed.
+    overdue: bool,
     receipt_evidence: Vec<ReceiptEvidence>,
 }
 
@@ -218,9 +224,33 @@ async fn read(
             .last()
             .filter(|_| more)
             .map(|entry| entry.position().encode());
+        let orders: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.plan_id, entry.order.purchase_order_id))
+            .collect();
+        let confirmed = api
+            .terms
+            .confirmations()
+            .confirmed_dates(scope, &orders)
+            .await?;
+        let today = super::order_purchasing_http::today().to_string();
         let items = entries
             .into_iter()
             .map(|entry| {
+                let expected_date = entry.order.requested_delivery.clone();
+                let confirmed_date = entry
+                    .order
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        confirmed.get(&(entry.order.purchase_order_id, line.purchase_line_id))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|dates| dates.into_iter().max().cloned());
+                let overdue = confirmed_date
+                    .as_ref()
+                    .or(expected_date.as_ref())
+                    .is_some_and(|due| due.as_str() < today.as_str());
                 // No owner observes receipts per purchase line yet.
                 let receipt_evidence = entry
                     .order
@@ -236,6 +266,9 @@ async fn read(
                     .collect();
                 Item {
                     entry,
+                    expected_date,
+                    confirmed_date,
+                    overdue,
                     receipt_evidence,
                 }
             })

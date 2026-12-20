@@ -124,15 +124,10 @@ pub(crate) async fn combined(
     if after.is_some() && matches!(filter, Some(Filter::Number(_))) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let today = time::OffsetDateTime::now_utc().date().to_string();
     let read = app
         .orders
-        .combined_directory(
-            scope,
-            filter.as_ref(),
-            after,
-            limit,
-            app.partial_orders_enabled,
-        )
+        .combined_directory(scope, filter.as_ref(), after, limit, &today)
         .await
         .map_err(storage)?;
     match read {

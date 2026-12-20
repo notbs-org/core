@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 from identity_fixture import DEMO_SEED_SUBJECT, DEMO_TENANT, ORGANIZATION, OTHER_ORGANIZATION, token
 from machine_builder import SEED
@@ -62,6 +63,10 @@ def check(profile, summary):
     assert sorted(item["status"] for item in checked) == [
         "approved", "approved", "disputed", "exception", "matched", "paid"], checked
     assert [item["overdue"] for item in checked if item["status"] == "approved"].count(True) == 1, checked
+    numbers = [item["invoice"]["number"] for item in checked]
+    unique = next(item for item in checked if numbers.count(item["invoice"]["number"]) == 1)
+    by_number = read(PROCUREMENT, f"/v1/procurement/supplier-invoices/by-number/{quote(unique['invoice']['number'], safe='')}")
+    assert by_number["id"] == unique["id"], by_number
     deviation = next(item for item in checked if item["status"] == "exception")["check"]["deviations"]
     assert [d["code"] for d in deviation] == ["price"], deviation
     assert len(read(PROCUREMENT, "/v1/procurement/supplier-invoices/open-items")["items"]) == 2, "approved, unpaid"

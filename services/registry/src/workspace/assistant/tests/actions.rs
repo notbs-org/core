@@ -24,12 +24,13 @@ const APPLIED_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f2";
 const STOCK_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f4";
 const SHIPPED_ORDER_ID: &str = "00000000-0000-4000-8000-0000000000c5";
 const SECOND_LINE_ID: &str = "00000000-0000-4000-8000-0000000000c6";
-const WRITERS: [&str; 22] = [
+const WRITERS: [&str; 23] = [
     "sales.invoice.read",
     "sales.quotation.draft.write",
     "sales.quotation.read",
     "sales.quotation.convert",
     "sales.order.draft.create",
+    "sales.order.confirm",
     "sales.order.read",
     "master-data.partner.read",
     "master-data.article.read",
@@ -365,9 +366,8 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
             "Convert quotation SQ-00000012 into an order",
             "sales_order_from_quotation",
             WRITES[1],
-            "Create a draft Sales order from quotation SQ-00000012 for Synthetic Works \
-             (CUST-SYN): 2 EA NM-1000 A Machine NM = EUR 2,400.00. Total EUR 2,400.00. The order \
-             still needs to be confirmed.",
+            "Create the confirmed Sales order from quotation SQ-00000012 for Synthetic Works \
+             (CUST-SYN): 2 EA NM-1000 A Machine NM = EUR 2,400.00. Total EUR 2,400.00.",
         ),
         (
             "Order the missing parts for order 42",

@@ -186,6 +186,7 @@ impl Store {
                 unique(doc! {"tenant_id": 1, "organization_id": 1, "duplicate_key": 1}),
                 index(doc! {"tenant_id": 1, "organization_id": 1, "received.at": -1, "_id": -1}),
                 index(doc! {"tenant_id": 1, "organization_id": 1, "purchase_order_id": 1}),
+                index(doc! {"tenant_id": 1, "organization_id": 1, "invoice.number": 1}),
             ])
             .max_time(DB_TIMEOUT)
             .await
@@ -255,6 +256,28 @@ impl Store {
         let mut filter = scoped(scope);
         filter.insert("_id", id.to_string());
         self.find_one(filter).await?.ok_or(Failure::NotFound)
+    }
+
+    /// Up to two invoices with exactly this supplier invoice number: two suppliers can use the
+    /// same number.
+    pub(crate) async fn by_number(
+        &self,
+        scope: Scope,
+        number: &str,
+    ) -> Result<Vec<Record>, Failure> {
+        let mut filter = scoped(scope);
+        filter.insert("invoice.number", doc! {"$eq": number});
+        self.0
+            .find(filter)
+            .projection(without_original())
+            .sort(doc! {"received.at": -1, "_id": -1})
+            .limit(2)
+            .max_time(DB_TIMEOUT)
+            .await
+            .map_err(|_| Failure::Unavailable)?
+            .try_collect()
+            .await
+            .map_err(|_| Failure::Unavailable)
     }
 
     pub(crate) async fn original(&self, scope: Scope, id: Uuid) -> Result<Vec<u8>, Failure> {

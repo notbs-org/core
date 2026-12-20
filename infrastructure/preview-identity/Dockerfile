@@ -1,7 +1,5 @@
-# Temporary loopback-only source build. Return to a qualified upstream digest
-# when Keycloak ships the fix tracked in core#121.
-# The registry lane passes the reviewed digest explicitly. The default retains
-# the independent source toolchain for local development and other architectures.
+# Loopback-only preview identity: Keycloak built from source with the Guava patch, until
+# Keycloak ships the fix tracked in core#121.
 ARG IDENTITY_BUILDER=source-toolchain
 FROM registry.access.redhat.com/ubi9/ubi@sha256:6636b79fba9e5044360366f189333c30b5ce528efd92c40c68b074592b971fcd AS source-toolchain
 SHELL ["/bin/bash", "-e", "-u", "-o", "pipefail", "-c"]
@@ -21,8 +19,13 @@ RUN case "$(uname -m)" in \
     && mkdir /opt/build-jdk \
     && tar -xzf /tmp/jdk.tgz --strip-components=1 -C /opt/build-jdk \
     && rm /tmp/jdk.tgz
-RUN curl -fsSL --retry 3 --retry-max-time 90 --connect-timeout 15 --max-time 60 \
+# Keep the independent source build usable when a distribution endpoint is throttled.
+# Only transport failure permits a second canonical source; digest mismatch fails closed.
+RUN (curl -fsSL --retry 2 --retry-delay 15 --retry-max-time 120 --connect-timeout 15 --max-time 60 \
         -o /tmp/maven.zip https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip \
+    || { rm -f /tmp/maven.zip \
+        && curl -fsSL --retry 2 --retry-delay 15 --retry-max-time 120 --connect-timeout 15 --max-time 60 \
+            -o /tmp/maven.zip https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip; }) \
     && printf '%s  %s\n' ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3 /tmp/maven.zip | sha512sum --check \
     && unzip -q /tmp/maven.zip -d /opt \
     && rm /tmp/maven.zip
@@ -43,9 +46,29 @@ RUN git init --quiet \
 COPY guava-dependency.patch /tmp/guava-dependency.patch
 # Kiota generates the upstream TypeScript admin client and needs ICU at build time.
 RUN dnf install -y libicu && dnf clean all
+# Bootstrap the upstream Maven extension before starting the reactor build.
+# The Apache archive fallback supplies the Maven binary, not its dependencies.
+RUN printf '%s\n' \
+        '<settings><mirrors><mirror>' \
+        '<id>preview-central</id><mirrorOf>central</mirrorOf>' \
+        '<url>https://repo1.maven.org/maven2</url>' \
+        '</mirror></mirrors></settings>' > /tmp/preview-maven-settings.xml \
+    && bootstrap_maven() { \
+        timeout --kill-after=5s 120s /opt/apache-maven-3.9.16/bin/mvn \
+            --batch-mode --no-transfer-progress --errors --non-recursive --update-snapshots \
+            --settings /tmp/preview-maven-settings.xml \
+            -Daether.connector.http.retryHandler.intervalMax=15000 validate; \
+    } \
+    && if ! bootstrap_maven; then \
+        echo 'Maven bootstrap failed on repo1; retrying on the other official Central endpoint' >&2; \
+        sed -i 's|https://repo1.maven.org/maven2|https://repo.maven.apache.org/maven2|' \
+            /tmp/preview-maven-settings.xml && bootstrap_maven; \
+    fi
 RUN git apply --check /tmp/guava-dependency.patch \
     && git apply /tmp/guava-dependency.patch \
     && /opt/apache-maven-3.9.16/bin/mvn --batch-mode --no-transfer-progress -T1 \
+        --settings /tmp/preview-maven-settings.xml \
+        -Daether.connector.http.retryHandler.intervalMax=15000 \
         -pl quarkus/deployment,quarkus/dist -am -DskipTests clean install
 
 # Require the reviewed Guava bytes in the archive and reject old/extra versions.

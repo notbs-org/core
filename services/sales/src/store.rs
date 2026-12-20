@@ -264,6 +264,26 @@ impl SavedOrder {
         }
     }
 
+    /// Confirms an order converted from a quotation before it is first saved, under the
+    /// conversion's command.
+    pub(crate) fn confirm_converted(
+        &mut self,
+        scope: Scope,
+        conversion: &crate::quotation::ConvertQuotation,
+        number: String,
+    ) -> Result<(), Error> {
+        let input = ConfirmOrder {
+            command_id: conversion.command_id,
+            expected_revision: self.draft.revision(),
+            letterhead_revision: conversion.letterhead_revision,
+        };
+        let (confirmation, confirmed) =
+            Confirmation::new(self, scope, &input, conversion.traceparent.clone(), number)?;
+        self.draft = confirmed;
+        self.confirmation = Some(confirmation);
+        Ok(())
+    }
+
     pub(crate) fn is_retry(&self, scope: Scope, input: &CreateDraft) -> bool {
         let Some(saved) = &self.input else {
             return false;
@@ -429,10 +449,11 @@ pub(crate) struct OverdueOrder {
     pub status: crate::domain::ShipmentStatus,
 }
 
-impl OverdueOrder {
-    fn of(saved: &SavedOrder) -> Option<Self> {
-        let order = saved.current();
-        let fulfillment = crate::domain::fulfillment(&order, &saved.shipments, &[])?;
+impl SavedOrder {
+    /// The current order and how far it shipped, if goods are still to ship.
+    fn open_goods(&self) -> Option<(crate::domain::Draft, crate::domain::Fulfillment)> {
+        let order = self.current();
+        let fulfillment = crate::domain::fulfillment(&order, &self.shipments, &[])?;
         if fulfillment.status == crate::domain::ShipmentStatus::Shipped
             || fulfillment
                 .lines
@@ -441,6 +462,21 @@ impl OverdueOrder {
         {
             return None;
         }
+        Some((order, fulfillment))
+    }
+
+    /// Confirmed, its delivery date (`YYYY-MM-DD`) before `today` and goods still to ship.
+    pub(crate) fn is_late(&self, today: &str) -> bool {
+        self.open_goods().is_some_and(|(order, _)| {
+            order.status() == Status::Confirmed
+                && order.delivery_date().is_some_and(|date| date < today)
+        })
+    }
+}
+
+impl OverdueOrder {
+    fn of(saved: &SavedOrder) -> Option<Self> {
+        let (order, fulfillment) = saved.open_goods()?;
         Some(Self {
             id: order.id,
             number: saved.document_number()?,

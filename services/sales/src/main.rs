@@ -41,7 +41,6 @@ use uuid::Uuid;
 struct Sales {
     auth: Auth,
     orders: Store,
-    partial_orders_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -321,15 +320,6 @@ async fn serve() -> io::Result<()> {
         config::parse_or("NABS_BIND", String::from("127.0.0.1:8092")).map_err(io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let signal = ShutdownSignal::install()?;
-    let partial_orders_enabled = match env::var("NABS_PARTIAL_FULFILLMENT_REFERENCE").as_deref() {
-        Ok("1") => true,
-        Err(env::VarError::NotPresent) | Ok("0") => false,
-        _ => {
-            return Err(io::Error::other(
-                "Invalid partial fulfillment reference setting",
-            ));
-        }
-    };
     let router = Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
         .merge(nabs_service_runtime::version::router("sales"))
@@ -368,11 +358,7 @@ async fn serve() -> io::Result<()> {
             get(directory::combined),
         )
         .merge(quotation::router())
-        .merge(if partial_orders_enabled {
-            store::partial::router()
-        } else {
-            Router::new()
-        })
+        .merge(store::partial::router())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(refusal::explain))
         .layer(middleware::from_fn(
@@ -382,11 +368,7 @@ async fn serve() -> io::Result<()> {
                 response
             },
         ))
-        .with_state(Sales {
-            auth,
-            orders,
-            partial_orders_enabled,
-        });
+        .with_state(Sales { auth, orders });
     lifecycle.mark_started();
     tracing::info!("Sales listening");
     let result = axum::serve(

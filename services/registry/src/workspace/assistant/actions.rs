@@ -188,7 +188,7 @@ impl Kind {
                 r#"propose_quotation {"customer_id": uuid, "lines": [{"article_id": uuid, "quantity": whole number 1-1000}]}: a draft Sales quotation; ids from earlier partner_search/partner_get and article_search/article_by_sku/article_get results."#
             }
             Self::SalesOrderFromQuotation => {
-                r#"propose_order_from_quotation {"quotation_number": text}: a Sales order draft from an accepted quotation (SQ-00000012, or just 12)."#
+                r#"propose_order_from_quotation {"quotation_number": text}: the confirmed Sales order from an accepted quotation (SQ-00000012, or just 12)."#
             }
             Self::PurchaseOrderDrafts => {
                 r#"propose_purchase_orders {"order_number": text}: draft purchase orders for the parts a confirmed Sales order still misses (SO-00000042, or just 42)."#
@@ -1540,10 +1540,10 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         .as_u64()
         .filter(|revision| *revision > 0)
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    if let Some(order) = canonical(&quotation["conversion"]["order_id"]) {
+    if canonical(&quotation["conversion"]["order_id"]).is_some() {
         run.say(
-            format!("Quotation {number} is already an order (draft {order})."),
-            format!("Angebot {number} ist bereits ein Auftrag (Entwurf {order})."),
+            format!("Quotation {number} is already an order."),
+            format!("Angebot {number} ist bereits ein Auftrag."),
         );
         return Ok(());
     }
@@ -1586,8 +1586,8 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         shown(&offer["total"], Language::German),
     );
     run.say(
-        format!("Create a draft Sales order from quotation {number} for {who}: {list}. Total {total}. The order still needs to be confirmed."),
-        format!("Auftragsentwurf aus Angebot {number} für {who} anlegen: {liste}. Summe {summe}. Der Auftrag muss danach noch bestätigt werden."),
+        format!("Create the confirmed Sales order from quotation {number} for {who}: {list}. Total {total}."),
+        format!("Bestätigten Auftrag aus Angebot {number} für {who} anlegen: {liste}. Summe {summe}."),
     );
     run.prepared = Some(Prepared {
         kind: Kind::SalesOrderFromQuotation,
@@ -1595,7 +1595,6 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         body: json!({
             "expected_revision": revision,
             "command_id": Uuid::new_v4(),
-            "order_id": Uuid::new_v4(),
         }),
         summary: String::new(),
         details: json!({

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.26.0
+  version: 1.27.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -16,8 +16,9 @@ paths:
         Requires procurement.purchase-order.read and a verified actor in the selected
         tenant and organization. Lists v1 issued purchase orders only. Each supplied
         filter must match the same order, and a SKU match returns all its frozen lines.
-        No supplier or Article lookup is performed. Sort is ascending canonical plan
-        UUID, then ascending purchase order UUID. Pass next_cursor as after with the
+        No supplier or Article lookup is performed. Each order says when it is expected,
+        whether and to when the supplier confirmed it, and whether it is overdue.
+        Sort is ascending canonical plan UUID, then ascending purchase order UUID. Pass next_cursor as after with the
         same filters and scope; pages do not form a point-in-time snapshot.
         Responses are not cacheable.
       parameters:
@@ -1845,6 +1846,22 @@ paths:
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/supplier-invoices/by-number/{number}:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: path, name: number, required: true, description: The supplier's invoice number exactly as received, schema: { type: string, minLength: 1, maxLength: 100 } }
+    get:
+      operationId: findSupplierInvoice
+      description: Requires procurement.supplier-invoice.read. The invoice with this exact supplier invoice number, read like GET /v1/procurement/supplier-invoices/{id}. A link can name the number instead of the ID. Invoice numbers are unique per supplier, not across suppliers; when two suppliers used the number, nothing is selected (409, procurement-supplier-invoice-number-ambiguous).
+      responses:
+        '200': *supplierInvoiceReply
+        '400': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '409': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
   /v1/procurement/supplier-invoices/{id}/original:
     parameters: *supplierInvoiceParameters
     get:
@@ -3176,7 +3193,7 @@ components:
     PurchaseOrderDirectoryEntry:
       type: object
       additionalProperties: false
-      required: [plan_id, batch_id, issued_at, state, currency, purchase_order_number, order, receipt_evidence]
+      required: [plan_id, batch_id, issued_at, state, currency, purchase_order_number, order, expected_date, confirmed_date, overdue, receipt_evidence]
       properties:
         plan_id: { $ref: '#/components/schemas/CanonicalId' }
         batch_id: { $ref: '#/components/schemas/CanonicalId' }
@@ -3191,6 +3208,18 @@ components:
             - { $ref: '#/components/schemas/PurchaseOrderNumber' }
             - { type: 'null' }
         order: { $ref: '#/components/schemas/IssuedPurchaseOrder' }
+        expected_date:
+          description: The latest delivery date the lines ask for; null when none asks for one.
+          oneOf: [{ type: string, format: date }, { type: 'null' }]
+        confirmed_date:
+          description: The latest delivery date the supplier confirmed, once every line has a supplier confirmation; null while one is awaited.
+          oneOf: [{ type: string, format: date }, { type: 'null' }]
+        overdue:
+          type: boolean
+          description: >
+            The due date (confirmed_date, else expected_date) is before today (UTC). Procurement
+            does not see receipts of these orders, so an order received in full still reads
+            overdue; the receipt is in Inventory.
         receipt_evidence:
           description: >
             One item per issued line. No owner observes receipts per issued line, so

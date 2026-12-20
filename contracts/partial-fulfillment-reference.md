@@ -7,7 +7,8 @@ shipped, what is held and what is waiting for stock. Quantities are whole `EA`, 
 
 - **Sales** – `/v1/sales/partial-orders` ([openapi/sales-v1.yaml](openapi/sales-v1.yaml)).
   Confirmation freezes 2–8 lines, assigns a number from the normal Sales order series and emits one
-  `sales.event.order.confirmed.v1` per line. Enabled by `NABS_PARTIAL_FULFILLMENT_REFERENCE=1`.
+  `sales.event.order.confirmed.v1` per line. `GET /v1/sales/partial-orders/by-number/{SO-…}` reads a
+  confirmed one by its number.
 - **Inventory** – `/v1/inventory/order-admissions/{order_id}/{line_id}/fulfillment`
   ([openapi/inventory-v1.yaml](openapi/inventory-v1.yaml)). Admission verifies the line with Sales
   using the caller's bearer. An explicit allocation adds free stock up to the remaining demand; an

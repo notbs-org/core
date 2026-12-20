@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.17.0
+  version: 4.18.0
   description: Scoped quotations and orders with up to 50 lines in exact ADR 0009 values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. The opt-in partial-order reference is separate. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -479,15 +479,15 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: convertSalesQuotation
-      description: Requires sales.quotation.convert and sales.order.draft.create. Stores one linked order draft from the accepted revision with every line, quantity, price, line and document discount and the totals; nothing is entered again. An optional delivery date (not in the past) is set on the order. No order confirmation, order number or event is produced. A retry must repeat the same command, order ID and delivery date.
+      description: Requires sales.quotation.convert, sales.order.draft.create and sales.order.confirm. Creates the confirmed order from the accepted revision with every line, quantity, price, line and document discount and the totals; nothing is entered again and no second confirmation is needed. The order gets its number and its order-confirmed event in the same write, like POST /v1/sales/orders/{id}/confirmation under the conversion's command ID. An optional delivery date (not in the past) is set on the order. The order ID defaults to the command ID. A retry must repeat the same command, order ID and delivery date and returns the current order.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/ConvertQuotation' }
       responses:
-        '201': { $ref: '#/components/responses/Draft' }
-        '200': { $ref: '#/components/responses/Draft' }
+        '201': { $ref: '#/components/responses/Order' }
+        '200': { $ref: '#/components/responses/Order' }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '409': { description: 'Stale revision, invalid state, reused order ID or non-matching conversion retry' }
         '422': { description: 'The delivery date is in the past' }
@@ -518,7 +518,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: createPartialSalesOrder
-      description: Requires sales.order.draft.create plus the scoped catalog grants. Saves an unnumbered draft with explicit partial-delivery terms. Uses NABS_PARTIAL_FULFILLMENT_REFERENCE on the isolated Sales owner.
+      description: Requires sales.order.draft.create plus the scoped catalog grants. Saves an unnumbered draft with explicit partial-delivery terms.
       externalDocs: { url: ../partial-fulfillment-reference.md }
       requestBody:
         required: true
@@ -541,6 +541,19 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/PartialOrder' }
         '404': { description: No partial order in the verified scope. }
+        default: { $ref: '#/components/responses/PartialOrderFailure' }
+  /v1/sales/partial-orders/by-number/{number}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: number, required: true, schema: { $ref: '#/components/schemas/OrderNumber' } }
+    get:
+      operationId: findPartialSalesOrder
+      description: Requires sales.order.read. The confirmed partial-delivery order with this exact number within the verified organization, read like GET /v1/sales/partial-orders/{id}. A link can name the number instead of the ID.
+      responses:
+        '200': { $ref: '#/components/responses/PartialOrder' }
+        '400': { description: Invalid scope or number }
+        '404': { description: No confirmed partial-delivery order with this number in this organization. }
         default: { $ref: '#/components/responses/PartialOrderFailure' }
   /v1/sales/partial-orders/{id}/confirmation:
     parameters:
@@ -1082,14 +1095,15 @@ paths:
     get:
       operationId: searchCombinedSalesOrderDirectory
       description: >
-        Requires sales.order.read in the verified tenant and organization. Lists single-line
-        orders and, when NABS_PARTIAL_FULFILLMENT_REFERENCE is enabled on Sales, partial-delivery
-        orders. With no filter, lists all visible orders including drafts. Use at most one exact,
-        case-sensitive filter; sku matches any saved line. An exact order_number lookup needs no
-        technical ID and cannot be paginated. An unknown or out-of-scope value returns an empty page.
-        For other searches, sort by canonical order UUID ascending, then legacy before partial-delivery
-        for equal IDs. Continue with the exclusive next_after cursor, the same scope and the same filter.
-        Pages are not a frozen snapshot. Order status describes Sales confirmation only.
+        Requires sales.order.read in the verified tenant and organization. Lists orders and
+        partial-delivery orders. With no filter, lists all visible orders including drafts. Use at
+        most one exact, case-sensitive filter; sku matches any saved line. An exact order_number
+        lookup needs no technical ID and cannot be paginated. An unknown or out-of-scope value
+        returns an empty page. Late orders come first on every list: confirmed, past their delivery
+        date (UTC) and goods still to ship, earliest delivery date first (`late: true`). Then every
+        other order by canonical order UUID ascending, legacy before partial-delivery for equal IDs.
+        Continue with the exclusive next_after cursor, the same scope and the same filter. Pages are
+        not a frozen snapshot: an order that becomes late or ships meanwhile can move.
       externalDocs:
         url: ../sales-order-directory-v1.md
       parameters:
@@ -1669,11 +1683,11 @@ components:
     ConvertQuotation:
       type: object
       additionalProperties: false
-      required: [expected_revision, command_id, order_id]
+      required: [expected_revision, command_id]
       properties:
         expected_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
-        order_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        order_id: { $ref: '#/components/schemas/DirectoryUuid', description: The new order's ID; the command ID when left out. }
         delivery_date: { $ref: '#/components/schemas/DeliveryDate' }
     QuotationSource:
       type: object
@@ -1745,21 +1759,24 @@ components:
         order: { $ref: '#/components/schemas/Order' }
     CombinedDirectoryCursor:
       type: string
-      pattern: '^(?!00000000-0000-0000-0000-000000000000:)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(legacy|partial-delivery)(?![\s\S])'
+      description: Opaque; `late:<delivery date>:<order ID>` while late orders are listed, else `<order ID>:<kind>`.
+      pattern: '^((?!00000000-0000-0000-0000-000000000000:)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(legacy|partial-delivery)|late:[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![\s\S])'
     CombinedDirectoryEntry:
       oneOf:
         - type: object
           additionalProperties: false
-          required: [kind, order_number, order]
+          required: [kind, order_number, order, late]
           properties:
             kind: { const: legacy }
             order_number: { $ref: '#/components/schemas/DirectoryEntry/properties/order_number' }
             order: { $ref: '#/components/schemas/Order' }
+            late: { type: boolean, description: 'Confirmed, past its delivery date (UTC) and goods still to ship.' }
         - type: object
           additionalProperties: false
-          required: [kind, order_number, order]
+          required: [kind, order_number, order, late]
           properties:
             kind: { const: partial-delivery }
+            late: { const: false, description: Partial-delivery orders have no delivery date. }
             order_number:
               description: The saved order number, or null for a draft.
               oneOf:
@@ -1857,7 +1874,7 @@ components:
         source_quotation: { $ref: '#/components/schemas/QuotationSource' }
         fulfillment: { $ref: '#/components/schemas/Fulfillment' }
         billed_shipment_ids:
-          description: Delivery notes already billed on an invoice. Only on the order read; absent when none.
+          description: Delivery notes already billed on an invoice, on the order read and the directories; absent when none.
           type: array
           items: { type: string, format: uuid }
         invoices:

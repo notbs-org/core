@@ -354,10 +354,9 @@ where
         Ok(quote)
     }
 
-    /// Sends one attempt. On uncertainty, replay the identical command with
-    /// the original quotation ID, scope and verified actor to recover the
-    /// original draft. Alternatively read the quotation's conversion link and
-    /// then `order` for the *current* order, which may already be confirmed.
+    /// Sends one attempt; the order comes back confirmed. On uncertainty, replay
+    /// the identical command with the original quotation ID, scope and verified
+    /// actor, or read the quotation's conversion link and then `order`.
     pub fn convert_quotation(
         &mut self,
         id: Uuid,
@@ -378,8 +377,7 @@ where
             .decode()
             .map_err(|_| Error::InvalidResponse)?;
         if order.id != command.order_id
-            || order.state != OrderState::Draft
-            || !response.order_number_headers.is_empty()
+            || !matches!(order.state, OrderState::Confirmed { .. })
             || !order.source_quotation.as_ref().is_some_and(|source| {
                 source.id == id && source.accepted_revision == command.expected_revision
             })

@@ -17,9 +17,13 @@ The UUID remains the identity for commands and events.
 - `?order_number=SO-00000042` – exact match; 0 or 1 rows, `409 ambiguous_order_number` if several.
 - Otherwise list with at most one filter (`order_id`, `customer_id`, `customer_code`, `sku`),
   `limit` 1–50 (default 25), and `after` = the previous `next_after` (opaque cursor).
-- Rows have `kind` (`legacy` or `partial-delivery`), `order_number` and `order`. Use
-  `(kind, order.id)` as identity; open `legacy` at `/v1/sales/orders/{id}` and `partial-delivery`
-  at `/v1/sales/partial-orders/{id}`.
+- Late orders come first on every list: confirmed, past their delivery date and goods still to
+  ship (`late: true`), earliest delivery date first; then all other orders by ID. Paging keeps
+  that order.
+- Rows have `kind` (`legacy` or `partial-delivery`), `order_number`, `order` and `late`. A legacy
+  `order` carries `billed_shipment_ids`, so invoicing needs no further read. Use `(kind, order.id)`
+  as identity; open them by number at `/v1/sales/orders/by-number/{number}` and
+  `/v1/sales/partial-orders/by-number/{number}`.
 
 The directory searches Sales' own snapshots only and says nothing about stock or delivery.
 Back up the counter collection together with orders and the outbox.

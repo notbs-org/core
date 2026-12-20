@@ -62,7 +62,7 @@ fn confirm_command() -> ConfirmOrder {
 }
 
 fn converted() -> Value {
-    let mut order = draft(ORDER);
+    let mut order = confirmed();
     order["source_quotation"] = json!({"id":QUOTE,"quotation_number":SQ,"accepted_revision":3});
     order
 }
@@ -144,7 +144,6 @@ fn rejects_conversion_replies_without_matching_draft_and_source() {
         (draft(ORDER), vec![]),
         (wrong_source, vec![]),
         (malformed_source, vec![]),
-        (converted(), vec![NUMBER.as_bytes()]),
     ] {
         let mut client = Client::new(SCOPE, |_, _| {
             Ok::<_, ()>(reply(201, response.clone(), &headers))

@@ -21,6 +21,10 @@ Bodies, events and receipt sources keep using UUIDs.
 - Only issued orders are listed; proposals and manual drafts are not.
 - Rows show the frozen supplier, quantities and EUR prices, and `plan_id` /
   `purchase_order_id` / `purchase_line_id` for the batch, supplier confirmation and receipt routes.
+- Each row has `expected_date` (the latest date the lines ask for), `confirmed_date` (the latest
+  date the supplier confirmed, once every line is confirmed; `null` while a confirmation is
+  awaited) and `overdue` (the confirmed, else expected, date has passed), so a list can put
+  exceptions first.
 - Receipt facts are reported with their sequence and timestamp, or `unknown`. Do not derive
   remaining quantity or completeness from them.
 

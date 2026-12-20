@@ -153,6 +153,10 @@ pub(super) struct Recorded {
 }
 
 impl Recorded {
+    pub(super) fn confirmed_delivery_date(&self) -> &str {
+        &self.confirmed_delivery_date
+    }
+
     pub(super) fn state(self) -> State {
         State {
             revision: self.revision,

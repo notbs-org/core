@@ -15,7 +15,7 @@ use mongodb::{
     options::IndexOptions,
 };
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::{collections::HashMap, io};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -142,6 +142,49 @@ impl Store {
             Some(session) => find.session(session).await,
             None => find.await,
         }
+    }
+
+    /// The latest confirmed delivery date of every confirmed line of these issued orders,
+    /// keyed by purchase order and line.
+    pub(super) async fn confirmed_dates(
+        &self,
+        scope: Scope,
+        orders: &[(Uuid, Uuid)],
+    ) -> Result<HashMap<(Uuid, Uuid), String>, IssueFailure> {
+        let mut dates = HashMap::new();
+        if orders.is_empty() {
+            return Ok(dates);
+        }
+        let scopes: Vec<Document> = orders
+            .iter()
+            .map(|(plan, _)| scoped_plan(scope, *plan))
+            .collect();
+        let ids: Vec<String> = orders.iter().map(|(_, order)| order.to_string()).collect();
+        let mut cursor = self
+            .0
+            .find(doc! {"scope": {"$in": scopes}, "target.purchase_order_id": {"$in": ids}})
+            .sort(doc! {"result.revision": -1})
+            .max_time(DB_TIMEOUT)
+            .await
+            .map_err(|_| IssueFailure::Unavailable)?;
+        while cursor
+            .advance()
+            .await
+            .map_err(|_| IssueFailure::Unavailable)?
+        {
+            let record: Record = cursor
+                .deserialize_current()
+                .map_err(|_| IssueFailure::Unavailable)?;
+            record.check()?;
+            let key = (
+                record.target.purchase_order_id,
+                record.target.purchase_line_id,
+            );
+            dates
+                .entry(key)
+                .or_insert_with(|| record.result.confirmed_delivery_date().to_owned());
+        }
+        Ok(dates)
     }
 
     pub(super) async fn state(&self, scope: Scope, target: Target) -> Result<State, IssueFailure> {

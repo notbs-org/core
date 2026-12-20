@@ -109,7 +109,7 @@ def main():
         status, _, combined = request(f"/v1/sales/order-directory/combined?order_number={number}",
                                       bearer=observer, origin=ORIGIN)
         assert status == 200 and combined == {
-            "items": [{"kind": "legacy", **expected["items"][0]}], "next_after": None,
+            "items": [{"kind": "legacy", **expected["items"][0], "late": False}], "next_after": None,
         }
         cross_scope = token(subject="synthetic-admission-operator")
         for foreign in ((TENANT, OTHER_ORGANIZATION), (OTHER_TENANT, ORGANIZATION)):

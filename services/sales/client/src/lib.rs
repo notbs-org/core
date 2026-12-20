@@ -1,7 +1,6 @@
 //! Scoped, transport-independent consumer for the Sales HTTP v1 API.
 
 mod client;
-mod combined_directory;
 mod directory;
 mod order;
 mod partial;
@@ -9,10 +8,6 @@ mod quotation;
 mod values;
 
 pub use client::{AsyncClient, Client, Error, ORDER_READ_MAX_BYTES, SalesResponse};
-pub use combined_directory::{
-    COMBINED_DIRECTORY_MAX_BYTES, COMBINED_DIRECTORY_PATH, CombinedDirectoryEntry,
-    CombinedDirectoryPage, CombinedDirectoryQuery,
-};
 pub use directory::{DirectoryEntry, DirectoryFilter, DirectoryPage, DirectoryQuery};
 pub use nabs_owner_http::{
     AsyncScopedTransport, Method, Request, Response, Scope, ScopedTransport,

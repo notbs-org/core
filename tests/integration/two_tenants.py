@@ -114,13 +114,10 @@ def order(company):
         status, _, quote = company.call(SALES, f"{path}/{step}", body, role=SELLER)
         assert status == 200, (company.name, step, status, quote)
     due = (date.today() + timedelta(days=21)).isoformat()
-    status, _, created = company.call(SALES, f"{path}/conversion", command(
-        expected_revision=3, order_id=str(uuid4()), delivery_date=due), role=SELLER)
-    assert status == 201, (company.name, status, created)
-    status, headers, confirmed = company.call(SALES, f"{ORDERS}/{created['id']}/confirmation",
-                                              command(expected_revision=1), role=SELLER)
-    assert status == 200 and confirmed["status"] == "confirmed", (company.name, confirmed)
-    company.number = headers["Sales-Order-Number"]
+    status, _, confirmed = company.call(SALES, f"{path}/conversion", command(
+        expected_revision=3, delivery_date=due), role=SELLER)
+    assert status == 201 and confirmed["status"] == "confirmed", (company.name, status, confirmed)
+    company.number = confirmed["order_number"]
     company.order, [company.line] = confirmed["id"], [line["id"] for line in confirmed["lines"]]
 
 

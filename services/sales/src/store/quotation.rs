@@ -641,6 +641,7 @@ impl Store {
         input: &ConvertQuotation,
         actor_name: Option<&str>,
     ) -> Result<Change<Conversion>, Error> {
+        self.initialize_order_sequence(scope).await?;
         let result = self
             .db
             .client()
@@ -681,7 +682,7 @@ impl Store {
             if conversion.converted_by != actor
                 || conversion.command_id != input.command_id
                 || conversion.expected_revision != input.expected_revision
-                || conversion.order_id != input.order_id
+                || conversion.order_id != input.order_id()
                 || conversion.delivery_date != input.delivery_date
             {
                 return Ok(Change::Conflict);
@@ -692,7 +693,7 @@ impl Store {
                 .session(session)
                 .await?
                 .ok_or_else(|| Error::custom("Converted Sales order is missing"))?;
-            return Ok(Change::Saved(Conversion::Replayed(order.draft_view())));
+            return Ok(Change::Saved(Conversion::Replayed(order.view())));
         }
         let now = OffsetDateTime::now_utc();
         if saved.revision != input.expected_revision || saved.status(now)? != Status::Accepted {
@@ -710,7 +711,7 @@ impl Store {
             .ok_or_else(|| Error::custom("Accepted quotation has no issuance"))?;
         let conversion = SavedConversion {
             command_id: input.command_id,
-            order_id: input.order_id,
+            order_id: input.order_id(),
             expected_revision: input.expected_revision,
             converted_by: actor,
             converted_by_name: actor_name.map(str::to_owned),
@@ -719,7 +720,7 @@ impl Store {
         };
         // Every line, price, discount and total comes from the accepted snapshot.
         let order = Draft::from_quotation(
-            input.order_id,
+            input.order_id(),
             &saved.offer,
             conversion.converted_at.clone(),
             QuotationSource {
@@ -729,7 +730,10 @@ impl Store {
             },
             input.delivery_date.clone(),
         );
-        let order = SavedOrder::converted(scope, order);
+        let mut order = SavedOrder::converted(scope, order);
+        // The accepted quotation is the customer's order: confirm it in the same write.
+        let number = self.next_order_number(session, scope).await?;
+        order.confirm_converted(scope, input, number)?;
         // Write the quote first so simultaneous conversions contend on the
         // same document. If order insertion fails, Mongo rolls both writes back.
         let result = self.quotations.update_one(revision_filter(scope, id, saved.revision),
@@ -740,7 +744,7 @@ impl Store {
             return Err(Error::custom("Sales quotation changed during conversion"));
         }
         self.orders.insert_one(&order).session(session).await?;
-        Ok(Change::Saved(Conversion::Created(order.draft_view())))
+        Ok(Change::Saved(Conversion::Created(order.view())))
     }
 }
 

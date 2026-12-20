@@ -57,64 +57,96 @@ pub(crate) struct Entry {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(crate) enum Kind {
     Legacy,
     PartialDelivery,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Cursor {
-    id: Uuid,
-    kind: Kind,
+/// Where a page of the combined directory ends. Late orders come first, by delivery date and
+/// ID; then every other order by ID, legacy before partial-delivery.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Cursor {
+    Late { delivery_date: String, id: Uuid },
+    Rest { id: Uuid, kind: Kind },
+}
+
+fn canonical(id: &str) -> Option<Uuid> {
+    let uuid: Uuid = id.parse().ok()?;
+    (!uuid.is_nil() && uuid.to_string() == id).then_some(uuid)
 }
 
 impl Cursor {
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        let (id, kind) = value.split_once(':')?;
-        let uuid: Uuid = id.parse().ok()?;
-        if uuid.is_nil() || uuid.to_string() != id {
-            return None;
+        if let Some(late) = value.strip_prefix("late:") {
+            let (date, id) = late.split_once(':')?;
+            crate::domain::parse_date(date)?;
+            return Some(Self::Late {
+                delivery_date: date.to_owned(),
+                id: canonical(id)?,
+            });
         }
+        let (id, kind) = value.split_once(':')?;
         let kind = match kind {
             "legacy" => Kind::Legacy,
             "partial-delivery" => Kind::PartialDelivery,
             _ => return None,
         };
-        Some(Self { id: uuid, kind })
+        Some(Self::Rest {
+            id: canonical(id)?,
+            kind,
+        })
     }
 }
 
 impl fmt::Display for Cursor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self.kind {
-            Kind::Legacy => "legacy",
-            Kind::PartialDelivery => "partial-delivery",
-        };
-        write!(formatter, "{}:{kind}", self.id)
+        match self {
+            Self::Late { delivery_date, id } => write!(formatter, "late:{delivery_date}:{id}"),
+            Self::Rest { id, kind } => {
+                let kind = match kind {
+                    Kind::Legacy => "legacy",
+                    Kind::PartialDelivery => "partial-delivery",
+                };
+                write!(formatter, "{id}:{kind}")
+            }
+        }
     }
 }
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum CombinedEntry {
-    Legacy(Box<Entry>),
+    Legacy {
+        order_number: Option<String>,
+        order: Box<OrderView>,
+        /// Confirmed, past its delivery date and goods still to ship.
+        late: bool,
+    },
     PartialDelivery {
         order_number: Option<String>,
         order: Box<partial::View>,
+        late: bool,
     },
 }
 
 impl CombinedEntry {
-    fn cursor(&self) -> Cursor {
+    fn legacy(order: SavedOrder, today: &str) -> Self {
+        let late = order.is_late(today);
+        let Entry {
+            order_number,
+            order,
+        } = order.directory_entry();
+        Self::Legacy {
+            order_number,
+            order: Box::new(order),
+            late,
+        }
+    }
+
+    fn rest_position(&self) -> (Uuid, Kind) {
         match self {
-            Self::Legacy(entry) => Cursor {
-                id: entry.order.id(),
-                kind: Kind::Legacy,
-            },
-            Self::PartialDelivery { order, .. } => Cursor {
-                id: order.id,
-                kind: Kind::PartialDelivery,
-            },
+            Self::Legacy { order, .. } => (order.id(), Kind::Legacy),
+            Self::PartialDelivery { order, .. } => (order.id, Kind::PartialDelivery),
         }
     }
 }
@@ -133,9 +165,10 @@ impl SavedOrder {
             .confirmation
             .as_ref()
             .and_then(|confirmation| confirmation.order_number.clone());
+        let billed = self.billed_shipments().to_vec();
         Entry {
             order_number,
-            order: self.view(),
+            order: self.view().with_billing(&billed, None),
         }
     }
 }
@@ -183,19 +216,19 @@ impl Fields {
         query
     }
 
-    fn combined_query(
+    fn rest_query(
         &self,
         scope: Scope,
         filter: Option<&Filter>,
-        after: Option<Cursor>,
+        after: Option<(Uuid, Kind)>,
         kind: Kind,
     ) -> Document {
         let mut query = self.query(scope, filter);
-        if let Some(after) = after {
-            let comparison = if kind > after.kind { "$gte" } else { "$gt" };
+        if let Some((id, after_kind)) = after {
+            let comparison = if kind > after_kind { "$gte" } else { "$gt" };
             query.insert(
                 "$and",
-                vec![doc! { self.id: { comparison: after.id.to_string() } }],
+                vec![doc! { self.id: { comparison: id.to_string() } }],
             );
         }
         query
@@ -266,58 +299,187 @@ impl Store {
         ))
     }
 
+    /// Orders that are late now, by delivery date and ID. Only single-delivery orders have a
+    /// delivery date. Bounded like the overdue list on the Today view.
+    async fn late_orders(
+        &self,
+        scope: Scope,
+        filter: Option<&Filter>,
+        today: &str,
+    ) -> Result<Vec<SavedOrder>, Error> {
+        let mut query = LEGACY.query(scope, filter);
+        query.insert("draft.status", "confirmed");
+        query.insert("draft.delivery_date", doc! {"$lt": today});
+        let mut cursor = self
+            .orders
+            .find(query)
+            .sort(doc! {"draft.delivery_date": 1, "draft.id": 1})
+            .limit(5000)
+            .max_time(Duration::from_secs(2))
+            .await?;
+        let mut late = Vec::new();
+        while cursor.advance().await? {
+            let order: SavedOrder = cursor.deserialize_current()?;
+            if order.is_late(today) {
+                late.push(order);
+            }
+        }
+        Ok(late)
+    }
+
     pub(crate) async fn combined_directory(
         &self,
         scope: Scope,
         filter: Option<&Filter>,
         after: Option<Cursor>,
         limit: usize,
-        include_partial: bool,
+        today: &str,
     ) -> Result<CombinedRead, Error> {
-        let exact_number = matches!(filter, Some(Filter::Number(_)));
-        // A second candidate is sufficient to detect ambiguity even at limit=1.
-        let cap = if exact_number { 2 } else { limit + 1 };
-        let legacy = read_rows(
-            &self.orders,
-            LEGACY.combined_query(scope, filter, after, Kind::Legacy),
-            LEGACY.id,
-            cap,
-        );
-        let partial = async {
-            if !include_partial {
-                return Ok(Vec::new());
+        if matches!(filter, Some(Filter::Number(_))) {
+            // A second candidate is sufficient to detect ambiguity even at limit=1.
+            let partials = partial::collection(self.database());
+            let legacy = read_rows(&self.orders, LEGACY.query(scope, filter), LEGACY.id, 2);
+            let partial = read_rows(&partials, PARTIAL.query(scope, filter), PARTIAL.id, 2);
+            let (legacy, partial) = tokio::try_join!(legacy, partial)?;
+            if legacy.len() + partial.len() > 1 {
+                return Ok(CombinedRead::AmbiguousNumber);
             }
-            read_rows(
-                &partial::collection(self.database()),
-                PARTIAL.combined_query(scope, filter, after, Kind::PartialDelivery),
-                PARTIAL.id,
-                cap,
-            )
-            .await
-        };
-        let (legacy, partial) = tokio::try_join!(legacy, partial)?;
-        if exact_number && legacy.len() + partial.len() > 1 {
-            return Ok(CombinedRead::AmbiguousNumber);
+            let items = legacy
+                .into_iter()
+                .map(|order| CombinedEntry::legacy(order, today))
+                .chain(partial.into_iter().map(partial_entry))
+                .collect();
+            return Ok(CombinedRead::Page { items, next: None });
         }
-        let mut items: Vec<_> = legacy
-            .into_iter()
-            .map(|order| CombinedEntry::Legacy(Box::new(order.directory_entry())))
-            .chain(partial.into_iter().map(|order| {
-                let order = order.into_view(true);
-                CombinedEntry::PartialDelivery {
-                    order_number: order.order_number.clone(),
-                    order: Box::new(order),
-                }
-            }))
+        let late = self.late_orders(scope, filter, today).await?;
+        let late_ids: Vec<String> = late
+            .iter()
+            .map(|order| order.draft.id.to_string())
             .collect();
-        items.sort_unstable_by_key(CombinedEntry::cursor);
-        let has_more = items.len() > limit;
-        items.truncate(limit);
+        let late_position = |order: &SavedOrder| Cursor::Late {
+            delivery_date: order.draft.delivery_date().unwrap_or_default().to_owned(),
+            id: order.draft.id,
+        };
+        let page: Vec<SavedOrder> = match &after {
+            Some(Cursor::Rest { .. }) => Vec::new(),
+            Some(Cursor::Late { delivery_date, id }) => late
+                .into_iter()
+                .filter(|order| {
+                    let date = order.draft.delivery_date().unwrap_or_default();
+                    (date, order.draft.id) > (delivery_date.as_str(), *id)
+                })
+                .collect(),
+            None => late,
+        };
+        let rest_after = match after {
+            Some(Cursor::Rest { id, kind }) => Some((id, kind)),
+            _ => None,
+        };
+        if page.len() >= limit {
+            let more = page.len() > limit
+                || !self
+                    .rest_page(scope, filter, None, 1, &late_ids, today)
+                    .await?
+                    .is_empty();
+            let next = page[..limit].last().filter(|_| more).map(late_position);
+            let items = page
+                .into_iter()
+                .take(limit)
+                .map(|order| CombinedEntry::legacy(order, today))
+                .collect();
+            return Ok(CombinedRead::Page { items, next });
+        }
+        let mut items: Vec<CombinedEntry> = page
+            .into_iter()
+            .map(|order| CombinedEntry::legacy(order, today))
+            .collect();
+        let room = limit - items.len();
+        let mut rest = self
+            .rest_page(scope, filter, rest_after, room + 1, &late_ids, today)
+            .await?;
+        let has_more = rest.len() > room;
+        rest.truncate(room);
         let next = if has_more {
-            items.last().map(CombinedEntry::cursor)
+            rest.last().map(|entry| {
+                let (id, kind) = entry.rest_position();
+                Cursor::Rest { id, kind }
+            })
         } else {
             None
         };
+        items.extend(rest);
         Ok(CombinedRead::Page { items, next })
+    }
+
+    /// Every order that is not late, by ID, legacy before partial-delivery.
+    async fn rest_page(
+        &self,
+        scope: Scope,
+        filter: Option<&Filter>,
+        after: Option<(Uuid, Kind)>,
+        cap: usize,
+        late_ids: &[String],
+        today: &str,
+    ) -> Result<Vec<CombinedEntry>, Error> {
+        let mut legacy_query = LEGACY.rest_query(scope, filter, after, Kind::Legacy);
+        if !late_ids.is_empty() {
+            legacy_query.insert(LEGACY.id, doc! {"$nin": late_ids});
+        }
+        let partials = partial::collection(self.database());
+        let legacy = read_rows(&self.orders, legacy_query, LEGACY.id, cap);
+        let partial = read_rows(
+            &partials,
+            PARTIAL.rest_query(scope, filter, after, Kind::PartialDelivery),
+            PARTIAL.id,
+            cap,
+        );
+        let (legacy, partial) = tokio::try_join!(legacy, partial)?;
+        let mut items: Vec<_> = legacy
+            .into_iter()
+            .map(|order| CombinedEntry::legacy(order, today))
+            .chain(partial.into_iter().map(partial_entry))
+            .collect();
+        items.sort_unstable_by_key(CombinedEntry::rest_position);
+        items.truncate(cap);
+        Ok(items)
+    }
+}
+
+fn partial_entry(order: partial::Order) -> CombinedEntry {
+    let order = order.into_view(true);
+    CombinedEntry::PartialDelivery {
+        order_number: order.order_number.clone(),
+        order: Box::new(order),
+        late: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursors_name_the_late_phase_or_the_rest_and_nothing_else() {
+        let id = Uuid::from_u128(7);
+        for cursor in [
+            Cursor::Late {
+                delivery_date: "2026-12-01".into(),
+                id,
+            },
+            Cursor::Rest {
+                id,
+                kind: Kind::PartialDelivery,
+            },
+        ] {
+            assert!(Cursor::parse(&cursor.to_string()) == Some(cursor));
+        }
+        for wrong in [
+            "late:2026-13-01:00000000-0000-0000-0000-000000000007",
+            "late:00000000-0000-0000-0000-000000000007",
+            "00000000-0000-0000-0000-000000000000:legacy",
+            "00000000-0000-0000-0000-000000000007:other",
+        ] {
+            assert!(Cursor::parse(wrong).is_none(), "{wrong}");
+        }
     }
 }

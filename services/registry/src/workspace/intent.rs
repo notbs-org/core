@@ -126,6 +126,7 @@ impl Catalog {
             Self::QuotationConversion => &[
                 "sales.quotation.convert",
                 "sales.order.draft.create",
+                "sales.order.confirm",
                 "sales.quotation.read",
             ],
             Self::PurchaseDrafts => &[

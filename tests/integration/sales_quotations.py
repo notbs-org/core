@@ -247,7 +247,9 @@ def convert_and_verify(path, offer, issued, command):
     operator = token(subject="synthetic-quotation-operator")
     assert convert(winning_command, bearer=operator)[0] == 409
     assert convert({**winning_command, "expected_revision": 5})[0] == 409
-    assert order["status"] == "draft" and order["revision"] == 1
+    # The conversion confirms the order: number and order event in the same write.
+    assert order["status"] == "confirmed" and order["revision"] == 2
+    assert order["order_number"].startswith("SO-")
     assert order["customer"] == issued["offer"]["customer"]
     quoted = issued["offer"]["lines"][0]
     assert order["line"] == {**quoted, "id": order["line"]["id"]}
@@ -259,18 +261,14 @@ def convert_and_verify(path, offer, issued, command):
     assert post({"id": order["id"], **order_fields(offer), "quantity": each("10")})[0] == 409
     order_path = f"{ORDERS}/{order['id']}"
     assert sales(order_path)[2] == order
-    assert mongo_confirmation(order["id"]) is None
-    assert directory(order_id=order["id"])[2]["items"] == [{"order_number": None, "order": order}]
+    assert sales(order_path + "/confirmation", {"expected_revision": 1, "command_id": str(uuid4())})[0] == 409
+    assert directory(order_id=order["id"])[2]["items"] == [{"order_number": order["order_number"], "order": order}]
     quote = sales(path)[2]
     assert quote["status"] == "accepted" and quote["revision"] == 5
     assert quote["quotation_number"] == issued["quotation_number"]
     assert quote["offer"] == issued["offer"] and quote["decision"] == accepted["decision"]
     assert quote["conversion"]["order_id"] == order["id"]
 
-    confirmation = {"expected_revision": 1, "command_id": str(uuid4())}
-    status, headers, confirmed = sales(order_path + "/confirmation", confirmation)
-    assert status == 200 and headers["Sales-Order-Number"].startswith("SO-")
-    assert confirmed["status"] == "confirmed" and confirmed["source_quotation"] == order["source_quotation"]
     outbox = json.loads(mongo_confirmation(order["id"])["envelope_json"])
     assert outbox["messageType"].endswith(".sales.event.order.confirmed.v2")
     assert outbox["payload"] == {"orderId": order["id"], "customerId": order["customer"]["id"], "revision": 2, "lines": [{
@@ -282,7 +280,7 @@ def convert_and_verify(path, offer, issued, command):
     wait_until_ready(ORIGIN)
     status, _, replay = convert(winning_command)
     assert status == 200 and replay == order
-    assert sales(order_path)[2] == confirmed and sales(path)[2] == quote
+    assert sales(order_path)[2] == order and sales(path)[2] == quote
 
 
 def verify_multi_line(customer_id):
@@ -338,7 +336,7 @@ def convert_multi_line(path, accepted):
     assert status == 201, status
     assert sales(path + "/conversion", command)[0:3:2] == (200, order)
     assert sales(path + "/conversion", {**command, "delivery_date": "2099-03-16"})[0] == 409
-    assert order["status"] == "draft" and order["revision"] == 1 and "line" not in order
+    assert order["status"] == "confirmed" and order["revision"] == 2 and "line" not in order
     assert order["delivery_date"] == "2099-03-15"
     assert [{**line, "id": None} for line in order["lines"]] == [
         {**line, "id": None} for line in offer["lines"]]
@@ -346,12 +344,7 @@ def convert_multi_line(path, accepted):
     for field in ("customer", "currency", "subtotal", "discount", "total"):
         assert order[field] == offer[field], field
     order_path = f"{ORDERS}/{order['id']}"
-    assert order_pdf(order["id"])[0] == 409  # A draft has no order confirmation.
-
-    status, headers, confirmed = sales(order_path + "/confirmation",
-                                       {"expected_revision": 1, "command_id": str(uuid4())})
-    assert status == 200 and confirmed["revision"] == 2
-    number = headers["Sales-Order-Number"]
+    number = order["order_number"]
     outbox = json.loads(mongo_confirmation(order["id"])["envelope_json"])
     assert outbox["payload"] == {
         "orderId": order["id"], "customerId": order["customer"]["id"], "revision": 2, "deliveryDate": "2099-03-15",

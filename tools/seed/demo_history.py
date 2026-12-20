@@ -335,21 +335,6 @@ class History:
             self.count("sales_prices_changed")
 
     # -- inventory -------------------------------------------------------------------------------
-    def stock_versions(self):
-        """The imported opening stock becomes v1.0 of each article, so purchases can be received."""
-        after = None
-        for page in range(100):
-            command = {"command_id": self.uuid("stock-versions", page)}
-            if after:
-                command["after_sku"] = after
-            _, outcome = self.inventory.call("POST", "/v1/inventory/stock-versions/migrate", command)
-            self.count("stock_versions_assigned", outcome["balances"])
-            if outcome["unresolved"]:
-                self.count("stock_without_version", len(outcome["unresolved"]))
-            after = outcome["next_after_sku"]
-            if after is None:
-                return
-
     def bins(self, skus):
         """Six bins in the warehouse and part of the free stock of some articles put away there."""
         warehouse = self.inventory.call("GET", "/v1/inventory/warehouses?limit=1")[1]["rows"][0]
@@ -477,18 +462,21 @@ class History:
         return current
 
     def order(self, key, customer, lines, delivery_days, confirm=True):
-        quotation = self.quotation(key, customer, lines, decision="accept")
         order_id = self.uuid("order", key)
-        path = f"/v1/sales/quotations/{quotation['id']}/conversion"
-        self.sales.call("POST", path, {"command_id": self.uuid("conversion", key),
-                                       "expected_revision": quotation["revision"], "order_id": order_id,
-                                       "delivery_date": self.day(delivery_days)}, expect=(201,))
         self.customer_of[key] = customer
         if not confirm:
+            # An order from a quotation is confirmed at once; one taken directly starts as a draft.
+            quoted = self.quotation(key, customer, lines, decision="draft")["offer"]["lines"][0]
+            self.sales.call("POST", "/v1/sales/orders", {
+                "id": order_id, "customer_id": self.ids[customer], "sku": quoted["sku"],
+                "product_revision": quoted["product_revision"], "quantity": quoted["quantity"]}, expect=(201,))
             self.count("orders_unconfirmed")
             return self.sales_order(order_id)
-        _, order = self.sales.call("POST", f"/v1/sales/orders/{order_id}/confirmation",
-                                   {"command_id": self.uuid("confirmation", key), "expected_revision": 1})
+        quotation = self.quotation(key, customer, lines, decision="accept")
+        path = f"/v1/sales/quotations/{quotation['id']}/conversion"
+        _, order = self.sales.call("POST", path, {"command_id": self.uuid("conversion", key),
+                                                  "expected_revision": quotation["revision"], "order_id": order_id,
+                                                  "delivery_date": self.day(delivery_days)}, expect=(201,))
         self.count("sales_orders")
         return order
 
@@ -862,7 +850,6 @@ class History:
     def run(self, roles, placed):
         started = time.monotonic()
         self.master_data(roles)
-        self.stock_versions()
         # The structure is an extra like the supplier invoices below.
         try:
             import demo_structure

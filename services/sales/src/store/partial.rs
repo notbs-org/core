@@ -36,6 +36,10 @@ pub(crate) fn router() -> Router<Sales> {
     Router::new()
         .route(ROOT, post(create))
         .route("/v1/sales/partial-orders/{id}", get(detail))
+        .route(
+            "/v1/sales/partial-orders/by-number/{number}",
+            get(by_number),
+        )
         .route("/v1/sales/partial-orders/{id}/confirmation", post(confirm))
         .route("/v1/sales/partial-orders/{id}/lines/{line}", get(line))
 }
@@ -330,6 +334,28 @@ fn replayable(recorded_at: &str) -> bool {
 async fn detail(State(app): State<Sales>, headers: HeaderMap, Path(id): Path<Uuid>) -> Reply {
     let scope = scope(&app.auth, &headers, READ)?;
     let order = load(&app.orders, scope, id).await?;
+    Ok(order.response(StatusCode::OK, true))
+}
+
+/// The confirmed partial-delivery order with this business number, read like the read by ID.
+async fn by_number(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+) -> Reply {
+    let scope = scope(&app.auth, &headers, READ)?;
+    if !crate::directory::valid_number(&number) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let order = collection(app.orders.database())
+        .find_one(doc! {
+            "_id.tenant_id": scope.tenant.to_string(),
+            "_id.organization_id": scope.organization.to_string(),
+            "confirmation.number": {"$eq": number, "$type": "string"},
+        })
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
     Ok(order.response(StatusCode::OK, true))
 }
 

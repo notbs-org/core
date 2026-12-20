@@ -331,12 +331,10 @@ def main():
     status, _, accepted = sales(path + "/accept", {"expected_revision": 2})
     assert status == 200 and accepted["status"] == "accepted", accepted
     due = (date.today() + timedelta(days=2)).isoformat()
-    status, _, order = sales(path + "/conversion", command(expected_revision=3, order_id=str(uuid4()),
-                                                           delivery_date=due))
+    status, _, order = sales(path + "/conversion", command(expected_revision=3, delivery_date=due))
     assert status == 201 and order["source_quotation"]["id"] == quote_id, (status, order)
-    status, headers, order = sales(f"{ORDERS}/{order['id']}/confirmation", command(expected_revision=1))
-    assert status == 200 and order["status"] == "confirmed", order
-    order_number = headers["Sales-Order-Number"]
+    assert order["status"] == "confirmed", order
+    order_number = order["order_number"]
     assert order_number.startswith("SO-")
     assert [line["unit_price"]["per"] for line in order["lines"]] == [each(1), each(1), each(100), hours(1)], order
     assert [line["net"] for line in order["lines"]] == [eur(net) for net in nets], order

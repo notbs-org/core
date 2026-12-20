@@ -20,8 +20,6 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use uuid::Uuid;
 
-mod migrate;
-
 const READ: &str = "inventory.reservation.read";
 const CORRECT: &str = "inventory.stock-correction.write";
 const PATH: &str = "/v1/inventory/stock-corrections";
@@ -32,10 +30,6 @@ const DB_TIME: Duration = Duration::from_secs(8);
 
 pub(crate) fn routes(router: Router<Inventory>, warehouses: Warehouses) -> Router<Inventory> {
     let corrections = Router::new()
-        .route(
-            "/v1/inventory/stock-versions/migrate",
-            axum::routing::post(migrate::run),
-        )
         .route(
             PATH,
             get(list)

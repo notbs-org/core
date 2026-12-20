@@ -1265,49 +1265,6 @@ paths:
         '409': { description: 'Cancelled order, unverified article version, ambiguous stock, or command_id already used for other lines' }
         '422': { description: 'More than is still open on a line, or a line not on the order' }
         '503': { description: 'Inventory storage unavailable, busy or stored rows inconsistent' }
-  /v1/inventory/stock-versions/migrate:
-    parameters:
-      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
-      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
-    post:
-      operationId: migrateStockVersions
-      description: >
-        Requires inventory.stock-correction.write and master-data.article.read. Assigns the original
-        v1.0 to unversioned whole-piece warehouse balances and active reservations for up to 50
-        article numbers in order. Quantities are preserved. Missing articles and conflicting
-        receipt evidence are reported as unresolved. Continue with next_after_sku as after_sku
-        and a new command_id until null. The same command by the same actor replays the saved result.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [command_id]
-              properties:
-                command_id: { $ref: '#/components/schemas/CanonicalId' }
-                after_sku: { $ref: '#/components/schemas/ReceiptSku' }
-            example: { command_id: 'fa224a26-09d6-4e8e-afbf-170e89f78c91' }
-      responses:
-        '200':
-          description: Counts of newly assigned records and article numbers still needing attention.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [balances, reservations, unresolved, next_after_sku]
-                properties:
-                  balances: { type: integer, minimum: 0 }
-                  reservations: { type: integer, minimum: 0 }
-                  unresolved: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/ReceiptSku' } }
-                  next_after_sku: { oneOf: [{ $ref: '#/components/schemas/ReceiptSku' }, { type: 'null' }] }
-              example: { balances: 49, reservations: 6, unresolved: [NM-0030], next_after_sku: NM-0050 }
-        '400': { description: Invalid command or cursor }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing permission or actor }
-        '409': { description: No warehouse or conflicting retry }
-        '503': { description: Stock or article versions unavailable or inconsistent }
   /v1/inventory/stock-corrections/preview:
     get:
       operationId: previewStockCorrection

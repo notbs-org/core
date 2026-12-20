@@ -41,7 +41,7 @@ async fn start(mail_type: &str, references: Vec<Value>, earlier: Vec<Value>) -> 
                 "next_after": null}),
         ),
         "/v1/sales/quotations/00000000-0000-4000-8000-000000000066/conversion" => {
-            Reply::json(201, &json!({"id": ORDER, "status": "draft", "revision": 1}))
+            Reply::json(201, &json!({"id": ORDER, "status": "confirmed", "revision": 2, "order_number": "SO-00000043"}))
         }
         "/v1/documents/mail/00000000-0000-4000-8000-000000000044/assign" => {
             Reply::json(200, &json!({"id": MAIL}))
@@ -58,6 +58,7 @@ async fn start(mail_type: &str, references: Vec<Value>, earlier: Vec<Value>) -> 
         "sales.quotation.read",
         "sales.quotation.convert",
         "sales.order.draft.create",
+        "sales.order.confirm",
         "sales.order.write",
     ];
     (
@@ -156,6 +157,6 @@ async fn confirming_an_order_from_a_mail_ties_the_mail_to_the_order() {
     let body: Value = serde_json::from_str(&writes[1].body).unwrap();
     assert_eq!(
         body,
-        json!({"references": [{"kind": "sales-order", "id": ORDER}]})
+        json!({"references": [{"kind": "sales-order", "id": ORDER, "number": "SO-00000043"}]})
     );
 }

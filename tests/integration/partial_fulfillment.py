@@ -36,7 +36,7 @@ def verify_read_only(partial_input, confirm):
     observer = token(subject="synthetic-sales-observer")
     draft_path = f"{PARTIAL}/{partial_input['id']}"
     draft = sales(draft_path, 200, bearer=observer)
-    entry = {"kind": "partial-delivery", "order_number": None, "order": draft}
+    entry = {"kind": "partial-delivery", "order_number": None, "order": draft, "late": False}
     assert combined(order_id=draft["id"], options={"bearer": observer}) == {
         "items": [entry], "next_after": None,
     }
@@ -61,9 +61,11 @@ def set_fixture_number(order, old, new):
 def verify_combined_directory(order):
     order_id, number = order["id"], order["order_number"]
     observer = {"bearer": token(subject="synthetic-sales-observer")}
-    partial = {"kind": "partial-delivery", "order_number": number, "order": order}
+    partial = {"kind": "partial-delivery", "order_number": number, "order": order, "late": False}
     expected_partial = {"items": [partial], "next_after": None}
     assert combined(order_number=number, options=observer) == expected_partial
+    assert sales(f"{PARTIAL}/by-number/{number}", 200, **observer) == order
+    sales(f"{PARTIAL}/by-number/SO-99999999", 404, **observer)
     assert sales(f"{DIRECTORY}?order_number={number}", 200) == EMPTY_PAGE
     combined(401, order_number=number, options={"bearer": None})
     combined(403, order_number=number, options={"bearer": token(subject="synthetic-reader")})
@@ -78,7 +80,7 @@ def verify_combined_directory(order):
     legacy_input = {"id": order_id, "customer_id": order["customer"]["id"],
                     "sku": SKU, "product_revision": "A", "quantity": {"value": "1", "unit": "EA"}}
     legacy_draft = sales(ORDERS, 201, legacy_input)
-    legacy = {"kind": "legacy", "order_number": None, "order": legacy_draft}
+    legacy = {"kind": "legacy", "order_number": None, "order": legacy_draft, "late": False}
     first = combined(order_id=order_id, limit=1)
     assert first["items"] == [legacy] and first["next_after"] is not None
     assert combined(order_id=order_id, limit=1, after=first["next_after"]) == expected_partial
@@ -103,7 +105,7 @@ def verify_combined_directory(order):
     legacy_lookup = f"{DIRECTORY}?order_number={legacy_number}"
     assert sales(legacy_lookup, 200) == {"items": [legacy_entry], "next_after": None}
     assert combined(order_number=legacy_number, options=observer) == {
-        "items": [{"kind": "legacy", **legacy_entry}], "next_after": None,
+        "items": [{"kind": "legacy", **legacy_entry, "late": False}], "next_after": None,
     }
     set_fixture_number(order, number, legacy_number)
     try:

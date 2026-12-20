@@ -85,10 +85,23 @@ struct RecordDecision {
 pub(crate) struct ConvertQuotation {
     pub expected_revision: u32,
     pub command_id: Uuid,
-    pub order_id: Uuid,
+    /// The new order's ID; the command ID when left out.
+    #[serde(default)]
+    pub order_id: Option<Uuid>,
     /// The requested or promised delivery date of the new order, `YYYY-MM-DD`.
     #[serde(default)]
     pub delivery_date: Option<String>,
+    /// The company profile revision Sales keeps for printing; not part of the request.
+    #[serde(skip)]
+    pub letterhead_revision: Option<u32>,
+    #[serde(skip)]
+    pub traceparent: Option<String>,
+}
+
+impl ConvertQuotation {
+    pub(crate) fn order_id(&self) -> Uuid {
+        self.order_id.unwrap_or(self.command_id)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -479,10 +492,12 @@ async fn convert(
 ) -> Result<(StatusCode, Json<OrderView>), StatusCode> {
     let selected = named_scope(&app.auth, &headers, CONVERT)?;
     scope(&app.auth, &headers, crate::CREATE)?;
-    let Json(input) = input.map_err(command_rejection)?;
+    // The new order is confirmed at once.
+    scope(&app.auth, &headers, crate::CONFIRM)?;
+    let Json(mut input) = input.map_err(command_rejection)?;
     check_id(id)?;
     check_id(input.command_id)?;
-    check_id(input.order_id)?;
+    check_id(input.order_id())?;
     check_revision(input.expected_revision)?;
     if input
         .delivery_date
@@ -491,6 +506,9 @@ async fn convert(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    input.letterhead_revision =
+        crate::letterhead::current(&headers, selected.scope, &app.orders).await?;
+    input.traceparent = crate::traceparent(&headers).map(str::to_owned);
     match app
         .orders
         .convert_quotation(selected.scope, id, &input, selected.actor_name.as_deref())

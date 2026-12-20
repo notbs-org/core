@@ -15,7 +15,6 @@ services:
     pull_policy: never
     build:
       context: ./infrastructure/preview-identity
-      dockerfile: ../preview-identity-dev/Dockerfile
     command:
       - start-dev
       - --import-realm

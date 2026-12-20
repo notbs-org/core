@@ -82,6 +82,10 @@ pub(super) fn routes(
         )
         .route("/v1/procurement/supplier-invoices/{id}", get(read))
         .route(
+            "/v1/procurement/supplier-invoices/by-number/{number}",
+            get(read_by_number),
+        )
+        .route(
             "/v1/procurement/supplier-invoices/{id}/original",
             get(original),
         )
@@ -720,6 +724,36 @@ async fn read(
                 StatusCode::OK,
                 &invoices.store.get(scope, invoice).await?,
             ))
+        },
+    )
+    .await
+}
+
+/// The invoice with this supplier invoice number, read like the read by ID. Two suppliers can
+/// use the same number: then nothing is selected (409).
+async fn read_by_number(
+    State(api): State<Api>,
+    Extension(invoices): Extension<Invoices>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+) -> Result<Response, StatusCode> {
+    let (scope, _) = identity(&api, &headers, READ_PERMISSION)?;
+    if number.trim().is_empty()
+        || number.chars().count() > 100
+        || number.chars().any(char::is_control)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    bounded(
+        &api.operations.clone(),
+        Instant::now() + LOOKUP_TIMEOUT,
+        async move {
+            let mut found = invoices.store.by_number(scope, &number).await?;
+            match found.len() {
+                0 => Err(StatusCode::NOT_FOUND),
+                1 => Ok(view(StatusCode::OK, &found.remove(0))),
+                _ => Err(StatusCode::CONFLICT),
+            }
         },
     )
     .await

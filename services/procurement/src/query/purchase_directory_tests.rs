@@ -238,6 +238,8 @@ async fn mongo_numbers_and_lists_issued_orders_over_http() {
     for order in old {
         assert_eq!(order["plan_id"], json!(legacy_plan));
         assert!(order["purchase_order_number"].is_null());
+        // No supplier confirmation yet: awaited, and due on the expected date.
+        assert!(order["confirmed_date"].is_null() && order["overdue"].is_boolean());
         for line in order["receipt_evidence"].as_array().unwrap() {
             assert_eq!(line["state"], "unknown");
             assert!(line["received_pieces"].is_null());

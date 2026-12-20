@@ -1,7 +1,4 @@
 services:
-  sales:
-    environment:
-      NABS_PARTIAL_FULFILLMENT_REFERENCE: "1"
   inventory:
     environment:
       INVENTORY_SALES_ADMISSION_PEER: sales:8092

@@ -77,6 +77,8 @@ const REASONS: &[Reason] = &[
      "Only an issued or partly received purchase order takes a supplier confirmation, at its current revision, and a line with a receipt keeps its quantity. Reload the order and confirm its current revision."),
     ("POST", "/v1/procurement/reorder-purchase-orders", CONFLICT, "procurement-reorder-changed", "Stock on order changed meanwhile",
      "What is on order for a proposed article changed meanwhile. Nothing was saved: create the purchase orders again with a new command ID."),
+    ("GET", "/v1/procurement/supplier-invoices/by-number/{number}", CONFLICT, "procurement-supplier-invoice-number-ambiguous", "Invoice number used by several suppliers",
+     "More than one supplier sent an invoice with this number. Open the invoice from the list of supplier invoices."),
 ];
 
 #[cfg(test)]

@@ -89,7 +89,7 @@ def switch_assembly(on):
 
 
 def confirmed_order(customer, lines, due):
-    """A quotation accepted and converted, the order confirmed: (order, number)."""
+    """A quotation accepted and converted into its confirmed order: (order, number)."""
     quote_id = str(uuid4())
     status, _, quote = sales("/v1/sales/quotations", {"id": quote_id, "offer": {
         "customer_id": customer["id"], "lines": lines}})
@@ -98,12 +98,9 @@ def confirmed_order(customer, lines, due):
     valid_until = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
     assert sales(path + "/issue", {"expected_revision": 1, "valid_until": valid_until})[0] == 200
     assert sales(path + "/accept", {"expected_revision": 2})[0] == 200
-    status, _, order = sales(path + "/conversion", command(expected_revision=3, order_id=str(uuid4()),
-                                                           delivery_date=due))
-    assert status == 201, (status, order)
-    status, headers, order = sales(f"{ORDERS}/{order['id']}/confirmation", command(expected_revision=1))
-    assert status == 200 and order["status"] == "confirmed", order
-    return order, headers["Sales-Order-Number"]
+    status, _, order = sales(path + "/conversion", command(expected_revision=3, delivery_date=due))
+    assert status == 201 and order["status"] == "confirmed", (status, order)
+    return order, order["order_number"]
 
 
 def cancelled_order_releases_its_assembly(customer):
