@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Registry Workspace Model Administration
-  version: 1.1.0
+  version: 2.0.0
   description: |
     Private operator status for the existing Registry model routes and their
     shared admission ledger, with a synthetic connection test. Requires the explicit scoped grant
@@ -187,19 +187,21 @@ components:
             does not supply or accept network destinations.
         profiles:
           type: array
-          minItems: 4
-          maxItems: 4
-          description: One selection for each role in fast, assistant, reasoning, embedding order.
+          minItems: 3
+          maxItems: 3
+          description: |
+            One selection for each role in assistant, reasoning, fast order. Document search
+            embeddings are Documents' own; see `GET /v1/documents/admin/search-status`.
           items:
             $ref: '#/components/schemas/Profile'
         budget:
           $ref: '#/components/schemas/Budget'
     Role:
-      enum: [fast, assistant, reasoning, embedding]
+      enum: [assistant, reasoning, fast]
     Profile:
       type: object
-      required: [role, profile_id, configured, usable, reason, capability, provider, embedding_dimensions,
-                 connection_test_available]
+      required: [role, profile_id, configured, usable, reason, capability, provider,
+                 connection_test_available, last_success_at, last_error]
       properties:
         role:
           $ref: '#/components/schemas/Role'
@@ -214,28 +216,39 @@ components:
           description: Locally validated and wired for the effective selection. Live provider health, permissions and per-call budget admission are separate.
         reason:
           type: [string, 'null']
-          enum: [null, disabled, unrouted, adapter_unavailable, policy, missing_profile,
+          enum: [null, disabled, unrouted, policy, missing_profile,
                  unsupported_capability, invalid_provider, invalid_secret, invalid_trust_anchor,
-                 missing_embedding_settings, invalid_embedding_settings, incompatible_index,
                  invalid_limits, invalid_budget, missing_ledger, ledger_locked, ledger_unsettled,
                  public_demo_paid_disabled, unknown_cost, invalid_price]
-          description: Null for a usable lane; otherwise a payload-free reason. Embedding is configuration-only in Registry v1.
+          description: Null for a usable lane; otherwise a payload-free reason.
         capability:
           type: [string, 'null']
-          enum: [null, text, structured_proposal, embedding]
+          enum: [null, text, structured_proposal]
           description: Declared profile capability, null when there is no corresponding profile definition.
         provider:
           oneOf:
             - $ref: '#/components/schemas/Provider'
             - type: 'null'
-        embedding_dimensions:
-          type: [integer, 'null']
-          minimum: 0
-          maximum: 4294967295
-          description: Declared dimension, including invalid values when startup validation rejects them.
         connection_test_available:
           type: boolean
           description: The effective route is eligible for the synthetic loopback test, independent of cooldown or reachability.
+        last_success_at:
+          type: [string, 'null']
+          format: date-time
+          description: When a call on this role last got a model answer since the Registry started. Connection tests do not count.
+        last_error:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [kind, at]
+              additionalProperties: false
+              properties:
+                kind:
+                  enum: [unavailable, timed_out, rejected]
+                at:
+                  type: string
+                  format: date-time
+          description: The latest failed call on this role since the Registry started; never prompts, answers or provider messages.
     Provider:
       type: object
       required: [protocol, model, max_input_tokens, json_mode, secret_reference]
@@ -335,7 +348,7 @@ components:
               profile_id:
                 $ref: '#/components/schemas/ProfileId'
               capability:
-                enum: [text, structured_proposal, embedding]
+                enum: [text, structured_proposal]
               eligible_roles:
                 type: array
                 uniqueItems: true

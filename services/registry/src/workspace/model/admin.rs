@@ -2,7 +2,7 @@
 use super::{
     ASSISTANT_INPUT_TOKEN_CEILING, AllowedScope, BudgetConfig, Capability, CapabilityStatus,
     Config, ConfigError, Configuration, Cost, DEADLINE, Egress, FAST_INPUT_TOKEN_CEILING, Ledger,
-    Observation, PUBLIC_DEMO_CEILING_MICRO_EUR, Profile, Role, policy::Snapshot,
+    Observation, PUBLIC_DEMO_CEILING_MICRO_EUR, Profile, Recent, Role, policy::Snapshot,
 };
 use crate::workspace::usage::{BalanceUnknown, MonthlyBalance};
 use nabs_model_adapter::v1::{
@@ -12,12 +12,7 @@ use serde::Serialize;
 use std::{future::pending, sync::Arc};
 use tokio::time::Instant;
 
-const ROLES: [Role; 4] = [
-    Role::Fast,
-    Role::Assistant,
-    Role::Reasoning,
-    Role::Embedding,
-];
+const ROLES: [Role; 3] = [Role::Assistant, Role::Reasoning, Role::Fast];
 
 pub(in crate::workspace) struct OperatorModel {
     pub(in crate::workspace) scope: AllowedScope,
@@ -62,6 +57,7 @@ impl Configuration {
                 selection,
                 connection_test_available: status.usable && selection.probe.is_some(),
                 status,
+                recent: self.calls.recent(startup.role),
             }
         });
         EffectiveModel {
@@ -86,7 +82,6 @@ impl Configuration {
             Role::Fast => self.chat_status().reason,
             Role::Assistant | Role::Reasoning if self.policy.is_some() => None,
             Role::Assistant | Role::Reasoning => self.assistant_status().reason,
-            Role::Embedding => self.embedding.reason,
         };
         CapabilityStatus::new(selection.profile_id.is_some(), reason)
     }
@@ -121,6 +116,8 @@ struct SelectedProfile<'a> {
     #[serde(flatten)]
     status: CapabilityStatus,
     connection_test_available: bool,
+    #[serde(flatten)]
+    recent: Recent,
 }
 
 #[derive(Serialize)]
@@ -129,7 +126,6 @@ pub(super) struct ProfileSelection {
     profile_id: Option<String>,
     capability: Option<Capability>,
     provider: Option<ProviderProfile>,
-    embedding_dimensions: Option<u32>,
     #[serde(skip)]
     probe: Option<Probe>,
 }
@@ -153,9 +149,6 @@ impl ProfileSelection {
                     secret_reference: openai.secret_file.as_ref().map(|_| "operator_file"),
                 })
             }),
-            embedding_dimensions: profile
-                .and_then(|profile| profile.embedding.as_ref())
-                .map(|settings| settings.dimensions),
             probe: profile_id.zip(profile).and_then(|(id, profile)| {
                 Probe::for_selection(config, role, id, profile, json_mode)
             }),
@@ -181,7 +174,6 @@ impl Probe {
             || profile.cost != Some(Cost::Free)
             || openai.secret_file.is_some()
             || !matches!(config.egress, Egress::LoopbackNoUpstream)
-            || role == Role::Embedding
         {
             return None;
         }

@@ -35,7 +35,7 @@ const BUDGET: CallBudget = CallBudget {
     max_output_tokens: 256,
 };
 const ASSISTANT_INPUT_TOKEN_CEILING: u32 = 131_072;
-/// The largest input a fast or embedding profile may declare. A fast call still sends at
+/// The largest input a fast profile may declare. A fast call still sends at
 /// most `BUDGET.max_input_bytes`; the declared tokens only bound what the endpoint accepts.
 const FAST_INPUT_TOKEN_CEILING: u32 = 32_768;
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -47,7 +47,6 @@ pub(super) enum Role {
     Fast,
     Assistant,
     Reasoning,
-    Embedding,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -55,16 +54,6 @@ pub(super) enum Role {
 enum Capability {
     Text,
     StructuredProposal,
-    Embedding,
-}
-
-impl Role {
-    fn capability(self) -> Capability {
-        match self {
-            Self::Fast | Self::Assistant | Self::Reasoning => Capability::Text,
-            Self::Embedding => Capability::Embedding,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -98,7 +87,7 @@ pub(super) struct Config {
     routes: BTreeMap<Role, String>,
     #[serde(default)]
     profiles: BTreeMap<String, Profile>,
-    /// One cap for every model route (fast, assistant, reasoning, embedding).
+    /// One cap for every model route (fast, assistant, reasoning).
     /// Required for the assistant and for any route that leaves the host.
     budget: Option<BudgetConfig>,
     assistant: Option<AssistantConfig>,
@@ -134,7 +123,6 @@ struct BudgetConfig {
 struct Profile {
     capability: Capability,
     openai: Option<OpenAi>,
-    embedding: Option<EmbeddingSettings>,
     /// Ask the endpoint for a JSON object response (OpenAI-compatible `response_format`).
     #[serde(default)]
     json_mode: bool,
@@ -143,23 +131,6 @@ struct Profile {
     /// Explicit opt-in for a synthetic, credential-free, no-upstream loopback mock.
     #[serde(default)]
     loopback_mock: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmbeddingSettings {
-    dimensions: u32,
-    max_batch_size: u32,
-    index_version: String,
-    index: Option<EmbeddingIndex>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmbeddingIndex {
-    model_id: String,
-    dimensions: u32,
-    index_version: String,
 }
 
 #[derive(Deserialize)]
@@ -195,9 +166,6 @@ pub(super) enum ConfigError {
     InvalidProvider,
     InvalidSecret,
     InvalidTrustAnchor,
-    MissingEmbeddingSettings,
-    InvalidEmbeddingSettings,
-    IncompatibleIndex,
     InvalidLimits,
     InvalidBudget,
     /// A persistent ledger is configured but missing; provision it explicitly.
@@ -220,9 +188,9 @@ impl Config {
         {
             return Err(ConfigError::Policy);
         }
-        for (role, id) in &self.routes {
+        for id in self.routes.values() {
             let profile = self.profiles.get(id).ok_or(ConfigError::MissingProfile)?;
-            if profile.capability != role.capability() {
+            if profile.capability != Capability::Text {
                 return Err(ConfigError::UnsupportedCapability);
             }
         }
@@ -236,7 +204,7 @@ impl Config {
 
     pub(super) fn build(self) -> Configuration {
         let ledger = self.open_ledger();
-        self.build_with_ledger(ledger)
+        self.build_with_ledger(ledger, Arc::default())
     }
 
     pub(super) fn build_managed(
@@ -248,13 +216,18 @@ impl Config {
             return Ok(self.build());
         }
         let ledger = self.open_ledger();
-        let policy = policy::Policy::new(&self, &ledger, database, digest)?;
-        let mut configuration = self.build_with_ledger(ledger);
+        let calls = Arc::new(Calls::default());
+        let policy = policy::Policy::new(&self, &ledger, database, digest, calls.clone())?;
+        let mut configuration = self.build_with_ledger(ledger, calls);
         configuration.policy = Some(policy);
         Ok(configuration)
     }
 
-    fn build_with_ledger(self, ledger: Result<Arc<Ledger>, ConfigError>) -> Configuration {
+    fn build_with_ledger(
+        self,
+        ledger: Result<Arc<Ledger>, ConfigError>,
+        calls: Arc<Calls>,
+    ) -> Configuration {
         let validation = self.validate_routes();
         let chat = self.profile(Role::Fast);
         let provider = validation.and_then(|()| {
@@ -269,9 +242,6 @@ impl Config {
             })
             .transpose()
         });
-        let embedding = validation.and_then(|()| {
-            self.validate_embedding(chat.and_then(|(_, profile)| profile.openai.as_ref()))
-        });
         Configuration {
             policy: None,
             operator: admin::OperatorModel::new(&self, ledger.clone()),
@@ -279,7 +249,7 @@ impl Config {
             assistant: if self.editable_assistant {
                 None
             } else {
-                self.build_assistant(&ledger)
+                self.build_assistant(&ledger, &calls)
             },
             fast: provider.map(|provider| {
                 let tokens = provider.as_ref().map(|(_, tokens)| *tokens);
@@ -289,14 +259,9 @@ impl Config {
                     self.calls_per_minute,
                 )
                 .with_input_tokens(tokens)
+                .with_calls(calls.clone())
             }),
-            embedding: CapabilityStatus::new(
-                self.routes.contains_key(&Role::Embedding),
-                Some(match embedding {
-                    Ok(()) => CapabilityReason::AdapterUnavailable,
-                    Err(error) => CapabilityReason::Invalid(error),
-                }),
-            ),
+            calls,
         }
     }
 
@@ -345,7 +310,7 @@ impl Config {
             (None, Role::Fast) if !upstream && self.budget.is_none() => Cost::Free,
             (None, _) => return Err(ConfigError::UnknownCost),
         };
-        if !cost.priced(role == Role::Embedding) {
+        if !cost.priced() {
             return Err(ConfigError::InvalidPrice);
         }
         let ledger = ledger.clone()?;
@@ -364,15 +329,17 @@ impl Config {
     fn build_assistant(
         &self,
         ledger: &Result<Arc<Ledger>, ConfigError>,
+        calls: &Arc<Calls>,
     ) -> Option<Result<Assistant<Live>, ConfigError>> {
         let settings = self.assistant.as_ref()?;
-        Some(self.try_build_assistant(settings, ledger))
+        Some(self.try_build_assistant(settings, ledger, calls))
     }
 
     fn try_build_assistant(
         &self,
         settings: &AssistantConfig,
         ledger: &Result<Arc<Ledger>, ConfigError>,
+        calls: &Arc<Calls>,
     ) -> Result<Assistant<Live>, ConfigError> {
         self.validate_routes()?;
         if !settings.limits.valid() {
@@ -392,6 +359,7 @@ impl Config {
             standard,
             deep,
             ledger,
+            calls.clone(),
         ))
     }
 
@@ -427,49 +395,6 @@ impl Config {
         Lane::new(provider, limits, openai.max_input_tokens.get(), cost)
             .ok_or(ConfigError::InvalidLimits)
     }
-
-    fn validate_embedding(&self, chat: Option<&OpenAi>) -> Result<(), ConfigError> {
-        let Some((id, profile)) = self.profile(Role::Embedding) else {
-            return Ok(());
-        };
-        let settings = profile
-            .embedding
-            .as_ref()
-            .ok_or(ConfigError::MissingEmbeddingSettings)?;
-        let provider = profile
-            .openai
-            .as_ref()
-            .ok_or(ConfigError::InvalidProvider)?;
-        if profile.cost.is_some_and(|cost| !cost.priced(true)) {
-            return Err(ConfigError::InvalidPrice);
-        }
-        if !(1..=u32::from(u16::MAX)).contains(&settings.dimensions)
-            || !(1..=32).contains(&settings.max_batch_size)
-            || settings.index_version.is_empty()
-            || settings.index_version.len() > 128
-            || !settings
-                .index_version
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            || chat.is_some_and(|chat| chat.model == provider.model)
-        {
-            return Err(ConfigError::InvalidEmbeddingSettings);
-        }
-        let index = settings
-            .index
-            .as_ref()
-            .ok_or(ConfigError::IncompatibleIndex)?;
-        if index.model_id != provider.model
-            || index.dimensions != settings.dimensions
-            || index.index_version != settings.index_version
-        {
-            return Err(ConfigError::IncompatibleIndex);
-        }
-        // The chat-only adapter constructor checks the shared operator
-        // boundary offline. Do not retain it or expose an embedding call path.
-        provider.provider(id, self.egress, FAST_INPUT_TOKEN_CEILING)?;
-        Ok(())
-    }
 }
 
 impl BudgetConfig {
@@ -495,7 +420,8 @@ pub(super) struct Configuration {
     chat_configured: bool,
     pub(super) assistant: Option<Result<Assistant<Live>, ConfigError>>,
     pub(super) fast: Result<Router<Live>, ConfigError>,
-    pub(super) embedding: CapabilityStatus,
+    /// The recent calls of each route, for the administration.
+    pub(super) calls: Arc<Calls>,
 }
 
 impl Configuration {
@@ -556,7 +482,6 @@ impl CapabilityStatus {
 enum CapabilityReason {
     Disabled,
     Unrouted,
-    AdapterUnavailable,
     #[serde(untagged)]
     Invalid(ConfigError),
 }
@@ -655,13 +580,58 @@ pub(super) enum Health {
     Misconfigured,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Observation {
     Responded,
     Unavailable,
     TimedOut,
     Rejected,
+}
+
+/// When each route last answered and last failed, for the administration. Only the time and
+/// a payload-free kind are kept, never prompts, answers or provider messages. In memory:
+/// a restart starts empty.
+#[derive(Default)]
+pub(super) struct Calls(Mutex<BTreeMap<Role, Recent>>);
+
+#[derive(Clone, Default, Serialize)]
+pub(super) struct Recent {
+    last_success_at: Option<String>,
+    last_error: Option<CallError>,
+}
+
+#[derive(Clone, Serialize)]
+struct CallError {
+    kind: Observation,
+    at: String,
+}
+
+impl Calls {
+    pub(super) fn record(&self, role: Role, observation: Observation) {
+        let at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        if let Ok(mut calls) = self.0.lock() {
+            let recent = calls.entry(role).or_default();
+            if observation == Observation::Responded {
+                recent.last_success_at = Some(at);
+            } else {
+                recent.last_error = Some(CallError {
+                    kind: observation,
+                    at,
+                });
+            }
+        }
+    }
+
+    pub(super) fn recent(&self, role: Role) -> Recent {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|calls| calls.get(&role).cloned())
+            .unwrap_or_default()
+    }
 }
 
 pub(super) struct Router<P> {
@@ -673,6 +643,7 @@ pub(super) struct Router<P> {
     input_tokens: u32,
     usage: Mutex<Option<Window>>,
     last_observation: Mutex<Option<Observation>>,
+    calls: Arc<Calls>,
 }
 
 struct Window {
@@ -690,7 +661,13 @@ impl<P: ModelProvider> Router<P> {
             input_tokens: BUDGET.max_input_tokens,
             usage: Mutex::new(None),
             last_observation: Mutex::new(None),
+            calls: Arc::default(),
         }
+    }
+
+    fn with_calls(mut self, calls: Arc<Calls>) -> Self {
+        self.calls = calls;
+        self
     }
 
     /// Calls may declare the profile's input tokens: the adapter refuses a budget below
@@ -748,17 +725,19 @@ impl<P: ModelProvider> Router<P> {
                 pending(),
             )
             .await;
+        let observation = match outcome {
+            Ok(ModelOutcome::Model(_)) => Observation::Responded,
+            Ok(ModelOutcome::DeterministicFallback(FallbackReason::TimedOut)) => {
+                Observation::TimedOut
+            }
+            Ok(ModelOutcome::DeterministicFallback(FallbackReason::Unavailable)) => {
+                Observation::Unavailable
+            }
+            _ => Observation::Rejected,
+        };
+        self.calls.record(Role::Fast, observation);
         if let Ok(mut last) = self.last_observation.lock() {
-            *last = Some(match outcome {
-                Ok(ModelOutcome::Model(_)) => Observation::Responded,
-                Ok(ModelOutcome::DeterministicFallback(FallbackReason::TimedOut)) => {
-                    Observation::TimedOut
-                }
-                Ok(ModelOutcome::DeterministicFallback(FallbackReason::Unavailable)) => {
-                    Observation::Unavailable
-                }
-                _ => Observation::Rejected,
-            });
+            *last = Some(observation);
         }
         let text = match outcome {
             Ok(ModelOutcome::Model(response)) => match response.output {

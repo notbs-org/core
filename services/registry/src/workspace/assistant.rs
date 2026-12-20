@@ -327,6 +327,7 @@ pub(super) struct Admission {
     slots: Semaphore,
     window: Mutex<Option<(Instant, u16)>>,
     last_observation: Mutex<Option<super::model::Observation>>,
+    calls: Arc<super::model::Calls>,
 }
 
 /// What the caller asked, with identity and scope already verified by the gateway.
@@ -760,7 +761,12 @@ fn focus(sources: Vec<Citation>, answer: &str, question: &str) -> Vec<Citation> 
 }
 
 impl Admission {
-    pub(super) fn new(allowed: AllowedScope, limits: Limits, ledger: Arc<Ledger>) -> Self {
+    pub(super) fn new(
+        allowed: AllowedScope,
+        limits: Limits,
+        ledger: Arc<Ledger>,
+        calls: Arc<super::model::Calls>,
+    ) -> Self {
         Self {
             allowed,
             slots: Semaphore::new(limits.max_concurrent as usize),
@@ -769,6 +775,7 @@ impl Admission {
             ledger,
             window: Mutex::new(None),
             last_observation: Mutex::new(None),
+            calls,
         }
     }
 }
@@ -780,9 +787,10 @@ impl<P: ModelProvider> Assistant<P> {
         standard: Lane<P>,
         deep: Option<Lane<P>>,
         ledger: Arc<Ledger>,
+        calls: Arc<super::model::Calls>,
     ) -> Self {
         Self::with_routes(
-            Arc::new(Admission::new(allowed, limits, ledger)),
+            Arc::new(Admission::new(allowed, limits, ledger, calls)),
             Arc::new(standard),
             deep.map(Arc::new),
         )
@@ -1107,17 +1115,21 @@ impl<P: ModelProvider> Assistant<P> {
                 pending(),
             )
             .await;
+        let observation = match &outcome {
+            Ok(ModelOutcome::Model(_)) => super::model::Observation::Responded,
+            Ok(ModelOutcome::DeterministicFallback(FallbackReason::TimedOut)) => {
+                super::model::Observation::TimedOut
+            }
+            Ok(ModelOutcome::DeterministicFallback(_)) => super::model::Observation::Unavailable,
+            Err(_) => super::model::Observation::Rejected,
+        };
+        let role = match request.effort {
+            Effort::Standard => super::model::Role::Assistant,
+            Effort::Deep => super::model::Role::Reasoning,
+        };
+        self.admission.calls.record(role, observation);
         if let Ok(mut last) = self.admission.last_observation.lock() {
-            *last = Some(match &outcome {
-                Ok(ModelOutcome::Model(_)) => super::model::Observation::Responded,
-                Ok(ModelOutcome::DeterministicFallback(FallbackReason::TimedOut)) => {
-                    super::model::Observation::TimedOut
-                }
-                Ok(ModelOutcome::DeterministicFallback(_)) => {
-                    super::model::Observation::Unavailable
-                }
-                Err(_) => super::model::Observation::Rejected,
-            });
+            *last = Some(observation);
         }
         let result = match outcome {
             Ok(ModelOutcome::Model(response)) => {

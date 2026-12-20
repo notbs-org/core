@@ -7,17 +7,21 @@
 //! search ranks by keywords only. The gateway is reached like for mail analysis
 //! (see `model_endpoint`), by address or by a host name resolved before each call.
 use crate::model_endpoint::{Endpoint, Gateway, Route, Shape, read_file};
+use mongodb::bson::DateTime;
 use nabs_model_adapter::v1::{
     CallBudget, MAX_EMBEDDING_DIMENSIONS, ModelOutcome, ModelOutput, ModelRequest,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     future::pending,
     io,
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU16, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
     time::Duration,
 };
 use tokio::time::Instant;
@@ -51,10 +55,20 @@ pub(crate) struct Embedder {
     index_version: String,
     /// The vector size: configured, or that of the latest answer (0 until the first).
     dimensions: AtomicU16,
+    /// The last answer and the last failure since the start, for the administration.
+    recent: Mutex<Recent>,
+}
+
+/// When the model last made a vector and last failed. No text, no provider message.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Recent {
+    pub(crate) success: Option<DateTime>,
+    pub(crate) failure: Option<(Failure, DateTime)>,
 }
 
 /// Why one embedding could not be made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Failure {
     /// The endpoint is unreachable or slow: try again later.
     Unavailable,
@@ -114,7 +128,17 @@ impl Embedder {
             model: config.model,
             index_version: config.index_version,
             dimensions: AtomicU16::new(config.dimensions.map_or(0, NonZeroU16::get)),
+            recent: Mutex::default(),
         })
+    }
+
+    /// The vector size the model makes now, once known.
+    pub(crate) fn dimensions(&self) -> Option<u16> {
+        Some(self.dimensions.load(Ordering::Relaxed)).filter(|size| *size > 0)
+    }
+
+    pub(crate) fn recent(&self) -> Recent {
+        self.recent.lock().map(|recent| *recent).unwrap_or_default()
     }
 
     /// Identifies vectors of this size made by this model configuration: the index is tied
@@ -138,6 +162,17 @@ impl Embedder {
     }
 
     pub(crate) async fn embed(&self, text: &str, limit: Duration) -> Result<Vec<f32>, Failure> {
+        let result = self.call(text, limit).await;
+        if let Ok(mut recent) = self.recent.lock() {
+            match &result {
+                Ok(_) => recent.success = Some(DateTime::now()),
+                Err(failure) => recent.failure = Some((*failure, DateTime::now())),
+            }
+        }
+        result
+    }
+
+    async fn call(&self, text: &str, limit: Duration) -> Result<Vec<f32>, Failure> {
         let mut end = text.len().min(MAX_INPUT_BYTES);
         while !text.is_char_boundary(end) {
             end -= 1;

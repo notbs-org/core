@@ -140,8 +140,8 @@ fn operator_routes_validate_capability_and_never_promote_nonfast_profiles() {
         "scope": {"tenant": scope.tenant, "organization": scope.organization},
         "egress": "loopback_no_upstream",
         "calls_per_minute": 12,
-        "routes": {"assistant": "larger", "reasoning": "larger", "embedding": "vectors"},
-        "profiles": {"larger": {"capability": "text"}, "vectors": {"capability": "embedding"}}
+        "routes": {"assistant": "larger", "reasoning": "larger"},
+        "profiles": {"larger": {"capability": "text"}, "vectors": {"capability": "structured_proposal"}}
     });
     let parse = |value| serde_json::from_value::<Config>(value).unwrap();
     let unrouted = parse(value.clone()).build();
@@ -174,102 +174,66 @@ fn operator_routes_validate_capability_and_never_promote_nonfast_profiles() {
 }
 
 #[test]
-fn embedding_settings_validate_independently_of_chat_admission() {
+fn the_registry_has_no_embedding_route() {
     let (_, scope) = fixture();
-    let config = json!({
+    let config = |routes: serde_json::Value| {
+        serde_json::from_value::<Config>(json!({
+            "scope": {"tenant": scope.tenant, "organization": scope.organization},
+            "egress": "loopback_no_upstream",
+            "calls_per_minute": 12,
+            "routes": routes,
+            "profiles": {"vectors": {"capability": "embedding"}}
+        }))
+    };
+    // Documents embeds for search itself; the Registry rejects an embedding route or profile.
+    assert!(config(json!({"embedding": "vectors"})).is_err());
+    assert!(config(json!({})).is_err());
+}
+
+#[test]
+fn calls_keep_the_last_success_and_the_last_error_per_route() {
+    let calls = Calls::default();
+    let recent = |role| serde_json::to_value(calls.recent(role)).unwrap();
+    assert_eq!(
+        recent(Role::Assistant),
+        json!({"last_success_at": null, "last_error": null})
+    );
+    calls.record(Role::Assistant, Observation::Responded);
+    calls.record(Role::Assistant, Observation::TimedOut);
+    let assistant = recent(Role::Assistant);
+    assert!(assistant["last_success_at"].is_string());
+    assert_eq!(assistant["last_error"]["kind"], "timed_out");
+    assert!(assistant["last_error"]["at"].is_string());
+    assert_eq!(
+        recent(Role::Fast),
+        json!({"last_success_at": null, "last_error": null})
+    );
+}
+
+#[test]
+fn operator_status_lists_assistant_reasoning_and_fast_with_their_recent_calls() {
+    let (_, scope) = fixture();
+    let built = serde_json::from_value::<Config>(json!({
         "scope": {"tenant": scope.tenant, "organization": scope.organization},
         "egress": "loopback_no_upstream",
         "calls_per_minute": 12,
-        "routes": {"fast": "chat", "embedding": "vectors"},
-        "profiles": {
-            "chat": {"capability": "text", "openai": {
-                "endpoint": "127.0.0.1:8123", "model": "chat-model", "max_input_tokens": 1024
-            }},
-            "vectors": {
-                "capability": "embedding",
-                "openai": {
-                    "endpoint": "127.0.0.1:8123", "model": "vector-model", "max_input_tokens": 512
-                },
-                "embedding": {
-                    "dimensions": 768, "max_batch_size": 8, "index_version": "v1",
-                    "index": {"model_id": "vector-model", "dimensions": 768, "index_version": "v1"}
-                }
-            }
-        }
-    });
-    let verify = |value, reason| {
-        let built = serde_json::from_value::<Config>(value).unwrap().build();
-        assert!(built.chat_status().usable);
-        assert_eq!(
-            serde_json::to_value(built.embedding).unwrap(),
-            json!({"configured": true, "usable": false, "reason": reason})
-        );
-    };
-    verify(config.clone(), "adapter_unavailable");
-    for (field, value, reason) in [
-        ("/embedding", json!(null), "missing_embedding_settings"),
-        (
-            "/embedding/dimensions",
-            json!(0),
-            "invalid_embedding_settings",
-        ),
-        (
-            "/embedding/dimensions",
-            json!(65536),
-            "invalid_embedding_settings",
-        ),
-        (
-            "/embedding/max_batch_size",
-            json!(0),
-            "invalid_embedding_settings",
-        ),
-        (
-            "/embedding/max_batch_size",
-            json!(33),
-            "invalid_embedding_settings",
-        ),
-        (
-            "/embedding/index_version",
-            json!(""),
-            "invalid_embedding_settings",
-        ),
-        ("/embedding/index", json!(null), "incompatible_index"),
-        (
-            "/embedding/index/dimensions",
-            json!(256),
-            "incompatible_index",
-        ),
-        (
-            "/embedding/index/index_version",
-            json!("v2"),
-            "incompatible_index",
-        ),
-        (
-            "/embedding/index/model_id",
-            json!("other"),
-            "incompatible_index",
-        ),
-        (
-            "/openai/model",
-            json!("chat-model"),
-            "invalid_embedding_settings",
-        ),
-        (
-            "/openai/max_input_tokens",
-            json!(8192),
-            "adapter_unavailable",
-        ),
-        ("/openai/max_input_tokens", json!(32769), "invalid_provider"),
-        (
-            "/openai/endpoint",
-            json!("192.0.2.1:8123"),
-            "invalid_provider",
-        ),
-    ] {
-        let mut candidate = config.clone();
-        *candidate["profiles"]["vectors"].pointer_mut(field).unwrap() = value;
-        verify(candidate, reason);
-    }
+        "routes": {"fast": "chat"},
+        "profiles": {"chat": {"capability": "text", "openai": {
+            "endpoint": "127.0.0.1:8123", "model": "chat-model", "max_input_tokens": 1024
+        }}}
+    }))
+    .unwrap()
+    .build();
+    built.calls.record(Role::Fast, Observation::Unavailable);
+    let status = serde_json::to_value(built.operator_status(None)).unwrap();
+    let profiles = status["profiles"].as_array().unwrap();
+    let roles: Vec<_> = profiles.iter().map(|profile| &profile["role"]).collect();
+    assert_eq!(roles, ["assistant", "reasoning", "fast"]);
+    assert_eq!(profiles[0]["reason"], "unrouted");
+    assert_eq!(profiles[2]["usable"], true);
+    assert_eq!(profiles[2]["last_success_at"], json!(null));
+    assert_eq!(profiles[2]["last_error"]["kind"], "unavailable");
+    assert!(profiles[2].get("embedding_dimensions").is_none());
 }
 
 #[tokio::test(start_paused = true)]

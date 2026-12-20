@@ -7,10 +7,12 @@
 //! owner read check as `GET /v1/documents/{id}`.
 mod embedding;
 mod index;
+mod status;
 mod store;
 
 pub(crate) use embedding::Embedder;
 pub(crate) use index::run_forever;
+pub(crate) use status::status;
 pub(crate) use store::{ChunkRecord, IndexJob};
 
 use crate::{

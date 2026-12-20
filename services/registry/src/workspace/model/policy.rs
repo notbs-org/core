@@ -104,6 +104,7 @@ impl Policy {
         ledger: &Result<Arc<Ledger>, ConfigError>,
         database: &Database,
         generation: [u8; 32],
+        calls: Arc<super::Calls>,
     ) -> io::Result<Self> {
         let invalid = || io::Error::other("Invalid editable assistant host configuration");
         let settings = config.assistant.as_ref().ok_or_else(invalid)?;
@@ -148,6 +149,7 @@ impl Policy {
                 config.scope,
                 settings.limits.clone(),
                 ledger.clone(),
+                calls.clone(),
             ))
         });
         Ok(Self {

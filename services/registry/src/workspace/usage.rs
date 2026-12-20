@@ -13,7 +13,7 @@
 //! after a crash or a failed overage write. Do not roll over an unsettled month.
 //!
 //! [`Metered`] applies the ledger at the provider boundary, so intent routing,
-//! assistant chat, embeddings and any later route are admitted by the same code.
+//! assistant chat and any later route are admitted by the same code.
 use nabs_model_adapter::v1::{
     CallBudget, ModelDescriptor, ModelProvider, ModelRequest, ProviderError, ProviderResponse,
 };
@@ -67,14 +67,13 @@ impl Cost {
     }
 
     /// A metered price must be positive so a typo cannot make paid calls look free.
-    /// Embedding models have no completion tokens and may declare a zero output price.
-    pub(super) fn priced(self, embedding: bool) -> bool {
+    pub(super) fn priced(self) -> bool {
         match self {
             Self::Free => true,
             Self::Metered {
                 input_micro_eur_per_million: input,
                 output_micro_eur_per_million: output,
-            } => input > 0 && (embedding || output > 0),
+            } => input > 0 && output > 0,
         }
     }
 }
@@ -550,7 +549,7 @@ const TEMPLATE_TOKENS: u64 = 64;
 
 /// The most input tokens this request can use. Assistant chats are bounded by their own
 /// size, since their configured context can be large; the fast route's fixed small budget
-/// and embeddings keep reserving it whole.
+/// keeps reserving it whole.
 fn input_bound(request: &ModelRequest<'_>, budget: CallBudget) -> u32 {
     let ModelRequest::Chat { system, user } = request else {
         return budget.max_input_tokens;
@@ -577,17 +576,12 @@ impl<P: ModelProvider + Sync> ModelProvider for Metered<P> {
         if !self.cost.is_metered() {
             return self.inner.invoke(request, budget).await;
         }
-        // An embedding has no completion tokens.
-        let output_tokens = match request {
-            ModelRequest::Embed { .. } => 0,
-            _ => budget.max_output_tokens,
-        };
         // Reserve what this call can cost, not what the largest possible prompt could: a
         // token is at least one byte, so the request's bytes plus the chat template bound
         // its input tokens. The provider's reported usage settles the charge.
         let worst = self
             .cost
-            .charge(input_bound(&request, budget), output_tokens)
+            .charge(input_bound(&request, budget), budget.max_output_tokens)
             .ok_or(ProviderError::BudgetExceeded)?;
         let pending = PendingCharge::reserve(self.ledger.clone(), worst)
             .await
@@ -603,7 +597,7 @@ impl<P: ModelProvider + Sync> ModelProvider for Metered<P> {
             Ok(response) => match response.usage {
                 Some(used)
                     if used.input_tokens > budget.max_input_tokens
-                        || used.output_tokens > output_tokens =>
+                        || used.output_tokens > budget.max_output_tokens =>
                 {
                     Settlement::OutsideBounds(charge(used))
                 }

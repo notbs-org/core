@@ -103,13 +103,23 @@ async fn serve() -> io::Result<()> {
         .map_err(|_| io::Error::other("Cannot initialize the Documents mail store"))?;
     mail.intake = mail_work::Intake::from_env()?.map(Arc::new);
     mail.analyzer = mail_analysis::Analyzer::from_env()?.map(Arc::new);
+    // A broken embedding file must not stop documents and mail: search ranks by keywords,
+    // and the administration says why.
+    let (embedder, embedding_invalid) = match search::Embedder::from_env() {
+        Ok(embedder) => (embedder.map(Arc::new), false),
+        Err(error) => {
+            tracing::warn!(%error, "Search embeddings are off; search ranks by keywords");
+            (None, true)
+        }
+    };
     let app = http::App {
         store,
         storage: Arc::new(storage::Storage::from_env(max_bytes)?),
         owners: Arc::new(owners::Owners::from_env()?),
         auth,
         config,
-        embedder: search::Embedder::from_env()?.map(Arc::new),
+        embedder,
+        embedding_invalid,
         mail,
     };
     let address = env::var("NABS_BIND").unwrap_or_else(|_| "127.0.0.1:8100".into());

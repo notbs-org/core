@@ -197,6 +197,8 @@ async fn instructions_in_a_document_never_lead_to_a_command() {
         serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
     let result = &user["tool_results"][0];
     assert_eq!(result["content"], "quoted_document_text", "{user}");
+    // How Documents ranked reaches the answer's steps, for the source note.
+    assert_eq!(result["data"]["ranking"], "keyword", "{user}");
     assert_eq!(
         result["data"]["passages"][0],
         json!({"document_id": DOCUMENT_ID, "version": 1, "page": 1, "title": "SM-48 data sheet",

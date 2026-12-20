@@ -30,10 +30,19 @@ pub(super) struct Passage {
     pub(super) snippet: String,
 }
 
+/// How the provider ranked: by meaning and keywords, or by keywords only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Ranking {
+    Hybrid,
+    Keyword,
+}
+
 /// A provider's answer: the evidence path and the passages, best first.
 pub(super) struct Retrieved {
     pub(super) evidence: String,
     pub(super) passages: Vec<Passage>,
+    pub(super) ranking: Ranking,
 }
 
 /// The configured retrieval providers. One today.
@@ -60,7 +69,16 @@ impl<'a> Provider<'a> {
             Self::Documents(owners) => {
                 let (evidence, data) = owners.search_documents(query, scope, bearer).await?;
                 let passages = documents(&data).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-                Ok(Retrieved { evidence, passages })
+                let ranking = match data["ranking"].as_str() {
+                    Some("hybrid") => Ranking::Hybrid,
+                    Some("keyword") => Ranking::Keyword,
+                    _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                };
+                Ok(Retrieved {
+                    evidence,
+                    passages,
+                    ranking,
+                })
             }
         }
     }

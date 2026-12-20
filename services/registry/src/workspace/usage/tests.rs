@@ -521,17 +521,15 @@ fn a_missing_ledger_is_never_recreated_by_a_normal_start() {
 }
 
 #[test]
-fn metered_prices_must_be_positive_except_for_embedding_output() {
+fn metered_prices_must_be_positive() {
     let price = |input, output| Cost::Metered {
         input_micro_eur_per_million: input,
         output_micro_eur_per_million: output,
     };
-    assert!(price(1, 1).priced(false));
-    assert!(!price(0, 1).priced(false));
-    assert!(!price(1, 0).priced(false));
-    assert!(price(1, 0).priced(true));
-    assert!(!price(0, 0).priced(true));
-    assert!(Cost::Free.priced(false));
+    assert!(price(1, 1).priced());
+    assert!(!price(0, 1).priced());
+    assert!(!price(1, 0).priced());
+    assert!(Cost::Free.priced());
 }
 
 mod metered {
@@ -619,7 +617,6 @@ mod metered {
         let generate = || ModelRequest::Generate { prompt: "p" };
         assert!(chat(&metered).await.is_ok());
         assert!(metered.invoke(generate(), BUDGET).await.is_ok());
-        // Embeddings are charged at the input price only.
         assert_eq!(ledger.reserved(), 2 * WORST);
         assert_eq!(
             chat(&metered).await.err(),

@@ -215,14 +215,10 @@ fn a_loopback_fast_route_without_a_budget_section_stays_valid_and_free() {
 #[tokio::test]
 async fn the_health_response_keeps_its_legacy_shape_unless_the_assistant_is_enabled() {
     let owner = default_owner().await;
-    let legacy_shape = |fast: &str, chat: Value, embedding: &str| {
+    let legacy_shape = |fast: &str, chat: Value| {
         json!({
-            "fast": fast, "embedding": "disabled", "last_observation": null,
-            "configuration_error": null,
-            "capabilities": {
-                "chat": chat,
-                "embedding": {"configured": false, "usable": false, "reason": embedding}
-            }
+            "fast": fast, "last_observation": null, "configuration_error": null,
+            "capabilities": {"chat": chat}
         })
     };
 
@@ -233,7 +229,7 @@ async fn the_health_response_keeps_its_legacy_shape_unless_the_assistant_is_enab
     let (status, body) = gateway.health().await;
     assert_eq!(
         (status, body),
-        (200, legacy_shape("disabled", disabled_chat, "disabled"))
+        (200, legacy_shape("disabled", disabled_chat))
     );
 
     // A fast-only configuration without an assistant section is also unchanged.
@@ -255,12 +251,7 @@ async fn the_health_response_keeps_its_legacy_shape_unless_the_assistant_is_enab
     let (_, body) = gateway.health().await;
     assert_eq!(body["capabilities"]["assistant"]["usable"], true, "{body}");
     assert_eq!(body["assistant"]["standard"], true, "{body}");
-    for key in [
-        "fast",
-        "embedding",
-        "last_observation",
-        "configuration_error",
-    ] {
+    for key in ["fast", "last_observation", "configuration_error"] {
         assert!(body.get(key).is_some(), "{key}");
     }
 }

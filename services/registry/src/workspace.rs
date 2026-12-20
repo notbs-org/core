@@ -899,14 +899,9 @@ async fn health(State(workspace): State<Arc<Workspace>>, headers: HeaderMap) -> 
                 model::CapabilityStatus::disabled,
                 model::Configuration::chat_status,
             );
-            let embedding = model::CapabilityStatus::disabled();
-            let mut capabilities = serde_json::json!({
-                "chat": chat,
-                "embedding": config.map_or(&embedding, |config| &config.embedding)
-            });
+            let mut capabilities = serde_json::json!({ "chat": chat });
             let mut body = serde_json::json!({
                 "fast": workspace.model_health(),
-                "embedding": model::Health::Disabled,
                 "last_observation": workspace.model().and_then(model::Router::last_observation),
                 "configuration_error": config.and_then(|config| config.fast.as_ref().err()),
                 "capabilities": capabilities,

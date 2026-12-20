@@ -811,23 +811,19 @@ def verify_saved_quotes(file, config, env):
             thread.join(timeout=5)
 
 
-def verify_health(port, fast, observation=None, error=None, *, embedding_reason=None,
-                  subject="synthetic-writer"):
+def verify_health(port, fast, observation=None, error=None, *, subject="synthetic-writer"):
     chat_reason = {"disabled": "disabled", "unrouted": "unrouted",
                    "configured": None, "misconfigured": error}[fast]
     assert call(port, (200,), HEALTH, subject=subject)[1] == {
-        "fast": fast, "embedding": "disabled", "last_observation": observation,
-        "configuration_error": error,
+        "fast": fast, "last_observation": observation, "configuration_error": error,
         "capabilities": {
             "chat": {"configured": fast in ("configured", "misconfigured"),
                      "usable": fast == "configured", "reason": chat_reason},
-            "embedding": {"configured": embedding_reason is not None, "usable": False,
-                          "reason": embedding_reason or ("disabled" if fast == "disabled" else "unrouted")},
         },
     }
 
 
-def verify(port, article, by_name, stock_path, seen, *, embedding_reason=None):
+def verify(port, article, by_name, stock_path, seen):
     # Exact parsing wins even with a provider explicitly selected by the user.
     for text in ("Find article with SKU nm-1000", "Finde Artikel mit SKU NM-1000"):
         assert evaluate(port, text) == {
@@ -872,7 +868,7 @@ def verify(port, article, by_name, stock_path, seen, *, embedding_reason=None):
     assert len(seen) == 7
     call(port, (401,), HEALTH, subject=None)
     call(port, (403,), HEALTH, subject="synthetic-reader")
-    verify_health(port, "configured", "responded", embedding_reason=embedding_reason)
+    verify_health(port, "configured", "responded")
 
 
 def fixture_ca(directory):
@@ -959,10 +955,10 @@ def verify_model_admin(file, config, env):
             assert effective["endpoint_policy"] == "loopback_no_upstream"
             assert [(r["role"], r["profile_id"], r["usable"], r["connection_test_available"])
                     for r in effective["profiles"]] == [
-                ("fast", "metered", True, False), ("assistant", "mock", True, True),
-                ("reasoning", "with-secret", True, False), ("embedding", None, False, False),
+                ("assistant", "mock", True, True), ("reasoning", "with-secret", True, False),
+                ("fast", "metered", True, False),
             ]
-            assert effective["profiles"][2]["provider"]["secret_reference"] == "operator_file"
+            assert effective["profiles"][1]["provider"]["secret_reference"] == "operator_file"
             assert all(value not in json.dumps(state) for value in (credential, str(credential_file), str(ledger)))
             empty_budget = effective["budget"]
             assert empty_budget["state"] == "known" and empty_budget["currency"] == "EUR"
@@ -995,13 +991,13 @@ def verify_model_admin(file, config, env):
             staged.replace(file)
             pending = model_status(port)
             assert pending["configuration_file"] == "restart_required"
-            assert pending["effective"]["profiles"][1]["profile_id"] == "mock"
+            assert pending["effective"]["profiles"][0]["profile_id"] == "mock"
             assert pending["effective"]["budget"] == spent
         recorded = ledger.read_bytes()
         with registry(env) as (port, _):
             restarted = model_status(port)
             assert restarted["configuration_file"] == "unchanged"
-            assert restarted["effective"]["profiles"][1]["profile_id"] == "mock-after-restart"
+            assert restarted["effective"]["profiles"][0]["profile_id"] == "mock-after-restart"
             assert restarted["effective"]["budget"] == spent
             clarify(port, ENGLISH, "model_budget")
         assert ledger.read_bytes() == recorded and len(requests) == 2
@@ -1009,7 +1005,7 @@ def verify_model_admin(file, config, env):
         model["profiles"]["mock"]["openai"]["endpoint"] = "192.0.2.1:80"
         file.write_text(json.dumps(candidate))
         with registry(env) as (port, _):
-            assistant = model_status(port)["effective"]["profiles"][1]
+            assistant = model_status(port)["effective"]["profiles"][0]
             assert assistant["configured"] and not assistant["usable"] and assistant["reason"] == "invalid_provider"
             call(port, (409,), probe, method="POST")
         assert len(requests) == 2
@@ -1095,7 +1091,6 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
                 "second": profile(second, metered),
                 "free": profile(second, "free"),
                 "storage-rejected": profile(second, "free"),
-                "embedding": {"capability": "embedding"},
                 "external": profile(second, "free") | {
                     "openai": {"endpoint": "192.0.2.1:8080", "model": "ineligible", "max_input_tokens": 4096},
                 },
@@ -1118,7 +1113,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             assert eligible == {
                 "first": ["assistant", "reasoning"], "second": ["assistant", "reasoning"],
                 "free": ["assistant", "reasoning"], "storage-rejected": ["assistant", "reasoning"],
-                "embedding": [], "external": [], "requires-secret": [],
+                "external": [], "requires-secret": [],
             }
             assert {key for profile_view in initial["available_profiles"] for key in profile_view} == {
                 "profile_id", "eligible_roles", "capability",
@@ -1132,7 +1127,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             replace(port, revision, first_route, statuses=(403,), subject="synthetic-reader")
             assert ask(port)["reason"] == "model_disabled"
             assert evaluate(port, "Find article with SKU NM-1000")["data"] == article
-            for invalid in ("missing", "embedding", "external", "requires-secret", "http://example.invalid"):
+            for invalid in ("missing", "external", "requires-secret", "http://example.invalid"):
                 replace(port, revision, {"assistant": invalid}, statuses=(422,))
             replace(port, revision, {}, statuses=(422,))
             for role in ("fast", "embedding", "unknown"):
@@ -1173,7 +1168,8 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             assert ask(port)["reason"] == "model_budget", "route edit reset the call rate window"
             assert len(seen_second) == 2
             status = model_status(port)["effective"]
-            assert status["profiles"][1]["profile_id"] == "second" and status["profiles"][1]["usable"]
+            assert status["profiles"][0]["profile_id"] == "second" and status["profiles"][0]["usable"]
+            assert status["profiles"][0]["last_success_at"] and status["profiles"][0]["last_error"] is None
             assert status["budget"]["spent"] == "0.000480" and status["budget"]["reserved"] == "0.000000"
             assert file.read_bytes() == startup_bytes
 
@@ -1221,10 +1217,6 @@ def verify_https(file, config, env, article, by_name, stock_path):
     secret_file = directory / "model-token"
     secret_file.touch(mode=0o600)
     secret_file.write_text(TLS_TOKEN + "\n")
-    vector_secret = directory / "vector-token"
-    vector_secret.touch(mode=0o600)
-    vector_token = "synthetic-embedding-only-token"
-    vector_secret.write_text(vector_token + "\n")
     with model_provider(tls) as (model_port, seen, requests):
         model = config["model"]
         model["egress"] = "trusted_https"
@@ -1234,48 +1226,27 @@ def verify_https(file, config, env, article, by_name, stock_path):
         model["budget"] = {"monthly_limit_micro_eur": 20_000_000, "ledger_file": str(ledger)}
         model["profiles"]["fixture"]["cost"] = {"metered": {
             "input_micro_eur_per_million": 1_000, "output_micro_eur_per_million": 2_000}}
-        model["routes"] |= {"assistant": "chat", "reasoning": "reason", "embedding": "vectors"}
-        model["profiles"] |= {
-            "chat": {"capability": "text"}, "reason": {"capability": "text"},
-            "vectors": {"capability": "embedding"},
-        }
+        model["routes"] |= {"assistant": "chat", "reasoning": "reason"}
+        model["profiles"] |= {"chat": {"capability": "text"}, "reason": {"capability": "text"}}
         openai = model["profiles"]["fixture"]["openai"]
         origin = f"https://{TLS_HOST}:{model_port}"
         openai["endpoint"] = {
             "origin": origin, "connect_ip": "127.0.0.1", "ca_file": str(directory / "ca.der"),
         }
         openai["secret_file"] = str(secret_file)
-        redacted = (TLS_TOKEN, str(secret_file), TLS_HOST, ENGLISH, "synthetic-intent",
-                    vector_token, str(vector_secret), "synthetic-vector-model", "fixture-index-v1")
+        redacted = (TLS_TOKEN, str(secret_file), TLS_HOST, ENGLISH, "synthetic-intent")
 
-        # A previously supported metadata-only alias stays readable and cannot
-        # activate embedding or interfere with the configured chat route.
         file.write_text(json.dumps(config))
         # A paid start never creates the ledger: it must be provisioned first, once.
         with registry(env, forbidden_log_text=redacted) as (port, _):
-            verify_health(port, "misconfigured", None, "missing_ledger",
-                          embedding_reason="missing_embedding_settings")
+            verify_health(port, "misconfigured", None, "missing_ledger")
             clarify(port, ENGLISH, "model_disabled")
         assert not ledger.exists() and not requests
         provision_ledger(env, file)
         assert json.loads(ledger.read_text())["reserved_micro_eur"] == 0
         provision_ledger(env, file, ok=False)
         with registry(env, forbidden_log_text=redacted) as (port, _):
-            verify_health(port, "configured", embedding_reason="missing_embedding_settings")
-
-        vectors = model["profiles"]["vectors"]
-        vectors["openai"] = openai | {
-            "model": "synthetic-vector-model", "max_input_tokens": 512, "secret_file": str(vector_secret),
-        }
-        vectors["embedding"] = {
-            "dimensions": 768, "max_batch_size": 8, "index_version": "fixture-index-v1",
-            "index": {"model_id": "synthetic-vector-model", "dimensions": 768, "index_version": "fixture-index-v1"},
-        }
-        candidate = deepcopy(config)
-        candidate["model"]["profiles"]["vectors"]["openai"]["secret_file"] = None
-        file.write_text(json.dumps(candidate))
-        with registry(env, forbidden_log_text=redacted) as (port, _):
-            verify_health(port, "configured", embedding_reason="invalid_secret")
+            verify_health(port, "configured")
 
         def verify_configuration(changes, error, *, egress="trusted_https", reason="model_disabled"):
             candidate = deepcopy(config)
@@ -1285,8 +1256,7 @@ def verify_https(file, config, env, article, by_name, stock_path):
             with registry(env, forbidden_log_text=redacted) as (port, _):
                 clarify(port, ENGLISH, reason)
                 verify_health(port, "misconfigured" if error else "configured",
-                              None if error else "unavailable", error,
-                              embedding_reason="policy" if egress != "trusted_https" else "adapter_unavailable")
+                              None if error else "unavailable", error)
                 assert evaluate(port, "Find article with SKU NM-1000")["data"] == article
 
         verify_configuration({}, "policy", egress="loopback_no_upstream")
@@ -1308,26 +1278,26 @@ def verify_https(file, config, env, article, by_name, stock_path):
 
         file.write_text(json.dumps(config))
         with registry(env, forbidden_log_text=redacted) as (port, _):
-            verify_health(port, "configured", embedding_reason="adapter_unavailable")
+            verify_health(port, "configured")
             status = model_status(port)
-            profiles = status["effective"]["profiles"]
-            assert profiles[0]["provider"]["secret_reference"] == "operator_file"
-            assert profiles[3]["embedding_dimensions"] == 768 and not profiles[3]["usable"]
-            assert not {"endpoint", "secret_file"} & profiles[0]["provider"].keys()
-            assert all(value not in json.dumps(status)
-                       for value in (TLS_TOKEN, str(secret_file), TLS_HOST, vector_token, str(vector_secret)))
+            fast = status["effective"]["profiles"][2]
+            assert fast["role"] == "fast" and fast["provider"]["secret_reference"] == "operator_file"
+            assert not {"endpoint", "secret_file"} & fast["provider"].keys()
+            assert all(value not in json.dumps(status) for value in (TLS_TOKEN, str(secret_file), TLS_HOST))
             call(port, (409,), f"{MODEL_STATUS}/fast/connection-test", method="POST")
-            verify_health(port, "configured", embedding_reason="adapter_unavailable",
+            verify_health(port, "configured",
                           subject=identity.SCOPED_DEMO_SUBJECT)
             assert not requests, "model health sent a provider request"
             call(port, (400,), GOAL, body={"text": ENGLISH, "allow_model": True, "url": origin})
-            verify(port, article, by_name, stock_path, seen, embedding_reason="adapter_unavailable")
+            verify(port, article, by_name, stock_path, seen)
             clarify(port, REDIRECT, "model_invalid")
             clarify(port, NO_USAGE, "model_invalid")
             clarify(port, FAILURE, "model_unavailable")
             clarify(port, SLOW, "model_timed_out")
             clarify(port, ENGLISH, "model_budget")
-            verify_health(port, "configured", "timed_out", embedding_reason="adapter_unavailable")
+            verify_health(port, "configured", "timed_out")
+            fast = model_status(port)["effective"]["profiles"][2]
+            assert fast["last_error"]["kind"] == "timed_out" and fast["last_success_at"], fast
         assert len(seen) == 11 and requests == ["/v1/chat/completions"] * 11
         spent = json.loads(ledger.read_text())
         assert 0 < spent["reserved_micro_eur"] <= 11 * 3 and spent["pending"] == 0, spent
@@ -1341,8 +1311,7 @@ def verify_https(file, config, env, article, by_name, stock_path):
             file.write_text(json.dumps(candidate))
             with registry(env, forbidden_log_text=redacted) as (port, _):
                 clarify(port, ENGLISH, "model_disabled")
-                verify_health(port, "misconfigured", None, error,
-                              embedding_reason="adapter_unavailable")
+                verify_health(port, "misconfigured", None, error)
         assert len(seen) == 11, "a denied route sent HTTP"
 
         # Losing the ledger after spending must not reset the cap: paid routes stay disabled,
@@ -1352,19 +1321,17 @@ def verify_https(file, config, env, article, by_name, stock_path):
         ledger.unlink()
         with registry(env, forbidden_log_text=redacted) as (port, _):
             clarify(port, ENGLISH, "model_disabled")
-            verify_health(port, "misconfigured", None, "missing_ledger",
-                          embedding_reason="adapter_unavailable")
+            verify_health(port, "misconfigured", None, "missing_ledger")
             assert evaluate(port, "Find article with SKU NM-1000")["data"] == article
         assert not ledger.exists() and len(seen) == 11
         ledger.write_text(recorded)
         with registry(env, forbidden_log_text=redacted, stop_signal=signal.SIGTERM) as (port, _):
-            verify_health(port, "configured", None, embedding_reason="adapter_unavailable")
+            verify_health(port, "configured", None)
             assert json.loads(ledger.read_text()) == json.loads(recorded)
             clarify(port, EXCESS_USAGE, "model_budget")
             clarify(port, ENGLISH, "model_budget")
         with registry(env, forbidden_log_text=redacted) as (port, _):
-            verify_health(port, "misconfigured", None, "ledger_unsettled",
-                          embedding_reason="adapter_unavailable")
+            verify_health(port, "misconfigured", None, "ledger_unsettled")
             budget = model_status(port)["effective"]["budget"]
             assert budget["state"] == "unknown" and budget["reason"] == "ledger_unsettled"
             assert not {"spent", "reserved", "available", "warning"} & budget.keys()

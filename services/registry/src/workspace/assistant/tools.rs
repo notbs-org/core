@@ -1083,7 +1083,10 @@ pub(super) async fn execute(
                         } else {
                             Outcome::Found
                         },
-                        data: json!({"passages": retrieved.passages}),
+                        data: json!({
+                            "passages": retrieved.passages,
+                            "ranking": retrieved.ranking,
+                        }),
                     },
                     Err(StatusCode::FORBIDDEN) => Executed {
                         evidence: String::new(),

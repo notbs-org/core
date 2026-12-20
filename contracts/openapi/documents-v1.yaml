@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.13.0
+  version: 1.14.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
 security:
   - AccessToken: []
@@ -155,6 +155,23 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DocumentSearchResult' }
         '422': { description: 'The query is empty, too long or has control characters, or limit is out of range' }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/admin/search-status:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getDocumentSearchStatus
+      description: >
+        Requires documents.search.admin. Whether search ranks by meaning (embedding on) or by
+        keywords only, and why, for the administration. Call times and errors are kept in memory
+        since Documents started; no document text, model names or provider messages are returned.
+      responses:
+        '200':
+          description: Search status of the scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentSearchStatus' }
         default: { $ref: '#/components/responses/Failure' }
   /v1/documents/{id}:
     parameters:
@@ -1373,6 +1390,46 @@ components:
         passages: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/Passage' } }
         ranking: { type: string, enum: [keyword, hybrid] }
         incomplete: { type: boolean }
+    DocumentSearchStatus:
+      type: object
+      required: [embedding, reason, keywords_only, vector_size, last_success_at, last_error, passages]
+      additionalProperties: false
+      properties:
+        embedding: { type: string, enum: ['on', 'off'] }
+        reason:
+          description: >
+            Why embedding is off: no embedding configuration, a configuration Documents could not
+            load (it started with keywords only), or the latest call could not reach the model.
+            Null when on.
+          oneOf:
+            - { type: string, enum: [not_configured, invalid_configuration, unreachable] }
+            - { type: 'null' }
+        keywords_only: { type: boolean, description: Search ranks by keywords only, because embedding is off or no passage has an embedding yet. }
+        vector_size:
+          description: The vector size the model makes, configured or learned from its first answer; null until known.
+          oneOf:
+            - { type: integer, minimum: 1, maximum: 65535 }
+            - { type: 'null' }
+        last_success_at:
+          oneOf:
+            - { type: string, format: date-time }
+            - { type: 'null' }
+        last_error:
+          oneOf:
+            - type: object
+              required: [kind, at]
+              additionalProperties: false
+              properties:
+                kind: { type: string, enum: [unavailable, rejected], description: 'unavailable: unreachable or too slow; rejected: the model answered without a usable vector.' }
+                at: { type: string, format: date-time }
+            - { type: 'null' }
+        passages:
+          type: object
+          required: [total, with_embedding]
+          additionalProperties: false
+          properties:
+            total: { type: integer, minimum: 0, description: Indexed passages of the scope. }
+            with_embedding: { type: integer, minimum: 0, description: Of those, the ones with a vector of the current model. The rest are embedded in the background or stay keyword-only. }
     Passage:
       type: object
       required: [document_id, version, page, title, file_name, media_type, snippet, score, download_grant_path]

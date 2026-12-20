@@ -284,6 +284,21 @@ impl Store {
         collect(cursor).await
     }
 
+    /// The scope's passages, and of those the ones with a vector of the given model.
+    pub(crate) async fn passage_counts(
+        &self,
+        scope: Scope,
+        key: Option<&str>,
+    ) -> mongodb::error::Result<(u64, u64)> {
+        let total = self.chunks.count_documents(scoped(scope)).await?;
+        let Some(key) = key else {
+            return Ok((total, 0));
+        };
+        let mut filter = scoped(scope);
+        filter.extend(doc! { "embedding_key": key, "vector": { "$type": "binData" } });
+        Ok((total, self.chunks.count_documents(filter).await?))
+    }
+
     /// The most recently indexed passages that have a vector of the given model.
     pub(crate) async fn vector_candidates(
         &self,
