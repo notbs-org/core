@@ -506,6 +506,12 @@ async fn convert(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    // An unknown quotation is a 404 before the company profile is read.
+    app.orders
+        .get_quotation(selected.scope, id)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
     input.letterhead_revision =
         crate::letterhead::current(&headers, selected.scope, &app.orders).await?;
     input.traceparent = crate::traceparent(&headers).map(str::to_owned);
