@@ -63,7 +63,9 @@ pub(super) async fn search(
     validate_filters(&store, scope, class, &filters, &headers).await?;
 
     let lookup = assignment_lookup(scope, class, &filters)?;
-    let page = read_page(&store, scope, query, Some(lookup)).await?;
+    let page = read_page(&store, scope, query, Some(lookup))
+        .await?
+        .map_err(|_| Rejection::BadQuery)?;
     let items = page
         .items
         .into_iter()

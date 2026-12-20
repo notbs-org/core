@@ -267,7 +267,7 @@ async fn catalog(
                 match query {
                     Ok(query) => read_page(&store, scope, query.with_filter(filter), lookup)
                         .await
-                        .map(Ok),
+                        .map(|page| page.map_err(|_| "Invalid Article search position or limit")),
                     Err(detail) => Ok(Err(detail)),
                 }
             }

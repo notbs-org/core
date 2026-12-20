@@ -201,9 +201,14 @@ pub(crate) struct Hit {
 }
 
 /// Ranks a position found through a text attribute value with the Article's stored values.
-async fn rank_position(store: &Store, scope: Scope, search: &mut PageQuery) -> error::Result<()> {
+/// A position that no longer matches at all is refused like any other invalid position.
+async fn rank_position(
+    store: &Store,
+    scope: Scope,
+    search: &mut PageQuery,
+) -> error::Result<Result<(), InvalidPage>> {
     let Some(position) = search.unranked.take() else {
-        return Ok(());
+        return Ok(Ok(()));
     };
     let mut selector = Store::scope_selector(scope);
     selector.insert("sku", &position.sku);
@@ -215,12 +220,14 @@ async fn rank_position(store: &Store, scope: Scope, search: &mut PageQuery) -> e
         .await?
         .map(|row| crate::store::attribute_texts(&row))
         .unwrap_or_default();
-    let rank = search
+    let Some(rank) = search
         .query
         .rank_with(&position.sku, &position.name, &texts)
-        .ok_or_else(|| error::Error::custom("The search position no longer matches"))?;
+    else {
+        return Ok(Err(InvalidPage::PositionOrLimit));
+    };
     search.after = Some((rank, position));
-    Ok(())
+    Ok(Ok(()))
 }
 
 pub(crate) async fn read_page(
@@ -228,8 +235,10 @@ pub(crate) async fn read_page(
     scope: Scope,
     mut search: PageQuery,
     assignment_lookup: Option<Document>,
-) -> error::Result<Page<Hit>> {
-    rank_position(store, scope, &mut search).await?;
+) -> error::Result<Result<Page<Hit>, InvalidPage>> {
+    if let Err(invalid) = rank_position(store, scope, &mut search).await? {
+        return Ok(Err(invalid));
+    }
     // Rank lanes and joins observe a single snapshot within this page. The
     // next HTTP request takes its own snapshot and needs no server state.
     let mut session = store
@@ -292,20 +301,20 @@ pub(crate) async fn read_page(
                     sku: last.article.sku.clone(),
                     name: last.article.name.clone(),
                 });
-                return Ok(Page {
+                return Ok(Ok(Page {
                     items,
                     next_after,
                     truncated: false,
-                });
+                }));
             }
             items.push(hit);
         }
     }
-    Ok(Page {
+    Ok(Ok(Page {
         items,
         next_after: None,
         truncated: false,
-    })
+    }))
 }
 
 pub(crate) async fn search(
@@ -346,12 +355,16 @@ pub(crate) async fn search(
     )
     .await
     {
-        Ok(Ok(page)) => Json(Page {
+        Ok(Ok(Ok(page))) => Json(Page {
             items: page.items.into_iter().map(|hit| hit.article).collect(),
             next_after: page.next_after,
             truncated: page.truncated,
         })
         .into_response(),
+        Ok(Ok(Err(_))) => problem(
+            StatusCode::BAD_REQUEST,
+            "Invalid Article search position or limit",
+        ),
         Ok(Err(error)) => unavailable("page_article_search", error),
         Err(error) => unavailable("page_article_search", error::Error::custom(error)),
     }
