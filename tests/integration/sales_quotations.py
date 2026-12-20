@@ -182,9 +182,10 @@ def verify_terminal_offers(offer, accepted_number):
                       issued_expiry["quotation_number"]})
     status, _, outstanding = sales("/v1/assistant/tools/open_quotations", {})
     assert status == 200 and not set(numbers).intersection(row["quotation_number"] for row in outstanding["rows"])
-    exact = sales(f"{QUOTES}?number={numbers[0]}")[2]["items"]
+    exact = sales(f"{QUOTES}?quotation_number={numbers[0]}")[2]["items"]
     assert [item["quotation_number"] for item in exact] == numbers[:1]
-    assert sales(f"{QUOTES}?quotation_number={numbers[0]}")[2]["items"] == exact
+    assert sales(f"{QUOTES}/by-number/{numbers[0]}")[:3:2] == (200, exact[0])
+    assert sales(f"{QUOTES}/by-number/SQ-99999999")[0] == 404
     prefixed = sales(f"{QUOTES}?number_prefix=sq-0")[2]["items"]
     assert {item["quotation_number"] for item in prefixed} >= set(numbers)
     assert all(item["quotation_number"].startswith("SQ-0") for item in prefixed)
