@@ -358,6 +358,10 @@ def authoring_checks(call, md):
     ):
         expect(call, 409, method, path, body, error="revision_released")
     assert expect(call, 200, "GET", f"{BOMS}/KIT/A", subject=READER)["status"] == "released"
+    # A released revision is a subassembly once another revision pins it.
+    register_articles(md, A, {"CASE": "Case"})
+    author(call, "CASE", "A", [("KIT", 2, "A")])
+    assert totals(expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=CASE&revision=A&quantity=5")) == {"CLIP": "60"}
     # A new revision starts from the released one; the original stays as it was.
     revision_b = author(call, "KIT", "B", None, release=False, based_on="A")
     assert [l["pieces"] for l in revision_b["lines"]] == [6] and revision_b["based_on_revision"] == "A"
