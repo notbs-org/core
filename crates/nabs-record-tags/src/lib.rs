@@ -44,6 +44,12 @@ pub fn normalize(tag: &str) -> Option<String> {
         .then_some(tag)
 }
 
+/// Reads leave `tags` out for a record without tags, so they keep their
+/// earlier shape; with `#[serde(skip_serializing_if = "nabs_record_tags::untagged")]`.
+pub fn untagged(tags: &Option<Vec<String>>) -> bool {
+    tags.as_ref().is_none_or(Vec::is_empty)
+}
+
 /// Tags match regardless of case.
 pub fn key(tag: &str) -> String {
     tag.to_lowercase()

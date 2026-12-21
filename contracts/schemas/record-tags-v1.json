@@ -14,7 +14,7 @@
       "type": "array",
       "maxItems": 20,
       "items": { "$ref": "#/$defs/Tag" },
-      "description": "The record's tags in the order they were added."
+      "description": "The record's tags in the order they were added. A single record's read leaves it out while the record has none."
     },
     "TagFilter": {
       "type": "string",

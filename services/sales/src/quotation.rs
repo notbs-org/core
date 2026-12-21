@@ -181,7 +181,7 @@ pub(crate) struct Quotation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversion: Option<ConversionView>,
     /// The quotation's tags, on reads.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     pub tags: Option<Vec<String>>,
 }
 

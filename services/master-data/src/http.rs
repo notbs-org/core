@@ -320,7 +320,7 @@ pub(crate) struct ArticleView {
     #[serde(skip_serializing_if = "Option::is_none")]
     current_version: Option<crate::domain::CurrentVersion>,
     /// Present on reads; command responses leave it out.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     tags: Option<Vec<String>>,
 }
 

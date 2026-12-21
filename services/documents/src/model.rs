@@ -387,7 +387,7 @@ pub(crate) struct DocumentView {
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
     /// The document's tags, on reads.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     pub(crate) tags: Option<Vec<String>>,
 }
 

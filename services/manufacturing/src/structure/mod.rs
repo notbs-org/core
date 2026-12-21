@@ -498,7 +498,7 @@ pub(crate) struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<OriginView>,
     /// The product's tags, on reads.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     tags: Option<Vec<String>>,
 }
 

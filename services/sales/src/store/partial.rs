@@ -113,7 +113,7 @@ pub(crate) struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     confirmed_at: Option<String>,
     /// The order's tags, on reads.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     pub(crate) tags: Option<Vec<String>>,
 }
 

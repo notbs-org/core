@@ -438,7 +438,7 @@ pub(crate) struct OrderView {
     #[serde(skip_serializing_if = "Option::is_none")]
     invoices: Option<Vec<payment::Item>>,
     /// The order's tags, on reads.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     tags: Option<Vec<String>>,
 }
 
