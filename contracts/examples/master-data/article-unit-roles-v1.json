@@ -45,5 +45,25 @@
     "expected_revision": 0,
     "stock": {"unit": "EA", "increment": "1"},
     "sales": {"unit": "BAG", "increment": "1", "stock_per_unit": "0.5"}
+  },
+  "at_registration": {
+    "request": {
+      "sku": "SYN-CASE-1",
+      "name": "Synthetic cable tie",
+      "units": {
+        "stock": {"unit": "EA"},
+        "purchase": {"unit": "CASE", "stock_per_unit": "12"}
+      }
+    },
+    "roles": {
+      "article_id": "30c9748a-99e0-4b79-a841-72168b19cc1f",
+      "tenant_id": "ddcae139-c1e8-47d2-8b48-349cb6f30ce5",
+      "organization_id": "3e793fb5-75a7-45f6-8f66-45a58fcec674",
+      "revision": 1,
+      "stock": {"unit": "EA", "increment": "1"},
+      "purchase": {"unit": "CASE", "increment": "1", "stock_per_unit": "12"},
+      "sales": {"unit": "EA", "increment": "1", "stock_per_unit": "1"},
+      "purchase_pack_rule": {"rule_id": "fcff343f-6507-48d0-a6c1-f5c90bfe05cc", "revision": 1}
+    }
   }
 }

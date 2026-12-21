@@ -899,8 +899,7 @@ def exercise(request):
     retain(pole_list, {"items": pole_entries[:1], "next_after": pole_entries[0]["id"]}, opt_in=NUMERIC_RANGE)
     retain(f"{pole_list}&after={pole_entries[0]['id']}", {"items": pole_entries[1:]}, opt_in=NUMERIC_RANGE)
 
-    put(moisture_path, moisture_definition, 422, **range_opt_in)  # Unit is not registered yet.
-    register_unit("PCT")
+    # PCT is a standard unit: no registration needed.
     for bounds in ({"min": "0", "max": "0.0"}, {"min": "19.125002", "max": "19.125001"},
                    {"min": "0", "max": "19.1250001"}, {"min": "0", "max": 19},
                    {"min": "0", "max": "19", "unit": "G"}):

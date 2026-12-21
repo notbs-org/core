@@ -83,7 +83,7 @@ struct Rule {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Record {
+pub(crate) struct Record {
     rule: Rule,
     schema_version: i32,
     #[serde(with = "uuid::serde::hyphenated")]
@@ -175,6 +175,69 @@ pub(crate) struct PurchaseBinding {
     pub(crate) purchase_scale: u8,
     pub(crate) stock_unit: String,
     pub(crate) stock_per_unit: String,
+}
+
+/// The first pack rule of a newly registered Article, validated like a revision.
+pub(crate) fn initial(
+    scope: Scope,
+    article_id: Uuid,
+    purchase_unit: String,
+    purchase_scale: u8,
+    stock_unit: String,
+    stock_per_purchase: String,
+    stock_scale: u8,
+) -> Result<(Record, PurchaseBinding), &'static str> {
+    let command = Revise {
+        expected_revision: 0,
+        purchase_unit,
+        purchase_scale,
+        stock_per_purchase: Quantity {
+            value: stock_per_purchase,
+            unit: stock_unit,
+        },
+        stock_scale,
+    };
+    if !command.valid() {
+        return Err("Purchase conversion is not representable in the stock increment");
+    }
+    let rule = Rule {
+        rule_id: Uuid::new_v4(),
+        revision: 1,
+        article_id,
+        tenant_id: scope.tenant,
+        organization_id: scope.organization,
+        purchase_unit: command.purchase_unit,
+        purchase_scale: command.purchase_scale,
+        stock_per_purchase: command.stock_per_purchase,
+        stock_scale: command.stock_scale,
+    };
+    let binding = PurchaseBinding {
+        rule_id: rule.rule_id,
+        purchase_unit: rule.purchase_unit.clone(),
+        purchase_scale: rule.purchase_scale,
+        stock_unit: rule.stock_per_purchase.unit.clone(),
+        stock_per_unit: rule.stock_per_purchase.value.clone(),
+    };
+    let record = Record {
+        rule,
+        schema_version: SCHEMA_VERSION,
+        recorded_by: scope.actor,
+        recorded_at: DateTime::now(),
+    };
+    Ok((record, binding))
+}
+
+/// Appends a pack rule revision inside the caller's transaction.
+pub(crate) async fn insert_in(
+    database: &Database,
+    record: &Record,
+    session: &mut mongodb::ClientSession,
+) -> mongodb::error::Result<()> {
+    collection(database)
+        .insert_one(record)
+        .session(session)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) fn valid_positive_decimal(value: &str, scale: u8) -> bool {

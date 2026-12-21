@@ -382,7 +382,7 @@ async fn register(
     .map_err(str::to_owned)?;
     let span_id = Uuid::new_v4().simple().to_string();
     let traceparent = format!("00-{}-{}-00", Uuid::new_v4().simple(), &span_id[..16]);
-    match store.insert(&article, &traceparent).await {
+    match store.insert(&article, &traceparent, None).await {
         Ok(()) => {}
         Err(InsertError::Conflict) => {
             return Err("The SKU was registered meanwhile; import the file again".to_owned());

@@ -249,6 +249,7 @@ impl Store {
         &self,
         article: &Article,
         traceparent: &str,
+        units: Option<&crate::article_unit_roles::InitialUnits>,
     ) -> Result<(), InsertError> {
         let event = Self::article_registered(article, traceparent)?;
         let mut document =
@@ -300,6 +301,13 @@ impl Store {
                 let _ = session.abort_transaction().await;
                 return Err(InsertError::Database(error));
             }
+        }
+        if let Some(units) = units
+            && let Err(error) =
+                crate::article_unit_roles::insert_in(&self.database, units, &mut session).await
+        {
+            let _ = session.abort_transaction().await;
+            return Err(InsertError::Database(error));
         }
         session
             .commit_transaction()
@@ -360,11 +368,38 @@ impl Store {
             .await
     }
 
+    /// Codes of the units registered in scope, sorted, at most `limit`.
+    pub(crate) async fn registered_unit_codes(
+        &self,
+        scope: Scope,
+        limit: i64,
+    ) -> mongodb::error::Result<Vec<String>> {
+        use futures_util::TryStreamExt;
+        let rows: Vec<Document> = self
+            .database
+            .collection::<Document>("units")
+            .find(Self::scope_selector(scope))
+            .projection(doc! { "_id": 0, "code": 1 })
+            .sort(doc! { "code": 1 })
+            .limit(limit)
+            .max_time(Duration::from_secs(2))
+            .await?
+            .try_collect()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.get_str("code").ok().map(str::to_owned))
+            .collect())
+    }
+
     pub(crate) async fn unit_code_exists(
         &self,
         scope: Scope,
         code: &str,
     ) -> mongodb::error::Result<bool> {
+        if nabs_values::StandardUnit::find(code).is_some() {
+            return Ok(true);
+        }
         let mut selector = Self::scope_selector(scope);
         selector.insert("code", code);
         Ok(self

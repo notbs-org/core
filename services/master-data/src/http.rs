@@ -1,3 +1,4 @@
+use crate::article_unit_roles::RegisterUnitsBody;
 use crate::{
     article_catalog,
     article_management::{self, Lifecycle, Management},
@@ -13,7 +14,7 @@ use axum::{
         DefaultBodyLimit, Path, Query, Request, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -82,7 +83,13 @@ pub(crate) fn router(
         )
         .route(
             "/v1/articles:register",
-            post(register).layer(middleware::from_fn_with_state(
+            post({
+                let auth = auth.clone();
+                move |store, scope, headers, body| {
+                    register(store, scope, auth.clone(), headers, body)
+                }
+            })
+            .layer(middleware::from_fn_with_state(
                 (auth.clone(), "master-data.article.register"),
                 authorize,
             )),
@@ -151,6 +158,13 @@ pub(crate) fn router(
             "/v1/articles/{id}/rename",
             post(rename).layer(middleware::from_fn_with_state(
                 (auth.clone(), ARTICLE_RENAME),
+                authorize,
+            )),
+        )
+        .route(
+            "/v1/units",
+            get(crate::units::list).layer(middleware::from_fn_with_state(
+                (auth.clone(), "master-data.unit.read"),
                 authorize,
             )),
         )
@@ -348,12 +362,42 @@ impl From<Article> for ArticleView {
 async fn register(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    auth: Auth,
+    headers: HeaderMap,
     body: Result<Json<RegisterRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match body {
         Ok(body) => body,
         Err(rejection) => return problem(rejection.status(), "Invalid JSON request"),
     };
+    // Units written with the registration need the same permissions as writing them later.
+    if let Some(RegisterUnitsBody(units)) = &request.units {
+        let mut needed = vec!["master-data.article-unit-roles.write"];
+        if units.has_purchase() {
+            needed.push("master-data.article-pack-rule.write");
+        }
+        if needed
+            .into_iter()
+            .any(|permission| auth.authorize(&headers, permission).is_err())
+        {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "Operation not permitted in the requested scope",
+            );
+        }
+        for code in units.codes() {
+            match store.unit_code_exists(scope, code).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return problem(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Unit not registered in scope",
+                    );
+                }
+                Err(error) => return unavailable("resolve_article_units", error),
+            }
+        }
+    }
     let mut article = match Article::register(
         scope,
         RegisterArticle {
@@ -380,9 +424,17 @@ async fn register(
             );
         }
     }
+    let units = match request
+        .units
+        .map(|RegisterUnitsBody(units)| units.resolve(scope, article.id))
+    {
+        None => None,
+        Some(Ok(units)) => Some(units),
+        Some(Err(detail)) => return problem(StatusCode::UNPROCESSABLE_ENTITY, detail),
+    };
     let span_id = Uuid::new_v4().simple().to_string();
     let traceparent = format!("00-{}-{}-00", Uuid::new_v4().simple(), &span_id[..16]);
-    match store.insert(&article, &traceparent).await {
+    match store.insert(&article, &traceparent, units.as_ref()).await {
         Ok(()) => {
             tracing::info!(%traceparent, "Article registration committed");
             (
@@ -444,6 +496,8 @@ struct RegisterRequest {
     sku: String,
     name: String,
     lifecycle: Option<Lifecycle>,
+    /// Stock unit and optional purchase and sales units, written as the first unit roles.
+    units: Option<crate::article_unit_roles::RegisterUnitsBody>,
 }
 
 #[derive(Deserialize)]

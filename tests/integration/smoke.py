@@ -163,6 +163,9 @@ def verify_units():
     assert request(location, bearer=reader)[0] == 403
     assert request(location)[2] == unit
     assert request(path, payload)[0] == 409
+    listed = request("/v1/units")[2]["units"]
+    assert listed[0] == {"code": "EA", "name": "Piece", "standard": True}, listed[:1]
+    assert {"code": unit["code"], "name": unit["code"], "standard": False} in listed
     steward = token(subject="synthetic-foreign-master-data-steward")
     for scope in ((TENANT, OTHER_ORGANIZATION), (OTHER_TENANT, ORGANIZATION)):
         status, headers, foreign = request(path, payload, bearer=steward, scope=scope)

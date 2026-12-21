@@ -1294,6 +1294,12 @@ for example in (roles_examples["case_to_each"], roles_examples["fractional_kg"])
         roles_schema(f"{method}/responses/{status}/content/application~1json/schema").validate(
             example["roles"]
         )
+at_registration = roles_examples["at_registration"]
+validator("register-article-v1.json").validate(at_registration["request"])
+roles_schema("get/responses/200/content/application~1json/schema").validate(at_registration["roles"])
+for invalid in ({"stock": {"unit": "ea"}}, {"purchase": {"unit": "CASE", "stock_per_unit": "12"}},
+                {"stock": {"unit": "EA"}, "purchase": {"unit": "CASE"}}):
+    assert not validator("register-article-v1.json").is_valid({**at_registration["request"], "units": invalid})
 # The owner, rather than JSON Schema, checks exact conversion against an increment.
 roles_command.validate(roles_examples["nonrepresentable_each"])
 defaults = {"expected_revision": 0, "stock": {"unit": "H", "increment": "0.01"}}

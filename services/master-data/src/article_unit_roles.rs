@@ -1,7 +1,7 @@
 //! Article-scoped unit configuration; legacy pack rules are immutable inputs.
 use crate::{
     article_pack_rules::{
-        PurchaseBinding, article_id, object, purchase_binding, valid_positive_decimal,
+        self, PurchaseBinding, article_id, object, purchase_binding, valid_positive_decimal,
     },
     domain::Scope,
     http::{problem, unavailable},
@@ -116,6 +116,119 @@ struct Roles {
     sales: TradeUnit,
     #[serde(skip_serializing_if = "Option::is_none")]
     purchase_pack_rule: Option<PackReference>,
+}
+
+/// Units given when an Article is registered: the stock unit and, optionally, a different
+/// purchase unit (written as the Article's first pack rule) and sales unit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegisterUnits {
+    #[serde(deserialize_with = "object")]
+    stock: StockUnit,
+    purchase: Option<InitialPurchaseInput>,
+    sales: Option<SalesInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitialPurchase {
+    unit: String,
+    #[serde(default = "one")]
+    increment: String,
+    stock_per_unit: String,
+}
+
+#[derive(Deserialize)]
+struct InitialPurchaseInput(#[serde(deserialize_with = "object")] InitialPurchase);
+
+#[derive(Deserialize)]
+pub(crate) struct RegisterUnitsBody(#[serde(deserialize_with = "object")] pub(crate) RegisterUnits);
+
+/// The first unit roles (and pack rule) of a new Article, written with its registration.
+pub(crate) struct InitialUnits {
+    pack_rule: Option<article_pack_rules::Record>,
+    roles: Record,
+}
+
+fn scale(increment: &str) -> u8 {
+    increment.split_once('.').map_or(0, |(_, fraction)| {
+        u8::try_from(fraction.len()).unwrap_or(u8::MAX)
+    })
+}
+
+impl RegisterUnits {
+    /// The unit codes that must be known in scope.
+    pub(crate) fn codes(&self) -> Vec<&str> {
+        let mut codes = vec![self.stock.unit.as_str()];
+        codes.extend(self.purchase.as_ref().map(|p| p.0.unit.as_str()));
+        codes.extend(self.sales.as_ref().map(|s| s.0.unit.as_str()));
+        codes
+    }
+
+    pub(crate) fn has_purchase(&self) -> bool {
+        self.purchase.is_some()
+    }
+
+    /// Validates with the same rules as a unit role revision.
+    pub(crate) fn resolve(self, scope: Scope, id: Uuid) -> Result<InitialUnits, &'static str> {
+        if !valid_code(&self.stock.unit) || !valid_positive_decimal(&self.stock.increment, SCALE) {
+            return Err("Invalid stock unit or increment");
+        }
+        let (pack_rule, purchase, binding) = match self.purchase {
+            Some(InitialPurchaseInput(input)) => {
+                if !valid_positive_decimal(&input.increment, SCALE) {
+                    return Err("Invalid purchase increment");
+                }
+                let (record, binding) = article_pack_rules::initial(
+                    scope,
+                    id,
+                    input.unit,
+                    scale(&input.increment),
+                    self.stock.unit.clone(),
+                    input.stock_per_unit,
+                    scale(&self.stock.increment),
+                )?;
+                let purchase = PurchaseInput(PurchaseOverride {
+                    pack_rule_revision: 1,
+                    increment: input.increment,
+                });
+                (Some(record), Some(purchase), Some(binding))
+            }
+            None => (None, None, None),
+        };
+        let revise = Revise {
+            expected_revision: 0,
+            stock: self.stock,
+            purchase,
+            sales: self.sales,
+        };
+        let roles = revise.resolve(scope, id, 1, binding)?;
+        Ok(InitialUnits {
+            pack_rule,
+            roles: Record {
+                roles,
+                schema_version: SCHEMA_VERSION,
+                recorded_by: scope.actor,
+                recorded_at: DateTime::now(),
+            },
+        })
+    }
+}
+
+/// Writes the initial units inside the caller's registration transaction.
+pub(crate) async fn insert_in(
+    database: &Database,
+    units: &InitialUnits,
+    session: &mut mongodb::ClientSession,
+) -> mongodb::error::Result<()> {
+    if let Some(rule) = &units.pack_rule {
+        article_pack_rules::insert_in(database, rule, session).await?;
+    }
+    collection(database)
+        .insert_one(&units.roles)
+        .session(session)
+        .await
+        .map(|_| ())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -369,6 +482,55 @@ pub(crate) async fn revise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn initial(json: serde_json::Value) -> Result<InitialUnits, &'static str> {
+        let RegisterUnitsBody(units) = serde_json::from_value(json).unwrap();
+        let scope = Scope {
+            tenant: Uuid::new_v4(),
+            organization: Uuid::new_v4(),
+            actor: Uuid::new_v4(),
+        };
+        units.resolve(scope, Uuid::new_v4())
+    }
+
+    #[test]
+    fn registration_units_write_the_first_pack_rule_and_roles() {
+        let units = initial(serde_json::json!({
+            "stock": {"unit": "EA"},
+            "purchase": {"unit": "CASE", "stock_per_unit": "12"},
+            "sales": {"unit": "PACK", "stock_per_unit": "6"},
+        }))
+        .unwrap();
+        let roles = serde_json::to_value(&units.roles.roles).unwrap();
+        assert_eq!(roles["revision"], 1);
+        assert_eq!(
+            roles["purchase"],
+            serde_json::json!({"unit": "CASE", "increment": "1", "stock_per_unit": "12"})
+        );
+        assert_eq!(
+            roles["sales"],
+            serde_json::json!({"unit": "PACK", "increment": "1", "stock_per_unit": "6"})
+        );
+        let rule = serde_json::to_value(units.pack_rule.unwrap()).unwrap();
+        assert_eq!(
+            roles["purchase_pack_rule"]["rule_id"],
+            rule["rule"]["rule_id"]
+        );
+
+        let plain =
+            initial(serde_json::json!({"stock": {"unit": "KG", "increment": "0.001"}})).unwrap();
+        assert!(plain.pack_rule.is_none());
+        assert!(plain.roles.roles.purchase == plain.roles.roles.stock.inherited());
+
+        for rejected in [
+            serde_json::json!({"stock": {"unit": "EA"}, "purchase": {"unit": "EA", "stock_per_unit": "1"}}),
+            serde_json::json!({"stock": {"unit": "EA"}, "purchase": {"unit": "CASE", "stock_per_unit": "0.5"}}),
+            serde_json::json!({"stock": {"unit": "EA"}, "sales": {"unit": "BAG", "stock_per_unit": "0.5"}}),
+            serde_json::json!({"stock": {"unit": "ea"}}),
+        ] {
+            assert!(initial(rejected.clone()).is_err(), "{rejected}");
+        }
+    }
 
     #[test]
     fn exact_conversions_respect_the_configured_stock_increment() {

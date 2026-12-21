@@ -123,6 +123,25 @@ def main():
     assert plain["stock"] == {"unit": "EA", "increment": "1"}
     assert plain["sales"] == {"unit": "BAG", "increment": "1", "stock_per_unit": "1"}
     assert call(case_path) == (200, roles)
+
+    # Units given with the registration become the first pack rule and unit roles in one step.
+    at_registration = fixture["at_registration"]
+    command = {**at_registration["request"], "sku": f"ROLE-{uuid4().hex[:16].upper()}"}
+    steward = token(subject="synthetic-article-steward")  # May register, but not write units.
+    assert call("/v1/articles:register", command, bearer=steward)[0] == 403
+    for invalid in ({"stock": {"unit": "EA"}, "purchase": {"unit": "CASE", "stock_per_unit": "0.5"}},
+                    {"stock": {"unit": missing}}):
+        assert call("/v1/articles:register", {**command, "units": invalid})[0] == 422
+    status, registered = call("/v1/articles:register", command)
+    assert status == 201, (status, registered)
+    path = f"/v1/articles/{registered['id']}"
+    status, pack = call(f"{path}/purchase-pack-rule")
+    assert status == 200 and pack["revision"] == 1 and pack["purchase_unit"] == "CASE", (status, pack)
+    expected = deepcopy(at_registration["roles"])
+    expected.update(article_id=registered["id"], purchase_pack_rule={"rule_id": pack["rule_id"], "revision": 1})
+    assert call(f"{path}/unit-roles") == (200, expected)
+    status, units = call("/v1/units", extra_headers={"Accept-Language": "de-DE,de;q=0.9"})
+    assert status == 200 and {"code": "CASE", "name": "Karton", "standard": True} in units["units"], units
     print("Article unit roles retained exact conversion, defaults, scoped isolation and optimistic revisions")
 
 

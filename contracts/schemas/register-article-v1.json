@@ -7,6 +7,52 @@
   "properties": {
     "sku": { "type": "string", "minLength": 1, "maxLength": 32, "not": { "pattern": "[^A-Z0-9-]" } },
     "name": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "[^\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]", "not": { "pattern": "[\\u0000-\\u001f\\u007f]" } },
-    "lifecycle": { "type": "string", "enum": ["draft", "active"], "default": "active" }
+    "lifecycle": { "type": "string", "enum": ["draft", "active"], "default": "active" },
+    "units": {
+      "description": "First unit roles, written with the registration. Needs master-data.article-unit-roles.write, and master-data.article-pack-rule.write with a purchase unit. Without it the Article has no unit roles yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stock"],
+      "properties": {
+        "stock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit"],
+          "properties": {
+            "unit": { "$ref": "#/$defs/unit" },
+            "increment": { "$ref": "#/$defs/positive", "default": "1" }
+          }
+        },
+        "purchase": {
+          "description": "A purchase unit other than the stock unit, saved as the Article's first pack rule.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit", "stock_per_unit"],
+          "properties": {
+            "unit": { "$ref": "#/$defs/unit" },
+            "increment": { "$ref": "#/$defs/positive", "default": "1" },
+            "stock_per_unit": { "$ref": "#/$defs/positive", "description": "Stock quantity per one purchase unit, e.g. 12 EA per CASE." }
+          }
+        },
+        "sales": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit"],
+          "properties": {
+            "unit": { "$ref": "#/$defs/unit" },
+            "increment": { "$ref": "#/$defs/positive", "default": "1" },
+            "stock_per_unit": { "$ref": "#/$defs/positive", "default": "1" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "unit": { "type": "string", "pattern": "^[A-Z][A-Z0-9-]{0,15}(?![\\s\\S])" },
+    "positive": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,17})(\\.[0-9]{0,5}[1-9])?(?![\\s\\S])",
+      "not": { "const": "0" }
+    }
   }
 }

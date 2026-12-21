@@ -972,7 +972,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: registerArticle
-      description: Register a unique SKU in the authenticated scope. A repeated SKU returns 409. The optional lifecycle is draft or active (default); any other state is a 422 and is reached with changeArticleLifecycle. Request bodies are limited to 4096 bytes.
+      description: Register a unique SKU in the authenticated scope. A repeated SKU returns 409. The optional lifecycle is draft or active (default); any other state is a 422 and is reached with changeArticleLifecycle. Optional units write the first unit roles (and, for a purchase unit, the first pack rule) in the same transaction; they need master-data.article-unit-roles.write (and master-data.article-pack-rule.write) besides master-data.article.register, otherwise 403. Request bodies are limited to 4096 bytes.
       requestBody:
         required: true
         content:
@@ -2088,13 +2088,54 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+  /v1/units:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listUnits
+      description: The standard units every service knows, then the units registered in the authenticated scope. Standard names follow Accept-Language (German or English); a registered unit is named by its code. Requires master-data.unit.read.
+      parameters:
+        - in: header
+          name: Accept-Language
+          required: false
+          schema: { type: string, maxLength: 256 }
+      responses:
+        '200':
+          description: Units in display order.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [units]
+                properties:
+                  units:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [code, name, standard]
+                      properties:
+                        code: { $ref: '#/components/schemas/PackUnitCode' }
+                        name: { type: string, minLength: 1 }
+                        standard: { type: boolean }
+              example:
+                units:
+                  - { code: EA, name: Stück, standard: true }
+                  - { code: CASE, name: Karton, standard: true }
+                  - { code: SYN-DRUM, name: SYN-DRUM, standard: false }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/units:register:
     parameters:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: registerUnit
-      description: Register a local unit code unique within the authenticated tenant and organization.
+      description: Register a local unit code unique within the authenticated tenant and organization. Standard units (EA, KG, CASE, ...) are known without registering them.
       requestBody:
         required: true
         content:

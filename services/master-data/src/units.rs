@@ -6,9 +6,10 @@ use crate::{
 use axum::{
     Extension, Json,
     extract::{Path, State, rejection::JsonRejection},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use nabs_values::{STANDARD_UNITS, StandardUnit};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -108,6 +109,55 @@ pub(crate) async fn register(
         Err(InsertError::Conflict) => problem(StatusCode::CONFLICT, "Unit code already registered"),
         Err(InsertError::Database(error)) => unavailable("register_unit", error),
     }
+}
+
+#[derive(Serialize)]
+struct CatalogEntry {
+    code: String,
+    name: String,
+    standard: bool,
+}
+
+/// The standard units first, then the units registered in scope, named in the
+/// `Accept-Language` language (German or English; unregistered names are the code).
+pub(crate) async fn list(
+    State(store): State<Store>,
+    Extension(scope): Extension<Scope>,
+    headers: HeaderMap,
+) -> Response {
+    let language = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split([',', ';']).next())
+        .unwrap_or_default()
+        .trim();
+    let registered = match store.registered_unit_codes(scope, 500).await {
+        Ok(codes) => codes,
+        Err(error) => return unavailable("list_units", error),
+    };
+    let mut units: Vec<CatalogEntry> = STANDARD_UNITS
+        .iter()
+        .map(|unit| CatalogEntry {
+            code: unit.code.to_owned(),
+            name: unit.name(language).to_owned(),
+            standard: true,
+        })
+        .collect();
+    units.extend(
+        registered
+            .into_iter()
+            .filter(|code| StandardUnit::find(code).is_none())
+            .map(|code| CatalogEntry {
+                name: code.clone(),
+                code,
+                standard: false,
+            }),
+    );
+    (
+        [(header::VARY, "Accept-Language")],
+        Json(serde_json::json!({ "units": units })),
+    )
+        .into_response()
 }
 
 pub(crate) async fn find(
