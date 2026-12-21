@@ -779,6 +779,29 @@ async fn assess(
                     assemblies: result.assemblies,
                 });
             }
+            Err(error @ ExplodeError::Missing(_)) => {
+                // Name every subassembly below that is still a draft, so all outstanding
+                // releases show at once; a revision that does not exist at all is said so.
+                let working = working_recipes(app, scope, draft.pinned().collect()).await?;
+                let mut waiting: Vec<&Key> = working
+                    .keys()
+                    .filter(|key| !recipes.contains_key(*key))
+                    .collect();
+                waiting.sort();
+                for (sku, revision) in &waiting {
+                    issues.push(Issue::error(
+                        "missing_assembly",
+                        Some(sku.as_str()),
+                        format!("Subassembly {sku}/{revision} is still a draft; release it first"),
+                    ));
+                }
+                if let ExplodeError::Missing(key) = &error
+                    && !working.contains_key(key)
+                {
+                    let (code, sku, detail) = describe(&error);
+                    issues.push(Issue::error(code, sku.as_deref(), detail));
+                }
+            }
             Err(error) => {
                 let (code, sku, detail) = describe(&error);
                 issues.push(Issue::error(code, sku.as_deref(), detail));
