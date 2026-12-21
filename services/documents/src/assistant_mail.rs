@@ -9,7 +9,9 @@
 //! A mail is only taken when the receiving server's `Authentication-Results` say SPF or DKIM
 //! passed and neither failed. The answer goes to the listed address only; `Reply-To` is
 //! ignored. Unknown senders are ignored, failed checks rejected; both are kept in the log
-//! without a reply. Only the text of the mail and its attachments is kept, never the bytes.
+//! without a reply. Of a listed sender's mail the text is kept, and each accepted attachment
+//! becomes a document in that person's inbox, so a record made from it keeps the real file.
+//! Of any other mail nothing but the log line is kept.
 use crate::{
     http::{App, Reply, db_error, invalid, json, not_found, parse_json, require},
     mail::{self, Mailbox},
@@ -80,6 +82,9 @@ struct AttachmentText {
     media_type: String,
     /// Extracted text; null for a file without text (an image) or one the intake refused.
     text: Option<String>,
+    /// The document in the sender's inbox that keeps the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,21 +296,36 @@ pub(crate) async fn take(app: &App, mailbox: &Mailbox, bytes: Vec<u8>) -> Result
         },
     };
     let mut attachments = Vec::new();
-    if state == RequestState::Accepted {
-        for item in parsed.items {
-            let (media_type, text) = match item.verdict {
-                Ok((kind, data)) => (
-                    kind.media_type().to_owned(),
-                    crate::mail_search::attachment_text(kind, &data)
-                        .await
-                        .map(|text| clip(&text, MAX_ATTACHMENT_TEXT)),
-                ),
-                Err(_) => (item.declared_type, None),
+    if let Some(sender) = sender.as_ref().filter(|_| state == RequestState::Accepted) {
+        for (index, item) in parsed.items.into_iter().enumerate() {
+            let (media_type, text, document_id) = match item.verdict {
+                Ok((kind, data)) => {
+                    let document_id = file(
+                        app,
+                        mailbox,
+                        sender,
+                        &parsed.message_id,
+                        index,
+                        &item.file_name,
+                        kind.media_type(),
+                        &data,
+                    )
+                    .await?;
+                    (
+                        kind.media_type().to_owned(),
+                        crate::mail_search::attachment_text(kind, &data)
+                            .await
+                            .map(|text| clip(&text, MAX_ATTACHMENT_TEXT)),
+                        document_id,
+                    )
+                }
+                Err(_) => (item.declared_type, None, None),
             };
             attachments.push(AttachmentText {
                 file_name: item.file_name,
                 media_type,
                 text,
+                document_id,
             });
         }
     }
@@ -351,6 +371,116 @@ pub(crate) async fn take(app: &App, mailbox: &Mailbox, bytes: Vec<u8>) -> Result
         }
     }
     Ok(())
+}
+
+/// One accepted attachment as a document in the sender's inbox, owned by the person the
+/// address is tied to. Its id comes from the mail and the attachment's place in it, so a mail
+/// read again after a failure finds the same document. `None` for a type Documents does not
+/// keep (an e-invoice XML); its text stays with the request.
+#[allow(clippy::too_many_arguments)]
+async fn file(
+    app: &App,
+    mailbox: &Mailbox,
+    sender: &Sender,
+    message_id: &str,
+    index: usize,
+    file_name: &str,
+    media_type: &str,
+    bytes: &[u8],
+) -> Result<Option<String>, &'static str> {
+    use crate::model::{
+        AuditRecord, CurrentVersion, DocumentRecord, VersionRecord, search_terms, title,
+    };
+    const DOWN: &str = "The Documents store is unavailable";
+    if !crate::content::MEDIA_TYPES.contains(&media_type) || bytes.is_empty() {
+        return Ok(None);
+    }
+    let name =
+        crate::model::file_name(file_name).unwrap_or_else(|_| format!("attachment-{}", index + 1));
+    let title = title(&name).unwrap_or_else(|_| format!("attachment-{}", index + 1));
+    let seed = <sha2::Sha256 as sha2::Digest>::digest(
+        format!(
+            "{}:{}:{message_id}:{index}",
+            mailbox.tenant_id, mailbox.organization_id
+        )
+        .as_bytes(),
+    );
+    let mut random = [0u8; 16];
+    random.copy_from_slice(&seed[..16]);
+    let document_id = uuid::Builder::from_random_bytes(random)
+        .into_uuid()
+        .to_string();
+    let key = format!(
+        "{}/{}/inbox/{document_id}",
+        mailbox.tenant_id, mailbox.organization_id
+    );
+    match app.storage.put_new(&key, media_type, bytes.to_vec()).await {
+        Ok(()) | Err(crate::storage::StorageError::Exists) => {}
+        Err(_) => return Err(DOWN),
+    }
+    let scope = Scope {
+        tenant: mailbox.tenant_id,
+        organization: mailbox.organization_id,
+        actor: sender.user_id,
+    };
+    let now = DateTime::now();
+    let actor = sender.user_id.to_string();
+    let version = VersionRecord {
+        id: format!("{document_id}:1"),
+        tenant_id: mailbox.tenant_id.to_string(),
+        organization_id: mailbox.organization_id.to_string(),
+        document_id: document_id.clone(),
+        version: 1,
+        file_name: name.clone(),
+        media_type: media_type.to_owned(),
+        size_bytes: bytes.len() as i64,
+        sha256: crate::content::sha256_hex(bytes),
+        storage_key: key,
+        upload_id: String::new(),
+        released_at: now,
+        released_by: actor.clone(),
+        released_by_name: sender.name.clone(),
+    };
+    let document = DocumentRecord {
+        id: document_id.clone(),
+        tenant_id: mailbox.tenant_id.to_string(),
+        organization_id: mailbox.organization_id.to_string(),
+        title_key: title.to_lowercase(),
+        search_terms: search_terms(&title, &name),
+        title,
+        description: None,
+        category: None,
+        revision: 1,
+        current_version: 1,
+        current: CurrentVersion {
+            file_name: name,
+            media_type: media_type.to_owned(),
+            size_bytes: version.size_bytes,
+            released_at: Some(now),
+            released_by: Some(actor.clone()),
+            released_by_name: sender.name.clone(),
+        },
+        links: Vec::new(),
+        link_keys: Vec::new(),
+        created_at: now,
+        created_by: actor.clone(),
+        updated_at: now,
+        updated_by: actor,
+        received_from: Some(sender.address.clone()),
+    };
+    let entry = AuditRecord::new(
+        scope,
+        &document_id,
+        Some(1),
+        "version.release",
+        "received",
+        Some("mail to the assistant"),
+    );
+    app.store
+        .receive(&document, &version, &entry)
+        .await
+        .map_err(|_| DOWN)?;
+    Ok(Some(document_id))
 }
 
 fn link(id: &str) -> Option<String> {

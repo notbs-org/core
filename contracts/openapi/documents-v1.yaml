@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.18.0
-  description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
+  version: 1.19.0
+  description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed. A document uploaded without references waits in the inbox; only its owner (the uploader, or the person a mail to the assistant came from) and callers with documents.inbox.manage see, file or delete it; adding the first reference files it.
 security:
   - AccessToken: []
 paths:
@@ -12,7 +12,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: stageDocumentUpload
-      description: Requires documents.upload and owner read and attach authorization for every proposed or current reference. Declares a new document or a new version and its expected checksum, size and media type. A repeated command_id with the identical declaration returns the original upload with 200 after authorization; a different declaration returns 409. A new version needs an unchanged current version. Replaying a released upload requires current owner read authorization.
+      description: Requires documents.upload and owner read and attach authorization for every proposed or current reference. A new document without references goes to the caller's inbox. Declares a new document or a new version and its expected checksum, size and media type. A repeated command_id with the identical declaration returns the original upload with 200 after authorization; a different declaration returns 409. A new version needs an unchanged current version. Replaying a released upload requires current owner read authorization.
       requestBody:
         required: true
         content:
@@ -86,7 +86,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     get:
       operationId: listDocuments
-      description: Requires documents.document.read. Listing the whole scope also requires documents.directory.read; filtering by an entity requires owner read authorization for that entity. In either mode, rows require current owner read authorization for all of their references. Text search matches word prefixes of the title and current file name. Follow next_cursor even after a short or empty page; each page scans a bounded number of candidates. The opaque cursor is bound to the actor, scope and filters and expires after 15 minutes.
+      description: Requires documents.document.read. Listing the whole scope also requires documents.directory.read; filtering by an entity requires owner read authorization for that entity. In either mode, rows require current owner read authorization for all of their references. Documents in the inbox are not listed here (see listInboxDocuments). Text search matches word prefixes of the title and current file name. Follow next_cursor even after a short or empty page; each page scans a bounded number of candidates. The opaque cursor is bound to the actor, scope and filters and expires after 15 minutes.
       parameters:
         - in: query
           name: q
@@ -208,6 +208,29 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/DocumentSearchStatus' }
         default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/inbox:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listInboxDocuments
+      description: Requires documents.document.read. Documents not yet filed to any record, newest first. The caller's own; with documents.inbox.manage everyone's. next_cursor is always null; file or delete documents to see older ones.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: The inbox
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Document' } }
+                  next_cursor: { type: 'null' }
+        default: { $ref: '#/components/responses/Failure' }
   /v1/documents/{id}:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -215,9 +238,21 @@ paths:
       - $ref: '#/components/parameters/Id'
     get:
       operationId: getDocument
-      description: Requires documents.document.read and current owner read authorization for every reference. Otherwise the document is reported as not found or the owner is reported as unavailable.
+      description: Requires documents.document.read and current owner read authorization for every reference; for a document in the inbox, being its owner or documents.inbox.manage. Otherwise the document is reported as not found or the owner is reported as unavailable.
       responses:
         '200': { $ref: '#/components/responses/Document' }
+        default: { $ref: '#/components/responses/Failure' }
+    delete:
+      operationId: deleteInboxDocument
+      description: Requires documents.upload; the document's owner or documents.inbox.manage. Deletes a document that is still in the inbox, with its versions, search text and files. A document filed to a record cannot be deleted (409).
+      parameters:
+        - in: query
+          name: expected_revision
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '204': { description: Deleted }
+        '409': { description: The revision is stale or the document is filed to a record }
         default: { $ref: '#/components/responses/Failure' }
     patch:
       operationId: updateDocumentMetadata
@@ -278,7 +313,8 @@ paths:
         and rejected (check failed, automatic mail), each with its reason; without it only the caller's own
         accepted requests. An accepted request gets one answer to the listed address (never Reply-To) with
         a link to open it; the assistant prepares proposals only when the person opens it, with their own
-        rights. Only the text of the mail and its attachments is kept.
+        rights. The text of the mail is kept; each accepted attachment becomes a document in that person's
+        inbox (attachments_text[].document_id), so a record made from it keeps the file.
       parameters:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: open, in: query, description: Only accepted requests not yet marked done, schema: { type: boolean, default: false } }
@@ -396,7 +432,7 @@ paths:
       - $ref: '#/components/parameters/Id'
     post:
       operationId: addDocumentLink
-      description: Requires documents.link.write and owner read and attach authorization for all current references and the new reference. Adding an existing reference with the current revision is idempotent. A document has at most 10 references.
+      description: Requires documents.link.write and owner read and attach authorization for all current references and the new reference. For a document in the inbox, the caller must be its owner or have documents.inbox.manage; the first reference files it and it leaves the inbox. Adding an existing reference with the current revision is idempotent. A document has at most 10 references.
       requestBody:
         required: true
         content:
@@ -1021,6 +1057,7 @@ components:
               file_name: { type: string }
               media_type: { type: string }
               text: { oneOf: [{ type: string }, { type: 'null' }] }
+              document_id: { type: string, format: uuid, description: 'The document in the sender''s inbox that keeps the file; absent for a file Documents does not keep (an XML e-invoice).' }
     MailEndpoint:
       type: object
       required: [host, port, tls, user]
@@ -1517,13 +1554,13 @@ components:
         id: { type: string, format: uuid }
     NewDocument:
       type: object
-      required: [title, references]
+      required: [title]
       additionalProperties: false
       properties:
         title: { type: string, minLength: 1, maxLength: 200 }
         description: { type: string, minLength: 1, maxLength: 2000 }
         category: { $ref: '#/components/schemas/CategoryCode' }
-        references: { type: array, minItems: 1, maxItems: 10, items: { $ref: '#/components/schemas/Reference' } }
+        references: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/Reference' }, description: Without references the document waits in the uploader's inbox. }
     StageUpload:
       type: object
       required: [command_id, file_name, media_type, size_bytes, sha256]
@@ -1610,9 +1647,10 @@ components:
               oneOf:
                 - { type: string }
                 - { type: 'null' }
-        references: { type: array, items: { $ref: '#/components/schemas/LinkedReference' } }
+        references: { type: array, items: { $ref: '#/components/schemas/LinkedReference' }, description: Empty while the document waits in the inbox. }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        received_from: { type: string, description: The mail address a file from the assistant mailbox came from. }
     DocumentSearch:
       type: object
       required: [query]

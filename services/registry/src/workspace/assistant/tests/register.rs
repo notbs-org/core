@@ -8,6 +8,8 @@ const DOCUMENT_ID: &str = "00000000-0000-4000-8000-0000000000e1";
 const ARTICLE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
 const NEW_ID: &str = "00000000-0000-4000-8000-0000000000a9";
 const SUPPLIER_ID: &str = "00000000-0000-4000-8000-0000000000b9";
+const REQUEST_ID: &str = "00000000-0000-4000-8000-0000000000c1";
+const PICTURE_ID: &str = "00000000-0000-4000-8000-0000000000e2";
 const PERMISSIONS: [&str; 7] = [
     "master-data.article.read",
     "master-data.article.register",
@@ -33,6 +35,16 @@ fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
             ("GET", path) if path == format!("/v1/documents/{DOCUMENT_ID}") => {
                 (200, json!({"id": DOCUMENT_ID, "revision": 4}))
             }
+            ("GET", path) if path == format!("/v1/documents/{PICTURE_ID}") => {
+                (200, json!({"id": PICTURE_ID, "revision": 1}))
+            }
+            ("GET", path) if path == format!("/v1/documents/assistant/requests/{REQUEST_ID}") => (
+                200,
+                json!({"subject": "Lege Artikel SM-48 Servomotor an", "text": "",
+                       "from": "boss@example.test",
+                       "attachments_text": [{"file_name": "servo.jpg", "media_type": "image/jpeg",
+                                             "text": null, "document_id": PICTURE_ID}]}),
+            ),
             ("GET", "/v1/tags") => (
                 200,
                 json!({"items": [{"name": "Antrieb", "color": "blue"},
@@ -164,6 +176,33 @@ async fn a_supplier_quotation_becomes_an_article_with_price_supplier_tags_and_it
     assert_eq!(
         written[3].1,
         json!({"expected_revision": 4, "reference": {"kind": "article", "id": NEW_ID}})
+    );
+}
+
+#[tokio::test]
+async fn a_mailed_picture_is_filed_at_the_article_made_with_it() {
+    let owner = serve(owners()).await;
+    let gateway = Gateway::start_with_config(&PERMISSIONS, config(&owner), None).await;
+    let goal = json!({"text": "Mail an den Assistenten", "mode": "assistant_v1",
+                      "allow_model": false, "request_id": REQUEST_ID});
+    let (status, body) = gateway.send(TENANT, &goal).await;
+    assert_eq!(status, 200, "{body}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "article_registration", "{body}");
+    assert_eq!(
+        proposal["details"]["source"],
+        json!({"kind": "document", "id": PICTURE_ID, "label": "Lege Artikel SM-48 Servomotor an"})
+    );
+    assert!(writes(&owner).is_empty());
+    let (status, result) = confirm(&gateway, proposal["confirm"].as_str().unwrap()).await;
+    assert_eq!(status, 201, "{result}");
+    let written = writes(&owner);
+    assert_eq!(
+        written.last(),
+        Some(&(
+            format!("/v1/documents/{PICTURE_ID}/links"),
+            json!({"expected_revision": 1, "reference": {"kind": "article", "id": NEW_ID}})
+        ))
     );
 }
 

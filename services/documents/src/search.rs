@@ -418,7 +418,8 @@ async fn visible(
     Ok((passages, incomplete))
 }
 
-/// The document read rule: every current reference must be readable to the caller.
+/// The document read rule: every current reference must be readable to the caller; a
+/// document in the inbox only to its owner and whoever looks after everyone's inbox.
 async fn readable(
     app: &App,
     headers: &HeaderMap,
@@ -426,7 +427,10 @@ async fn readable(
     record: &DocumentRecord,
     verdicts: &mut HashMap<String, Verdict>,
 ) -> Verdict {
-    let Some(references) = record.references().filter(|refs| !refs.is_empty()) else {
+    if record.in_inbox() {
+        return crate::uploads::inbox_access(app, headers, scope, record);
+    }
+    let Some(references) = record.references() else {
         return Verdict::Hidden;
     };
     for entity in references {

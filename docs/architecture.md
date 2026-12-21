@@ -21,7 +21,7 @@ flowchart LR
 | sales | Quotations, orders, order confirmation, dispatch |
 | procurement | Purchase proposals, supplier quotes, purchase orders |
 | inventory | Warehouse, stock ledger, reservations, goods receipt, shortages |
-| documents | Files and versions, private downloads and company mail |
+| documents | Files and versions, the inbox of files not yet filed, private downloads and company mail |
 | registry | Assistant: questions in natural language, proposals and notifications; users and roles |
 | diagnostics | Health and logs; previews and confirmation of host agent actions |
 | article-delivery | Article event relay and receipt consumer |
@@ -34,6 +34,16 @@ The assistant is the main way to use nabs. It turns a question ("What is missing
 with the facts it used. For changes it prepares a command; nothing is written until a permitted
 person confirms it. A language model is optional: deterministic search and direct navigation work
 without one, and the operator chooses a local or remote model.
+
+## Documents and the inbox
+
+A document is readable to whoever may read every record it is filed to; Documents asks each
+record's owner with the caller's own token. A file that belongs to no record yet (uploaded on its
+own, given to the assistant in the chat, or attached to a mail to the assistant) waits in the
+**inbox** of the person it came from (`GET /v1/documents/inbox`). Only that person and whoever has
+`documents.inbox.manage` see it, file it to a record (the first reference moves it out) or delete
+it. Its text is indexed like any other document, so the assistant can prepare an article or
+partner from it; confirming files the document at the new record.
 
 ## Record files
 

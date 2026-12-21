@@ -2,8 +2,8 @@
 use crate::{
     content::sha256_hex,
     http::{
-        App, Reply, conflict, db_error, invalid, json, not_found, parse_json, parse_uuid, require,
-        unavailable,
+        App, INBOX_MANAGE, Reply, conflict, db_error, invalid, json, not_found, parse_json,
+        parse_uuid, require, unavailable,
     },
     model::{
         AuditRecord, AuditView, CategoryRecord, CategoryView, DocumentRecord, DocumentView, Entity,
@@ -19,6 +19,7 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
 };
 use mongodb::bson::{Bson, DateTime, Document, doc};
 use nabs_identity::Scope;
@@ -120,8 +121,9 @@ pub(crate) async fn directory(
         }
         (None, None) => {
             // Without an owner-authorized entity the whole scope is listed, which
-            // needs its own explicit grant.
+            // needs its own explicit grant. Documents in the inbox are listed there.
             require(&app, &headers, "documents.directory.read")?;
+            all.push(doc! { "link_keys.0": { "$exists": true } });
         }
         _ => {
             return Err(bad_request(
@@ -269,6 +271,86 @@ pub(crate) async fn directory(
             next_cursor,
         },
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InboxQuery {
+    limit: Option<i64>,
+}
+
+/// `GET /v1/documents/inbox`: documents not yet filed to a record, newest first: the
+/// caller's own, or everyone's with `documents.inbox.manage`.
+pub(crate) async fn inbox(
+    State(app): State<App>,
+    Extension(scope): Extension<Scope>,
+    headers: HeaderMap,
+    query: Result<Query<InboxQuery>, QueryRejection>,
+) -> Reply {
+    let Query(query) = query.map_err(|_| bad_request("Invalid query parameters"))?;
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(bad_request("limit must be between 1 and 100"));
+    }
+    let mut filter = scoped(scope);
+    filter.insert("link_keys", doc! { "$size": 0 });
+    if require(&app, &headers, INBOX_MANAGE).is_err() {
+        filter.insert("created_by", scope.actor.to_string());
+    }
+    let items = app
+        .store
+        .list_documents(filter, doc! { "created_at": -1, "_id": -1 }, limit)
+        .await
+        .map_err(db_error)?;
+    let items: Vec<DocumentView> = items.iter().map(DocumentView::from).collect();
+    Ok(json(
+        StatusCode::OK,
+        &Page {
+            items,
+            next_cursor: None,
+        },
+    ))
+}
+
+/// `DELETE /v1/documents/{id}`: removes a document from the inbox with its versions,
+/// text and file. A document filed to a record stays; it is kept with the record.
+pub(crate) async fn delete_document(
+    State(app): State<App>,
+    Extension(scope): Extension<Scope>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Reply {
+    let expected_revision: i64 = query
+        .get("expected_revision")
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| bad_request("expected_revision is required"))?;
+    let record = load(&app, &headers, scope, &id).await?;
+    if !record.in_inbox() {
+        return Err(conflict(
+            "Only a document in the inbox can be deleted; this one is filed to a record",
+        ));
+    }
+    if record.revision != expected_revision {
+        return Err(conflict("The document revision is stale"));
+    }
+    let entry = AuditRecord::new(scope, &record.id, None, "document.delete", "deleted", None);
+    let Some(keys) = app
+        .store
+        .delete_inbox_document(scope, &record.id, expected_revision, &entry)
+        .await
+        .map_err(db_error)?
+    else {
+        return Err(conflict(
+            "The document revision is stale or the document was filed meanwhile",
+        ));
+    };
+    for key in keys {
+        if app.storage.delete(&key).await.is_err() {
+            tracing::warn!("The file of a deleted document could not be removed");
+        }
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn load(app: &App, headers: &HeaderMap, scope: Scope, id: &str) -> Reply<DocumentRecord> {

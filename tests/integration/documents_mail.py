@@ -517,7 +517,7 @@ def exercise_assistant(call, ports):
         {"address": "not mail", "user_id": person}]}, scope=NO_MAILBOX)
     call.fails(403, "GET", "/v1/documents/assistant/senders", who="reader")
 
-    def send(sender, subject, results, reply_to=None):
+    def send(sender, subject, results, reply_to=None, attachment=None):
         message = EmailMessage()
         message["From"], message["To"], message["Subject"] = sender, "assistant@example.test", subject
         message["Message-ID"] = f"<{uuid4().hex}@example.test>"
@@ -526,11 +526,15 @@ def exercise_assistant(call, ports):
         if reply_to:
             message["Reply-To"] = reply_to
         message.set_content(f"{subject}\n\n-- \nSynthetic signature")
+        if attachment:
+            message.add_attachment(attachment, maintype="application", subtype="pdf",
+                                   filename="datenblatt.pdf")
         with smtplib.SMTP("127.0.0.1", ports["smtp"], timeout=10) as smtp:
             smtp.send_message(message)
 
+    sheet = doc.pdf("Servomotor SM-48 Datenblatt", pad=20)
     send("boss@example.test", "Angebot wie SQ-12", "spf=pass smtp.mailfrom=example.test; dkim=pass",
-         reply_to=ADDRESS)
+         reply_to=ADDRESS, attachment=sheet)
     send("boss@example.test", "Angebot wie SQ-13", "spf=fail smtp.mailfrom=example.test")
     send("stranger@example.test", "Angebot wie SQ-14", "spf=pass smtp.mailfrom=example.test")
 
@@ -544,6 +548,15 @@ def exercise_assistant(call, ports):
     assert items["Angebot wie SQ-14"]["state"] == "ignored" and items["Angebot wie SQ-14"]["user_id"] is None
     detail = call.ok(200, "GET", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)
     assert detail["text"].startswith("Angebot wie SQ-12"), detail
+    # The attachment waits as a document in the sender's person's inbox, with the real file.
+    (kept,) = detail["attachments_text"]
+    inbox = call.ok(200, "GET", "/v1/documents/inbox", scope=NO_MAILBOX)["items"]
+    (filed,) = [item for item in inbox if item["document_id"] == kept["document_id"]]
+    assert filed["references"] == [] and filed["received_from"] == "boss@example.test", filed
+    assert filed["current"]["file_name"] == "datenblatt.pdf", filed
+    assert filed["current"]["released_by"] == person and filed["current"]["released_by_name"] == "Synthetic Boss"
+    _, status, _, body = call.download(kept["document_id"], 1, scope=NO_MAILBOX)
+    assert status == 200 and body == sheet
     call.fails(404, "GET", f"{listing}/{items['Angebot wie SQ-14']['id']}", scope=SCOPE_A)
 
     # The answer goes to the listed address, never to Reply-To.

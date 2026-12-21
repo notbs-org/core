@@ -141,6 +141,7 @@
     {"id": "documents.metadata.write", "area": "documents", "label": "Edit document details", "de": "Dokumentangaben bearbeiten"},
     {"id": "documents.tag.assign", "area": "documents", "label": "Tag documents", "de": "Tags an Dokumente vergeben"},
     {"id": "documents.link.write", "area": "documents", "label": "Attach documents to records", "de": "Dokumente an Vorgänge anhängen"},
+    {"id": "documents.inbox.manage", "area": "documents", "label": "See and file everyone's inbox documents", "de": "Eingang aller sehen und einsortieren"},
     {"id": "documents.category.manage", "area": "documents", "label": "Manage document categories", "de": "Dokumentkategorien verwalten"},
     {"id": "documents.audit.read", "area": "documents", "label": "View the document history", "de": "Dokumentverlauf ansehen"},
     {"id": "documents.mail.read", "area": "documents", "label": "Read company mail", "de": "Firmen-E-Mails lesen"},

@@ -220,14 +220,24 @@ pub(crate) struct DocumentRecord {
     pub(crate) links: Vec<Link>,
     pub(crate) link_keys: Vec<String>,
     pub(crate) created_at: DateTime,
+    /// The owner of a document in the inbox: who uploaded it, or the person a mail to the
+    /// assistant came from.
     pub(crate) created_by: String,
     pub(crate) updated_at: DateTime,
     pub(crate) updated_by: String,
+    /// The mail address a file from the assistant mailbox came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) received_from: Option<String>,
 }
 
 impl DocumentRecord {
     pub(crate) fn references(&self) -> Option<Vec<Entity>> {
         self.links.iter().map(Link::entity).collect()
+    }
+
+    /// Not yet filed to any record: it waits in its owner's inbox.
+    pub(crate) fn in_inbox(&self) -> bool {
+        self.links.is_empty()
     }
 }
 
@@ -386,6 +396,9 @@ pub(crate) struct DocumentView {
     pub(crate) references: Vec<EntityView>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
+    /// The mail address a file from the assistant mailbox came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) received_from: Option<String>,
     /// The document's tags, on reads.
     #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     pub(crate) tags: Option<Vec<String>>,
@@ -419,6 +432,7 @@ impl From<&DocumentRecord> for DocumentView {
                 .collect(),
             created_at: rfc3339(record.created_at),
             updated_at: rfc3339(record.updated_at),
+            received_from: record.received_from.clone(),
             tags: None,
         }
     }

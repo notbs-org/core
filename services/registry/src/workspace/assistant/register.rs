@@ -1493,22 +1493,42 @@ pub(in crate::workspace) async fn read_request(
         }
     }
     let sender = text(&found["from"]).map(str::to_owned);
-    let attached = found["attachments_text"]
+    // The first attachment with text, else the first one Documents keeps (a picture): a
+    // kept file is the document in the person's inbox, so a confirmed record keeps it.
+    let attachments: &[Value] = found["attachments_text"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|attachment| {
-            let content = attachment["text"]
-                .as_str()
-                .filter(|content| !content.trim().is_empty())?;
-            Some(Attached {
-                source: json!({"kind": "assistant-request", "id": id, "label": subject}),
+        .map_or(&[], Vec::as_slice);
+    let readable = |attachment: &Value| {
+        attachment["text"]
+            .as_str()
+            .is_some_and(|content| !content.trim().is_empty())
+    };
+    let kept = |attachment: &Value| {
+        attachment["document_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::try_parse(id).ok())
+    };
+    let attached = attachments
+        .iter()
+        .find(|attachment| readable(attachment))
+        .or_else(|| {
+            attachments
+                .iter()
+                .find(|attachment| kept(attachment).is_some())
+        })
+        .map(|attachment| {
+            let source = match kept(attachment) {
+                Some(document) => json!({"kind": "document", "id": document, "label": subject}),
+                None => json!({"kind": "assistant-request", "id": id, "label": subject}),
+            };
+            Attached {
+                source,
                 file_name: text(&attachment["file_name"])
                     .unwrap_or_default()
                     .to_owned(),
-                text: content.to_owned(),
+                text: attachment["text"].as_str().unwrap_or_default().to_owned(),
                 sender: sender.clone(),
-            })
+            }
         });
     Ok(Some(MailRequest {
         lines,

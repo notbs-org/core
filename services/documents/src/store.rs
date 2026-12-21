@@ -629,6 +629,119 @@ impl Store {
         }
     }
 
+    /// Removes a document that is still in the inbox, with its versions, search text, index
+    /// jobs and tags, in one transaction. Returns the storage keys of its files for the
+    /// caller to delete, or `None` if the revision moved or the document was filed.
+    pub(crate) async fn delete_inbox_document(
+        &self,
+        scope: Scope,
+        id: &str,
+        expected_revision: i64,
+        audit: &AuditRecord,
+    ) -> mongodb::error::Result<Option<Vec<String>>> {
+        let mut filter = scoped(scope);
+        filter.insert("_id", id);
+        filter.insert("revision", expected_revision);
+        filter.insert("link_keys", doc! { "$size": 0 });
+        let mut owned = scoped(scope);
+        owned.insert("document_id", id);
+        let mut tags = scoped(scope);
+        tags.insert("kind", "document");
+        tags.insert("record_id", id);
+        let record_tags = self.database.collection::<Document>("record_tags");
+        let mut session = self.database.client().start_session().await?;
+        session.start_transaction().await?;
+        let result: mongodb::error::Result<Option<Vec<String>>> = async {
+            let removed = self
+                .documents
+                .delete_one(filter)
+                .session(&mut session)
+                .await?;
+            if removed.deleted_count != 1 {
+                return Ok(None);
+            }
+            let mut cursor = self
+                .versions
+                .find(owned.clone())
+                .session(&mut session)
+                .await?;
+            let mut keys = Vec::new();
+            while cursor.advance(&mut session).await? {
+                keys.push(cursor.deserialize_current()?.storage_key);
+            }
+            self.versions
+                .delete_many(owned.clone())
+                .session(&mut session)
+                .await?;
+            self.chunks
+                .delete_many(owned.clone())
+                .session(&mut session)
+                .await?;
+            self.index_jobs
+                .delete_many(owned)
+                .session(&mut session)
+                .await?;
+            record_tags.delete_many(tags).session(&mut session).await?;
+            self.audit.insert_one(audit).session(&mut session).await?;
+            Ok(Some(keys))
+        }
+        .await;
+        match result {
+            Ok(Some(keys)) => {
+                session.commit_transaction().await?;
+                Ok(Some(keys))
+            }
+            Ok(None) => {
+                let _ = session.abort_transaction().await;
+                Ok(None)
+            }
+            Err(error) => {
+                let _ = session.abort_transaction().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Files received by mail: the document, its first version and its index job in one
+    /// transaction. A document that already exists (a mail read again) is left as it is.
+    pub(crate) async fn receive(
+        &self,
+        document: &DocumentRecord,
+        version: &VersionRecord,
+        audit: &AuditRecord,
+    ) -> mongodb::error::Result<()> {
+        let mut session = self.database.client().start_session().await?;
+        session.start_transaction().await?;
+        let result: mongodb::error::Result<()> = async {
+            self.documents
+                .insert_one(document)
+                .session(&mut session)
+                .await?;
+            self.versions
+                .insert_one(version)
+                .session(&mut session)
+                .await?;
+            self.index_jobs
+                .insert_one(IndexJob::for_version(version))
+                .session(&mut session)
+                .await?;
+            self.audit.insert_one(audit).session(&mut session).await?;
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => session.commit_transaction().await,
+            Err(error) => {
+                let _ = session.abort_transaction().await;
+                if is_duplicate(&error) {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
     pub(crate) async fn version(
         &self,
         scope: Scope,

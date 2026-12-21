@@ -15,6 +15,8 @@ use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
 const JSON_LIMIT: usize = 64 * 1024;
+/// Sees and files everyone's inbox, not only one's own.
+pub(crate) const INBOX_MANAGE: &str = "documents.inbox.manage";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Config {
@@ -341,12 +343,20 @@ pub(crate) fn router(app: App) -> Router {
                 .route_layer(guard("documents.document.read")),
         )
         .route(
+            "/v1/documents/inbox",
+            get(d::inbox).route_layer(guard("documents.document.read")),
+        )
+        .route(
             "/v1/documents/{id}",
             get(d::get_document)
                 .route_layer(guard("documents.document.read"))
                 .merge(
                     axum::routing::patch(d::patch_document)
                         .route_layer(guard("documents.metadata.write")),
+                )
+                .merge(
+                    axum::routing::delete(d::delete_document)
+                        .route_layer(guard("documents.upload")),
                 ),
         )
         .route(

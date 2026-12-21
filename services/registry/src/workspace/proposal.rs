@@ -412,21 +412,25 @@ fn mail_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)> {
     Some((mail, reference))
 }
 
-/// The uploaded document a new Article was made from, and the Article as a reference.
+/// The uploaded document a new Article or partner was made from, and the new record as a
+/// reference: filing a file from the inbox there.
 fn document_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)> {
     use super::assistant::Kind;
-    if command.kind != Kind::ArticleRegistration
-        || command.details["source"]["kind"].as_str() != Some("document")
-    {
+    let kind = match command.kind {
+        Kind::ArticleRegistration => "article",
+        Kind::PartnerRegistration => "partner",
+        _ => return None,
+    };
+    if command.details["source"]["kind"].as_str() != Some("document") {
         return None;
     }
     let document = command.details["source"]["id"]
         .as_str()
         .and_then(|id| Uuid::try_parse(id).ok())?;
-    let article = created["id"]
+    let record = created["id"]
         .as_str()
         .and_then(|id| Uuid::try_parse(id).ok())?;
-    Some((document, json!({ "kind": "article", "id": article })))
+    Some((document, json!({ "kind": kind, "id": record })))
 }
 
 /// Keep the datasheet at the new Article, with the person's own credentials.

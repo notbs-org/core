@@ -38,7 +38,7 @@ BULK = 120
 WHO = {
     "author": "synthetic-doc-author", "reader": "synthetic-doc-reader",
     "blind": "synthetic-doc-blind", "auditor": "synthetic-doc-auditor",
-    "outsider": "synthetic-doc-outsider",
+    "outsider": "synthetic-doc-outsider", "clerk": "synthetic-doc-clerk",
 }
 
 
@@ -76,7 +76,7 @@ def conforms(method, path, status, body):
         return
     route = path.split("?")[0]
     name = None
-    if method == "GET" and route == "/v1/documents":
+    if method == "GET" and route in ("/v1/documents", "/v1/documents/inbox"):
         name, body = "Document", body["items"]
         shape = {"type": "array", "items": {"$ref": "#/components/schemas/Document"}}
     elif method == "GET" and route.endswith("/versions"):
@@ -520,6 +520,52 @@ def link_checks(call, md, doc_id, article, mongo, master_data_uri):
     call.fails(404, "DELETE", f"/v1/documents/{doc_id}/links/article/{other['id']}?expected_revision={removed['revision']}")
 
 
+def inbox_checks(call, md, s3, article):
+    """A file without a record waits in its uploader's inbox until it is filed or deleted."""
+    data = pdf("Inbox quotation", pad=30)
+    _, done = call.upload(data, name="quotation.pdf", document={"title": "Supplier quotation"})
+    inbox_id = done["document"]["document_id"]
+    assert done["document"]["references"] == []
+    mine = call.ok(200, "GET", "/v1/documents/inbox")
+    assert inbox_id in [row["document_id"] for row in mine["items"]]
+    # Others do not see it; whoever looks after everyone's inbox does.
+    assert inbox_id not in [row["document_id"] for row in call.ok(200, "GET", "/v1/documents/inbox", who="blind")["items"]]
+    call.fails(404, "GET", f"/v1/documents/{inbox_id}", who="blind")
+    call.fails(404, "GET", f"/v1/documents/{inbox_id}/text", who="blind")
+    call.fails(404, "POST", f"/v1/documents/{inbox_id}/versions/1/download-grants", who="blind")
+    call.fails(404, "DELETE", f"/v1/documents/{inbox_id}?expected_revision=1", who="blind")
+    call.fails(403, "GET", "/v1/documents/inbox", who="outsider")
+    assert inbox_id in [row["document_id"] for row in call.ok(200, "GET", "/v1/documents/inbox", who="clerk")["items"]]
+    assert call.ok(200, "GET", f"/v1/documents/{inbox_id}", who="clerk")["references"] == []
+    # The directory lists filed documents only.
+    assert inbox_id not in [row["document_id"] for row in call.ok(200, "GET", "/v1/documents?limit=100", who="auditor")["items"]]
+    assert call.ok(200, "GET", f"/v1/documents/{inbox_id}/text")["file_name"] == "quotation.pdf"
+    _, status, _, body = call.download(inbox_id, 1)
+    assert status == 200 and body == data
+    # Filing it moves it out of the inbox; a filed document cannot be deleted.
+    filed = call.ok(200, "POST", f"/v1/documents/{inbox_id}/links",
+                    {"expected_revision": 1, "reference": reference(article)})
+    assert [r["id"] for r in filed["references"]] == [article["id"]]
+    assert inbox_id not in [row["document_id"] for row in call.ok(200, "GET", "/v1/documents/inbox")["items"]]
+    call.fails(409, "DELETE", f"/v1/documents/{inbox_id}?expected_revision={filed['revision']}")
+    # The clerk files someone else's file too.
+    _, other = call.upload(pdf("Second inbox file", pad=10), document={"title": "Delivery note"})
+    other_id = other["document"]["document_id"]
+    call.ok(200, "POST", f"/v1/documents/{other_id}/links",
+            {"expected_revision": 1, "reference": reference(article)}, who="clerk")
+    # Deleting removes the document, its versions and its file.
+    gone = pdf("Wrong file", pad=12)
+    _, wrong = call.upload(gone, name="wrong.pdf", document={"title": "Wrong file"})
+    wrong_id = wrong["document"]["document_id"]
+    assert digest(gone) in stored_objects(s3)
+    call.fails(409, "DELETE", f"/v1/documents/{wrong_id}?expected_revision=7")
+    call.fails(400, "DELETE", f"/v1/documents/{wrong_id}")
+    call.ok(204, "DELETE", f"/v1/documents/{wrong_id}?expected_revision=1")
+    call.fails(404, "GET", f"/v1/documents/{wrong_id}")
+    assert digest(gone) not in stored_objects(s3)
+    assert wrong_id not in [row["document_id"] for row in call.ok(200, "GET", "/v1/documents/inbox")["items"]]
+
+
 def attachment_checks(call, denied, article, doc_id):
     data = pdf("authorized before upload")
     declaration = {"command_id": uuid4().hex, "file_name": "permissions.pdf",
@@ -856,6 +902,7 @@ def main():
                 grant_checks(call, doc_id, first)
                 concurrency_checks(call, s3, doc_id)
                 link_checks(call, md, doc_id, article, mongo, internal["master_data"])
+                inbox_checks(call, md, s3, article)
 
                 # Exercise the same actor and upload against a real owner loaded
                 # with the Article editor permission withdrawn.

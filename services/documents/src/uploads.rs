@@ -6,8 +6,8 @@
 use crate::{
     content,
     http::{
-        App, Fail, Reply, conflict, db_error, fail as problem, invalid, json, not_found,
-        parse_json, parse_uuid, unavailable,
+        App, Fail, INBOX_MANAGE, Reply, conflict, db_error, fail as problem, invalid, json,
+        not_found, parse_json, parse_uuid, require, unavailable,
     },
     model::{
         ABANDONED, AuditRecord, CLEANED, CurrentVersion, DocumentRecord, DocumentView, Entity,
@@ -43,6 +43,8 @@ struct NewDocumentRequest {
     title: String,
     description: Option<String>,
     category: Option<String>,
+    /// None: the document waits in the uploader's inbox until it is filed.
+    #[serde(default)]
     references: Vec<Entity>,
 }
 
@@ -202,7 +204,10 @@ pub(crate) async fn stage(
         if record.current_version != expected_version {
             return Err(conflict("The document has a newer version"));
         }
-    } else if let Some(new) = &new_document {
+    } else if let Some(new) = new_document
+        .as_ref()
+        .filter(|new| !new.references.is_empty())
+    {
         owner_result(
             app.owners
                 .all_allowed(&headers, scope, &new.references, true)
@@ -310,8 +315,8 @@ async fn normalize(app: &App, scope: Scope, new: NewDocumentRequest) -> Reply<Ne
         }
     };
     let mut references = new.references;
-    if references.is_empty() || references.len() > MAX_REFERENCES {
-        return Err(invalid("A document needs 1-10 references"));
+    if references.len() > MAX_REFERENCES {
+        return Err(invalid("A document can have at most 10 references"));
     }
     for entity in &references {
         entity.validate().map_err(invalid)?;
@@ -339,12 +344,30 @@ pub(crate) fn owner_result(verdict: Verdict) -> Reply<()> {
     }
 }
 
+/// Who may see and file a document in the inbox: its owner, and whoever looks after
+/// everyone's inbox.
+pub(crate) fn inbox_access(
+    app: &App,
+    headers: &HeaderMap,
+    scope: Scope,
+    record: &DocumentRecord,
+) -> Verdict {
+    if record.created_by == scope.actor.to_string() || require(app, headers, INBOX_MANAGE).is_ok() {
+        Verdict::Allowed
+    } else {
+        Verdict::Hidden
+    }
+}
+
 pub(crate) async fn readable(
     app: &App,
     headers: &HeaderMap,
     scope: Scope,
     record: &DocumentRecord,
 ) -> Reply<()> {
+    if record.in_inbox() {
+        return owner_result(inbox_access(app, headers, scope, record));
+    }
     let entities = record.references().ok_or_else(not_found)?;
     owner_result(
         app.owners
@@ -359,6 +382,9 @@ pub(crate) async fn attachable(
     scope: Scope,
     record: &DocumentRecord,
 ) -> Reply<()> {
+    if record.in_inbox() {
+        return owner_result(inbox_access(app, headers, scope, record));
+    }
     let entities = record.references().ok_or_else(not_found)?;
     owner_result(
         app.owners
@@ -376,11 +402,14 @@ async fn authorize_upload(
     if upload.state != RELEASED
         && let Some(new) = &upload.new_document
     {
-        owner_result(
-            app.owners
-                .all_allowed(headers, scope, &new.references, true)
-                .await,
-        )?;
+        // Uploads are the actor's own; one for the inbox needs no record.
+        if !new.references.is_empty() {
+            owner_result(
+                app.owners
+                    .all_allowed(headers, scope, &new.references, true)
+                    .await,
+            )?;
+        }
         return Ok(None);
     }
     let record = app
@@ -713,6 +742,7 @@ pub(crate) async fn finalize(
         created_by: scope.actor.to_string(),
         updated_at: now,
         updated_by: scope.actor.to_string(),
+        received_from: None,
     });
     let entry = AuditRecord::new(
         scope,
