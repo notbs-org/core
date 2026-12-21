@@ -485,9 +485,7 @@ pub(super) fn purchase_orders(items: &[Value], now: &Now) -> Vec<Open> {
         let number = text(order, "/purchase_order_number");
         let record = RecordRef::new("order-purchase-order", order_id, number.as_deref());
         let confirmed = order.get("confirmation").is_some_and(|c| !c.is_null());
-        let due = date(
-            text(order, "/confirmation/delivery_date").or_else(|| text(order, "/expected_date")),
-        );
+        let due = date(text(order, "/due_date"));
         let overdue = order.get("overdue").and_then(Value::as_bool) == Some(true);
         let params = vec![
             ("purchase_order", number.clone().unwrap_or_default()),

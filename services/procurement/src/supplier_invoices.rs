@@ -669,6 +669,7 @@ mod tests {
                     cheaper_break: None,
                 },
                 received: Pieces(*received),
+                due_date: None,
             })
             .collect();
         PurchaseOrder {
@@ -685,6 +686,8 @@ mod tests {
             currency: eur,
             total: Money::zero(eur).unwrap(),
             expected_date: "2026-12-01".into(),
+            due_date: "2026-12-01".into(),
+            due_date_source: crate::order_purchasing::store::DueDateSource::Expected,
             overdue: false,
             lines,
             created_at: "2026-11-01T00:00:00Z".into(),

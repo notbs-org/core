@@ -61,7 +61,7 @@ fn purchase_orders() -> Value {
         "sales_order_id": ORDER_ID, "revision": 2, "state": "issued",
         "supplier": {"id": "00000000-0000-4000-8000-0000000000e1", "code": "SUP-WORKS", "name": "Synthetic Works"},
         "currency": "EUR", "total": {"amount": "120.00", "currency": "EUR"},
-        "expected_date": "2026-12-01", "overdue": true,
+        "expected_date": "2026-12-01", "due_date": "2026-12-01", "due_date_source": "expected", "overdue": true,
         "lines": [{"line_id": "00000000-0000-4000-8000-0000000000d2", "sku": "NM-1000",
                    "product_revision": "A", "name": "Motor 24V", "quantity": each("1"),
                    "received": each("0")}],

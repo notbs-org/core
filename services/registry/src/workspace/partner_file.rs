@@ -565,9 +565,17 @@ pub(super) fn invoices(items: &[Value], today: Date, parts: &mut Parts) {
 
 // --- Supplier parts (pure) ------------------------------------------------------------------
 
-/// The date a purchase order was due: the supplier's confirmed date, else the expected one.
+/// The date a purchase order is due, as Procurement states it for every reader: the
+/// supplier's latest confirmed date, else the expected one.
 fn due_of(order: &Value) -> Option<String> {
-    text(order, "/confirmation/delivery_date").or_else(|| text(order, "/expected_date"))
+    text(order, "/due_date")
+}
+
+/// The supplier's confirmed due date, when the due date is one.
+fn confirmed_due(order: &Value) -> Option<String> {
+    (order["due_date_source"] == "confirmed")
+        .then(|| text(order, "/due_date"))
+        .flatten()
 }
 
 /// Open and overdue purchase orders, the overdue ones as exceptions, one entry per order.
@@ -680,7 +688,7 @@ pub(super) fn delays(items: &[Value], orders: &BTreeMap<Uuid, Value>, parts: &mu
             id(order, "/purchase_order_id"),
             id(order, "/sales_order_id"),
             text(order, "/expected_date"),
-            text(order, "/confirmation/delivery_date"),
+            confirmed_due(order),
         ) else {
             continue;
         };
@@ -760,7 +768,7 @@ fn delayed_orders(items: &[Value]) -> Vec<Uuid> {
                 order.get("state").and_then(Value::as_str),
                 Some("issued" | "partly_received")
             ) && order["overdue"] != Value::Bool(true)
-                && text(order, "/confirmation/delivery_date") > text(order, "/expected_date")
+                && confirmed_due(order) > text(order, "/expected_date")
         })
         .filter_map(|order| id(order, "/sales_order_id"))
         .collect();

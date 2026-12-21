@@ -109,9 +109,11 @@ def main():
     waiting = attention_today()["unconfirmed"]
     assert orders_of(later["id"], unconfirmed="true") == [issued]
     confirmed_date = (today + timedelta(days=10)).isoformat()
+    # The supplier's line date is later than the date for the order; it came by mail.
+    line_date = (today + timedelta(days=12)).isoformat()
     confirm = {"command_id": str(uuid4()), "expected_revision": 2, "delivery_date": confirmed_date,
-               "supplier_reference": "AB-4711",
-               "lines": [{"line_id": po_line["line_id"], "delivery_date": confirmed_date}]}
+               "supplier_reference": "AB-4711", "mail_id": "mail-ab-4711",
+               "lines": [{"line_id": po_line["line_id"], "delivery_date": line_date}]}
     assert call(path + "/supplier-confirmation", confirm, subject="synthetic-writer")[0] == 403
     assert call(path + "/supplier-confirmation", {**confirm, "delivery_date": "10.01.2030"})[0] == 400
     assert call(path + "/supplier-confirmation", {**confirm, "lines": [
@@ -120,6 +122,13 @@ def main():
     assert status == 200 and confirmed["revision"] == 3 and confirmed["state"] == "issued", confirmed
     assert confirmed["confirmation"]["delivery_date"] == confirmed_date
     assert confirmed["confirmation"]["supplier_reference"] == "AB-4711"
+    # One read model: the order detail names the confirmed date and where it came from.
+    detail = call(path)[2]
+    assert detail["expected_date"] == issued["expected_date"], detail
+    assert (detail["due_date"], detail["due_date_source"]) == (line_date, "confirmed"), detail
+    assert detail["lines"][0]["due_date"] == line_date, detail
+    assert detail["confirmation"]["mail_id"] == "mail-ab-4711", detail
+    assert issued["due_date"] == issued["expected_date"] and issued["due_date_source"] == "expected"
     assert orders_of(later["id"], unconfirmed="true") == []
     assert attention_today()["unconfirmed"] == waiting - 1
     assert call(path + "/supplier-confirmation", confirm)[2] == confirmed

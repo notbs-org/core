@@ -210,6 +210,8 @@ fn purchase_orders_yield_confirmation_overdue_and_goods_receipt_items() {
             "state": "issued",
             "supplier": {"name": "Synthetic Parts"},
             "expected_date": due,
+            "due_date": due,
+            "due_date_source": if confirmed { "confirmed" } else { "expected" },
             "overdue": overdue,
             "confirmation": if confirmed { json!({"delivery_date": due}) } else { json!(null) }
         })

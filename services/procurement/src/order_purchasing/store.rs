@@ -73,6 +73,10 @@ pub(crate) struct Line {
     /// What Inventory reports as received into the warehouse for this line.
     #[serde(default)]
     pub received: Pieces,
+    /// When the line is due, only in the API view: the supplier's confirmed date for the line,
+    /// else for the order, else the expected date.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub due_date: Option<String>,
 }
 
 /// The receipt state of an issued order with these lines. Text lines are never received into
@@ -171,6 +175,9 @@ struct Confirmed {
     supplier_reference: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lines: Vec<ConfirmedLine>,
+    /// The received mail the confirmation came with, when it came by mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail_id: Option<String>,
     confirmed_at: DateTime,
     #[serde(with = "canonical_id")]
     actor_id: Uuid,
@@ -254,8 +261,11 @@ pub(crate) struct PurchaseOrder {
     /// When the goods are due: issue date plus the longest lead time (for a draft: if it were
     /// issued on the day it was created).
     pub expected_date: String,
-    /// Issued, not fully received and the due date (the confirmed delivery date, else the
-    /// expected date) has passed.
+    /// When the goods are due: the supplier's latest confirmed date, else the expected date.
+    /// Every reader shows this one date, with due_date_source saying where it comes from.
+    pub due_date: String,
+    pub due_date_source: DueDateSource,
+    /// Issued, not fully received and the due date has passed.
     pub overdue: bool,
     pub lines: Vec<Line>,
     pub created_at: String,
@@ -274,12 +284,25 @@ pub(crate) struct PurchaseOrder {
     pub supplier_address: Option<PostalAddress>,
 }
 
+/// Where an order's due date comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DueDateSource {
+    /// The supplier confirmed it.
+    Confirmed,
+    /// Issue date plus the longest lead time; no confirmation yet.
+    Expected,
+}
+
 /// The supplier's confirmation as the API shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Confirmation {
     pub delivery_date: String,
     pub supplier_reference: Option<String>,
     pub lines: Vec<LineDate>,
+    /// The received mail it came with; absent when a person entered it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mail_id: Option<String>,
     pub confirmed_at: String,
     pub confirmed_by: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,6 +377,20 @@ impl Record {
             return Err(Failure::Unavailable);
         }
         let overdue = self.state.open() && self.due_date() < today.to_string().as_str();
+        let due_date = self.due_date().to_owned();
+        let due_date_source = if self.confirmed.is_some() {
+            DueDateSource::Confirmed
+        } else {
+            DueDateSource::Expected
+        };
+        let lines = self
+            .lines
+            .iter()
+            .map(|line| Line {
+                due_date: Some(self.line_due(line.line_id).to_owned()),
+                ..line.clone()
+            })
+            .collect();
         Ok(PurchaseOrder {
             purchase_order_id: self.purchase_order_id,
             purchase_order_number: self.issued.as_ref().map(|issued| issued.number.clone()),
@@ -372,8 +409,10 @@ impl Record {
             currency: self.currency,
             total: self.total,
             expected_date: self.expected_date,
+            due_date,
+            due_date_source,
             overdue,
-            lines: self.lines,
+            lines,
             created_at: rfc3339(self.created_at)?,
             issued_by: self.issued.as_ref().map(|issued| issued.actor_id),
             issued_by_name: self
@@ -398,6 +437,7 @@ impl Record {
                                 delivery_date: line.delivery_date,
                             })
                             .collect(),
+                        mail_id: confirmed.mail_id,
                         confirmed_at: rfc3339(confirmed.confirmed_at)?,
                         confirmed_by: confirmed.actor_id,
                         confirmed_by_name: confirmed.actor_name,
@@ -554,6 +594,8 @@ pub(crate) struct SupplierConfirmation {
     pub delivery_date: Date,
     pub supplier_reference: Option<String>,
     pub lines: Vec<(Uuid, Date)>,
+    /// The received mail the confirmation came with.
+    pub mail_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -907,6 +949,7 @@ impl Store {
                         line_id: Uuid::new_v4(),
                         line: line.clone(),
                         received: Pieces(0),
+                        due_date: None,
                     })
                     .collect(),
                 expected_date: order.expected_date.clone(),
@@ -1287,6 +1330,7 @@ impl Store {
                 && (saved.amendments != request.amendments
                     || saved.delivery_date != request.delivery_date.to_string()
                     || saved.supplier_reference != request.supplier_reference
+                    || saved.mail_id != request.mail_id
                     || saved.lines.len() != request.lines.len()
                     || saved
                         .lines
@@ -1666,6 +1710,7 @@ fn confirm(
         delivery_date: confirmation.delivery_date.to_string(),
         supplier_reference: confirmation.supplier_reference.clone(),
         lines,
+        mail_id: confirmation.mail_id.clone(),
         confirmed_at: now,
         actor_id,
         actor_name,
@@ -1725,6 +1770,7 @@ mod tests {
                 line_id: Uuid::from_u128(6),
                 line,
                 received: Pieces(0),
+                due_date: None,
             }],
             expected_date: "2027-01-03".into(),
             created_at: DateTime::from_millis(0),
@@ -1823,6 +1869,7 @@ mod tests {
             delivery_date: "2027-01-10".into(),
             supplier_reference: Some("AB-77".into()),
             lines: Vec::new(),
+            mail_id: None,
             confirmed_at: DateTime::from_millis(3000),
             actor_id: Uuid::from_u128(8),
             actor_name: None,
@@ -1958,6 +2005,7 @@ mod tests {
             delivery_date: Date::constant(2027, 1, 7),
             supplier_reference: None,
             lines: vec![(Uuid::from_u128(6), Date::constant(2027, 1, 7))],
+            mail_id: None,
             amendments: vec![Amendment {
                 line_id: Uuid::from_u128(6),
                 quantity: Pieces(3),
@@ -1993,6 +2041,7 @@ mod tests {
             delivery_date: Date::constant(2027, 1, 10),
             supplier_reference: Some("AB-778".into()),
             lines: vec![(Uuid::from_u128(6), Date::constant(2027, 1, 12))],
+            mail_id: Some("mail-4711".into()),
         };
         confirmed.confirmed = Some(
             confirm(
@@ -2008,6 +2057,27 @@ mod tests {
         // Expected on the 3rd, confirmed for the 12th: not overdue on the 5th.
         let view = confirmed.clone().view(Date::constant(2027, 1, 5)).unwrap();
         assert!(!view.overdue);
+        // One due date for every reader: the confirmed one, said so, per order and line.
+        assert_eq!(view.expected_date, "2027-01-03");
+        assert_eq!(view.due_date, "2027-01-12");
+        assert_eq!(view.due_date_source, DueDateSource::Confirmed);
+        assert_eq!(view.lines[0].due_date.as_deref(), Some("2027-01-12"));
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["due_date_source"], "confirmed");
+        assert_eq!(json["lines"][0]["due_date"], "2027-01-12");
+        assert_eq!(json["confirmation"]["mail_id"], "mail-4711");
+        let stored: Record = bson::from_document(bson::to_document(&confirmed).unwrap()).unwrap();
+        assert!(
+            stored.lines[0].due_date.is_none(),
+            "the due date is never stored"
+        );
+        let open = record(State::Issued)
+            .view(Date::constant(2027, 1, 5))
+            .unwrap();
+        assert_eq!(
+            (open.due_date.as_str(), open.due_date_source),
+            ("2027-01-03", DueDateSource::Expected)
+        );
         let confirmation = view.confirmation.unwrap();
         assert_eq!(confirmation.lines[0].delivery_date, "2027-01-12");
         assert_eq!(confirmation.confirmed_by, Uuid::from_u128(8));
@@ -2159,6 +2229,7 @@ mod tests {
             line_id: Uuid::from_u128(7),
             line: text,
             received: Pieces(0),
+            due_date: None,
         });
         order.total = Money::parse("125.25", "EUR").unwrap();
         let stored = bson::to_document(&order).unwrap();

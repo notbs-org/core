@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.31.0
+  version: 1.32.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -3639,7 +3639,8 @@ components:
       type: object
       additionalProperties: false
       required: [purchase_order_id, purchase_order_number, sales_order_id, revision, state, supplier, currency,
-                 total, expected_date, overdue, lines, created_at, issued_at, confirmation, cancellation]
+                 total, expected_date, due_date, due_date_source, overdue, lines, created_at, issued_at, confirmation,
+                 cancellation]
       properties:
         purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
         letterhead_revision:
@@ -3660,6 +3661,13 @@ components:
           type: string
           format: date
           description: Issue date (UTC) plus the longest lead time; for a draft, as if issued on the day it was created.
+        due_date:
+          type: string
+          format: date
+          description: >
+            When the goods are due: the supplier's latest confirmed date (for the order or a line),
+            else expected_date. Every reader shows this date; due_date_source says where it comes from.
+        due_date_source: { enum: [confirmed, expected] }
         overdue:
           type: boolean
           description: >
@@ -3679,9 +3687,13 @@ components:
               - { $ref: '#/components/schemas/PurchaseLinePart' }
               - { $ref: '#/components/schemas/PurchaseLineFields' }
               - type: object
-                required: [line_id, received]
+                required: [line_id, received, due_date]
                 properties:
                   line_id: { $ref: '#/components/schemas/CanonicalId' }
+                  due_date:
+                    type: string
+                    format: date
+                    description: The supplier's confirmed date for this line, else for the order, else expected_date.
                   received:
                     $ref: '#/components/schemas/CountQuantity'
                     description: Received into the warehouse so far, as Inventory reports it.
@@ -3703,6 +3715,7 @@ components:
                   type: array
                   maxItems: 50
                   items: { $ref: '#/components/schemas/ConfirmedLineDate' }
+                mail_id: { type: string, minLength: 1, maxLength: 64, description: The received mail (Documents) the confirmation came with; absent when a person entered it. }
                 confirmed_at: { type: string, format: date-time }
                 confirmed_by: { $ref: '#/components/schemas/CanonicalId' }
                 confirmed_by_name: { $ref: '#/components/schemas/ActorName' }
@@ -3742,6 +3755,7 @@ components:
         expected_revision: { type: integer, minimum: 1 }
         delivery_date: { type: string, format: date, description: The date the supplier confirmed for the whole order. }
         supplier_reference: { $ref: '#/components/schemas/SupplierReference' }
+        mail_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9-]+$', description: The received mail (Documents) the confirmation came with, kept as its origin. }
         amendments:
           type: array
           maxItems: 50

@@ -147,7 +147,7 @@ fn the_board_gives_late_orders_with_sales_reason_and_next_step() {
 fn delivery_reliability_compares_the_last_receipt_with_the_due_date() {
     let po = |id, issued: &str, due: &str| {
         json!({"purchase_order_id": id, "purchase_order_number": "PO-1", "state": "received",
-               "issued_at": issued, "expected_date": due, "overdue": false, "total": eur("10.00"),
+               "issued_at": issued, "expected_date": due, "due_date": due, "due_date_source": "expected", "overdue": false, "total": eur("10.00"),
                "confirmation": null})
     };
     let items = [
@@ -189,6 +189,7 @@ fn overdue_purchase_orders_and_supplier_invoices_are_exceptions() {
         &[
             json!({"purchase_order_id": A, "purchase_order_number": "PO-00000007", "state": "issued",
                  "issued_at": "2026-11-01T00:00:00Z", "expected_date": "2026-11-20",
+                 "due_date": "2026-11-25", "due_date_source": "confirmed",
                  "confirmation": {"delivery_date": "2026-11-25"}, "overdue": true,
                  "total": eur("100.00")}),
         ],
@@ -372,10 +373,12 @@ fn open_purchase_orders_tell_ordered_from_outstanding_and_name_announced_delays(
     let items = [
         json!({"purchase_order_id": A, "purchase_order_number": "PO-00000005", "state": "partly_received",
                "sales_order_id": null, "expected_date": "2026-12-28", "confirmation": null,
+               "due_date": "2026-12-28", "due_date_source": "expected",
                "overdue": false, "total": eur("65.00"),
                "lines": [line(Some("BUCH-1007"), "4", "2", "60.00"), line(None, "1", "0", "5.00")]}),
         json!({"purchase_order_id": B, "purchase_order_number": "PO-00000030", "state": "issued",
                "sales_order_id": C, "expected_date": "2026-12-30",
+               "due_date": "2027-02-18", "due_date_source": "confirmed",
                "confirmation": {"delivery_date": "2027-02-18"}, "overdue": false,
                "total": eur("737.96"), "lines": [line(Some("PRT-3170"), "4", "0", "737.96")]}),
     ];

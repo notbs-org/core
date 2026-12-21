@@ -796,7 +796,9 @@ async fn purchase_order_arrival(run: &mut Run<'_>, number: &str) -> Result<(), S
     let order = &page["items"][0];
     let supplier = text(&order["supplier"]["name"]).unwrap_or("?");
     let ordered = text(&order["expected_date"]);
-    let confirmed = text(&order["confirmation"]["delivery_date"]);
+    let confirmed = (order["due_date_source"] == "confirmed")
+        .then(|| text(&order["due_date"]))
+        .flatten();
     match text(&order["state"]) {
         Some("received") => run.say(
             format!("{number} from {supplier} is received completely."),
@@ -1096,8 +1098,9 @@ fn open_lines(run: &mut Run<'_>, order: &Value) {
     }
 }
 
+/// The one due date Procurement states: the supplier's latest confirmed date, else expected.
 fn due(order: &Value) -> Option<&str> {
-    text(&order["confirmation"]["delivery_date"]).or_else(|| text(&order["expected_date"]))
+    text(&order["due_date"])
 }
 
 fn order_purchases(run: &mut Run<'_>, page: &Value) {

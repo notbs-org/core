@@ -527,6 +527,9 @@ struct Confirm {
     lines: Vec<LineDate>,
     #[serde(default)]
     amendments: Vec<Amendment>,
+    /// The received mail the confirmation came with (Documents).
+    #[serde(default)]
+    mail_id: Option<String>,
 }
 
 /// A calendar date in its canonical `YYYY-MM-DD` form.
@@ -552,6 +555,10 @@ impl Confirm {
                 .supplier_reference
                 .as_deref()
                 .is_some_and(|reference| !valid_reference(reference))
+            || self.mail_id.as_deref().is_some_and(|id| {
+                !(1..=64).contains(&id.len())
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
         {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -568,6 +575,7 @@ impl Confirm {
                 supplier_reference: self.supplier_reference,
                 amendments: self.amendments,
                 lines,
+                mail_id: self.mail_id,
             },
         ))
     }

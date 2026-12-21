@@ -843,7 +843,7 @@ def check_order_purchasing(procurement, inventory):
         assert int(po["total"]["amount"].replace(".", "")) == cents
     drafted = example["created_drafts"]["purchase_orders"][0]
     assert drafted["state"] == "draft" and drafted["purchase_order_number"] is None
-    assert [{k: v for k, v in line.items() if k not in ("line_id", "received")} for line in drafted["lines"]] == proposed
+    assert [{k: v for k, v in line.items() if k not in ("line_id", "received", "due_date")} for line in drafted["lines"]] == proposed
     assert all(line["received"]["value"] == "0" for line in drafted["lines"])
     assert example["issued"]["revision"] == example["issue"]["expected_revision"] + 1
     assert example["cancelled"]["revision"] == example["cancel"]["expected_revision"] + 1
