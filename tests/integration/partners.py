@@ -131,8 +131,32 @@ def main():
     assert request(location)[2] == updated
     supplier_page = request(f"/v1/partners?role=supplier&after={code[:-1]}")[2]
     assert changed in supplier_page["items"]
+    check_merge(register, reader)
     print("Master Data business partner and scope checks passed")
     verify_catalog()
+
+
+def check_merge(register, reader):
+    """A duplicate merged into the partner kept leaves lists; both stay readable by ID."""
+    def merge(body, **kwargs):
+        return request("/v1/partners:merge", json.dumps(body).encode(), **kwargs)
+
+    stem = uuid4().hex[:12].upper()
+    kept = register({"code": f"MK-{stem}", "name": "Merge Keep", "roles": ["customer"]})[2]
+    duplicate = register({"code": f"MD-{stem}", "name": "Merge Keep", "roles": ["customer"]})[2]
+    pair = {"duplicate_id": duplicate["id"], "kept_id": kept["id"]}
+    assert merge(pair, bearer=reader)[0] == 403
+    assert merge({**pair, "kept_id": duplicate["id"]})[0] == 422
+    status, _, merged = merge(pair)
+    assert status == 200 and merged["kept"]["code"] == kept["code"], merged
+    assert merged["merged"]["id"] == duplicate["id"] and merged["replayed"] is False
+    assert merge(pair)[2]["replayed"] is True
+    assert merge({"duplicate_id": kept["id"], "kept_id": duplicate["id"]})[0] == 422
+    assert request(f"/v1/partners/{duplicate['id']}")[2]["merged_into"]["code"] == kept["code"]
+    assert request(f"/v1/partners/{kept['id']}")[2]["merged"] == [
+        {"id": duplicate["id"], "code": duplicate["code"], "name": duplicate["name"]}]
+    page = request(f"/v1/partners?role=customer&after=MD-{stem[:-1]}&limit=50")[2]
+    assert all(item["id"] != duplicate["id"] for item in page["items"])
 
 
 if __name__ == "__main__":

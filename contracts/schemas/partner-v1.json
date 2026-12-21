@@ -19,6 +19,34 @@
       "$ref": "partner-addresses-v1.json"
     },
     "updated_by": { "type": "string", "format": "uuid" },
-    "tags": { "$ref": "record-tags-v1.json#/$defs/Tags", "description": "Present on reads, absent in command responses." }
+    "tags": { "$ref": "record-tags-v1.json#/$defs/Tags", "description": "Present on reads, absent in command responses." },
+    "merged_into": {
+      "description": "Present when a person merged this duplicate into another partner (mergePartners); the partner then leaves lists and searches but stays readable by ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "code", "name", "at", "by"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "at": { "type": "string", "format": "date-time" },
+        "by": { "type": "string", "format": "uuid" }
+      }
+    },
+    "merged": {
+      "description": "On getPartner: the duplicates merged into this partner, by code (at most 50); absent when none.",
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "code", "name"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "code": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      }
+    }
   }
 }

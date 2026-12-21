@@ -157,6 +157,7 @@ async fn lookup(
         "tenant_id": scope.tenant.to_string(),
         "organization_id": scope.organization.to_string(),
         "roles": request.role.as_str(),
+        "merged_into": { "$exists": false },
     };
     let limit = usize::from(request.limit);
     let mut matches = Vec::with_capacity(limit);

@@ -6,7 +6,9 @@
 //! bearer, so the owner applies the same permission and validation checks as for any person,
 //! and its answer, success or problem, is passed through. A proposal executes once: a repeated
 //! confirmation returns the recorded answer, and when the outcome is unknown the same command
-//! ID is sent again, so the owner's idempotency decides. Proposals expire and can be cancelled.
+//! ID is sent again, so the owner's idempotency decides. Proposals expire after a working day
+//! (a lunch break must not lose one) and can be cancelled; a stale one is still refused by the
+//! owner, whose commands check the record's revision or idempotency.
 //! A quotation or order prepared from a received mail ties that mail to the new record once
 //! the owner created it (#820), with the person's own credentials; if that fails, the record
 //! stands and the mail can still be assigned by hand.
@@ -30,7 +32,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 /// How long a person has to confirm.
-const LIFETIME: Duration = Duration::from_secs(15 * 60);
+const LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a confirmed or cancelled proposal still answers a repeated request.
 const KEPT: Duration = Duration::from_secs(60 * 60);
 const MAX_PROPOSALS: usize = 4096;
@@ -57,11 +59,18 @@ struct Entry {
     /// Until when the proposal may be confirmed.
     deadline: Instant,
     expires_at: String,
+    /// When it was confirmed or cancelled.
+    settled: Option<Instant>,
 }
 
 impl Entry {
     fn expired(&self, now: Instant) -> bool {
         now >= self.deadline
+    }
+
+    /// Whether it still answers: pending, or settled or expired less than [`KEPT`] ago.
+    fn kept(&self, now: Instant) -> bool {
+        now < self.settled.unwrap_or(self.deadline) + KEPT
     }
 
     fn status(&self, now: Instant) -> &'static str {
@@ -110,12 +119,20 @@ impl Proposals {
             .format(&Rfc3339)
             .map_err(|_| Full)?;
         let mut entries = self.0.lock().map_err(|_| Full)?;
-        entries.retain(|_, entry| now < entry.deadline + KEPT);
-        let mine = entries
-            .values()
-            .filter(|entry| same(entry.scope, scope))
-            .count();
-        if entries.len() >= MAX_PROPOSALS || mine >= MAX_PER_ACTOR {
+        entries.retain(|_, entry| entry.kept(now));
+        let mine: Vec<(Instant, Uuid)> = entries
+            .iter()
+            .filter(|(_, entry)| same(entry.scope, scope))
+            .filter(|(_, entry)| !matches!(entry.state, Phase::Sending))
+            .map(|(id, entry)| (entry.deadline, *id))
+            .collect();
+        // The person's oldest proposal makes room: a day of questions must not lock them out.
+        if mine.len() >= MAX_PER_ACTOR
+            && let Some((_, oldest)) = mine.iter().min()
+        {
+            entries.remove(oldest);
+        }
+        if entries.len() >= MAX_PROPOSALS {
             return Err(Full);
         }
         let id = Uuid::new_v4();
@@ -125,6 +142,7 @@ impl Proposals {
             state: Phase::Pending,
             deadline: now + LIFETIME,
             expires_at,
+            settled: None,
         };
         let view = entry.view(id, now);
         entries.insert(id, entry);
@@ -272,6 +290,7 @@ pub(super) async fn cancel(
     match entry.state {
         Phase::Pending | Phase::Cancelled => {
             entry.state = Phase::Cancelled;
+            entry.settled.get_or_insert_with(Instant::now);
             StatusCode::NO_CONTENT.into_response()
         }
         Phase::Sending | Phase::Answered { .. } => problem(
@@ -288,11 +307,18 @@ enum Step {
     Answer(Response),
 }
 
-fn answered(id: Uuid, entry: &Entry, status: StatusCode, body: &Value, replayed: bool) -> Response {
+fn answered(
+    id: Uuid,
+    entry: &Entry,
+    status: StatusCode,
+    body: &Value,
+    replayed: bool,
+    incomplete: &[&str],
+) -> Response {
     if status.is_success() {
         let mut view = entry.view(id, Instant::now());
         view["status"] = json!("confirmed");
-        let result = json!({
+        let mut result = json!({
             "proposal": view,
             "replayed": replayed,
             "result": {
@@ -301,6 +327,9 @@ fn answered(id: Uuid, entry: &Entry, status: StatusCode, body: &Value, replayed:
                 "body": body,
             },
         });
+        if !incomplete.is_empty() {
+            result["incomplete"] = json!(incomplete);
+        }
         let status = if replayed { StatusCode::OK } else { status };
         return (status, [(header::CACHE_CONTROL, "no-store")], Json(result)).into_response();
     }
@@ -329,7 +358,7 @@ fn claim(entries: &mut HashMap<Uuid, Entry>, id: Uuid, scope: Scope) -> Step {
     match &entry.state {
         Phase::Answered { status, body } => {
             let (status, body) = (*status, body.clone());
-            Step::Answer(answered(id, entry, status, &body, true))
+            Step::Answer(answered(id, entry, status, &body, true, &[]))
         }
         Phase::Cancelled => Step::Answer(problem(
             StatusCode::CONFLICT,
@@ -400,15 +429,14 @@ fn document_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)>
     Some((document, json!({ "kind": "article", "id": article })))
 }
 
-/// Keep the datasheet at the new Article, with the person's own credentials. If that fails,
-/// the Article stands and the document can still be linked by hand.
+/// Keep the datasheet at the new Article, with the person's own credentials.
 async fn link_document(
     workspace: &Workspace,
     document: Uuid,
     reference: Value,
     scope: Scope,
     bearer: &HeaderValue,
-) {
+) -> bool {
     use super::owner::Owner;
     let path = format!("/v1/documents/{document}");
     let revision = match workspace
@@ -419,7 +447,7 @@ async fn link_document(
         Ok(Some(found)) => found["revision"].as_u64(),
         _ => None,
     };
-    let linked = match revision {
+    match revision {
         Some(revision) => workspace
             .owners
             .send(
@@ -432,10 +460,73 @@ async fn link_document(
             .await
             .is_ok_and(|linked| linked.status.is_success()),
         None => false,
-    };
-    if !linked {
-        tracing::warn!("The document of a confirmed article could not be linked to it");
     }
+}
+
+async fn sent(
+    workspace: &Workspace,
+    path: &str,
+    body: &Value,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> bool {
+    workspace
+        .owners
+        .send(super::owner::Owner::MasterData, path, body, scope, bearer)
+        .await
+        .is_ok_and(|done| done.status.is_success())
+}
+
+/// What a new Article or partner takes over once the owner created it, each as the owner's
+/// own command with the person's credentials: the purchase price and supplier, the confirmed
+/// tags and the file it was made from. If one fails, the record stands; the names of what
+/// failed are returned so the person can add it on the record.
+async fn follow_up(
+    workspace: &Workspace,
+    command: &Prepared,
+    created: &Value,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> Vec<&'static str> {
+    use super::assistant::Kind;
+    let mut incomplete = Vec::new();
+    let Some(id) = created["id"]
+        .as_str()
+        .and_then(|id| Uuid::try_parse(id).ok())
+    else {
+        return incomplete;
+    };
+    let details = &command.details;
+    if command.kind == Kind::ArticleRegistration && details["commercial"].is_object() {
+        let mut body = details["commercial"].clone();
+        body["expected_revision"] = created["revision"].clone();
+        let path = format!("/v1/articles/{id}/set-commercial");
+        if !sent(workspace, &path, &body, scope, bearer).await {
+            incomplete.push("commercial");
+        }
+    }
+    if let Some(tags) = details["tags"].as_array().filter(|tags| !tags.is_empty()) {
+        let path = match command.kind {
+            Kind::PartnerRegistration => "/v1/partners:tag",
+            _ => "/v1/articles:tag",
+        };
+        let body = json!({ "ids": [id], "add": tags });
+        if !sent(workspace, path, &body, scope, bearer).await {
+            incomplete.push("tags");
+        }
+    }
+    if let Some((document, reference)) = document_record(command, created)
+        && !link_document(workspace, document, reference, scope, bearer).await
+    {
+        incomplete.push("document");
+    }
+    if !incomplete.is_empty() {
+        tracing::warn!(
+            ?incomplete,
+            "A confirmed record did not take over everything"
+        );
+    }
+    incomplete
 }
 
 pub(super) async fn confirm(
@@ -496,11 +587,16 @@ pub(super) async fn confirm(
             tracing::warn!("The mail of a confirmed proposal could not be tied to its record");
         }
     }
+    let mut incomplete = Vec::new();
     if let Ok(delivered) = &sent
         && delivered.status.is_success()
-        && let Some((document, reference)) = document_record(&command, &delivered.body)
+        && matches!(
+            command.kind,
+            super::assistant::Kind::ArticleRegistration
+                | super::assistant::Kind::PartnerRegistration
+        )
     {
-        link_document(&workspace, document, reference, scope, &bearer).await;
+        incomplete = follow_up(&workspace, &command, &delivered.body, scope, &bearer).await;
     }
     let Ok(mut entries) = workspace.proposals.0.lock() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -510,10 +606,18 @@ pub(super) async fn confirm(
     };
     match sent {
         Ok(mut delivered) => {
-            let response = answered(proposal, entry, delivered.status, &delivered.body, false);
+            let response = answered(
+                proposal,
+                entry,
+                delivered.status,
+                &delivered.body,
+                false,
+                &incomplete,
+            );
             if registry && let Some(data) = delivered.body.as_object_mut() {
                 data.remove("first_password");
             }
+            entry.settled = Some(Instant::now());
             entry.state = Phase::Answered {
                 status: delivered.status,
                 body: delivered.body,
@@ -521,6 +625,7 @@ pub(super) async fn confirm(
             response
         }
         Err(status) if registry => {
+            entry.settled = Some(Instant::now());
             entry.state = Phase::Answered {
                 status,
                 body: Value::Null,
@@ -591,6 +696,16 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_lasts_a_working_day() {
+        let proposals = Proposals::default();
+        let view = proposals.store(scope(3), prepared()).unwrap();
+        let expires =
+            OffsetDateTime::parse(view["expires_at"].as_str().unwrap(), &Rfc3339).unwrap();
+        let left = expires - OffsetDateTime::now_utc();
+        assert!(left > time::Duration::hours(23), "{left}");
+    }
+
+    #[test]
     fn an_expired_proposal_is_not_sent_and_each_actor_has_a_bound() {
         let proposals = Proposals::default();
         let view = proposals.store(scope(3), prepared()).unwrap();
@@ -607,7 +722,11 @@ mod tests {
         for _ in 1..MAX_PER_ACTOR {
             proposals.store(scope(3), prepared()).unwrap();
         }
-        assert!(proposals.store(scope(3), prepared()).is_err());
-        assert!(proposals.store(scope(5), prepared()).is_ok());
+        // The next one makes room by dropping the oldest, here the expired one.
+        assert!(proposals.store(scope(3), prepared()).is_ok());
+        let entries = proposals.0.lock().unwrap();
+        assert!(!entries.contains_key(&id));
+        let mine = entries.values().filter(|entry| same(entry.scope, scope(3)));
+        assert_eq!(mine.count(), MAX_PER_ACTOR);
     }
 }

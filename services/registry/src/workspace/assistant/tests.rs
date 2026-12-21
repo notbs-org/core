@@ -26,6 +26,7 @@ mod documents;
 mod events;
 mod from_mail;
 mod process;
+mod register;
 mod retrieval;
 mod shared_budget;
 mod support;

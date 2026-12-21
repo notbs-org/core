@@ -99,6 +99,7 @@
 
     {"id": "master-data.article.read", "area": "master_data", "label": "View articles", "de": "Artikel ansehen"},
     {"id": "master-data.article.register", "area": "master_data", "label": "Create articles", "de": "Artikel anlegen"},
+    {"id": "master-data.article.merge", "area": "master_data", "label": "Merge duplicate articles", "de": "Doppelte Artikel zusammenführen"},
     {"id": "master-data.article.rename", "area": "master_data", "label": "Rename articles", "de": "Artikel umbenennen"},
     {"id": "master-data.article-commercial.write", "area": "master_data", "label": "Edit article prices and sales data", "de": "Artikelpreise und Verkaufsdaten bearbeiten"},
     {"id": "master-data.article-lifecycle.write", "area": "master_data", "label": "Release and discontinue articles", "de": "Artikel freigeben und auslaufen lassen"},
@@ -119,6 +120,7 @@
     {"id": "master-data.classification.assign", "area": "master_data", "label": "Classify articles", "de": "Artikel klassifizieren"},
     {"id": "master-data.partner.read", "area": "master_data", "label": "View customers and suppliers", "de": "Kunden und Lieferanten ansehen"},
     {"id": "master-data.partner.register", "area": "master_data", "label": "Create customers and suppliers", "de": "Kunden und Lieferanten anlegen"},
+    {"id": "master-data.partner.merge", "area": "master_data", "label": "Merge duplicate customers and suppliers", "de": "Doppelte Kunden und Lieferanten zusammenführen"},
     {"id": "master-data.partner.details.write", "area": "master_data", "label": "Edit customer and supplier details", "de": "Angaben zu Kunden und Lieferanten bearbeiten"},
     {"id": "master-data.partner.addresses.write", "area": "master_data", "label": "Edit customer and supplier addresses", "de": "Adressen von Kunden und Lieferanten bearbeiten"},
     {"id": "master-data.tag.read", "area": "master_data", "label": "View tags", "de": "Tags ansehen"},

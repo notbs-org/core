@@ -8,6 +8,7 @@ use super::{
     process::{Language, Run, chosen, de_date, part, quantity, text},
     register::{self, Attached, Like, Role},
     stock,
+    tagging::{self, Subject},
     tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
 };
 use crate::workspace::{
@@ -63,6 +64,8 @@ pub(in crate::workspace) enum Kind {
     ArticleRegistration,
     /// Register a new customer or supplier.
     PartnerRegistration,
+    /// Add a tag to Articles or partners the person named.
+    RecordTagging,
 }
 
 impl Kind {
@@ -108,6 +111,7 @@ impl Kind {
             Self::AssemblyCompletion => Catalog::AssemblyCompletion,
             Self::ArticleRegistration => Catalog::ArticleRegistration,
             Self::PartnerRegistration => Catalog::PartnerRegistration,
+            Self::RecordTagging => Catalog::RecordTagging,
         }
     }
 
@@ -125,9 +129,10 @@ impl Kind {
             Self::GoodsReceipt | Self::Shipment | Self::StockCorrection | Self::StockImport => {
                 Owner::Inventory
             }
-            Self::MasterDataImport | Self::ArticleRegistration | Self::PartnerRegistration => {
-                Owner::MasterData
-            }
+            Self::MasterDataImport
+            | Self::ArticleRegistration
+            | Self::PartnerRegistration
+            | Self::RecordTagging => Owner::MasterData,
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
             Self::AddUser | Self::SetUserRoles => Owner::Registry,
             Self::AssemblyOrder | Self::AssemblyCompletion => Owner::Manufacturing,
@@ -147,9 +152,10 @@ impl Kind {
             Self::PurchaseOrderDrafts => &[Owner::Sales, Owner::Procurement],
             Self::GoodsReceipt => &[Owner::Procurement, Owner::Inventory],
             Self::Shipment => &[Owner::Sales, Owner::Inventory],
-            Self::MasterDataImport | Self::ArticleRegistration | Self::PartnerRegistration => {
-                &[Owner::MasterData]
-            }
+            Self::MasterDataImport
+            | Self::ArticleRegistration
+            | Self::PartnerRegistration
+            | Self::RecordTagging => &[Owner::MasterData],
             Self::StockCorrection => &[Owner::MasterData, Owner::Inventory],
             Self::StockImport => &[Owner::Inventory],
             Self::OrderRemainderCancellation => &[Owner::Sales],
@@ -191,7 +197,8 @@ impl Kind {
             | Self::AssemblyOrder
             | Self::AssemblyCompletion
             | Self::ArticleRegistration
-            | Self::PartnerRegistration => "",
+            | Self::PartnerRegistration
+            | Self::RecordTagging => "",
         }
     }
 
@@ -234,7 +241,8 @@ impl Kind {
             | Self::AssemblyOrder
             | Self::AssemblyCompletion
             | Self::ArticleRegistration
-            | Self::PartnerRegistration => "",
+            | Self::PartnerRegistration
+            | Self::RecordTagging => "",
         }
     }
 
@@ -281,6 +289,7 @@ impl Kind {
                 "create customers or suppliers",
                 "Kunden oder Lieferanten anlegen",
             ),
+            Self::RecordTagging => ("tag records", "Datensätze taggen"),
         }
     }
 }
@@ -386,6 +395,12 @@ pub(super) enum Command {
     },
     /// A quotation with the lines of an earlier one, at today's prices.
     Like(Like),
+    /// "Tagge die Servoantriebe mit #Antrieb": Articles, or partners of a role.
+    Tagging {
+        role: Option<Role>,
+        subject: Subject,
+        tag: String,
+    },
 }
 
 impl Command {
@@ -411,6 +426,7 @@ impl Command {
             Self::Article { .. } => Kind::ArticleRegistration,
             Self::Partner { .. } => Kind::PartnerRegistration,
             Self::Like(_) => Kind::SalesQuotation,
+            Self::Tagging { .. } => Kind::RecordTagging,
         }
     }
 }
@@ -443,6 +459,14 @@ impl Recognized {
             },
             language,
         }
+    }
+
+    /// Whether it registers a new Article or partner, which a file can add facts to.
+    pub(in crate::workspace) fn registers(&self) -> bool {
+        matches!(
+            self.command,
+            Command::Article { .. } | Command::Partner { .. }
+        )
     }
 
     /// A new record from the text of a file the person attached.
@@ -986,6 +1010,7 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     stock_count(&original, &lower)
         .or_else(|| {
             register::recognize(&original, &lower)
+                .or_else(|| tagging::recognize(&original, &lower))
                 .map(|(command, language)| Recognized { command, language })
         })
         .or_else(|| quotation(&original, &lower))
@@ -1160,7 +1185,8 @@ pub(super) fn validate(
         | Kind::AssemblyOrder
         | Kind::AssemblyCompletion
         | Kind::ArticleRegistration
-        | Kind::PartnerRegistration => {
+        | Kind::PartnerRegistration
+        | Kind::RecordTagging => {
             return Err(InvalidArguments);
         }
     })
@@ -1241,6 +1267,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
             attached,
         } => register::prepare_partner(run, role, name, contact, attached).await,
         Command::Like(like) => register::prepare_like(run, like).await,
+        Command::Tagging { role, subject, tag } => tagging::prepare(run, role, subject, tag).await,
     }
 }
 

@@ -1446,6 +1446,68 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:merge:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: mergeArticles
+      description: >
+        Requires master-data.article.merge. Merges a duplicate Article into the one a person keeps, in one
+        transaction: the kept Article becomes the duplicate's approved replacement (preferred unless another one
+        already is), the duplicate becomes obsolete with the reason "Merged into SKU", and its pictures move behind
+        the kept Article's own while it holds fewer than 12. Its tags move over beforehand, up to 20. Nothing in
+        another service is rewritten: documents keep naming the duplicate, which stays readable and points to its
+        successor. A merged duplicate is no longer a duplicate candidate. Repeating the merge answers 200 with
+        replayed true; an obsolete or blocked Article cannot be kept (422).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DuplicateMerge' }
+      responses:
+        '200':
+          description: The merged pair.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DuplicateMerged' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners:merge:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: mergePartners
+      description: >
+        Requires master-data.partner.merge. Merges a duplicate customer or supplier into the partner a person
+        keeps: its tags move over (up to 20) and it is marked merged_into the kept partner, which then lists it under
+        merged. A merged partner stays readable by ID, so orders and documents in other services keep their
+        reference, but it leaves listPartners, searchPartners and the duplicate candidates. Repeating the merge
+        answers 200 with replayed true; a partner merged itself cannot be kept (422).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DuplicateMerge' }
+      responses:
+        '200':
+          description: The merged pair.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DuplicateMerged' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/articles/{id}/substitutions:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2913,6 +2975,31 @@ components:
       properties:
         left_id: { type: string, format: uuid }
         right_id: { type: string, format: uuid }
+    DuplicateMerge:
+      type: object
+      additionalProperties: false
+      required: [duplicate_id, kept_id]
+      properties:
+        duplicate_id: { type: string, format: uuid, description: The record that is merged and leaves }
+        kept_id: { type: string, format: uuid, description: The record that stays }
+    DuplicateMerged:
+      type: object
+      additionalProperties: false
+      required: [kept, merged, moved_tags, moved_images, replayed]
+      properties:
+        kept: { $ref: '#/components/schemas/MergedSide' }
+        merged: { $ref: '#/components/schemas/MergedSide' }
+        moved_tags: { type: integer, minimum: 0 }
+        moved_images: { type: integer, minimum: 0, description: Always 0 for partners }
+        replayed: { type: boolean }
+    MergedSide:
+      type: object
+      additionalProperties: false
+      required: [id, code, name]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, description: SKU or partner code }
+        name: { type: string }
     ArticleVersionFile:
       type: object
       additionalProperties: false

@@ -501,6 +501,62 @@ async fn attempt(
     Ok(Outcome::Done(Box::new(record), created))
 }
 
+/// Approve `replacement` as the preferred replacement of `replaced` inside the caller's
+/// transaction (merging duplicates); not preferred when another one already is.
+pub(crate) async fn approve_in(
+    store: &Store,
+    scope: Scope,
+    replaced: Uuid,
+    replacement: Uuid,
+    reason: String,
+    session: &mut ClientSession,
+) -> mongodb::error::Result<Result<(), &'static str>> {
+    let mut pair = Store::scope_selector(scope);
+    pair.insert("replaced_article_id", replaced.to_string());
+    pair.insert("replacement_article_id", replacement.to_string());
+    let existing = collection(store.database())
+        .find_one(pair)
+        .session(&mut *session)
+        .await?;
+    let mut command = Put {
+        expected_revision: existing.map_or(0, |record| record.revision),
+        status: Status::Approved,
+        preferred: true,
+        reason,
+        applicability: None,
+        valid_from: None,
+        valid_until: None,
+    };
+    let checked = match command.validate() {
+        Ok(checked) => checked,
+        Err(detail) => return Ok(Err(detail)),
+    };
+    for _ in 0..2 {
+        match attempt(
+            store,
+            scope,
+            replaced,
+            replacement,
+            &command,
+            &checked,
+            session,
+        )
+        .await?
+        {
+            Outcome::Done(..) => return Ok(Ok(())),
+            Outcome::Conflict(_) if command.preferred => command.preferred = false,
+            Outcome::Conflict(detail) | Outcome::Rejected(detail) => return Ok(Err(detail)),
+            Outcome::MissingArticle | Outcome::MissingReplacement => {
+                return Ok(Err("Article not found"));
+            }
+            Outcome::MissingSubstitution | Outcome::Stale => {
+                return Ok(Err("The replacement changed meanwhile; try again"));
+            }
+        }
+    }
+    Ok(Err("Another approved replacement is already preferred"))
+}
+
 async fn put(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,

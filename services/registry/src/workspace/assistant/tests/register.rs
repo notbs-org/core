@@ -1,0 +1,207 @@
+//! New records from a file and tags on many records, through the real gateway: the proposal
+//! names what the file says, and only the confirmation writes, as the owners' own commands.
+use super::support::{Reply, exchange, serve};
+use super::{BEARER, Gateway, ORGANIZATION, TENANT};
+use serde_json::{Value, json};
+
+const DOCUMENT_ID: &str = "00000000-0000-4000-8000-0000000000e1";
+const ARTICLE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
+const NEW_ID: &str = "00000000-0000-4000-8000-0000000000a9";
+const SUPPLIER_ID: &str = "00000000-0000-4000-8000-0000000000b9";
+const PERMISSIONS: [&str; 7] = [
+    "master-data.article.read",
+    "master-data.article.register",
+    "master-data.partner.read",
+    "master-data.tag.read",
+    "master-data.tag.assign",
+    "documents.document.read",
+    "documents.version.read",
+];
+const QUOTATION: &str = "Beispielantriebe GmbH\nWerkstraße 5\n12345 Beispielstadt\n\
+    Angebot 4711\nBezeichnung: Servoantrieb SA-200\nArtikelnummer: SA 200\n\
+    Einzelpreis: 412,50 € je Stück\nLieferzeit: 3 Wochen\nNennleistung: 2 kW\n";
+
+fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
+    |seen| {
+        let body: Value = serde_json::from_str(&seen.body).unwrap_or(Value::Null);
+        let (status, answer) = match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET", path) if path == format!("/v1/documents/{DOCUMENT_ID}/text") => (
+                200,
+                json!({"title": "Angebot Beispielantriebe", "file_name": "angebot.pdf",
+                       "text": QUOTATION}),
+            ),
+            ("GET", path) if path == format!("/v1/documents/{DOCUMENT_ID}") => {
+                (200, json!({"id": DOCUMENT_ID, "revision": 4}))
+            }
+            ("GET", "/v1/tags") => (
+                200,
+                json!({"items": [{"name": "Antrieb", "color": "blue"},
+                                 {"name": "Pumpe", "color": null}]}),
+            ),
+            ("GET", path) if path.starts_with("/v1/classification/attributes") => (
+                200,
+                json!({"items": [{"name": "Nennleistung", "constraint": {"type": "text"}}]}),
+            ),
+            ("POST", "/v1/partners:search") => (
+                200,
+                json!({"matches": [{"id": SUPPLIER_ID, "code": "L-10001",
+                    "name": "Beispielantriebe GmbH", "roles": ["supplier"]}], "truncated": false}),
+            ),
+            ("POST", "/v1/articles:search") if body["query"] == "Servoantriebe" => (
+                200,
+                json!({"matches": [
+                    {"article_id": ARTICLE_ID, "sku": "SA-100", "name": "Servoantrieb SA-100"}],
+                    "truncated": false}),
+            ),
+            ("POST", "/v1/articles:search") => (200, json!({"matches": [], "truncated": false})),
+            ("POST", "/v1/articles:register") => (
+                201,
+                json!({"id": NEW_ID, "sku": body["sku"], "name": body["name"], "revision": 1}),
+            ),
+            ("POST", path) if path.ends_with("/set-commercial") || path.ends_with(":tag") => {
+                (200, json!({"ok": true}))
+            }
+            ("POST", path) if path.ends_with("/links") => (200, json!({"ok": true})),
+            _ => (404, json!({})),
+        };
+        Reply::json(status, &answer)
+    }
+}
+
+fn config(owner: &super::support::Mock) -> Value {
+    json!({"master_data": owner.addr, "inventory": owner.addr, "documents": owner.addr})
+}
+
+async fn confirm(gateway: &Gateway, path: &str) -> (u16, Value) {
+    let (tenant, organization) = (TENANT.to_string(), ORGANIZATION.to_string());
+    exchange(
+        gateway.addr,
+        "POST",
+        path,
+        &[
+            ("authorization", BEARER),
+            ("x-nabs-tenant", &tenant),
+            ("x-nabs-organization", &organization),
+        ],
+        None,
+    )
+    .await
+}
+
+fn writes(owner: &super::support::Mock) -> Vec<(String, Value)> {
+    owner
+        .requests()
+        .into_iter()
+        .filter(|seen| {
+            seen.method == "POST" && !seen.path.ends_with(":search")
+                || seen.path.ends_with("/links")
+        })
+        .map(|seen| {
+            (
+                seen.path,
+                serde_json::from_str(&seen.body).unwrap_or(Value::Null),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_supplier_quotation_becomes_an_article_with_price_supplier_tags_and_its_file() {
+    let owner = serve(owners()).await;
+    let gateway = Gateway::start_with_config(&PERMISSIONS, config(&owner), None).await;
+    let goal = json!({"text": "Leg damit einen Artikel an", "mode": "assistant_v1",
+                      "allow_model": false, "document_id": DOCUMENT_ID});
+    let (status, body) = gateway.send(TENANT, &goal).await;
+    assert_eq!(status, 200, "{body}");
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.contains("Artikel SA-200 „Servoantrieb SA-200“ als Entwurf anlegen"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("Einkaufspreis 412,50 € je Stück"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("L-10001 (Beispielantriebe GmbH) mit 21 Tagen Lieferzeit"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("Merkmale in der Datei: Nennleistung 2 kW"),
+        "{answer}"
+    );
+    assert!(answer.contains("Vorgeschlagene Tags: #Antrieb"), "{answer}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "article_registration");
+    assert_eq!(proposal["details"]["tags"], json!(["Antrieb"]));
+    assert_eq!(
+        proposal["details"]["commercial"],
+        json!({"kind": "bought_in_part",
+               "purchase_price": {"amount": "412.5", "currency": "EUR",
+                                  "per": {"value": "1", "unit": "EA"}},
+               "preferred_supplier": {"partner_id": SUPPLIER_ID, "lead_time_days": 21,
+                                      "supplier_article_number": "SA 200"}})
+    );
+    // Proposing only reads.
+    assert!(writes(&owner).is_empty(), "{:?}", writes(&owner));
+
+    let (status, result) = confirm(&gateway, proposal["confirm"].as_str().unwrap()).await;
+    assert_eq!(status, 201, "{result}");
+    assert!(result["result"].get("incomplete").is_none(), "{result}");
+    let written = writes(&owner);
+    let paths: Vec<&str> = written.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/v1/articles:register".to_owned(),
+            format!("/v1/articles/{NEW_ID}/set-commercial"),
+            "/v1/articles:tag".to_owned(),
+            format!("/v1/documents/{DOCUMENT_ID}/links"),
+        ]
+    );
+    assert_eq!(written[1].1["expected_revision"], 1);
+    assert_eq!(written[2].1, json!({"ids": [NEW_ID], "add": ["Antrieb"]}));
+    assert_eq!(
+        written[3].1,
+        json!({"expected_revision": 4, "reference": {"kind": "article", "id": NEW_ID}})
+    );
+}
+
+#[tokio::test]
+async fn records_found_by_words_are_tagged_only_after_confirmation() {
+    let owner = serve(owners()).await;
+    let gateway = Gateway::start_with_config(&PERMISSIONS, config(&owner), None).await;
+    let goal = json!({"text": "Tagge die Servoantriebe mit #antrieb", "mode": "assistant_v1",
+                      "allow_model": false});
+    let (status, body) = gateway.send(TENANT, &goal).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["answer"],
+        "1 mit #Antrieb taggen: SA-100 (Servoantrieb SA-100)."
+    );
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "record_tagging");
+    assert_eq!(proposal["permission"], "master-data.tag.assign");
+    assert_eq!(proposal["request"]["path"], "/v1/articles:tag");
+    assert_eq!(
+        proposal["request"]["body"],
+        json!({"ids": [ARTICLE_ID], "add": ["Antrieb"]})
+    );
+    assert_eq!(proposal["details"]["new_tag"], false);
+    assert!(writes(&owner).is_empty());
+    let (status, _) = confirm(&gateway, proposal["confirm"].as_str().unwrap()).await;
+    assert_eq!(status, 200);
+    assert_eq!(writes(&owner).len(), 1);
+
+    // A tag nobody used yet is named as new.
+    let goal = json!({"text": "Tagge die Servoantriebe mit #Servo", "mode": "assistant_v1",
+                      "allow_model": false});
+    let (_, body) = gateway.send(TENANT, &goal).await;
+    assert!(
+        body["answer"]
+            .as_str()
+            .unwrap()
+            .contains("#Servo ist ein neuer Tag"),
+        "{body}"
+    );
+}

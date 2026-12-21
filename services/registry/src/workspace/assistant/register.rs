@@ -43,7 +43,7 @@ pub(super) enum Role {
 }
 
 impl Role {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Customer => "customer",
             Self::Supplier => "supplier",
@@ -309,6 +309,41 @@ pub(in crate::workspace) fn from_attached(
     attached: Attached,
 ) -> (Command, Language) {
     let lower = question.to_lowercase();
+    // "Lege Artikel SM-48 Servomotor an" with a picture: the words name it, the file adds to it.
+    match recognize(question.trim(), lower.trim()) {
+        Some((Command::Article { sku, name, .. }, language)) => {
+            let attached = Some(attached);
+            return (
+                Command::Article {
+                    sku,
+                    name,
+                    attached,
+                },
+                language,
+            );
+        }
+        Some((
+            Command::Partner {
+                role,
+                name,
+                contact,
+                ..
+            },
+            language,
+        )) => {
+            let attached = Some(attached);
+            return (
+                Command::Partner {
+                    role,
+                    name,
+                    contact,
+                    attached,
+                },
+                language,
+            );
+        }
+        _ => {}
+    }
     let language = if question.trim().is_empty() {
         Language::guess(&attached.text)
     } else {
@@ -415,6 +450,94 @@ const PRICE_LABELS: &[&str] = &[
     "net price",
 ];
 const MANUFACTURER_LABELS: &[&str] = &["hersteller", "manufacturer", "marke", "brand"];
+const UNIT_LABELS: &[&str] = &[
+    "mengeneinheit",
+    "einheit",
+    "verpackungseinheit",
+    "unit of measure",
+    "unit",
+    "uom",
+];
+const LEAD_TIME_LABELS: &[&str] = &[
+    "lieferzeit",
+    "lieferfrist",
+    "liefertermin",
+    "lead time",
+    "delivery time",
+];
+const SUPPLIER_LABELS: &[&str] = &["lieferant", "anbieter", "supplier", "vendor"];
+
+/// The unit code a word names: "Stück", "Stk.", "pcs" are pieces (EA), "m", "kg", "l", "h".
+fn unit_code(word: &str) -> Option<&'static str> {
+    let word = word
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    Some(match word.as_str() {
+        "stück" | "stueck" | "stk" | "st" | "pcs" | "pc" | "piece" | "pieces" | "ea" | "each" => {
+            "EA"
+        }
+        "m" | "meter" | "metre" | "lfm" => "M",
+        "kg" | "kilogramm" | "kilogram" => "KG",
+        "g" | "gramm" | "gram" => "G",
+        "l" | "liter" | "litre" => "L",
+        "h" | "std" | "stunde" | "stunden" | "hour" | "hours" => "H",
+        _ => return None,
+    })
+}
+
+/// The unit a price is quoted per: "12,50 € je Stück", "EUR/m", "per kg", or a unit line.
+fn price_unit(text: &str) -> Option<&'static str> {
+    if let Some(unit) = labelled(text, UNIT_LABELS).as_deref().and_then(unit_code) {
+        return Some(unit);
+    }
+    text.lines()
+        .filter(|line| euro(line).is_some())
+        .find_map(|line| {
+            let lower = line.to_lowercase();
+            ["je ", "pro ", "per ", "/"].iter().find_map(|marker| {
+                let (_, after) = lower.rsplit_once(marker)?;
+                unit_code(after.split_whitespace().next()?)
+            })
+        })
+}
+
+/// Calendar days of a lead time: "10 Tage", "3 Wochen", "10 Arbeitstage", "2-3 weeks" (the
+/// longer end), "14 days".
+fn lead_days(text: &str) -> Option<u32> {
+    let value = labelled(text, LEAD_TIME_LABELS)?.to_lowercase();
+    let numbers: Vec<u32> = value
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse().ok())
+        .collect();
+    let count = *numbers.iter().take(2).max()?;
+    let days = if value.contains("woche") || value.contains("week") || value.contains("kw") {
+        count.checked_mul(7)?
+    } else if value.contains("arbeitstag")
+        || value.contains("werktag")
+        || value.contains("working day")
+        || value.contains("business day")
+    {
+        count.checked_mul(7)?.div_ceil(5)
+    } else if value.contains("tag") || value.contains("day") {
+        count
+    } else {
+        return None;
+    };
+    (days <= 365).then_some(days)
+}
+
+/// "Label: value" lines of a file, for matching attribute names.
+fn labelled_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (label, value) = line.split_once(':')?;
+            let (label, value) = (clean(label)?, clean(value)?);
+            (label.chars().count() <= 60).then_some((label, value))
+        })
+        .take(200)
+        .collect()
+}
 
 /// An amount in EUR as an exact decimal string: "12,50 €", "1.234,50 EUR", "EUR 12.50".
 fn euro(text: &str) -> Option<String> {
@@ -456,6 +579,10 @@ pub(super) struct ArticleFacts {
     number: Option<String>,
     price: Option<String>,
     manufacturer: Option<String>,
+    /// The company the file comes from: a supplier's quotation names it in its letterhead.
+    supplier: Option<String>,
+    unit: Option<&'static str>,
+    lead_time_days: Option<u32>,
 }
 
 pub(super) fn article_facts(text: &str) -> ArticleFacts {
@@ -482,6 +609,9 @@ pub(super) fn article_facts(text: &str) -> ArticleFacts {
         }),
         price,
         manufacturer: labelled(text, MANUFACTURER_LABELS),
+        supplier: labelled(text, SUPPLIER_LABELS).or_else(|| partner_facts(text).name),
+        unit: price_unit(text),
+        lead_time_days: lead_days(text),
     }
 }
 
@@ -602,6 +732,16 @@ pub(super) async fn prepare_article(
     if let Some(attached) = &attached {
         say_source(run, attached);
     }
+    let unreadable = attached
+        .as_ref()
+        .is_some_and(|attached| attached.text.trim().is_empty());
+    if unreadable && name.is_none() {
+        run.say(
+            "I cannot read text in this file (a picture or a scan). Tell me the SKU and name with it, e.g. \"Create article NM-2000 Standard motor 2 kW\"".to_owned(),
+            "In dieser Datei kann ich keinen Text lesen (ein Bild oder ein Scan). Nenn mir SKU und Bezeichnung dazu, z. B. „Lege Artikel NM-2000 Normmotor 2 kW an“".to_owned(),
+        );
+        return Ok(());
+    }
     let Some(name) = name.or_else(|| facts.name.clone()) else {
         run.say(
             "I found no article name in the file. Tell me the SKU and name, e.g. \"Create article NM-2000 Standard motor 2 kW\"".to_owned(),
@@ -632,27 +772,77 @@ pub(super) async fn prepare_article(
         facts_shown.push(json!({"key": "supplier_article_number", "value": number}));
     }
     if let Some(price) = &facts.price {
-        facts_shown.push(json!({"key": "price", "value": {"amount": price, "currency": "EUR"}}));
+        let unit = facts.unit.unwrap_or("EA");
+        facts_shown.push(json!({"key": "price", "value": {"amount": price, "currency": "EUR", "per": {"value": "1", "unit": unit}}}));
     }
     if let Some(manufacturer) = &facts.manufacturer {
         facts_shown.push(json!({"key": "manufacturer", "value": manufacturer}));
     }
+    if let Some(days) = facts.lead_time_days {
+        facts_shown.push(json!({"key": "lead_time_days", "value": days.to_string()}));
+    }
+    let supplier = match facts.supplier.as_ref().or(facts.manufacturer.as_ref()) {
+        Some(named) => known_supplier(run, named).await?,
+        None => None,
+    };
+    if let Some((_, code, supplier_name)) = &supplier {
+        facts_shown.push(json!({"key": "supplier", "value": format!("{code} ({supplier_name})")}));
+    }
+    let attributes = match &attached {
+        Some(attached) => attribute_values(run, &attached.text).await,
+        None => Vec::new(),
+    };
+    let words = [Some(name.as_str()), facts.manufacturer.as_deref()];
+    let tags = suggested_tags(run, &words).await;
     run.say(
         format!("Register article {sku} \"{name}\" as a draft."),
         format!("Artikel {sku} „{name}“ als Entwurf anlegen."),
     );
-    if let Some(price) = &facts.price {
-        run.say(
+    let commercial = commercial(&facts, supplier.as_ref());
+    match (&commercial, &facts.price) {
+        (Some(_), _) => {
+            let (english, german) = commercial_words(&facts, supplier.as_ref());
+            run.say(
+                format!("After confirming, the article also gets {english}."),
+                format!("Nach dem Bestätigen bekommt der Artikel auch {german}."),
+            );
+        }
+        (None, Some(price)) => run.say(
             format!(
                 "The file names a price of {}; set prices and the supplier on the article after confirming.",
-                super::amount::money(price, "EUR", Language::English)
+                super::amount::money(&cents(price), "EUR", Language::English)
             ),
             format!(
                 "Die Datei nennt einen Preis von {}; Preise und Lieferant trägst du nach dem Bestätigen am Artikel ein.",
-                super::amount::money(price, "EUR", Language::German)
+                super::amount::money(&cents(price), "EUR", Language::German)
             ),
+        ),
+        (None, None) => {}
+    }
+    if supplier.is_some() && facts.lead_time_days.is_none() {
+        run.say(
+            "The file names no lead time; add the supplier with its lead time on the article.".to_owned(),
+            "Die Datei nennt keine Lieferzeit; den Lieferanten trägst du mit Lieferzeit am Artikel ein.".to_owned(),
         );
     }
+    if !attributes.is_empty() {
+        let list = attributes
+            .iter()
+            .filter_map(|pair| {
+                Some(format!(
+                    "{} {}",
+                    text(&pair["name"])?,
+                    text(&pair["value"])?
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        run.say(
+            format!("Attributes in the file: {list}; assign them with the article's class after confirming."),
+            format!("Merkmale in der Datei: {list}; du ordnest sie nach dem Bestätigen mit der Klasse des Artikels zu."),
+        );
+    }
+    say_tags(run, &tags);
     if !alike.is_empty() {
         let list = alike.join(", ");
         run.say(
@@ -664,19 +854,210 @@ pub(super) async fn prepare_article(
             ),
         );
     }
+    let mut details = json!({
+        "article": {"sku": sku, "name": name, "lifecycle": "draft"},
+        "facts": facts_shown,
+        "similar": alike,
+        "source": attached.as_ref().map(|attached| attached.source.clone()),
+    });
+    if let Some(commercial) = commercial {
+        details["commercial"] = commercial;
+    }
+    if !attributes.is_empty() {
+        details["attributes"] = json!(attributes);
+    }
+    if !tags.is_empty() {
+        details["tags"] = json!(tags);
+    }
     run.prepared = Some(Prepared {
         kind: Kind::ArticleRegistration,
         path: "/v1/articles:register".to_owned(),
         body: json!({"sku": sku, "name": name, "lifecycle": "draft"}),
         summary: String::new(),
-        details: json!({
-            "article": {"sku": sku, "name": name, "lifecycle": "draft"},
-            "facts": facts_shown,
-            "similar": alike,
-            "source": attached.as_ref().map(|attached| attached.source.clone()),
-        }),
+        details,
     });
     Ok(())
+}
+
+/// A euro amount with two decimals for reading: "412.5" as "412.50".
+fn cents(amount: &str) -> String {
+    match amount.split_once('.') {
+        Some((whole, fraction)) if fraction.len() < 2 => format!("{whole}.{fraction:0<2}"),
+        Some(_) => amount.to_owned(),
+        None => format!("{amount}.00"),
+    }
+}
+
+/// The one supplier whose name matches `named`: (id, code, name).
+async fn known_supplier(
+    run: &mut Run<'_>,
+    named: &str,
+) -> Result<Option<(String, String, String)>, StatusCode> {
+    if !run.granted.contains(&intent::Catalog::Partner) {
+        return Ok(None);
+    }
+    let (outcome, found) = run
+        .read(
+            Tool::PartnerSearch,
+            json!({"role": "supplier", "query": named}),
+        )
+        .await?;
+    if outcome != Outcome::Found {
+        return Ok(None);
+    }
+    let rows: Vec<&Value> = found["matches"].as_array().into_iter().flatten().collect();
+    let exact: Vec<&&Value> = rows
+        .iter()
+        .filter(|row| text(&row["name"]).is_some_and(|name| name.eq_ignore_ascii_case(named)))
+        .collect();
+    let row = match (exact.as_slice(), rows.as_slice()) {
+        ([row], _) => **row,
+        ([], [row]) => *row,
+        _ => return Ok(None),
+    };
+    let id = text(&row["id"]).or_else(|| text(&row["partner_id"]));
+    Ok(match (id, text(&row["code"]), text(&row["name"])) {
+        (Some(id), Some(code), Some(name)) => {
+            Some((id.to_owned(), code.to_owned(), name.to_owned()))
+        }
+        _ => None,
+    })
+}
+
+/// What `set-commercial` takes over after the Article exists: the purchase price and the
+/// preferred supplier with lead time and the supplier's number. Without either, nothing.
+fn commercial(facts: &ArticleFacts, supplier: Option<&(String, String, String)>) -> Option<Value> {
+    let mut body = json!({"kind": "bought_in_part"});
+    if let Some(price) = &facts.price {
+        body["purchase_price"] = json!({
+            "amount": price, "currency": "EUR",
+            "per": {"value": "1", "unit": facts.unit.unwrap_or("EA")},
+        });
+    }
+    if let (Some((id, _, _)), Some(days)) = (supplier, facts.lead_time_days) {
+        let mut preferred = json!({"partner_id": id, "lead_time_days": days});
+        if let Some(number) = facts.number.as_deref().filter(|number| number.len() <= 64) {
+            preferred["supplier_article_number"] = json!(number);
+        }
+        body["preferred_supplier"] = preferred;
+    }
+    (body.get("purchase_price").is_some() || body.get("preferred_supplier").is_some())
+        .then_some(body)
+}
+
+fn commercial_words(
+    facts: &ArticleFacts,
+    supplier: Option<&(String, String, String)>,
+) -> (String, String) {
+    let mut english = Vec::new();
+    let mut german = Vec::new();
+    if let Some(price) = &facts.price {
+        let unit = facts.unit.unwrap_or("EA");
+        let (per_en, per_de) = match unit {
+            "EA" => ("piece".to_owned(), "Stück".to_owned()),
+            other => (other.to_lowercase(), other.to_lowercase()),
+        };
+        english.push(format!(
+            "the purchase price {} per {per_en}",
+            super::amount::money(&cents(price), "EUR", Language::English)
+        ));
+        german.push(format!(
+            "den Einkaufspreis {} je {per_de}",
+            super::amount::money(&cents(price), "EUR", Language::German)
+        ));
+    }
+    if let (Some((_, code, name)), Some(days)) = (supplier, facts.lead_time_days) {
+        english.push(format!(
+            "the supplier {code} ({name}) with {days} days lead time"
+        ));
+        german.push(format!(
+            "den Lieferanten {code} ({name}) mit {days} Tagen Lieferzeit"
+        ));
+    }
+    (english.join(" and "), german.join(" und "))
+}
+
+/// Values in the file for attributes the company defined: "Nennleistung: 2 kW".
+async fn attribute_values(run: &Run<'_>, file: &str) -> Vec<Value> {
+    let lines = labelled_lines(file);
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let path = "/v1/classification/attributes?limit=50";
+    let Ok(Some(page)) = run
+        .owners
+        .get(Owner::MasterData, path, run.scope, run.bearer)
+        .await
+    else {
+        return Vec::new();
+    };
+    let names: Vec<&str> = page["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| text(&item["name"]))
+        .collect();
+    let mut found = Vec::new();
+    for (label, value) in &lines {
+        if let Some(name) = names.iter().find(|name| name.eq_ignore_ascii_case(label))
+            && !found.iter().any(|pair: &Value| pair["name"] == **name)
+        {
+            found.push(json!({"name": name, "value": value}));
+        }
+        if found.len() == 8 {
+            break;
+        }
+    }
+    found
+}
+
+/// Tags of the company's vocabulary that a word of the record already says: "Antrieb" for
+/// "Servoantrieb SA-200". At most five, in vocabulary order; none when tags are not readable.
+pub(super) async fn suggested_tags(run: &Run<'_>, words: &[Option<&str>]) -> Vec<String> {
+    let Ok(Some(vocabulary)) = run
+        .owners
+        .get(Owner::MasterData, "/v1/tags", run.scope, run.bearer)
+        .await
+    else {
+        return Vec::new();
+    };
+    let names: Vec<&str> = vocabulary["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| text(&item["name"]))
+        .collect();
+    matching_tags(&names, words)
+}
+
+fn matching_tags(names: &[&str], words: &[Option<&str>]) -> Vec<String> {
+    let said = words
+        .iter()
+        .flatten()
+        .map(|word| word.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    names
+        .iter()
+        .filter(|name| name.chars().count() >= 3 && said.contains(&name.to_lowercase()))
+        .take(5)
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+fn say_tags(run: &mut Run<'_>, tags: &[String]) {
+    if tags.is_empty() {
+        return;
+    }
+    let list = tags
+        .iter()
+        .map(|tag| format!("#{tag}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    run.say(
+        format!("Suggested tags: {list}."),
+        format!("Vorgeschlagene Tags: {list}."),
+    );
 }
 
 /// The next code in the company's numbering for this role (`K-10007` after `K-10006`), or one
@@ -840,6 +1221,8 @@ pub(super) async fn prepare_partner(
             format!("Kontakt: {contact}."),
         );
     }
+    let tags = suggested_tags(run, &[Some(name.as_str())]).await;
+    say_tags(run, &tags);
     if !alike.is_empty() {
         let list = alike.join(", ");
         run.say(
@@ -849,16 +1232,20 @@ pub(super) async fn prepare_partner(
             format!("Ähnliche gibt es schon: {list}. Prüf zuerst, ob es nicht einer davon ist."),
         );
     }
+    let mut details = json!({
+        "partner": body,
+        "similar": alike,
+        "source": attached.as_ref().map(|attached| attached.source.clone()),
+    });
+    if !tags.is_empty() {
+        details["tags"] = json!(tags);
+    }
     run.prepared = Some(Prepared {
         kind: Kind::PartnerRegistration,
         path: "/v1/partners:register".to_owned(),
         body: body.clone(),
         summary: String::new(),
-        details: json!({
-            "partner": body,
-            "similar": alike,
-            "source": attached.as_ref().map(|attached| attached.source.clone()),
-        }),
+        details,
     });
     Ok(())
 }

@@ -369,6 +369,7 @@ impl Grants {
             Catalog::ManageUsers,
             Catalog::ArticleRegistration,
             Catalog::PartnerRegistration,
+            Catalog::RecordTagging,
             Catalog::ConfirmationReview,
             Catalog::SupplierConfirmation,
             Catalog::AmendPurchase,
@@ -593,9 +594,14 @@ async fn answer_goal(
                 let asked = request.lines.iter().find_map(|line| {
                     assistant::recognize_command(line)
                         .filter(|command| command.served(&workspace.owners))
+                        .map(|command| (line, command))
                 });
                 match (asked, request.attached) {
-                    (Some(command), _) => command,
+                    // "Lege Artikel SM-48 Servomotor an" with a data sheet: both together.
+                    (Some((line, command)), Some(attached)) if command.registers() => {
+                        assistant::Recognized::attached(line, attached)
+                    }
+                    (Some((_, command)), _) => command,
                     (None, Some(attached)) => {
                         assistant::Recognized::attached(&request.body, attached)
                     }

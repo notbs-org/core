@@ -610,6 +610,82 @@ async fn attempt(
     Ok(Outcome::Done(ordered, next, created, released))
 }
 
+/// Move the pictures of `from` behind those of `to`, as many as `to` still holds, inside the
+/// caller's transaction (merging duplicates). The files stay where they are. Returns how many
+/// moved.
+pub(crate) async fn move_in(
+    store: &Store,
+    scope: Scope,
+    from: Uuid,
+    to: Uuid,
+    session: &mut ClientSession,
+) -> mongodb::error::Result<usize> {
+    let moving = load(store.database(), scope, from, session).await?;
+    if moving.is_empty() {
+        return Ok(0);
+    }
+    let kept = load(store.database(), scope, to, session).await?;
+    let room = MAX_IMAGES_PER_ARTICLE.saturating_sub(kept.len());
+    let images = collection(store.database());
+    let mut moved = Vec::new();
+    for (offset, record) in moving.iter().take(room).enumerate() {
+        let position = u32::try_from(kept.len() + offset).unwrap_or(u32::MAX);
+        images
+            .update_one(
+                doc! { "_id": record.id.to_string() },
+                doc! { "$set": { "article_id": to.to_string(), "position": i64::from(position) } },
+            )
+            .session(&mut *session)
+            .await?;
+        moved.push(record.id);
+    }
+    let left: Vec<&ImageRecord> = moving
+        .iter()
+        .filter(|record| !moved.contains(&record.id))
+        .collect();
+    for (position, record) in left.iter().enumerate() {
+        images
+            .update_one(
+                doc! { "_id": record.id.to_string() },
+                doc! { "$set": { "position": i64::try_from(position).unwrap_or(i64::MAX) } },
+            )
+            .session(&mut *session)
+            .await?;
+    }
+    let primary = |first: Option<Uuid>| match first {
+        Some(id) => doc! { "$set": { "management.primary_image_id": id.to_string() } },
+        None => doc! { "$unset": { "management.primary_image_id": "" } },
+    };
+    let counted = [
+        (
+            to,
+            kept.len() + moved.len(),
+            kept.first()
+                .map(|record| record.id)
+                .or(moved.first().copied()),
+        ),
+        (from, left.len(), left.first().map(|record| record.id)),
+    ];
+    for (article, count, first) in counted {
+        let articles = store.articles().clone_with_type::<Document>();
+        articles
+            .update_one(
+                Store::scoped_id(scope, article),
+                doc! {
+                    "$set": { "management.image_count": i64::try_from(count).unwrap_or(i64::MAX) },
+                    "$inc": { "management.images_revision": 1 },
+                },
+            )
+            .session(&mut *session)
+            .await?;
+        articles
+            .update_one(Store::scoped_id(scope, article), primary(first))
+            .session(&mut *session)
+            .await?;
+    }
+    Ok(moved.len())
+}
+
 async fn apply(
     store: &Store,
     scope: Scope,

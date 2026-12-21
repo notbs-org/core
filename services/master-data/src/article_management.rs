@@ -295,6 +295,39 @@ async fn attempt(
     )))
 }
 
+/// Make an Article obsolete inside the caller's transaction, at its current revision; a
+/// merged duplicate leaves this way. Returns the Article's new revision.
+pub(crate) async fn retire_in(
+    store: &Store,
+    scope: Scope,
+    id: Uuid,
+    reason: String,
+    session: &mut ClientSession,
+) -> mongodb::error::Result<Outcome<u32>> {
+    let Some(current) = store
+        .articles()
+        .clone_with_type::<Current>()
+        .find_one(Store::scoped_id(scope, id))
+        .projection(doc! { "revision": 1 })
+        .session(&mut *session)
+        .await?
+    else {
+        return Ok(Outcome::Missing);
+    };
+    let change = Change::Lifecycle {
+        next: Lifecycle::Obsolete,
+        reason: Some(reason),
+    };
+    Ok(
+        match attempt(store, scope, id, current.revision, &change, session).await? {
+            Outcome::Done(view) => Outcome::Done(view.article_revision),
+            Outcome::Missing => Outcome::Missing,
+            Outcome::Stale => Outcome::Stale,
+            Outcome::Rejected(detail) => Outcome::Rejected(detail),
+        },
+    )
+}
+
 async fn apply(
     store: &Store,
     scope: Scope,

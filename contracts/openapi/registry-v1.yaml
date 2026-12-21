@@ -23,7 +23,7 @@ tags:
     any other caller gets 404. Confirming sends the stored owner request with the confirming person''s own bearer,
     so the owner applies its own permission and validation checks; its answer is passed through, problems as the
     owner''s application/problem+json. A proposal executes once: a repeated confirmation returns the recorded answer.
-    Pending proposals expire after 15 minutes and are kept for an hour after that. Errors of this API are application/problem+json.'
+    Pending proposals expire after 24 hours and are kept for an hour after that; a person with 32 proposals frees room by dropping their oldest one. A confirmed stale proposal is refused by its owner, whose commands check revisions. Errors of this API are application/problem+json.'
 - name: Attention and partner files
   description: Workspace attention today and partner files
 - name: Tasks
@@ -2372,6 +2372,7 @@ components:
           - assembly_completion
           - article_registration
           - partner_registration
+          - record_tagging
         status:
           enum:
           - pending
@@ -2392,8 +2393,14 @@ components:
             article_registration and partner_registration include the record to register (article or partner),
             similar existing records found by name (similar) and their source ({kind document, assistant-request or
             sales-quotation, id, label}); an Article from an uploaded document also lists the facts read from it
-            (supplier_article_number, price, manufacturer), and confirming it links the document to the new
-            Article. A quotation like an earlier one names that quotation as source.
+            (supplier_article_number, price with its unit, manufacturer, lead_time_days, supplier), the attribute
+            values found for the company's attribute names (attributes, shown only), and commercial, the purchase
+            price and preferred supplier that set-commercial takes over. Both registrations may suggest tags from
+            the company's vocabulary (tags). Confirming registers the record and then, each as the owner's own
+            command with the person's credentials, sets commercial, adds the tags and links the document; what
+            failed is named in result.incomplete. A quotation like an earlier one names that quotation as source.
+            record_tagging names the tag, whether it is new to the vocabulary (new_tag), the resource (article
+            or partner) and the records found (id, code, name).
         request:
           type: object
           additionalProperties: false
@@ -2456,6 +2463,12 @@ components:
               type: integer
             body:
               description: The owner's response body. For add_user only the first confirmation includes first_password.
+            incomplete:
+              type: array
+              description: What a confirmed registration did not take over (commercial, tags, document); the record
+                stands and the person adds it there. Absent when everything was taken over.
+              items:
+                enum: [commercial, tags, document]
     AttentionTitle:
       type: object
       additionalProperties: false

@@ -23,6 +23,7 @@ mod register;
 mod reply;
 mod stage;
 mod stock;
+mod tagging;
 mod tools;
 mod typed;
 pub(super) mod users;

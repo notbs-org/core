@@ -444,15 +444,21 @@ async fn load(
     let (collection, projection) = match kind {
         Kind::Article => (
             store.articles().clone_with_type::<Document>(),
-            doc! {"sku": 1, "name": 1, "commercial.preferred_supplier": 1, ATTRIBUTE_TEXT: 1},
+            doc! {"sku": 1, "name": 1, "commercial.preferred_supplier": 1, ATTRIBUTE_TEXT: 1, "management.lifecycle": 1},
         ),
         Kind::Partner => (
             store.database().collection::<Document>("partners"),
             doc! {"code": 1, "name": 1, "roles": 1, "profile.contact": 1, "profile.address.city": 1},
         ),
     };
+    // A merged duplicate (an obsolete Article, a merged partner) is no candidate any more.
+    let mut selector = Store::scope_selector(scope);
+    match kind {
+        Kind::Article => selector.insert("management.lifecycle", doc! {"$ne": "obsolete"}),
+        Kind::Partner => selector.insert("merged_into", doc! {"$exists": false}),
+    };
     let mut cursor = collection
-        .find(Store::scope_selector(scope))
+        .find(selector)
         .projection(projection)
         .limit(MAX_RECORDS + 1)
         .max_time(DB_TIMEOUT)

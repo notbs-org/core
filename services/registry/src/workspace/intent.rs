@@ -82,6 +82,8 @@ pub(super) enum Catalog {
     ArticleRegistration,
     /// Prepare registering a new customer or supplier.
     PartnerRegistration,
+    /// Prepare tagging Articles or partners.
+    RecordTagging,
     ConfirmationReview,
     SupplierConfirmation,
     AmendPurchase,
@@ -176,6 +178,7 @@ impl Catalog {
             Self::PartnerRegistration => {
                 &["master-data.partner.register", "master-data.partner.read"]
             }
+            Self::RecordTagging => &["master-data.tag.assign", "master-data.tag.read"],
             Self::ConfirmationReview => &["documents.mail.read", "procurement.purchase-order.read"],
             Self::SupplierConfirmation => &[
                 "procurement.purchase-order.confirmation.write",
@@ -268,7 +271,8 @@ impl Catalog {
             | Self::AssemblyOrder
             | Self::AssemblyCompletion
             | Self::ArticleRegistration
-            | Self::PartnerRegistration => None,
+            | Self::PartnerRegistration
+            | Self::RecordTagging => None,
         }
     }
 }

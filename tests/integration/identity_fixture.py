@@ -46,6 +46,7 @@ ARTICLE_STEWARD_PERMISSIONS = [
     "master-data.article-version.confirm",
     "master-data.article-substitution.read", "master-data.article-substitution.write",
     "master-data.article-image.read", "master-data.article-image.write",
+    "master-data.article.merge",
     CLASSIFICATION_READ,
 ]
 QUOTE_PERMISSIONS = ["procurement.supplier-quote-draft.read", "procurement.supplier-quote-draft.write",
@@ -182,6 +183,7 @@ def initialize():
                                 for resource in ("article", "unit", "partner")
                                 for action in ("read", "register")] + [
                     "master-data.article.rename", "master-data.article-commercial.write", *CATALOG_PERMISSIONS,
+                    "master-data.partner.merge",
                     "master-data.partner.addresses.write", "master-data.partner.roles.assign",
                     "master-data.partner.details.write", "master-data.company-profile.write",
                     "master-data.import.check", "master-data.import.apply",

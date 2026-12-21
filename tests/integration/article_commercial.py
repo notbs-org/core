@@ -139,7 +139,27 @@ def main():
     assert call(f"/v1/articles/{own['id']}")[0] == 404
     assistant_tools(supplier, foreign)
     versions(foreign)
+    merge()
     print("Master Data Article commercial checks passed")
+
+
+def merge():
+    """A merged duplicate becomes obsolete with the kept Article as its preferred replacement."""
+    steward = token(subject="synthetic-article-steward")
+    kept = register_article("Synthetic merge bearing", bearer=steward)
+    duplicate = register_article("Synthetic merge bearing", bearer=steward)
+    pair = {"duplicate_id": duplicate["id"], "kept_id": kept["id"]}
+    assert call("/v1/articles:merge", pair)[0] == 403
+    status, _, merged = call("/v1/articles:merge", pair, bearer=steward)
+    assert status == 200 and merged["kept"]["code"] == kept["sku"] and not merged["replayed"], merged
+    assert call("/v1/articles:merge", pair, bearer=steward)[2]["replayed"] is True
+    status, _, management = call(f"/v1/articles/{duplicate['id']}/management", bearer=steward)
+    assert status == 200 and management["lifecycle"] == "obsolete", management
+    assert management["lifecycle_reason"] == f"Merged into {kept['sku']}", management
+    status, _, relations = call(f"/v1/articles/{duplicate['id']}/substitutions", bearer=steward)
+    assert status == 200 and relations["recommendation"]["article_id"] == kept["id"], relations
+    back = {"duplicate_id": kept["id"], "kept_id": duplicate["id"]}
+    assert call("/v1/articles:merge", back, bearer=steward)[0] == 422
 
 
 def assistant_tools(supplier, foreign):

@@ -182,8 +182,29 @@ struct Partner {
     updated_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search_keys_v1: Option<Vec<String>>,
+    /// Set when a person merged this duplicate into another partner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged_into: Option<MergedInto>,
     #[serde(flatten)]
     details: RegisterPartner,
+}
+
+/// The partner a duplicate was merged into, as it was named then.
+#[derive(Clone, Deserialize, Serialize)]
+struct MergedInto {
+    id: String,
+    code: String,
+    name: String,
+    at: String,
+    by: String,
+}
+
+/// A partner merged into this one.
+#[derive(Serialize)]
+struct MergedPartner {
+    id: String,
+    code: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -201,6 +222,11 @@ struct PartnerView {
     /// Present on reads; command responses leave it out.
     #[serde(skip_serializing_if = "nabs_record_tags::untagged")]
     tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merged_into: Option<MergedInto>,
+    /// On a single partner's read: the duplicates merged into it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    merged: Vec<MergedPartner>,
     #[serde(flatten)]
     details: RegisterPartner,
 }
@@ -240,6 +266,7 @@ impl Partner {
             addresses: None,
             updated_by: None,
             search_keys_v1: Some(search::index_keys(&details.code, &details.name)),
+            merged_into: None,
             details,
         })
     }
@@ -264,6 +291,8 @@ impl Partner {
             addresses,
             updated_by: self.updated_by,
             tags: None,
+            merged_into: self.merged_into,
+            merged: Vec::new(),
             details: self.details,
         }
     }
@@ -313,6 +342,7 @@ pub(crate) async fn list(
     let mut filter = doc! {
         "tenant_id": scope.tenant.to_string(),
         "organization_id": scope.organization.to_string(),
+        "merged_into": { "$exists": false },
     };
     if let Some(role) = query.role {
         filter.insert("roles", role.as_str());
@@ -534,11 +564,47 @@ pub(crate) async fn find(
                 Ok(tags) => view.tags = Some(tags),
                 Err(error) => return unavailable("find_partner", error),
             }
+            match merged_into(store.database(), scope, id).await {
+                Ok(merged) => view.merged = merged,
+                Err(error) => return unavailable("find_partner", error),
+            }
             Json(view).into_response()
         }
         Ok(None) => problem(StatusCode::NOT_FOUND, "Partner not found"),
         Err(error) => unavailable("find_partner", error),
     }
+}
+
+/// The duplicates merged into a partner, by code (at most 50).
+async fn merged_into(
+    database: &Database,
+    scope: Scope,
+    id: Uuid,
+) -> mongodb::error::Result<Vec<MergedPartner>> {
+    let mut filter = Store::scope_selector(scope);
+    filter.insert("merged_into.id", id.to_string());
+    let mut cursor = collection(database)
+        .clone_with_type::<Document>()
+        .find(filter)
+        .projection(doc! { "code": 1, "name": 1 })
+        .sort(doc! { "code": 1 })
+        .limit(50)
+        .max_time(Duration::from_secs(2))
+        .await?;
+    let mut merged = Vec::new();
+    while cursor.advance().await? {
+        let row = cursor.deserialize_current()?;
+        if let (Ok(id), Ok(code), Ok(name)) =
+            (row.get_str("_id"), row.get_str("code"), row.get_str("name"))
+        {
+            merged.push(MergedPartner {
+                id: id.to_owned(),
+                code: code.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(merged)
 }
 
 pub(crate) async fn check_document_attachment(
