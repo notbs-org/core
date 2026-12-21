@@ -322,6 +322,8 @@ struct ListQuery {
     overdue: Option<bool>,
     unconfirmed: Option<bool>,
     purchase_order_number: Option<String>,
+    /// Only orders with a line of this article.
+    sku: Option<String>,
     /// Only orders carrying this tag (any case).
     tag: Option<String>,
     after: Option<String>,
@@ -394,6 +396,10 @@ async fn list(
             .purchase_order_number
             .as_deref()
             .is_some_and(|number| !purchase_order_number(number))
+        || query
+            .sku
+            .as_deref()
+            .is_some_and(|sku| !nabs_article_code::is_valid(sku))
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -409,6 +415,7 @@ async fn list(
     };
     let selection = Selection {
         purchase_order_number: query.purchase_order_number,
+        sku: query.sku,
         ids,
         sales_order_id: query.sales_order_id.as_deref().map(id).transpose()?,
         supplier_id: query.supplier_id.as_deref().map(id).transpose()?,
@@ -863,6 +870,7 @@ mod tests {
         assert!(!parse("overdue=yes"));
         assert!(parse("purchase_order_number=PO-00000007"));
         assert!(purchase_order_number("PO-00000007"));
+        assert!(parse("sku=NM-MOTOR&state=issued"));
         assert!(!purchase_order_number("PO-7") && !purchase_order_number("SQ-00000007"));
     }
 

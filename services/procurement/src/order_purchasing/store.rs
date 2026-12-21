@@ -580,6 +580,8 @@ pub(crate) struct Selection {
     pub overdue: bool,
     pub unconfirmed: bool,
     pub purchase_order_number: Option<String>,
+    /// Only orders with a line of this article.
+    pub sku: Option<String>,
     /// Only these orders, such as the ones carrying a tag.
     pub ids: Option<Vec<String>>,
     pub after: Option<Uuid>,
@@ -1201,6 +1203,9 @@ impl Store {
         }
         if let Some(number) = &selection.purchase_order_number {
             filter.insert("issued.number", number);
+        }
+        if let Some(sku) = &selection.sku {
+            filter.insert("lines.sku", sku);
         }
         if selection.overdue {
             filter.extend(overdue(today));

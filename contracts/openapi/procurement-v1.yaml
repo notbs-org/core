@@ -524,6 +524,7 @@ paths:
         - { in: query, name: overdue, schema: { type: boolean, default: false } }
         - { in: query, name: unconfirmed, schema: { type: boolean, default: false } }
         - { in: query, name: purchase_order_number, schema: { $ref: '#/components/schemas/PurchaseOrderNumber' } }
+        - { in: query, name: sku, description: Only orders with a line of this article., schema: { $ref: '#/components/schemas/Sku' } }
         - { in: query, name: tag, schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' } }
         - { in: query, name: after, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
