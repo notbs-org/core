@@ -34,13 +34,10 @@ tags:
     there is simply "mine": no take-over, no absence handling. Absent people''s take-overs count as open in the
     area again.'
 - name: Inbox
-  description: 'The workspace inbox: Inventory''s frozen material shortage alerts and derived notifications. Without
-    include=all, all operations require inventory.material-plan.read and manufacturing.plan.read in the selected
-    tenant and company. With include=all (list and count), any member of the company also gets what the Workspace
-    derives with their token from the open work of their areas and the owners'' logs (RecordNotification): nothing
-    is stored but their personal state, each occurrence has a stable id, and it leaves the inbox when it is no longer
-    true (e.g. the mail was processed, the order is ok again) or 30 days after it occurred. Shortages are included
-    when the projection is on and the caller may read them. Codes and who gets them: task.taken-over (someone took
+  description: 'The workspace inbox: notifications the Workspace derives for any member of the company with
+    their token from the open work of their areas and the owners'' logs (RecordNotification): nothing is stored but
+    their personal state, each occurrence has a stable id, and it leaves the inbox when it is no longer true (e.g.
+    the mail was processed, the order is ok again) or 30 days after it occurred. Codes and who gets them: task.taken-over (someone took
     over an item of your area; not to the taker), task.back-to-area (the person who took it over is absent; the
     item is open in the area again), sales-order.blocked (to purchasing and sales) and sales-order.at-risk (to sales),
     once per change of the order''s severity as Sales derives it (severity_since of record-stage-v1), mail.high-priority
@@ -945,7 +942,6 @@ paths:
         name: cursor
         schema:
           $ref: '#/components/schemas/Cursor'
-      - $ref: '#/components/parameters/Include'
       responses:
         '200':
           description: A page of retained alerts and the caller's personal state.
@@ -958,7 +954,7 @@ paths:
         '401':
           description: Missing or invalid bearer token
         '403':
-          description: Missing grant or outside the inbox's configured company
+          description: Not a member of this company
         '429':
           description: Too many concurrent inbox requests
         '503':
@@ -971,8 +967,6 @@ paths:
     - $ref: '#/components/parameters/Organization'
     get:
       operationId: countWorkspaceNotifications
-      parameters:
-      - $ref: '#/components/parameters/Include'
       responses:
         '200':
           description: Total and unread counts among up to the 1,000 most recent retained alerts.
@@ -985,7 +979,7 @@ paths:
         '401':
           description: Missing or invalid bearer token
         '403':
-          description: Missing grant or outside the inbox's configured company
+          description: Not a member of this company
         '429':
           description: Too many concurrent inbox requests
         '503':
@@ -1000,7 +994,7 @@ paths:
       operationId: getWorkspaceNotificationSettings
       description: 'Any member of the company. The caller''s own choice: every notification kind with on or off,
         and whether they want toasts for new ones and browser notifications (only after they opted in). Kinds switched
-        off stay out of the inbox list and count (include=all). Without a saved choice every kind is on, toasts on,
+        off stay out of the inbox list and count. Without a saved choice every kind is on, toasts on,
         browser off.
 
         '
@@ -1066,8 +1060,8 @@ paths:
     put:
       operationId: advanceWorkspaceNotificationState
       description: 'Idempotently advances only the verified caller''s state from unread to read or acknowledged,
-        of a shortage or of a notification derived for the caller. Acknowledgment implies read; a later read cannot
-        undo acknowledgment. This does not resolve a shortage or update an owner record.
+        of a notification derived for the caller. Acknowledgment implies read; a later read cannot
+        undo acknowledgment. This does not update an owner record.
 
         '
       requestBody:
@@ -1092,7 +1086,7 @@ paths:
         '401':
           description: Missing or invalid bearer token
         '403':
-          description: Missing grant or outside the inbox's configured company
+          description: Not a member of this company
         '404':
           description: No retained notification with this ID in the verified scope
         '408':
@@ -2074,13 +2068,6 @@ components:
       description: The item id, <kind>:<record id>.
       schema:
         type: string
-    Include:
-      in: query
-      name: include
-      description: all adds the derived notifications (RecordNotification); without it only shortages, as in 1.0.
-      schema:
-        enum:
-        - all
     AcceptLanguage:
       in: header
       name: Accept-Language
@@ -2137,7 +2124,7 @@ components:
                   properties:
                     code:
                       type: string
-                      description: inventory.material-shortage or a RecordNotification code.
+                      description: A RecordNotification code.
                     enabled:
                       type: boolean
               toasts:
@@ -2554,9 +2541,7 @@ components:
           type: array
           maxItems: 50
           items:
-            oneOf:
-            - $ref: '#/components/schemas/Notification'
-            - $ref: '#/components/schemas/RecordNotification'
+            $ref: '#/components/schemas/RecordNotification'
         nextCursor:
           anyOf:
           - $ref: '#/components/schemas/Cursor'
@@ -2579,67 +2564,6 @@ components:
         truncated:
           type: boolean
           description: True if older retained alerts were excluded; unread may be a lower bound.
-    Notification:
-      type: object
-      required:
-      - id
-      - code
-      - category
-      - severity
-      - occurredAt
-      - correlationId
-      - parameters
-      - evidence
-      - state
-      properties:
-        id:
-          $ref: '#/components/schemas/Id'
-        code:
-          const: inventory.material-shortage
-        category:
-          const: business-alert
-        severity:
-          const: warning
-        occurredAt:
-          type: string
-          format: date-time
-        correlationId:
-          $ref: '#/components/schemas/Id'
-        parameters:
-          type: object
-          required:
-          - uncoveredMaterials
-          properties:
-            uncoveredMaterials:
-              type: integer
-              minimum: 1
-              maximum: 256
-        evidence:
-          type: object
-          required:
-          - kind
-          - orderId
-          - lineId
-          - planId
-          - path
-          properties:
-            kind:
-              const: frozen-material-shortages
-            orderId:
-              $ref: '#/components/schemas/Id'
-            lineId:
-              $ref: '#/components/schemas/Id'
-            planId:
-              $ref: '#/components/schemas/Id'
-            path:
-              type: string
-              description: Relative path to Inventory's separately authorized historical evidence.
-              pattern: ^/v1/inventory/reservations/[a-f0-9-]+/[a-f0-9-]+/material-plan/[a-f0-9-]+/shortages$
-        state:
-          enum:
-          - unread
-          - read
-          - acknowledged
     Title:
       type: object
       required:
@@ -2659,7 +2583,7 @@ components:
           description: Plain English fallback.
     RecordNotification:
       type: object
-      description: Derived with include=all. Readers must accept new codes (show title.text).
+      description: Readers must accept new codes (show title.text).
       required:
       - id
       - code
@@ -2787,9 +2711,6 @@ components:
         - goods-receipt.lines
         description: procurement.purchase-order.read and inventory.reservation.read
       - enum:
-        - planned-quotes
-        description: procurement.supplier-quote-draft.read and procurement.proposal.read
-      - enum:
         - reorder
         description: 'procurement.purchase-order.read, inventory.reservation.read, master-data.article.read and
           master-data.partner.read
@@ -2817,9 +2738,6 @@ components:
       - enum:
         - kanban.requests
         description: inventory.kanban.read
-      - enum:
-        - bom-revisions
-        description: manufacturing.plan.read
       - enum:
         - documents
         description: documents.document.read and documents.directory.read

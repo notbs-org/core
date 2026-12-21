@@ -56,117 +56,6 @@ paths:
         '415': { description: Expected application/json }
         '422': { description: 'Unsupported unit, identity, quantity or variance; missing or incompatible stock unit roles; or measurements differ from pinned batch inputs' }
         '503': { description: Owner evidence or confirmed outcome unavailable; read by run ID or retry exactly }
-  /v1/manufacturing/products:
-    get:
-      operationId: listManufacturingProducts
-      parameters:
-        - $ref: '#/components/parameters/Tenant'
-        - $ref: '#/components/parameters/Organization'
-      responses:
-        '200':
-          description: Products available for planning
-          content:
-            application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/Product' } }
-        '400': { description: Missing or invalid scope }
-        '401': { description: Missing or invalid access token }
-        '403': { description: No manufacturing.plan.read grant in this scope }
-        '404': { description: No catalog in the authorized scope }
-        '503': { description: Catalog storage unavailable }
-  /v1/manufacturing/bom-revisions:
-    post:
-      operationId: createBomRevision
-      description: >
-        Requires manufacturing.bom-revision.create and the same actor's master-data.article.read grant.
-        Append an immutable planning definition identified by SKU and revision in the verified scope.
-        The output and direct component SKUs must be existing in-scope Articles; their identities and
-        names are snapshotted. Each direct component is unique by SKU. A null or omitted component
-        revision means a leaf; a supplied revision pins an existing in-scope recipe. A path
-        cannot repeat a SKU, even at a different revision. Quantities are
-        whole EA per one output piece. This has no stock, run release or Sales pricing effect.
-      parameters:
-        - $ref: '#/components/parameters/Tenant'
-        - $ref: '#/components/parameters/Organization'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CreateBomRevision' }
-      responses:
-        '201': { $ref: '#/components/responses/BomRevision' }
-        '400': { description: Missing or invalid scope or malformed JSON }
-        '401': { description: Missing or invalid access token }
-        '403': { description: Missing required grant or scope membership }
-        '409': { description: 'SKU and revision already exist, including seeded recipes; the definition was not changed' }
-        '413': { description: Body exceeds 4096 bytes }
-        '415': { description: JSON content type is required }
-        '422': { description: 'Invalid references, quantities, pins or structure, including cycles' }
-        '503': { description: Owner evidence or a confirmed write outcome is unavailable; read the exact pin to recover }
-  /v1/manufacturing/bom-revisions/{sku}/{revision}:
-    get:
-      operationId: getBomRevision
-      description: Read a saved authored revision with manufacturing.plan.read, without a live Article lookup.
-      parameters:
-        - $ref: '#/components/parameters/Tenant'
-        - $ref: '#/components/parameters/Organization'
-        - { in: path, name: sku, required: true, schema: { $ref: '#/components/schemas/ArticleSku' } }
-        - { in: path, name: revision, required: true, schema: { $ref: '#/components/schemas/BomRevisionCode' } }
-      responses:
-        '200': { $ref: '#/components/responses/BomRevision' }
-        '400': { description: Missing or invalid scope or selector }
-        '401': { description: Missing or invalid access token }
-        '403': { description: No manufacturing.plan.read grant in this scope }
-        '404': { description: No authored revision at that pin in the authorized scope }
-        '503': { description: Catalog storage unavailable }
-  /v1/manufacturing/requirements:preview:
-    post:
-      operationId: previewGrossRequirements
-      parameters:
-        - $ref: '#/components/parameters/Tenant'
-        - $ref: '#/components/parameters/Organization'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [sku, revision, pieces]
-              properties:
-                sku: { type: string }
-                revision: { type: string }
-                pieces: { type: string, pattern: '^(?:[1-9][0-9]{0,2}|1000)$' }
-      responses:
-        '200':
-          description: Expanded tree and aggregated leaf material quantities
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [sku, revision, pieces, tree, materials]
-                properties:
-                  sku: { type: string }
-                  revision: { type: string }
-                  pieces: { type: string }
-                  tree: { type: array, items: { $ref: '#/components/schemas/Node' } }
-                  materials:
-                    type: array
-                    items:
-                      type: object
-                      required: [sku, name, pieces, unit]
-                      properties:
-                        requirement: { $ref: '#/components/schemas/VersionRequirement' }
-                        sku: { type: string }
-                        name: { type: string }
-                        pieces: { type: string, pattern: '^[1-9][0-9]*$' }
-                        unit: { const: EA }
-        '400': { description: Missing or invalid scope or malformed JSON }
-        '401': { description: Missing or invalid access token }
-        '403': { description: No manufacturing.plan.read grant in this scope }
-        '404': { description: Unknown product/revision or catalog in the authorized scope }
-        '409': { description: Inconsistent or cyclic bill of materials }
-        '422': { description: Invalid request data or range }
-        '503': { description: Catalog storage unavailable }
   /v1/manufacturing/boms:
     get:
       operationId: listBoms
@@ -1157,28 +1046,6 @@ components:
                         sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
                         article_id: { type: string, format: uuid }
                         unit_roles_revision: { type: integer, minimum: 1 }
-    BomRevision:
-      description: Saved immutable planning definition. Use its exact SKU and revision to preview requirements.
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [sku, revision, article_id, name, components]
-            properties:
-              sku: { $ref: '#/components/schemas/ArticleSku' }
-              revision: { $ref: '#/components/schemas/BomRevisionCode' }
-              article_id: { type: string, format: uuid }
-              name: { type: string }
-              components:
-                type: array
-                items:
-                  allOf:
-                    - $ref: '#/components/schemas/BomComponentPin'
-                    - type: object
-                      required: [article_id, name, revision]
-                      properties:
-                        article_id: { type: string, format: uuid }
-                        name: { type: string }
     StructureProblem:
       description: Problem document with a stable code and optional per-line issues.
       content:
@@ -1364,30 +1231,7 @@ components:
             - { type: 'null' }
             - { $ref: '#/components/schemas/BomRevisionCode' }
         pieces: { type: integer, minimum: 1, maximum: 1000000 }
-    CreateBomRevision:
-      type: object
-      additionalProperties: false
-      required: [sku, revision, components]
-      properties:
-        sku: { $ref: '#/components/schemas/ArticleSku' }
-        revision: { $ref: '#/components/schemas/BomRevisionCode' }
-        components:
-          type: array
-          minItems: 1
-          maxItems: 32
-          description: Each SKU must appear only once.
-          items:
-            $ref: '#/components/schemas/BomComponentPin'
-            unevaluatedProperties: false
     RunRevision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])' }
-    Product:
-      type: object
-      required: [sku, name, revision, price_eur]
-      properties:
-        sku: { type: string }
-        name: { type: string }
-        revision: { type: string }
-        price_eur: { type: string, pattern: '^[0-9]+\.[0-9]{2}$' }
     Node:
       type: object
       required: [sku, name, pieces, revision, children]

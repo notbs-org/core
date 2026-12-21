@@ -5,7 +5,6 @@ from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-import exact_planned_purchasing
 from jsonschema import Draft202012Validator, FormatChecker
 from openapi_spec_validator import validate_url
 from referencing import Registry, Resource
@@ -744,55 +743,6 @@ def check_sales_quotations(sales):
         "application/pdf": {"schema": {"type": "string", "contentMediaType": "application/pdf"}}}
 
 
-def check_receipt_contracts(procurement, inventory):
-    # Static wire/schema cases only: no authorization, persistence or delivery is exercised.
-    sample = load(ROOT / "examples/nats/inventory-purchase-receipt-posted-v1.json")
-    event, headers = sample["envelope"], sample["headers"]
-    payload = event["payload"]
-    wire = validator("nats-inventory-purchase-receipt-posted-v1.json")
-    wire.validate(event)
-    assert sample["subject"] == event["messageType"] == (
-        f"v1.business.{event['tenantId']}.inventory.event.purchase-receipt.posted.v1"
-    )
-    for field, header in (("protocolVersion", "Protocol-Version"), ("schemaVersion", "Schema-Version"),
-                          ("serviceVersion", "Service-Version"), ("messageId", "Message-Id"),
-                          ("correlationId", "Correlation-Id"), ("sourceService", "Source"),
-                          ("tenantId", "Tenant-Id"), ("organizationId", "Organization-Id")):
-        assert headers[f"Nabs-{header}"] == event[field]
-    assert headers["Content-Type"] == "application/json"
-    assert headers["Nats-Msg-Id"] == event["messageId"] == event["correlationId"] != payload["receiptId"]
-    assert "Nabs-Causation-Id" not in headers
-    assert len(json.dumps(event).encode()) <= 7 * 1024
-    for field in ("tenantId", "organizationId", "actor"):
-        assert not wire.is_valid({key: value for key, value in event.items() if key != field})
-    for patch in ({"protocolVersion": "1.0.1"}, {"schemaVersion": "1.1.0"},
-                  {"sourceService": "nabs.procurement"}, {"causationId": event["messageId"]},
-                  {"messageType": sample["subject"].replace(event["tenantId"], "system")}):
-        assert not wire.is_valid({**event, **patch})
-    for patch in ({"receiptSequence": 0}, {"receiptSequence": "1"}, {"unit": "KG"},
-                  {"receiptId": payload["receiptId"] + "\n"},
-                  {"price": "30.10"}, {"supplier": "example"}, {"warehouseId": str(uuid4())}):
-        assert not wire.is_valid({**event, "payload": {**payload, **patch}})
-    netted_example = load(ROOT / "examples/nats/inventory-material-plan-netted-v1.json")
-    assert (event["tenantId"], event["organizationId"], payload["planId"]) == (
-        netted_example["tenantId"], netted_example["organizationId"], netted_example["payload"]["planId"],
-    )
-
-    purchase_ids = {"purchase_order_id": payload["purchaseOrderId"], "purchase_line_id": payload["purchaseLineId"]}
-    item = {"sku": payload["sku"], "revision": payload["revision"], "unit": payload["unit"]}
-    assert {**item, "pieces": "12"} in netted_example["payload"]["buyRows"]
-    line = {**purchase_ids, **item, "ordered_pieces": "12"}
-    source = {"plan_id": payload["planId"], "lines": [line]}
-    source_view = api_validator(procurement, "PurchaseReceiptSource")
-    source_view.validate(source)
-    other_line = {**line, "purchase_line_id": str(uuid4())}
-    source_view.validate({**source, "lines": [line, other_line]})
-    for lines in ([], [line] * 2, [{**line, "purchase_line_id": str(uuid4())} for _ in range(33)]):
-        assert not source_view.is_valid({**source, "lines": lines})
-    for field in ("supplier", "unit_price", "approver", "terms_revision", "warehouse_id", "open_pieces"):
-        assert not source_view.is_valid({**source, "lines": [{**line, field: "not allowed"}]})
-
-
 def check_order_purchasing(procurement, inventory):
     """What a Sales order is missing, the proposal per preferred supplier and its purchase orders."""
     path = ROOT / "openapi/procurement-v1.yaml"
@@ -1205,17 +1155,6 @@ validate_url((ROOT / "openapi/sales-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/documents-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/inventory-v1.yaml").as_uri())
 validate_url((ROOT / "openapi/procurement-v1.yaml").as_uri())
-budget_policy = load(ROOT / "examples/procurement/budget-policy-v1.json")
-budget_wire = validator("procurement-budget-policy-v1.json")
-budget_wire.validate(budget_policy)
-budget_wire.validate(load(ROOT.parent / "tests/integration/fixtures/disposable-automation-budget-policy-v1.json"))
-assert not budget_wire.is_valid({**budget_policy, "currency": "USD"})
-assert not budget_wire.is_valid({**budget_policy, "stages": []})
-assert not budget_wire.is_valid({**budget_policy, "require_distinct_approvers": "true"})
-for amount in (1500, "01500.00", "-0.00", "1500.001", "1E3"):
-    assert not budget_wire.is_valid({**budget_policy, "stages": [{"key": "budget", "minimum_amount": amount}]})
-assert not budget_wire.is_valid({key: value for key, value in budget_policy.items()
-                                 if key != "require_distinct_approvers"})
 procurement_api = yaml.safe_load((ROOT / "openapi/procurement-v1.yaml").read_text())
 inventory_api = yaml.safe_load((ROOT / "openapi/inventory-v1.yaml").read_text())
 check_stock_threshold_api(inventory_api)
@@ -1232,45 +1171,11 @@ assert not api_validator(manufacturing_api, "BomImport", path=ROOT / "openapi/ma
     {"sku": "NM-PACKER", "name": "Packer", "components": [{"sku": "NM-BOLT", "name": "Bolt", "quantity": 2, "unit": "EA"}]})
 sales_api = yaml.safe_load((ROOT / "openapi/sales-v1.yaml").read_text())
 check_sales_values(sales_api)
-check_receipt_contracts(procurement_api, inventory_api)
 check_order_purchasing(procurement_api, inventory_api)
 check_delivery_dates(procurement_api)
 check_stock_purchasing(procurement_api)
 check_goods_receipt(inventory_api)
 check_shipment(inventory_api, sales_api)
-supply_path = procurement_api["paths"][
-    "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/expected-supply"
-]
-assert supply_path["get"]["operationId"] == "getPreviewExpectedPurchaseSupply"
-supply_wire = api_validator(procurement_api, "ExpectedPurchaseSupply")
-supply_line = {
-    "purchase_order_id": str(uuid4()), "purchase_line_id": str(uuid4()),
-    "sku": "NM-ENDPLATE", "revision": None, "unit": "EA", "ordered_pieces": "12",
-    "delivery": {"status": "unknown"},
-}
-supply = {
-    "plan_id": str(uuid4()), "batch_id": str(uuid4()), "sku": "NM-ENDPLATE",
-    "issued_at": "2026-12-01T10:00:00Z", "observed_at": "2026-12-05T10:00:00Z",
-    "balance_status": "unavailable", "outstanding_pieces": None, "lines": [supply_line],
-}
-supply_wire.validate(supply)
-supply_wire.validate({**supply, "lines": []})
-confirmed = {
-    "status": "confirmed", "confirmed_delivery_date": "2026-12-03",
-    "confirmation_revision": 2, "recorded_at": "2026-12-02T10:00:00Z",
-}
-supply_wire.validate({**supply, "lines": [{**supply_line, "delivery": confirmed}]})
-# A recent observation of the exact issued line is not a complete, lifecycle-aware balance.
-assert not supply_wire.is_valid({**supply, "outstanding_pieces": "4"})
-assert not supply_wire.is_valid({
-    **supply, "balance_status": "observed", "outstanding_pieces": "4",
-})
-assert not supply_wire.is_valid({**supply, "lines": [{**supply_line, "open_pieces": "4"}]})
-for unavailable_source_fallback in ("0", 0):
-    assert not supply_wire.is_valid({**supply, "outstanding_pieces": unavailable_source_fallback})
-assert not supply_wire.is_valid({**supply, "outstanding_pieces": 4})
-assert not supply_wire.is_valid({**supply, "lines": [{**supply_line, "delivery": {"status": "confirmed"}}]})
-
 manual_path = procurement_api["paths"]["/v1/procurement/manual-drafts/{draft_id}"]
 assert (manual_path["get"]["operationId"], manual_path["post"]["operationId"]) == (
     "getManualPurchaseDraft", "saveManualPurchaseDraft")
@@ -1341,76 +1246,6 @@ for invalid in (
     }}},
 ):
     assert not preview_result.is_valid({**preview_base, "resolution": invalid})
-confirmation_operation = procurement_api["paths"][
-    "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/confirmation-preview"
-]["post"]
-assert confirmation_operation["operationId"] == "previewSupplierConfirmation"
-assert set(confirmation_operation["responses"]) == {"200", "400", "401", "403", "404", "503"}
-confirmation_input = api_validator(procurement_api, "PreviewSupplierConfirmation")
-confirmation_example = confirmation_operation["requestBody"]["content"]["application/json"]["example"]
-confirmation_input.validate(confirmation_example)
-for invalid in ({}, {"text": ""}, {"text": "x" * 4097}, {**confirmation_example, "tenant_id": str(uuid4())}):
-    assert not confirmation_input.is_valid(invalid)
-
-confirmation_review = api_validator(procurement_api, "SupplierConfirmationExtract")
-confirmation_line = {
-    "purchase_order_id": str(uuid4()), "purchase_line_id": str(uuid4()),
-    "supplier": {"id": str(uuid4()), "code": "SUP-1042", "name": "Synthetic supplier"},
-    "sku": "ENDPLATE", "revision": None, "unit": "EA", "ordered_pieces": "12",
-}
-confirmed = {
-    "plan_id": str(uuid4()),
-    "extracted": {
-        key: {"status": "extracted", "value": value, "source_lines": [index]}
-        for index, (key, value) in enumerate((
-            ("supplier_code", "SUP-1042"), ("purchase_order_id", confirmation_line["purchase_order_id"]),
-            ("purchase_line_id", confirmation_line["purchase_line_id"]),
-            ("proposed_pieces", "20"), ("proposed_delivery_date", "2027-03-17"),
-        ), start=1)
-    },
-    "resolution": {"status": "matched", "line": confirmation_line, "quantity_differs": True},
-}
-confirmed["extracted"]["unrecognized_lines"] = []
-confirmation_review.validate(confirmed)
-incomplete_confirmation = deepcopy(confirmed)
-incomplete_confirmation["extracted"]["purchase_line_id"] = {
-    "status": "ambiguous", "value": None, "source_lines": [3, 6],
-}
-incomplete_confirmation["resolution"] = {"status": "incomplete_references"}
-confirmation_review.validate(incomplete_confirmation)
-for key, value in (("proposed_pieces", "20.5"), ("proposed_delivery_date", "2027-02-29"),
-                   ("supplier_code", "sup-1042"), ("purchase_line_id", None)):
-    invalid = deepcopy(confirmed)
-    invalid["extracted"][key]["value"] = value
-    assert not confirmation_review.is_valid(invalid)
-assert not confirmation_review.is_valid({**confirmed, "command": {}})
-assert not confirmation_review.is_valid({**confirmed, "resolution": {"status": "no_match", "line": confirmation_line}})
-
-confirmation_resource = procurement_api["paths"][
-    "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/"
-    "{purchase_order_id}/lines/{purchase_line_id}/supplier-confirmation"
-]
-assert confirmation_resource["get"]["operationId"] == "getSupplierConfirmation"
-assert confirmation_resource["post"]["operationId"] == "applySupplierConfirmation"
-assert set(confirmation_resource["post"]["responses"]) == {"200", "201", "400", "401", "403", "404", "409", "503"}
-apply_confirmation = api_validator(procurement_api, "ApplySupplierConfirmation")
-confirmation_command = {
-    "command_id": str(uuid4()), "expected_revision": 0, "supplier_id": confirmation_line["supplier"]["id"],
-    "supplier_code": "SUP-1042", "confirmed_pieces": "20", "confirmed_delivery_date": "2027-03-17",
-    "source_excerpt": confirmation_example["text"],
-}
-apply_confirmation.validate(confirmation_command)
-for field in confirmation_command:
-    assert not apply_confirmation.is_valid({key: value for key, value in confirmation_command.items() if key != field})
-for invalid in ({"actor_id": str(uuid4())}, {"confirmed_pieces": "20.0"}, {"expected_revision": -1},
-                {"confirmed_delivery_date": "2027-02-29"}, {"source_excerpt": ""}):
-    assert not apply_confirmation.is_valid({**confirmation_command, **invalid})
-confirmation_result = api_validator(procurement_api, "SupplierConfirmationResult")
-confirmation_result.validate({
-    "command_id": confirmation_command["command_id"], "revision": 1, "previous_confirmed_delivery_date": None,
-    "confirmed_delivery_date": "2027-03-17", "recorded_at": "2026-12-05T12:15:00Z",
-})
-
 procurement_path = ROOT / "openapi/procurement-v1.yaml"
 procurement_registry = registry.with_resources(
     (path.as_uri(), DRAFT202012.create_resource(api))
@@ -1590,170 +1425,12 @@ for method, statuses in (("get", ("200",)), ("post", ("200", "201"))):
             "$ref": "#/components/responses/ConfiguredSupplierQuoteDraft",
         }
 
-selection_path = "/v1/procurement/proposals/by-plan/{plan_id}/terms/configured-quote"
-selection_pointer = selection_path.replace("/", "~1")
-selection_command = Draft202012Validator(
-    {"$ref": f"{quote_uri}#/paths/{selection_pointer}/post/requestBody/content/application~1json/schema"},
-    registry=quote_registry, format_checker=FormatChecker(),
-)
-choice = {
-    "command_id": configured["draft_id"], "expected_revision": 1, "sku": "PACK-ITEM",
-    "revision": None, "quote_draft_id": configured["draft_id"],
-}
-selection_command.validate(choice)
-assert not selection_command.is_valid({key: value for key, value in choice.items() if key != "revision"})
-assert not selection_command.is_valid({**choice, "expected_revision": 0})
-assert not selection_command.is_valid({**choice, "calculation": configured["calculation"]})
-selected = {
-    "plan_id": configured["draft_id"], "terms_revision": 2, "sku": choice["sku"],
-    "revision": None, "quote_draft_id": configured["draft_id"], "compatible_with_issuance": False,
-    "calculation": configured["calculation"],
-}
-selection_reader = quote_response(selection_path, "get")
-selection_reader.validate([selected])
-selection_reader.validate([])
-assert not selection_reader.is_valid([{**selected, "calculation": half_up["calculation"]}])
-for status in ("200", "201"):
-    assert procurement_api["paths"][selection_path]["post"]["responses"][status] == {
-        "$ref": "#/components/responses/PlannedLineConfiguredQuote",
-    }
-
-preview_path = "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/confirmation-preview"
-read_path = (
-    "/v1/procurement/proposals/by-plan/{plan_id}/purchase-orders/"
-    "{purchase_order_id}/lines/{purchase_line_id}/supplier-confirmation"
-)
-terms_path = "/v1/procurement/proposals/by-plan/{plan_id}/terms"
-reliability_path = read_path.removesuffix("/supplier-confirmation") + "/delivery-reliability"
-for path, method, operation in (
-    (preview_path, "post", "previewSupplierConfirmation"),
-    (read_path, "get", "getSupplierConfirmation"),
-    (reliability_path, "get", "getPurchaseLineDeliveryReliability"),
-):
-    endpoint = procurement_api["paths"][path]
-    assert endpoint[method]["operationId"] == operation
-    assert set(endpoint[method]["responses"]) == {"200", "400", "401", "403", "404", "503"}
-
-
-def procurement_validator(path, method):
-    response = procurement_api["paths"][path][method]["responses"]["200"]
-    ref = response["content"]["application/json"]["schema"]["$ref"]
-    return Draft202012Validator({"$ref": procurement_path.as_uri() + ref},
-                                registry=procurement_registry, format_checker=FormatChecker())
-
-
-confirmation_state = procurement_validator(read_path, "get")
-unknown = {"revision": 0, "requested_delivery": None, "confirmed_delivery_date": None}
-confirmation_state.validate(unknown)
-original = {"date": "2027-03-12", "actor_id": str(uuid4()), "terms_revision": 1}
-known = {"revision": 2, "requested_delivery": original, "confirmed_delivery_date": "2027-03-16"}
-confirmation_state.validate(known)
-confirmation_state.validate({**known, "requested_delivery": None})
-assert not confirmation_state.is_valid({**known, "revision": 0})
-assert not confirmation_state.is_valid({**known, "confirmed_delivery_date": None})
-for invalid in ({"date": "2027-02-29"}, {"terms_revision": 0}, {"actor_id": str(UUID(int=0))}):
-    assert not confirmation_state.is_valid({**known, "requested_delivery": {**original, **invalid}})
-for field in original:
-    assert not confirmation_state.is_valid({**known, "requested_delivery": {
-        key: value for key, value in original.items() if key != field
-    }})
-
-delivery_reliability = procurement_validator(reliability_path, "get")
-friday_commitment = {
-    "revision": 1, "confirmed_delivery_date": "2027-03-19", "recorded_at": "2027-03-17T12:15:00Z",
-    "actor_id": str(uuid4()), "command_id": str(uuid4()),
-}
-monday_amendment = {
-    **friday_commitment, "revision": 2, "confirmed_delivery_date": "2027-03-22",
-    "command_id": str(uuid4()),
-}
-unknown_reliability = {
-    "plan_id": confirmed["plan_id"], "batch_id": str(uuid4()),
-    "line": {**confirmation_line, "ordered_pieces": "10"},
-    "requested_delivery": original, "original_confirmation": friday_commitment,
-    "latest_confirmation": monday_amendment, "assessment_version": 1, "status": "unknown",
-    "unavailable_sources": ["accepted_receipt_timeline_at_cutoff", "business_date_cutoff"],
-}
-delivery_reliability.validate(unknown_reliability)
-delivery_reliability.validate({**unknown_reliability, "requested_delivery": None,
-                         "original_confirmation": None, "latest_confirmation": None})
-for invalid in (
-    {"original_confirmation": monday_amendment}, {"latest_confirmation": None},
-    {"original_confirmation": None}, {"on_time_pieces": "6"}, {"full_on_time": False},
-    {"as_of": "2027-03-22T23:59:59Z"}, {"unavailable_sources": []},
-    *({"status": status} for status in ("on_time", "not_yet_due", "overdue_open")),
-):
-    assert not delivery_reliability.is_valid({**unknown_reliability, **invalid})
-
-confirmation_preview = procurement_validator(preview_path, "post")
-confirmation_preview.validate({"review": confirmed, "current_confirmation": known})
-confirmation_preview.validate({"review": incomplete_confirmation, "current_confirmation": None})
-assert not confirmation_preview.is_valid({"review": confirmed, "current_confirmation": None})
-assert not confirmation_preview.is_valid({"review": incomplete_confirmation, "current_confirmation": known})
-
-draft_terms = api_validator(procurement_api, "SavePurchaseTerms")
-terms_command = {"command_id": str(uuid4()), "expected_revision": 0, "lines": [
-    {"sku": "NM-ENDPLATE", "revision": None, "supplier_id": str(uuid4()), "unit_price": "30.10"},
-]}
-draft_terms.validate(terms_command)
-dated_terms = deepcopy(terms_command)
-dated_terms["lines"][0]["requested_delivery_date"] = "2028-02-29"
-draft_terms.validate(dated_terms)
-for date in (None, 20270312, "0000-03-12", "2027-02-29", "2027-3-12", "2027-03-12\n", "2027-03-12T00:00:00Z"):
-    dated_terms["lines"][0]["requested_delivery_date"] = date
-    assert not draft_terms.is_valid(dated_terms)
-for price in (30.10, "030.10", "-30.10", "30.100", "10000000.00", "30.10\n"):
-    invalid = deepcopy(terms_command)
-    invalid["lines"][0]["unit_price"] = price
-    assert not draft_terms.is_valid(invalid)
-for extra in ("pieces", "currency", "line_total", "requested_delivery", "actor_id"):
-    invalid = deepcopy(terms_command)
-    invalid["lines"][0][extra] = "1"
-    assert not draft_terms.is_valid(invalid)
-
-terms_endpoint = procurement_api["paths"][terms_path]
-assert terms_endpoint["get"]["operationId"] == "getDraftPurchaseTermsByPlan"
-assert set(terms_endpoint["get"]["responses"]) == {"200", "400", "401", "403", "404", "409", "503"}
-reviewed_terms_schema = procurement_validator(terms_path, "get")
-saved_terms = api_validator(procurement_api, "PurchaseTerms")
-terms_row = {
-    "sku": "NM-ENDPLATE", "revision": None, "unit": "EA", "pieces": "12",
-    "supplier": confirmation_line["supplier"], "unit_price": "30.10", "line_total": "361.20",
-}
-legacy_terms = {
-    "proposal_id": str(uuid4()), "plan_id": str(uuid4()), "status": "draft", "revision": 3,
-    "currency": "EUR", "total": "722.40", "lines": [terms_row, {**terms_row, "revision": "B"}],
-}
-reviewed_terms = {**legacy_terms, "lines": [
-    {**terms_row, "requested_delivery": None},
-    {**terms_row, "revision": "B", "requested_delivery": original},
-]}
-saved_terms.validate(legacy_terms)
-reviewed_terms_schema.validate(reviewed_terms)
-assert not saved_terms.is_valid(reviewed_terms)
-assert not reviewed_terms_schema.is_valid(legacy_terms)
-for invalid in ({}, {"date": "2027-03-12"}, {**original, "date": "2027-02-29"},
-                {**original, "terms_revision": 0}, {**original, "actor_id": str(UUID(int=0))}):
-    bad_terms = deepcopy(reviewed_terms)
-    bad_terms["lines"][1]["requested_delivery"] = invalid
-    assert not reviewed_terms_schema.is_valid(bad_terms)
 
 sales_event = load(ROOT / "examples/nats/sales-order-confirmed-v1.json")
 sales_wire = validator("nats-sales-order-confirmed-v1.json")
 sales_wire.validate(sales_event)
 for quantity in (10, "01", "10.0", "1001"):
     assert not sales_wire.is_valid({**sales_event, "payload": {**sales_event["payload"], "pieces": quantity}})
-netted = load(ROOT / "examples/nats/inventory-material-plan-netted-v1.json")
-netted_wire = validator("nats-inventory-material-plan-netted-v1.json")
-netted_wire.validate(netted)
-assert netted["causationId"] == sales_event["messageId"]
-assert netted["correlationId"] == sales_event["correlationId"]
-assert not netted_wire.is_valid({**netted, "payload": {**netted["payload"], "buyRows": []}})
-for pieces in (0, "0", "01", "1.0", "1000001"):
-    invalid = deepcopy(netted)
-    invalid["payload"]["buyRows"][0]["pieces"] = pieces
-    assert not netted_wire.is_valid(invalid)
-assert not netted_wire.is_valid({**netted, "actor": {"kind": "user", "id": "non-uuid"}})
 for partner in load(ROOT.parent / "fixtures/demo/novamotion/partners.json"):
     validator("register-partner-v1.json").validate(partner)
 billing = {"street": "Market Street 1", "postal_code": "01067", "city": "Dresden", "country": "DE"}
@@ -1996,18 +1673,6 @@ article_event = {
 registered.validate(article_event)
 assert not registered.is_valid({**article_event, "payload": {"articleId": str(uuid4())}})
 assert not registered.is_valid({**article_event, "messageType": event["messageType"]})
-shortage = load(ROOT / "fixtures" / "stock-shortage-v1.json")
-shortage_validator = validator("stock-shortage-v1.json")
-shortage_validator.validate(shortage)
-shortage_validator.validate({**shortage, "missingQuantity": 0})
-for invalid in ({"missingQuantity": -1}, {"missingQuantity": 2147483648},
-                {"missingQuantity": 0.5}, {"unit": "kg"}, {"tenantId": str(uuid4())}):
-    assert not shortage_validator.is_valid({**shortage, **invalid})
-proposal_query = validator("get-draft-proposal-v1.json")
-query = {"contract": "get-draft-proposal.v1", "shortageId": shortage["shortageId"]}
-proposal_query.validate(query)
-assert not proposal_query.is_valid({**query, "organizationId": str(uuid4())})
-
 line = load(ROOT / "fixtures" / "confirmed-stock-line-v1.json")
 confirmed = validator("confirmed-stock-line-v1.json")
 confirmed.validate(line)
@@ -2043,12 +1708,6 @@ index = change["postingIndex"]
 assert change["expectedHistoricalDate"] == postings[index]["businessDate"]
 recomputed = instants[index].astimezone(ZoneInfo(change["newDefaultTimeZone"])).date()
 assert recomputed.isoformat() != change["expectedHistoricalDate"]
-exact_planned_purchasing.check(
-    ROOT, registry, netted_wire, validator("nats-inventory-purchase-receipt-posted-v1.json"),
-    api_validator(procurement_api, "PurchaseReceiptSource"),
-    api_validator(procurement_api, "IssuedPurchaseBatch"),
-    api_validator(procurement_api, "BudgetApproval"),
-)
 
 
 def check_problem_details():

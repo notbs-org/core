@@ -52,17 +52,14 @@ paths:
                           redelivered: { type: integer, minimum: 0 }
                       pipeline_consumers:
                         description: >
-                          Platform-wide observations of two fixed durable consumers on NABS_BUSINESS_EVENTS_V1.
-                          Each consumer is measured independently and is null when missing or not observable.
+                          Platform-wide observation of a fixed durable consumer on NABS_BUSINESS_EVENTS_V1,
+                          null when missing or not observable.
                         type: object
                         additionalProperties: false
-                        required: [inventory_sales, procurement_material_plans]
+                        required: [inventory_sales]
                         properties:
                           inventory_sales:
                             description: inventory-sales-v1.
-                            $ref: '#/components/schemas/PipelineConsumerCounters'
-                          procurement_material_plans:
-                            description: procurement-material-plans-v1.
                             $ref: '#/components/schemas/PipelineConsumerCounters'
                   article_relay_heartbeat:
                     $ref: '#/components/schemas/ArticleRelayHeartbeat'
@@ -649,8 +646,8 @@ components:
                   $ref: '#/components/schemas/NatsStreamMetrics'
             consumers:
               type: array
-              minItems: 3
-              maxItems: 3
+              minItems: 2
+              maxItems: 2
               prefixItems:
                 - $ref: '#/components/schemas/NatsConsumerObservation'
                   properties:
@@ -658,9 +655,6 @@ components:
                 - $ref: '#/components/schemas/NatsConsumerObservation'
                   properties:
                     name: { const: inventory-sales-v1 }
-                - $ref: '#/components/schemas/NatsConsumerObservation'
-                  properties:
-                    name: { const: procurement-material-plans-v1 }
         unobserved:
           type: object
           additionalProperties: false
@@ -695,7 +689,7 @@ components:
       additionalProperties: false
       required: [name, metrics]
       properties:
-        name: { enum: [article-receipts, inventory-sales-v1, procurement-material-plans-v1] }
+        name: { enum: [article-receipts, inventory-sales-v1] }
         metrics:
           type: [object, 'null']
           additionalProperties: false

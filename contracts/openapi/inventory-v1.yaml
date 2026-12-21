@@ -1747,129 +1747,6 @@ paths:
         '403': { description: Missing reservation read grant }
         '404': { description: No reservation for this line in the authorized scope }
         '503': { description: Inventory storage unavailable }
-  /v1/inventory/reservations/{order_id}/{line_id}/material-plan:
-    parameters:
-      - in: header
-        name: X-Nabs-Tenant
-        required: true
-        schema: { type: string, format: uuid }
-      - in: header
-        name: X-Nabs-Organization
-        required: true
-        schema: { type: string, format: uuid }
-      - in: path
-        name: order_id
-        required: true
-        schema: { type: string, format: uuid }
-      - in: path
-        name: line_id
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      operationId: getMaterialPlan
-      description: Requires inventory.material-plan.read in the verified organization.
-      responses:
-        '200': { $ref: '#/components/responses/MaterialPlan' }
-        '400': { description: Invalid scope or line reference }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing material-plan read grant }
-        '404': { description: No material plan for this line in the authorized scope }
-        '503': { description: Inventory storage unavailable }
-    post:
-      operationId: createMaterialPlan
-      description: >
-        Requires inventory.material-plan.create and manufacturing.plan.read.
-        No request body: Inventory uses its recorded outstanding demand, warehouse, and pinned product revision.
-        Resolves the structure through Manufacturing, reserves available components and stores one immutable plan
-        per line in one Inventory transaction. Identical requests return that plan without allocating again.
-        Production and purchase quantities are recommendations, not orders or purchase approval.
-      responses:
-        '201': { $ref: '#/components/responses/MaterialPlan' }
-        '200': { $ref: '#/components/responses/MaterialPlan' }
-        '400': { description: Invalid scope or line reference }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing required scope grant }
-        '404': { description: No corresponding reservation in the authorized scope }
-        '409': { description: 'No demand remains to plan, the reservation changed, or the pinned structure is unavailable for planning' }
-        '413': { description: No request body is accepted and its size exceeded the bounded request limit }
-        '503': { description: 'Inventory or Manufacturing unavailable, or configured component stock could not be verified' }
-  /v1/inventory/reservations/{order_id}/{line_id}/material-plan/{plan_id}/shortages:
-    get:
-      operationId: explainFrozenMaterialShortages
-      description: >
-        Requires inventory.material-plan.read and manufacturing.plan.read in the verified scope. Selects
-        one Sales order line and the exact Inventory plan ID from getMaterialPlan. Reports uncovered leaf
-        materials at the time Inventory netted the pinned structure. Each material appears once, in ascending
-        SKU order (the first entry is the first shortage to inspect; order does not imply urgency).
-        Parent paths identify branches with unmet leaf demand in the original deterministic netting order.
-        No current allocation or expected purchase supply is evaluated; receipts, run postings, cancellations
-        and changes in the Manufacturing catalog do not refresh this evidence. An empty list means no
-        uncovered leaf in this plan at netting time and does not establish build readiness. A service-only
-        line without a material plan has no shortage explanation. No stock, workflow or purchase action is taken.
-      parameters:
-        - $ref: '#/components/parameters/ReceiptTenant'
-        - $ref: '#/components/parameters/ReceiptOrganization'
-        - $ref: '#/components/parameters/ReceiptSalesOrder'
-        - $ref: '#/components/parameters/ReceiptSalesLine'
-        - { in: path, name: plan_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
-      responses:
-        '200':
-          description: Historical net-plan shortages with explicit evidence limits
-          headers:
-            Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/FrozenMaterialShortages' }
-        '400': { description: Invalid scope or selector }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing required grant in the verified scope }
-        '404': { description: No material plan for this line in the authorized scope }
-        '409': { description: The selected plan ID does not match the stored plan; reopen the authorized material plan }
-        '503': { description: Evidence could not be read or verified (including ambiguous or inconsistent evidence) }
-  /v1/inventory/reservations/{order_id}/{line_id}/material-plan/procurement-handoff:
-    parameters:
-      - in: header
-        name: X-Nabs-Tenant
-        required: true
-        schema: { type: string, format: uuid }
-      - in: header
-        name: X-Nabs-Organization
-        required: true
-        schema: { type: string, format: uuid }
-      - in: path
-        name: order_id
-        required: true
-        schema: { type: string, format: uuid }
-      - in: path
-        name: line_id
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      operationId: getProcurementHandoff
-      description: Requires inventory.material-plan.read. Published means acknowledged by JetStream, not processed or approved in Procurement.
-      responses:
-        '200': { $ref: '#/components/responses/ProcurementHandoff' }
-        '400': { description: Invalid scope or line reference }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing material-plan read grant }
-        '404': { description: No handoff for this line in the authorized scope }
-        '503': { description: Inventory storage unavailable }
-    post:
-      operationId: sendMaterialShortages
-      description: >
-        Requires inventory.material-plan.send. No request body is accepted. Inventory writes one pending event for
-        positive uncovered material quantities in its immutable plan. A retry returns the original handoff.
-        This does not commit spend or wait for Procurement.
-      responses:
-        '201': { $ref: '#/components/responses/ProcurementHandoff' }
-        '200': { $ref: '#/components/responses/ProcurementHandoff' }
-        '400': { description: Invalid scope or line reference or unexpected request body }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing handoff permission }
-        '404': { description: No material plan for this line in the authorized scope }
-        '409': { description: No positive buy rows or the event would exceed its preview bounds }
-        '413': { description: Request body exceeds the bounded request limit }
-        '503': { description: Inventory storage unavailable or the source correlation could not be resolved }
   /v1/assistant/tools:
     get:
       operationId: listAssistantToolsInventory
@@ -2045,28 +1922,6 @@ components:
       required: true
       description: Exactly one canonical selector. It selects organization but does not grant access.
       schema: { $ref: '#/components/schemas/CanonicalId' }
-    ReceiptSalesOrder:
-      in: path
-      name: order_id
-      required: true
-      description: The Sales order of the Inventory-owned plan.
-      schema: { $ref: '#/components/schemas/CanonicalId' }
-    ReceiptSalesLine:
-      in: path
-      name: line_id
-      required: true
-      description: The Sales line of the Inventory-owned plan.
-      schema: { $ref: '#/components/schemas/CanonicalId' }
-    ReceiptPurchaseOrder:
-      in: path
-      name: purchase_order_id
-      required: true
-      schema: { $ref: '#/components/schemas/CanonicalId' }
-    ReceiptPurchaseLine:
-      in: path
-      name: purchase_line_id
-      required: true
-      schema: { $ref: '#/components/schemas/CanonicalId' }
   headers:
     ReceiptNoStore:
       required: true
@@ -2202,22 +2057,6 @@ components:
           schema: { $ref: '#/components/schemas/LocatedSettlement' }
     StockMovementAcknowledgment:
       $ref: '#/components/responses/StockPlacement'
-    MaterialPlan:
-      description: Stored plan and allocated quantities
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/MaterialPlan' }
-    ProcurementHandoff:
-      description: Inventory outbox state
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [plan_id, event_id, state]
-            properties:
-              plan_id: { type: string, format: uuid }
-              event_id: { type: string, format: uuid }
-              state: { enum: [pending, published] }
     Posting:
       description: Immutable posting and its physical movement references
       headers:
@@ -3717,53 +3556,6 @@ components:
       type: string
       pattern: '^(?:0|[1-9][0-9]{0,9})(?![\s\S])'
       description: Exact nonnegative integer pieces, at most 2,147,483,647.
-    FrozenMaterialShortages:
-      type: object
-      required: [basis, plan_id, order_id, line_id, sku, product_revision, created_at, source_event_id, material_plan_path, unit, current_allocation, expected_open_purchase_supply, shortages]
-      properties:
-        basis: { const: frozen_net_plan }
-        plan_id: { $ref: '#/components/schemas/CanonicalId' }
-        order_id: { $ref: '#/components/schemas/CanonicalId' }
-        line_id: { $ref: '#/components/schemas/CanonicalId' }
-        sku: { $ref: '#/components/schemas/ExecutionSku' }
-        product_revision: { $ref: '#/components/schemas/ExecutionRevision' }
-        created_at: { type: string, format: date-time, description: Time the historical net plan was created. }
-        source_event_id:
-          $ref: '#/components/schemas/CanonicalId'
-          description: Sales confirmation event used to plan this line.
-        material_plan_path: { type: string, description: Inventory service-relative path to the authorized material plan. }
-        unit: { const: EA }
-        current_allocation: { const: not_evaluated }
-        expected_open_purchase_supply: { const: not_evaluated }
-        shortages:
-          type: array
-          maxItems: 256
-          items:
-            type: object
-            required: [sku, requested, reserved, uncovered, parent_paths]
-            properties:
-              sku: { $ref: '#/components/schemas/ExecutionSku' }
-              requested: { $ref: '#/components/schemas/ExecutionPieces', description: Total net-plan leaf demand. }
-              reserved: { $ref: '#/components/schemas/ExecutionBalance', description: Held for this plan at netting time. }
-              uncovered: { $ref: '#/components/schemas/ExecutionPieces', description: Requested minus reserved at netting time. }
-              parent_paths:
-                description: >
-                  Distinct pinned assembly paths from the product through the immediate parent, omitting the leaf.
-                  Paths share the row's total and must not be used to multiply it. Null means the historical
-                  plan has no stored structure; no paths are inferred from the current catalog.
-                type: [array, 'null']
-                minItems: 1
-                maxItems: 256
-                items:
-                  type: array
-                  minItems: 1
-                  maxItems: 16
-                  items:
-                    type: object
-                    required: [sku, revision]
-                    properties:
-                      sku: { $ref: '#/components/schemas/ExecutionSku' }
-                      revision: { $ref: '#/components/schemas/ExecutionRevision' }
     ActorName:
       description: >-
         The actor's display name as their access token gave it when they did the step (name,
@@ -3803,39 +3595,6 @@ components:
         shipped: { description: 'What has shipped for the line so far.', type: string, pattern: '^(?:0|[1-9][0-9]{0,3})(?![\s\S])' }
         source_event_id: { type: string, format: uuid }
     PlanQuantity: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
-    MaterialPlan:
-      type: object
-      required: [id, order_id, line_id, warehouse_id, source_event_id, sku, product_revision, pieces, unit, created_at, production, materials]
-      properties:
-        id: { type: string, format: uuid }
-        order_id: { type: string, format: uuid }
-        line_id: { type: string, format: uuid }
-        warehouse_id: { type: string, format: uuid }
-        source_event_id: { type: string, format: uuid }
-        sku: { type: string }
-        product_revision: { type: string }
-        pieces: { type: string, pattern: '^(?:[1-9][0-9]{0,2}|1000)(?![\s\S])' }
-        unit: { const: EA }
-        created_at: { type: string, format: date-time }
-        production:
-          description: Root and nested assemblies. Uncovered pieces are recommended for manufacture.
-          type: array
-          maxItems: 257
-          items: { $ref: '#/components/schemas/PlanRow' }
-        materials:
-          description: Leaf materials. Uncovered pieces are recommended for purchase.
-          type: array
-          maxItems: 256
-          items: { $ref: '#/components/schemas/PlanRow' }
-    PlanRow:
-      type: object
-      required: [sku, revision, requested, reserved, uncovered]
-      properties:
-        sku: { type: string }
-        revision: { type: [string, 'null'] }
-        requested: { $ref: '#/components/schemas/PlanQuantity' }
-        reserved: { $ref: '#/components/schemas/PlanQuantity' }
-        uncovered: { $ref: '#/components/schemas/PlanQuantity' }
     Id: { $ref: '#/components/schemas/CanonicalId' }
     KgQuantity: { $ref: './manufacturing-v1.yaml#/components/schemas/KgQuantity' }
     Posting:
