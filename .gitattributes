@@ -1,0 +1,2 @@
+# Shell scripts also run in POSIX shells and Linux containers.
+*.sh text eol=lf
