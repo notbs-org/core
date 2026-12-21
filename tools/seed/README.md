@@ -54,7 +54,15 @@ With Procurement as well (`demo_history.py`):
   sensor in several assemblies; frame, drive unit, cabinet and guard also have a preferred supplier, so
   an assembly order of the machine can buy them), revision B with the valve replaced and the frame changed, marked as
   reference, a draft revision C of the machine that the plausibility check flags (control cable missing,
-  screws doubled, another valve at a different price), and a draft revision C of the frame.
+  screws doubled, another valve at a different price), and a draft revision C of the frame. Two more
+  families, a pick-and-place cell (MCH-1901) and a palletizer (MCH-1902), with 34 and 37 positions on four
+  levels and revision A as reference; they share the control cabinet, drive module, gearbox unit, a gripper
+  unit and a safety package, so where-used shows several parents. A pneumatic hose has no preferred
+  supplier; the touch panel, the light curtain, the conveyor chain and a signal tower are not in stock.
+  Draft B of the cell forgets the touch panel and adds the signal tower; draft B of the palletizer has
+  600 screws instead of 60 and a power supply three times as dear. Draft C of the palletizer comes through
+  `boms:import` with CAD revision C.1, drawing ZN-1902-000 and a new conveyor revision whose reinforced
+  chain the import registers.
 - **Prices:** six parts bought four times each at rising or falling prices; five articles with a changed
   sales price.
 - **Stock:** six bins with stock put away; ten articles with a minimum stock, five of them below it, so the

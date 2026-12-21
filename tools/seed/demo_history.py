@@ -277,6 +277,32 @@ def plan(data, stock):
         raise HistoryError("the profile has no second valve for the bill of materials")
     result["bom_valve"] = max(others, key=lambda sku: (max(prices[sku], prices[successor])
                                                         / min(prices[sku], prices[successor]), sku))
+    # Two more machine families (demo_structure.py): the cheapest and the dearest of a family, for a
+    # reference and for the much pricier replacement in its draft.
+    def by_price(*names, dearest=False):
+        found = [sku for sku in parts[22:] if any(data_names[sku].startswith(name) for name in names)
+                 and sku in prices and sku not in result["lifecycle"]]
+        if not found:
+            raise HistoryError(f"the profile has no {names[0]} for the bill of materials")
+        return (max if dearest else min)(found, key=lambda sku: (prices[sku], sku))
+    servo, _, _, coupling, sensor, _, _, _, fence, foot = result["bom_parts"]
+    families = {
+        "axis": family("Linear axis belt", "Linearantrieb Zahnriemen"), "servo": servo, "coupling": coupling,
+        "chain": family("Cable chain", "Energiekette"), "compact": family("Compact cylinder", "Kompaktzylinder"),
+        "valve": successor, "sensor": sensor, "damper": family("Shock absorber", "Stoßdämpfer"),
+        "rail": family("Linear guide rail", "Profilschiene"), "carriage": family("Guide carriage", "Führungswagen"),
+        "curtain": by_price("Safety light curtain", "Sicherheitslichtgitter"), "fence": fence,
+        "service": family("Service unit", "Wartungseinheit"), "island": family("Valve island", "Ventilinsel"),
+        "pressure": family("Pressure switch", "Druckschalter"), "hmi": by_price("HMI touch panel", "Bedienpanel"),
+        "foot": foot, "frame": by_price("Machine frame", "Maschinengestell"),
+        "screw": family("Ball screw", "Kugelgewindetrieb"), "encoder": family("Rotary encoder", "Drehgeber"),
+        "cylinder": family("Pneumatic cylinder", "Pneumatikzylinder"),
+        "light": family("Photoelectric sensor", "Lichttaster"), "cover": family("Sheet metal cover", "Blechabdeckung"),
+        "worm": family("Worm gearbox", "Schneckengetriebe"), "pulley": family("Timing pulley", "Zahnriemenscheibe"),
+        "supply": by_price("Power supply", "Netzteil"), "supply_dear": by_price("Power supply", "Netzteil", dearest=True),
+        "cable": result["bom_cable"],
+    }
+    result["bom_families"] = families
     # Enough stock for the orders, some for the bins and the versions, little below the minimum.
     extra = {sku: 30 for sku in result["order_spares"]}
     extra.update({sku: 400 for sku in result["order_parts"]})
@@ -285,6 +311,12 @@ def plan(data, stock):
     extra[result["versioned"]] = 12
     stock.update(extra)
     stock.pop(result["missing"], None)
+    # The machine families' parts are mostly in stock; the touch panel and the light curtain are not.
+    for key, sku in families.items():
+        if key in ("hmi", "curtain"):
+            stock.pop(sku, None)
+        elif key != "supply_dear":
+            stock[sku] = max(stock.get(sku, 0), 24)
     return result
 
 

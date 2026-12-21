@@ -53,7 +53,8 @@ def check(profile, summary):
                        ("service_entries", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),
                        ("price_history_articles", 6), ("supplier_invoices", 6), ("export_runs", 2),
                        ("stock_corrections", 1), ("classes", 3), ("classified_articles", 12),
-                       ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 11),
+                       ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 23),
+                       ("bom_references", 2), ("bom_imports", 1),
                        ("versions_spare_parts_only", 1), ("quotations_to_convert", 1),
                        ("goods_receipts_partial", 2)):
         assert history.get(key, 0) >= least, (profile, key, history)
@@ -87,6 +88,13 @@ def check(profile, summary):
     states = {key: (read(SALES, f"/v1/sales/orders/{order}").get("fulfillment") or {}).get("status")
               for key, order in orders.items()}
     assert states["partly-shipped"] == "partly_shipped" and states["shipped"] == "shipped", states
+    # Three machine families with a reference each; the palletizer's revision C came through the BOM import.
+    references = {item["sku"] for item in read(MANUFACTURING, "/v1/manufacturing/references")["items"]}
+    assert {"MCH-1901", "MCH-1902"} <= references and len(references) >= 3, references
+    origin = read(MANUFACTURING, "/v1/manufacturing/boms/MCH-1902/C")["origin"]
+    assert (origin["kind"], origin["cad_revision"], origin["drawing_number"]) == ("import", "C.1", "ZN-1902-000"), origin
+    used = read(MANUFACTURING, "/v1/manufacturing/where-used/BG-4003?mode=direct")["items"]
+    assert len(used) >= 3, used
     return read(MASTER_DATA, "/v1/company-profile")["legal_name"]
 
 

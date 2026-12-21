@@ -82,7 +82,7 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
         "article-unit-roles.write", "article-pack-rule.read", "article-pack-rule.write",
         "article-substitution.read", "article-substitution.write")),
     *(f"manufacturing.bom-revision.{grant}" for grant in ("create", "draft", "release")),
-    "manufacturing.settings.write",
+    "manufacturing.settings.write", "manufacturing.plan.read",
 ]
 # The bookstore (tools/seed/bookstore.py, tests/integration/bookstore.py): its own tenant, loaded by
 # the demo seed principal, and its two people: the sales floor and the back room.

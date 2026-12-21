@@ -10,7 +10,10 @@ data, so every run produces the same records, in the company's language:
 - with Manufacturing: a machine with a four-level bill of materials (machine, assemblies, a drive
   module and a gearbox unit, bought parts), parts used in several assemblies, a second released
   revision with a part replaced and a quantity changed, and a draft revision of an assembly;
-  assembly to order is switched on.
+- two more machine families, a pick-and-place cell and a palletizer, of 30 to 40 positions on four
+  levels with a released reference each, shared assemblies and parts, parts without a preferred
+  supplier or stock, a deviating draft each and a draft that came through the BOM import with a CAD
+  revision and a drawing number; assembly to order is switched on.
 """
 import re
 from decimal import Decimal
@@ -32,6 +35,12 @@ TEXTS = {
         "phase_out": "Successor with the same fit, lower price", "successor": "Same fit, mounting unchanged",
         "blocked": "Quality hold: batch under investigation", "spare_only": "Kept for installed machines",
         "draft": "Lighter frame for the next series",
+        "pick": "Pick-and-place cell PPC 600", "palletizer": "Palletizer PAL 1200",
+        "handling": "Handling module", "x_axis": "Linear axis X", "gripper": "Gripper unit",
+        "safety": "Safety package", "pneumatics": "Pneumatic supply", "column": "Lifting column",
+        "layer": "Layer gripper", "conveyor": "Pallet conveyor",
+        "hose": "Pneumatic hose PU 8x1.25, roll of 50 m", "chain": "Conveyor chain 1/2 inch, 5 m",
+        "tower": "Signal tower LED, 3 tiers", "chain_new": "Conveyor chain 5/8 inch, 5 m, reinforced",
     },
     "de": {
         "cable": "Steuerleitung LiYY 7x0,75, Meterware", "profile": "Aluminium-Strebenprofil 40x40, Meterware",
@@ -46,11 +55,18 @@ TEXTS = {
         "phase_out": "Nachfolger mit gleicher Passung, günstiger", "successor": "Gleiche Passung, Anbau unverändert",
         "blocked": "Qualitätssperre: Charge wird geprüft", "spare_only": "Nur noch für ausgelieferte Maschinen",
         "draft": "Leichteres Gestell für die nächste Serie",
+        "pick": "Pick-and-Place-Zelle PPZ 600", "palletizer": "Palettierer PAL 1200",
+        "handling": "Handlingmodul", "x_axis": "Linearachse X", "gripper": "Greifereinheit",
+        "safety": "Sicherheitspaket", "pneumatics": "Pneumatikversorgung", "column": "Hubsäule",
+        "layer": "Lagengreifer", "conveyor": "Palettenförderer",
+        "hose": "Pneumatikschlauch PU 8x1,25, Rolle 50 m", "chain": "Förderkette 1/2 Zoll, 5 m",
+        "tower": "Signalsäule LED, 3-stufig", "chain_new": "Förderkette 5/8 Zoll, 5 m, verstärkt",
     },
 }
 # Codes are the same in both languages; units are registered once per company.
 UNITS = ("M", "KG", "L", "BOX", "KW", "V")
 BOMS = "/v1/manufacturing/boms"
+IMPORT = "/v1/manufacturing/boms:import"
 SETTINGS = "/v1/manufacturing/settings"
 
 
@@ -105,12 +121,13 @@ class Structure:
         self.history.count("articles_by_unit")
 
     def commercial(self, sku, cost, unit, supplier):
+        """A bought part's prices; without a supplier it has no preferred supplier."""
         article = self.article(sku)
         price = lambda value: {"amount": canonical(value), "currency": "EUR", "per": {"value": "1", "unit": unit}}
         self.master.call("POST", f"/v1/articles/{article['id']}/set-commercial", {
             "expected_revision": article["revision"], "kind": "bought_in_part", "purchase_price": price(cost),
             "sales_price": price(cost * Decimal("1.4")),
-            "preferred_supplier": {"partner_id": supplier, "lead_time_days": 5}})
+            **({"preferred_supplier": {"partner_id": supplier, "lead_time_days": 5}} if supplier else {})})
 
     # -- classes ---------------------------------------------------------------------------------
     def classes(self):
@@ -242,12 +259,96 @@ class Structure:
                                 (a["guard"], 1, "A"), (roles["bom_valve"], 2, None), (screws, 80, None)],
                  release=False)
         self.bom(a["frame"], "C", [(profile, 6, None), (screw, 24, None)], release=False)
+        self.families(roles, a)
         self.master.call("POST", f"/v1/articles/{self.article(a['frame'])['id']}/versions",
                          {"reason": self.text["draft"]}, expect=(201, 409))
         # The machine is assembled to order: the company switches assembly on.
         _, settings = self.manufacturing.call("GET", SETTINGS)
         if not settings["assembly"]:
             self.manufacturing.call("PUT", SETTINGS, {"expected_revision": settings["revision"], "assembly": True})
+
+    def families(self, roles, a):
+        """Two more machine families of 30 to 40 positions on four levels, each with a released reference
+        and a draft that deviates differently. They share assemblies with the first machine and with each
+        other (control cabinet, drive module, gearbox unit, gripper unit, safety package) and many parts,
+        so where-used shows several parents. A third draft comes through the BOM import with a CAD revision
+        and a drawing number."""
+        p, text = roles["bom_families"], self.text
+        supplier = self.history.ids[roles["machine_supplier"]]
+        # Parts of our own: a hose without a preferred supplier, a chain and a signal tower not in stock.
+        own = {"hose": ("PRT-3911", Decimal("68.5"), None), "chain": ("PRT-3912", Decimal("142"), supplier),
+               "tower": ("PRT-3913", Decimal("96.4"), supplier)}
+        for key, (sku, cost, by) in own.items():
+            self.article(sku, text[key])
+            self.commercial(sku, cost, "EA", by)
+        hose, chain, tower = (own[key][0] for key in ("hose", "chain", "tower"))
+        screws = "PRT-3905"
+        b = {}
+        for index, key in enumerate(("handling", "x_axis", "gripper", "safety", "pneumatics", "column", "layer",
+                                     "conveyor")):
+            b[key] = f"BG-{4011 + index}"
+            self.article(b[key], text[key])
+        machines = {"pick": "MCH-1901", "palletizer": "MCH-1902"}
+        for key, sku in machines.items():
+            self.article(sku, text[key])
+        # Leaves first: a released revision can only use released assemblies.
+        self.bom(b["x_axis"], "A", [(p["axis"], 1, None), (p["servo"], 1, None), (p["coupling"], 1, None),
+                                    (p["chain"], 1, None), (screws, 12, None)])
+        self.bom(b["gripper"], "A", [(p["compact"], 2, None), (p["valve"], 1, None), (p["sensor"], 2, None),
+                                     (p["damper"], 2, None), (screws, 8, None)])
+        self.bom(b["handling"], "A", [(b["x_axis"], 1, "A"), (b["gripper"], 1, "A"), (p["rail"], 2, None),
+                                      (p["carriage"], 4, None)])
+        self.bom(b["safety"], "A", [(p["curtain"], 2, None), (p["fence"], 6, None), (screws, 24, None)])
+        self.bom(b["pneumatics"], "A", [(p["service"], 1, None), (p["island"], 1, None), (p["pressure"], 1, None),
+                                        (hose, 1, None)])
+        self.bom(b["column"], "A", [(a["gearbox"], 1, "A"), (p["screw"], 1, None), (p["rail"], 2, None),
+                                    (p["carriage"], 4, None), (p["servo"], 1, None), (p["encoder"], 1, None)])
+        self.bom(b["layer"], "A", [(b["gripper"], 2, "A"), (p["cylinder"], 4, None), (p["light"], 2, None),
+                                   (p["cover"], 2, None)])
+        conveyor = [(p["worm"], 2, None), (p["pulley"], 4, None), (chain, 2, None), (p["sensor"], 4, None),
+                    (screws, 40, None)]
+        self.bom(b["conveyor"], "A", conveyor)
+        pick = [(b["handling"], 1, "A"), (a["drive_module"], 1, "A"), (a["cabinet"], 1, "A"), (b["safety"], 1, "A"),
+                (b["pneumatics"], 1, "A"), (p["hmi"], 1, None), (p["foot"], 4, None), (p["frame"], 1, None)]
+        self.bom(machines["pick"], "A", pick)
+        palletizer = [(b["column"], 1, "A"), (b["layer"], 1, "A"), (b["conveyor"], 1, "A"), (a["cabinet"], 1, "A"),
+                      (b["safety"], 1, "A"), (p["foot"], 6, None), (screws, 60, None), (p["supply"], 1, None),
+                      (p["cable"], 2, None)]
+        self.bom(machines["palletizer"], "A", palletizer)
+        for sku in machines.values():
+            self.manufacturing.call("PUT", f"{BOMS}/{sku}/A/reference", {}, expect=(200, 409))
+            self.history.count("bom_references")
+        # The cell's draft forgets the touch panel and adds a signal tower.
+        self.bom(machines["pick"], "B", [line for line in pick if line[0] != p["hmi"]] + [(tower, 1, None)],
+                 release=False)
+        # The palletizer's draft has a zero too many on the screws and a much dearer power supply.
+        self.bom(machines["palletizer"], "B",
+                 [(screws, 600, None) if line[0] == screws else (p["supply_dear"], 1, None)
+                  if line[0] == p["supply"] else line for line in palletizer], release=False)
+        self.imported(machines["palletizer"], b, palletizer, conveyor, chain)
+
+    def imported(self, machine, b, palletizer, conveyor, chain):
+        """Revision C of the palletizer as a CAD system sends it: the pallet conveyor in a new revision with
+        a reinforced chain that the import registers with its purchase price, and no preferred supplier."""
+        names = {sku: item["name"] for sku, item in self.history.articles.items()}
+        text = self.text
+        names.update({"PRT-3905": text["screws"], chain: text["chain"], machine: text["palletizer"]})
+        names.update({sku: text[key] for key, sku in b.items()})
+        names["BG-4003"] = text["cabinet"]
+
+        def node(sku, pieces, revision=None, **extra):
+            return {"sku": sku, "name": names[sku], "quantity": str(pieces), "unit": "EA",
+                    **({"revision": revision} if revision else {}), **extra}
+        reinforced = {"sku": "PRT-3914", "name": text["chain_new"], "quantity": "2", "unit": "EA",
+                      "purchase_price": {"amount": "189", "currency": "EUR"}}
+        belt = [node(sku, pieces) for sku, pieces, _ in conveyor if sku != chain] + [reinforced]
+        components = [node(b["conveyor"], 1, "B", cad_revision="B.1", drawing_number="ZN-4018-B", components=belt)
+                      if sku == b["conveyor"] else node(sku, pieces, revision) for sku, pieces, revision in palletizer]
+        body = {"sku": machine, "name": names[machine], "revision": "C", "cad_revision": "C.1",
+                "drawing_number": "ZN-1902-000", "components": components}
+        self.manufacturing.call("POST", IMPORT, body, expect=(200, 201, 409),
+                                headers={"Idempotency-Key": f"seed-{self.history.profile}-{machine}-C"})
+        self.history.count("bom_imports")
 
     def run(self, roles):
         self.units(roles)

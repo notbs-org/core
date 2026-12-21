@@ -327,8 +327,8 @@ class Client:
         self.headers = {"Accept": "application/json", "Authorization": f"Bearer {token}",
                         "X-Nabs-Tenant": tenant, "X-Nabs-Organization": organization}
 
-    def call(self, method, path, body=None, expect=(200,), content_type=None):
-        headers = dict(self.headers)
+    def call(self, method, path, body=None, expect=(200,), content_type=None, headers=None):
+        headers = {**self.headers, **(headers or {})}
         data = None
         if content_type is not None:
             headers["Content-Type"] = content_type
