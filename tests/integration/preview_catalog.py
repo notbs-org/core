@@ -154,6 +154,7 @@ def verify_isolation(reader):
 
 def verify_manufacturing(expected):
     writer = token()
+    planner = token(subject="synthetic-bom-planner")
     status, products = manufacturing.request(manufacturing.PRODUCTS, credential=writer)
     assert status == 200
     assert {(p["sku"], p["revision"]) for p in products} == {("NM-1000", "A"), ("NM-2000", "A")}
@@ -163,11 +164,11 @@ def verify_manufacturing(expected):
         sku = product["sku"]
         assert names[sku] == product["name"]
         covered.add(sku)
-        demand = {"sku": sku, "revision": product["revision"], "pieces": "1"}
         status, plan = manufacturing.request(
-            manufacturing.PLAN, credential=writer, data=json.dumps(demand).encode(),
+            f"/v1/manufacturing/explosions?sku={sku}&revision={product['revision']}",
+            credential=planner,
         )
-        assert status == 200
+        assert status == 200, plan
         parts = plan["tree"][:]
         while parts:
             part = parts.pop()

@@ -140,7 +140,7 @@ def issue_purchase(call, supplier):
     draft = call.ok(201, "POST", path, {
         "command_id": str(uuid4()), "supplier_id": supplier["id"], "lines": [{
             "text": "End plate", "quantity": {"value": "2", "unit": "EA"},
-            "unit_price": {"amount": "5.00", "currency": "EUR", "per": {"value": "1", "unit": "EA"}},
+            "unit_price": {"amount": "5", "currency": "EUR", "per": {"value": "1", "unit": "EA"}},
         }],
     }, subject=AUTHOR)
     return call.ok(200, "POST", f"{path}/{draft['purchase_order_id']}/issue",
