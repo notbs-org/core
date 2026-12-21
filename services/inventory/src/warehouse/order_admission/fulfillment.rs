@@ -4,7 +4,7 @@ use super::{
     Admission, Commitment, Reject, admission, hold_available, key, lock_stock, stock, store,
 };
 use crate::{
-    netting::{Item, positive},
+    item::{Item, positive},
     preview, stock_admission,
     warehouse::journal,
 };

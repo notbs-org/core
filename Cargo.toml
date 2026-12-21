@@ -40,7 +40,6 @@ nabs-article-catalog = { path = "services/master-data/client/article", version =
 nabs-identity = { git = "https://github.com/notbs-org/sdk", rev = "7712dbff962a081252d2325b1a3b39f61c3e5964", version = "0.1.0" }
 nabs-manufacturing = { path = "services/manufacturing/client", version = "0.1.0" }
 nabs-messaging = { git = "https://github.com/notbs-org/sdk", rev = "7712dbff962a081252d2325b1a3b39f61c3e5964", version = "0.1.0" }
-nabs-notifications = { git = "https://github.com/notbs-org/sdk", rev = "7712dbff962a081252d2325b1a3b39f61c3e5964", version = "0.1.0" }
 nabs-owner-http = { git = "https://github.com/notbs-org/sdk", rev = "7712dbff962a081252d2325b1a3b39f61c3e5964", version = "0.2.0" }
 nabs-partner-catalog = { path = "services/master-data/client/partner", version = "0.1.0" }
 nabs-s3 = { git = "https://github.com/notbs-org/sdk", rev = "7712dbff962a081252d2325b1a3b39f61c3e5964", version = "0.1.0" }

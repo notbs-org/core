@@ -1,8 +1,7 @@
 //! Revision-aware product structures: draft authoring, release, directory,
 //! multi-level explosion and reverse where-used, on the existing Manufacturing owner.
 //!
-//! Released revisions are immutable and are merged with the legacy per-scope catalog,
-//! so `requirements:preview` and Inventory's material plans keep working unchanged.
+//! Released revisions are immutable.
 mod assistant_tools;
 pub(crate) mod costs;
 mod directory;
@@ -18,7 +17,7 @@ pub(crate) mod store;
 mod tags;
 mod where_used;
 
-use crate::{App, authorize, load_record};
+use crate::{App, authorize};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Query, Request},
@@ -32,7 +31,7 @@ use mongodb::bson::DateTime;
 use nabs_article_catalog::{Lifecycle, NewDocumentUse};
 use nabs_identity::Scope;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 pub(crate) const DRAFT: &str = "manufacturing.bom-revision.draft";
 pub(crate) const RELEASE: &str = "manufacturing.bom-revision.release";
@@ -311,42 +310,16 @@ pub(crate) fn parse_as_of(as_of: Option<&str>) -> Reply<Option<&str>> {
     }
 }
 
-/// Legacy revisions of the scope plus the released closure below `roots`.
+/// The released revisions reachable downward from `roots`.
 pub(crate) async fn recipes(app: &App, scope: Scope, roots: Vec<Key>) -> Reply<Recipes> {
-    closure(app, scope, roots, false).await
+    Ok(store::closure(&app.boms, scope, roots, false).await?)
 }
 
 /// Like [`recipes`], with draft revisions below `roots` as well: a draft may pin draft
 /// subassemblies, for example from an import, and is explored with them. Release still
 /// needs released subassemblies.
 pub(crate) async fn working_recipes(app: &App, scope: Scope, roots: Vec<Key>) -> Reply<Recipes> {
-    closure(app, scope, roots, true).await
-}
-
-async fn closure(app: &App, scope: Scope, roots: Vec<Key>, drafts: bool) -> Reply<Recipes> {
-    let legacy = load_record(app, scope).await?;
-    let mut recipes: Recipes = legacy
-        .as_ref()
-        .map(|record| store::legacy_revisions(record, scope))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|document| (document.key(), document))
-        .collect();
-    let known = recipes
-        .iter()
-        .map(|(key, document)| (key.clone(), document.pinned().collect::<Vec<_>>()))
-        .collect::<BTreeMap<_, _>>();
-    recipes.extend(
-        store::closure(
-            &app.boms,
-            scope,
-            roots,
-            &|key| known.get(key).cloned(),
-            drafts,
-        )
-        .await?,
-    );
-    Ok(recipes)
+    Ok(store::closure(&app.boms, scope, roots, true).await?)
 }
 
 pub(crate) async fn within<T>(future: impl Future<Output = Reply<T>>) -> Reply<T> {

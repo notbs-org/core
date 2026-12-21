@@ -66,7 +66,6 @@ pub(in crate::workspace) use lookup::{
 };
 pub(in crate::workspace) use process::{Language, answer as answer_exactly, recognize};
 pub(in crate::workspace) use register::{read_document, read_request};
-pub(in crate::workspace) use tools::ShortageSelection;
 pub(in crate::workspace) use typed::{Capability, Memory, Offered, capabilities, discover};
 
 /// What a plain search in the assistant looked through.
@@ -348,7 +347,6 @@ pub(super) struct Request<'a> {
     pub(super) granted: &'a [Catalog],
     pub(super) denied: &'a [&'static str],
     pub(super) warehouse: Option<Uuid>,
-    pub(super) shortage: Option<ShortageSelection>,
     pub(super) bearer: &'a HeaderValue,
     /// The owners' typed tools this caller may run.
     pub(super) typed: &'a [Offered],
@@ -848,7 +846,6 @@ impl<P: ModelProvider> Assistant<P> {
         .ok_or(Stop::Clarify(ModelDisabled))?;
         let context = Context {
             warehouse: request.warehouse,
-            shortage: request.shortage,
         };
         // Prefer the owner's article schema for both model and exact reads. The ranked
         // search remains a fallback for older owners and internal command preparation.

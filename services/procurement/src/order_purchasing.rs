@@ -17,7 +17,7 @@ pub(super) mod events;
 pub(super) mod owners;
 pub(super) mod store;
 
-use crate::{material_plan::canonical_id, terms::Supplier};
+use crate::{partners::Supplier, wire::canonical_id};
 use jiff::{ToSpan, civil::Date};
 use nabs_values::{Currency, Money, Quantity, Rounding, UnitPrice, line_net};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};

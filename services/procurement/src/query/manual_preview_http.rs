@@ -3,10 +3,10 @@ use super::{
     manual_draft_http::WRITE_PERMISSION,
 };
 use crate::{
-    budget_policy::JsonObject,
     manual_drafts::{Command, MissingDetail},
     master_data::articles::{self, Candidate, Resolution},
-    material_plan::canonical_id,
+    wire::JsonObject,
+    wire::canonical_id,
 };
 use axum::{
     Json, Router,

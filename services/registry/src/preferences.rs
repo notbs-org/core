@@ -104,10 +104,6 @@ fn access(key: &str) -> Result<Access, StatusCode> {
             Company(PURCHASE, &[])
         }
         "goods-receipt" | "goods-receipt.lines" => Company(PURCHASE, &[RESERVATION]),
-        "planned-quotes" => Company(
-            "procurement.supplier-quote-draft.read",
-            &["procurement.proposal.read"],
-        ),
         "reorder" => Company(PURCHASE, &[RESERVATION, ARTICLE, PARTNER]),
         "warehouses" => Company("inventory.warehouse.read", &[]),
         "warehouse-stock" => Company(STOCK, &["inventory.warehouse-stock.directory.read"]),
@@ -116,7 +112,6 @@ fn access(key: &str) -> Result<Access, StatusCode> {
         "stock-counts" => Company("inventory.warehouse-stock.count.read", &[]),
         "stock-threshold" => Company("inventory.stock-threshold.read", &[]),
         "kanban.requests" => Company("inventory.kanban.read", &[]),
-        "bom-revisions" => Company("manufacturing.plan.read", &[]),
         "documents" => Company("documents.document.read", &["documents.directory.read"]),
         "documents.files" => Company("documents.document.read", &[]),
         "admin.users" | "admin.roles" => Company(crate::access::MANAGE, &[]),

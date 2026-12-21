@@ -1,6 +1,6 @@
 use super::{Reject, store};
 use crate::values::count_unit;
-use crate::{legacy_stock, netting::Item, stock_admission, stock_identity::CatalogStock};
+use crate::{item::Item, legacy_stock, stock_admission, stock_identity::CatalogStock};
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Database,

@@ -1,5 +1,4 @@
 //! Stored and projected shape of one BOM revision.
-use crate::domain::{Authored, Component, Recipe};
 use mongodb::bson::{DateTime, Uuid as BsonUuid, oid::ObjectId};
 use serde::{Deserialize, Serialize};
 
@@ -135,85 +134,6 @@ impl BomDoc {
             line.revision
                 .as_ref()
                 .map(|revision| (line.sku.clone(), revision.clone()))
-        })
-    }
-
-    pub(crate) fn from_recipe(
-        recipe: &Recipe,
-        name: String,
-        tenant: &str,
-        organization: &str,
-    ) -> Self {
-        let lines: Vec<Line> = recipe
-            .components
-            .iter()
-            .enumerate()
-            .map(|(index, component)| Line {
-                requirement: component.requirement,
-                position: u32::try_from(index + 1).unwrap_or(u32::MAX),
-                sku: component.sku.clone(),
-                name: component.name.clone(),
-                pieces: component.pieces,
-                revision: component.revision.clone(),
-                unit: UNIT.into(),
-                article_id: component.article_id,
-            })
-            .collect();
-        Self {
-            id: None,
-            tenant: tenant.into(),
-            organization: organization.into(),
-            sku: recipe.sku.clone(),
-            revision: recipe.revision.clone(),
-            name,
-            article_id: recipe.authored.as_ref().map(|authored| authored.article_id),
-            status: Status::Released,
-            source: if recipe.authored.is_some() {
-                Source::Authored
-            } else {
-                Source::Seeded
-            },
-            version: 0,
-            line_count: u32::try_from(lines.len()).unwrap_or(u32::MAX),
-            lines,
-            valid_from: None,
-            valid_to: None,
-            note: None,
-            based_on_revision: None,
-            created_by: recipe.authored.as_ref().map(|authored| authored.created_by),
-            created_at: recipe.authored.as_ref().map(|authored| authored.created_at),
-            updated_at: None,
-            released_by: None,
-            released_at: recipe.authored.as_ref().map(|authored| authored.created_at),
-            reference: None,
-            origin: None,
-        }
-    }
-
-    /// The planning recipe Inventory's material plans consume; only released revisions qualify.
-    pub(crate) fn to_recipe(&self) -> Option<Recipe> {
-        let article_id = self.article_id?;
-        Some(Recipe {
-            sku: self.sku.clone(),
-            revision: self.revision.clone(),
-            components: self
-                .lines
-                .iter()
-                .map(|line| Component {
-                    requirement: line.requirement,
-                    sku: line.sku.clone(),
-                    name: line.name.clone(),
-                    pieces: line.pieces,
-                    revision: line.revision.clone(),
-                    article_id: line.article_id,
-                })
-                .collect(),
-            authored: Some(Authored {
-                article_id,
-                name: self.name.clone(),
-                created_by: self.created_by.unwrap_or(article_id),
-                created_at: self.created_at.unwrap_or_else(DateTime::now),
-            }),
         })
     }
 }

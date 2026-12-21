@@ -77,26 +77,11 @@ pub fn quote_currencies() -> Result<ValueContext, ValueError> {
         .try_fold(ValueContext::new(), ValueContext::with_currency)
 }
 
-/// The static code of a quote currency, as budget amounts carry it.
-pub fn currency_code(currency: Currency) -> Option<&'static str> {
-    ["EUR", "USD", "CHF", "GBP", "CNY"]
-        .into_iter()
-        .find(|code| QUOTE_CURRENCIES.contains(&currency) && *code == currency.as_str())
-}
-
 /// Reads canonical whole-count text (`"1"` .. `max`) of the v1 wire.
 pub fn whole_count(text: &str, max: u64) -> Option<u64> {
     let value: Decimal = text.parse().ok()?;
     let count = u64::try_from(value.units()).ok()?;
     (value.scale() == 0 && (1..=max).contains(&count)).then_some(count)
-}
-
-/// Like [`whole_count`], and also accepts `"0"`.
-pub fn count_or_zero(text: &str, max: u64) -> Option<u64> {
-    if text == "0" {
-        return Some(0);
-    }
-    whole_count(text, max)
 }
 
 /// A whole count in the configured unit.
@@ -122,11 +107,6 @@ pub fn eur_line(price: &Money, pieces: u64) -> Result<Money, ValueError> {
     line_net(&count(pieces)?, &price, Rounding::COMMERCIAL)
 }
 
-/// The value of a positive quantity in `unit`.
-pub fn positive_in<'a>(quantity: &'a Quantity, unit: &str) -> Option<&'a Decimal> {
-    (quantity.unit.as_str() == unit && quantity.value.is_positive()).then_some(&quantity.value)
-}
-
 /// Both values in units of their common scale. Values of at most 24 digits fit.
 fn aligned(a: &Decimal, b: &Decimal) -> Option<(i128, i128)> {
     let scale = a.scale().max(b.scale());
@@ -147,20 +127,6 @@ pub fn is_multiple_of(value: &Decimal, step: &Decimal) -> bool {
 pub fn times(value: &Decimal, factor: &Decimal) -> Option<Decimal> {
     let units = value.units().checked_mul(factor.units())?;
     Decimal::new(units, value.scale() + factor.scale()).ok()
-}
-
-/// The least common multiple of two positive values.
-pub fn least_common_multiple(a: &Decimal, b: &Decimal) -> Option<Decimal> {
-    use num_integer::Integer;
-    let scale = a.scale().max(b.scale());
-    let (a, b) = aligned(a, b)?;
-    Decimal::new(a.lcm(&b), scale).ok()
-}
-
-/// A nonnegative value in millionths.
-pub fn microunits(value: &Decimal) -> Option<u128> {
-    let units = u128::try_from(value.units()).ok()?;
-    units.checked_mul(10u128.checked_pow(u32::from(6u8.checked_sub(value.scale())?))?)
 }
 
 #[cfg(test)]
@@ -185,8 +151,6 @@ mod tests {
         for invalid in ["0", "11", "01", "1.0", "1.5", "-1", "+1", " 1", "1e1", ""] {
             assert_eq!(whole_count(invalid, 10), None, "{invalid}");
         }
-        assert_eq!(count_or_zero("0", 10), Some(0));
-        assert_eq!(count_or_zero("00", 10), None);
     }
 
     #[test]
@@ -198,11 +162,6 @@ mod tests {
         assert_eq!(times(&d("0.5"), &d("12")), Some(d("6")));
         assert_eq!(times(&d("0.0001"), &d("0.001")), None);
         assert_eq!(times(&d("999999999999999999.999999"), &d("2")), None);
-        assert_eq!(microunits(&d("1.5")), Some(1_500_000));
-        assert_eq!(microunits(&d("-1")), None);
-        let each = Quantity::parse("2", "EA").unwrap();
-        assert_eq!(positive_in(&each, "EA"), Some(&d("2")));
-        assert_eq!(positive_in(&each, "KG"), None);
     }
 
     #[test]

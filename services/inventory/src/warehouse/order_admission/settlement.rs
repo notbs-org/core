@@ -1,7 +1,7 @@
 //! Terminal Inventory decisions against verified, immutable Sales admissions.
 use super::{Admission, Commitment, Reject, admission, key, stock, store};
 use crate::{
-    netting::{Item, positive},
+    item::{Item, positive},
     preview, stock_admission,
     warehouse::{MAX_LOCATIONS, journal, reservation::Action, valid_name},
 };

@@ -1,13 +1,10 @@
-use super::{
-    Calculation, Draft, Failure, Money, Policy, Quantity, QuotePrice, SaveCommand, review::Token,
-};
+use super::{Calculation, Draft, Failure, Policy, SaveCommand, review::Token};
 use crate::{
     Scope,
-    drafts::Status,
-    material_plan::canonical_id,
-    terms_store::{DB_TIMEOUT, duplicate_key, majority_collection},
+    db::{DB_TIMEOUT, duplicate_key, majority_collection},
+    wire::Status,
+    wire::canonical_id,
 };
-use futures_util::TryStreamExt;
 use mongodb::{
     Collection, Database, IndexModel,
     bson::{DateTime, Document, doc},
@@ -17,35 +14,10 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use uuid::Uuid;
 
-#[cfg(test)]
-use super::exact_order::{Offer, issue::SelectedQuote};
-#[cfg(test)]
-use jiff::Timestamp;
-#[cfg(test)]
-use mongodb::{ClientSession, bson};
-
 const SCHEMA_VERSION: i32 = 1;
 
 #[derive(Clone)]
 pub(crate) struct Store(Collection<Record>);
-
-#[derive(Default, Serialize)]
-pub(crate) struct QuoteMatches {
-    items: Vec<QuoteSummary>,
-    truncated: bool,
-}
-
-#[derive(Serialize)]
-struct QuoteSummary {
-    draft_id: Uuid,
-    article_id: Uuid,
-    supplier_id: Uuid,
-    quote_reference: String,
-    quantity: Quantity,
-    stock_quantity: Quantity,
-    unit_price: QuotePrice,
-    rounded_net: Money,
-}
 
 #[derive(Deserialize, Serialize)]
 struct Record {
@@ -59,9 +31,6 @@ struct Record {
     schema_version: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_token: Option<Token>,
-    #[cfg(test)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    exact_offer: Option<Offer>,
     draft: Draft,
 }
 
@@ -216,127 +185,6 @@ impl Store {
             .into_draft(view)
     }
 
-    /// Augment one immutable configured quote in the isolated owner rehearsal.
-    /// Legacy quotes without this evidence remain readable but cannot be claimed.
-    #[cfg(test)]
-    pub(crate) async fn bind_offer(
-        &self,
-        scope: Scope,
-        draft_id: Uuid,
-        offer: Offer,
-        now: Timestamp,
-    ) -> Result<(), Failure> {
-        let draft = self
-            .get(scope, draft_id, DraftView::ConfiguredUnits)
-            .await?;
-        draft.calculation.validate_configured(scope)?;
-        let selection = SelectedQuote { draft, offer };
-        if !selection.offer_matches(now) {
-            return Err(Failure::Invalid);
-        }
-        let mut filter = key(scope, draft_id);
-        filter.insert("schema_version", SCHEMA_VERSION);
-        filter.insert("exact_offer", doc! {"$exists": false});
-        let offer = bson::to_document(&selection.offer).map_err(|_| Failure::Unavailable)?;
-        let result = self
-            .0
-            .update_one(filter, doc! {"$set": {"exact_offer": offer}})
-            .await
-            .map_err(|_| Failure::Unavailable)?;
-        if result.matched_count == 1
-            || self
-                .read(scope, draft_id)
-                .await?
-                .and_then(|row| row.exact_offer)
-                == Some(selection.offer)
-        {
-            Ok(())
-        } else {
-            Err(Failure::Conflict)
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn exact_in(
-        &self,
-        scope: Scope,
-        draft_id: Uuid,
-        session: &mut ClientSession,
-    ) -> Result<SelectedQuote, crate::terms_store::TransactionError<Failure>> {
-        use crate::terms_store::TransactionError::Rule;
-
-        let mut row = self
-            .0
-            .find_one(key(scope, draft_id))
-            .max_time(DB_TIMEOUT)
-            .session(session)
-            .await?
-            .ok_or(Rule(Failure::NotFound))?;
-        if row.schema_version != SCHEMA_VERSION {
-            return Err(Rule(Failure::Unavailable));
-        }
-        let offer = row.exact_offer.take().ok_or(Rule(Failure::Invalid))?;
-        let draft = row.into_draft(DraftView::ConfiguredUnits).map_err(Rule)?;
-        Ok(SelectedQuote { draft, offer })
-    }
-
-    pub(crate) async fn find_configured(
-        &self,
-        scope: Scope,
-        article_id: Uuid,
-        supplier_id: Option<Uuid>,
-        limit: u16,
-    ) -> Result<QuoteMatches, Failure> {
-        let mut filter = doc! {
-            "tenant_id": scope.tenant_id.to_string(),
-            "organization_id": scope.organization_id.to_string(),
-            "draft.calculation.terms.article_id": article_id.to_string(),
-        };
-        if let Some(supplier) = supplier_id {
-            filter.insert("draft.calculation.terms.supplier_id", supplier.to_string());
-        }
-        let records: Vec<Record> = self
-            .0
-            .find(filter)
-            .sort(doc! { "draft.draft_id": 1 })
-            .limit(i64::from(limit) + 1)
-            .max_time(DB_TIMEOUT)
-            .await
-            .map_err(|_| Failure::Unavailable)?
-            .try_collect()
-            .await
-            .map_err(|_| Failure::Unavailable)?;
-
-        let limit = usize::from(limit);
-        let truncated = records.len() > limit;
-        let items = records
-            .into_iter()
-            .take(limit)
-            .map(|row| {
-                if row.schema_version != SCHEMA_VERSION {
-                    return Err(Failure::Unavailable);
-                }
-                let Draft {
-                    draft_id,
-                    calculation,
-                    ..
-                } = row.draft;
-                calculation.validate_configured(scope)?;
-                Ok(QuoteSummary {
-                    draft_id,
-                    article_id: calculation.terms.article_id,
-                    supplier_id: calculation.terms.supplier_id,
-                    quote_reference: calculation.terms.quote_reference,
-                    quantity: calculation.terms.quantity,
-                    stock_quantity: calculation.stock_quantity,
-                    unit_price: calculation.terms.unit_price,
-                    rounded_net: calculation.rounded_net,
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(QuoteMatches { items, truncated })
-    }
-
     pub(crate) async fn replay(
         &self,
         scope: Scope,
@@ -365,8 +213,6 @@ impl Store {
             recorded_at: DateTime::now(),
             schema_version: SCHEMA_VERSION,
             review_token,
-            #[cfg(test)]
-            exact_offer: None,
             draft: Draft {
                 draft_id,
                 status: Status::Draft,
@@ -410,7 +256,6 @@ mod tests {
             recorded_at: DateTime::from_millis(0),
             schema_version: SCHEMA_VERSION,
             review_token: None,
-            exact_offer: None,
             draft,
         }
     }

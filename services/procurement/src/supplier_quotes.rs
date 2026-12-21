@@ -1,29 +1,18 @@
 //! One non-binding supplier quote with a frozen Article rule and exact net line.
 mod exact_net;
-#[cfg(test)]
-pub(super) mod exact_order;
 pub(super) mod review;
 pub(super) mod store;
 mod unit_roles;
 
 use self::exact_net::ExactNet;
-use crate::{
-    Scope, budget_policy::JsonObject, drafts::Status, material_plan::canonical_id, terms::Supplier,
-};
+use crate::{Scope, partners::Supplier, wire::JsonObject, wire::Status, wire::canonical_id};
 use nabs_values::{Decimal, Money, UnitPrice, ValueContext, line_net, line_ratio};
-use procurement::values::{self, is_multiple_of, positive_in, times};
+use procurement::values::{self, is_multiple_of, times};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 pub(super) use self::unit_roles::UnitRoles;
 pub(super) use nabs_values::{Currency, Quantity};
-
-pub(super) fn stock_shortage_valid(shortage: &Quantity, increment: &Quantity) -> bool {
-    positive_in(increment, increment.unit.as_str()).is_some_and(|step| {
-        positive_in(shortage, increment.unit.as_str())
-            .is_some_and(|stock| is_multiple_of(stock, step))
-    })
-}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -217,63 +206,6 @@ pub(super) struct Draft {
     draft_id: Uuid,
     status: Status,
     calculation: Calculation,
-}
-
-impl Draft {
-    pub(super) fn id(&self) -> Uuid {
-        self.draft_id
-    }
-
-    pub(super) fn calculation(&self) -> &Calculation {
-        &self.calculation
-    }
-}
-
-impl Calculation {
-    pub(super) fn article_id(&self) -> Uuid {
-        self.terms.article_id
-    }
-
-    pub(super) fn supplier_id(&self) -> Uuid {
-        self.terms.supplier_id
-    }
-
-    pub(super) fn matches_stock_pieces(&self, pieces: u64) -> bool {
-        values::count(pieces).is_ok_and(|count| self.stock_quantity == count)
-    }
-
-    pub(super) fn matches_legacy_price(&self, price: Money, total: Money) -> bool {
-        let basis = &self.terms.unit_price;
-        basis.currency == price.currency()
-            && values::count(1).is_ok_and(|one| basis.per == one)
-            && Decimal::new(price.minor_units(), 2).is_ok_and(|amount| amount == basis.amount)
-            && total == self.rounded_net
-    }
-
-    pub(super) fn validate_configured(&self, scope: Scope) -> Result<(), Failure> {
-        let roles = self.unit_roles.as_ref().ok_or(Failure::Unavailable)?;
-        roles.validate(scope, self.article_id())?;
-        if self.supplier.id != self.supplier_id() {
-            return Err(Failure::Unavailable);
-        }
-        let expected = self
-            .terms
-            .clone()
-            .calculate(
-                Evidence::UnitRoles(roles.clone()),
-                self.supplier.clone(),
-                Policy::HalfUp,
-            )
-            .map_err(|_| Failure::Unavailable)?;
-        if *self != expected {
-            return Err(Failure::Unavailable);
-        }
-        Ok(())
-    }
-
-    pub(super) fn matches_roles(&self, roles: &UnitRoles) -> bool {
-        self.unit_roles.as_ref() == Some(roles)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

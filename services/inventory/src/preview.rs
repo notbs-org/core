@@ -1,12 +1,8 @@
-#[cfg(test)]
-use crate::consumer::ConfirmedOrder;
 use crate::stock_identity::CatalogStock;
 use mongodb::{
     Collection, Database,
     bson::{Document, doc},
 };
-#[cfg(test)]
-use nabs_messaging::Envelope;
 use nabs_service_runtime::{config, mongo};
 use std::{env, io, time::Duration};
 use uuid::Uuid;
@@ -116,20 +112,6 @@ impl Warehouse {
     }
 }
 
-/// Applies one v1 Sales line confirmation, as the consumer does.
-#[cfg(test)]
-pub(super) async fn reserve_confirmed(
-    db: &Database,
-    warehouse: Warehouse,
-    event: &Envelope<ConfirmedOrder>,
-) -> mongodb::error::Result<()> {
-    let fact = crate::consumer::line_fact(event)
-        .ok_or_else(|| mongodb::error::Error::custom("invalid Sales quantity"))?;
-    crate::sales_order::apply(db, warehouse, &fact)
-        .await
-        .map(|_| ())
-}
-
 pub(super) fn reservations(db: &Database) -> Collection<Document> {
     db.collection("reservations")
 }
@@ -141,49 +123,6 @@ pub(super) mod fixture {
     use crate::stock_admission;
     use futures_util::FutureExt;
     use mongodb::bson::DateTime;
-
-    pub(crate) async fn seed_warehouse(
-        db: &Database,
-        warehouse: Warehouse,
-        physical: bool,
-    ) -> mongodb::error::Result<()> {
-        // The NovaMotion warehouse: no finished modules or subassemblies, a stocked
-        // product for partial finished-goods allocation, and material on hand.
-        seed_catalog(
-            db,
-            warehouse,
-            physical,
-            [
-                ("NM-1000", Some("A"), 0),
-                ("NM-2000", Some("A"), 6),
-                ("NM-1100", Some("A"), 0),
-                ("NM-1200", Some("A"), 0),
-                ("NM-PROFILE", None, 20),
-                ("NM-ENDPLATE", None, 8),
-                ("NM-SCREW", None, 120),
-                ("NM-MOTOR", None, 4),
-                ("NM-COUPLING", None, 10),
-                ("NM-SPINDLE", None, 0),
-                ("NM-RAIL", None, 12),
-                ("NM-SENSOR", None, 10),
-                ("NM-CABLE", None, 10),
-                ("NM-PACK", None, 10),
-            ],
-        )
-        .await
-    }
-
-    async fn seed_catalog(
-        db: &Database,
-        warehouse: Warehouse,
-        physical: bool,
-        catalog: impl IntoIterator<Item = (&'static str, Option<&'static str>, i32)>,
-    ) -> mongodb::error::Result<()> {
-        for (sku, revision, opening) in catalog {
-            seed_balance(db, warehouse.stock_key(sku, revision), opening, physical).await?;
-        }
-        Ok(())
-    }
 
     pub(crate) async fn seed_balance(
         db: &Database,

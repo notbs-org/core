@@ -1,6 +1,6 @@
 use axum::http::{HeaderValue, StatusCode};
 use nabs_article_catalog::{
-    Article, AsyncClient, CATALOG_PATH, CatalogOptions, CatalogRequest, ClientError, Lifecycle,
+    AsyncClient, CATALOG_PATH, CatalogOptions, CatalogRequest, ClientError, Lifecycle,
     NewDocumentUse, OwnerError, Scope as OwnerScope,
 };
 use nabs_identity::Scope;
@@ -122,19 +122,6 @@ pub(crate) async fn stock_roles(
         return Err(unavailable);
     }
     Ok(roles)
-}
-
-/// The caller bounds the complete series of lookups with one deadline.
-pub(crate) async fn lookup(
-    bearer: &HeaderValue,
-    scope: Scope,
-    sku: &str,
-) -> Result<Article, StatusCode> {
-    match client(bearer, scope)?.find_by_sku(sku).await {
-        Ok(detail) => Ok(detail.article),
-        Err(ClientError::Owner(OwnerError::NotFound)) => Err(StatusCode::UNPROCESSABLE_ENTITY),
-        Err(error) => Err(owner_status(error)),
-    }
 }
 
 /// What the Article owner currently says about an Article.

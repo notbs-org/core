@@ -12,7 +12,7 @@ use super::{
 use crate::values::StockQuantity;
 use crate::{
     exact_stock::{Balance, Quantity, VERSION},
-    netting::Item,
+    item::Item,
     query::{Inventory, authorize},
     stock_admission::{Denied, exact},
     stock_identity::CatalogStock,
@@ -411,7 +411,7 @@ async fn shift(
         if debit {
             return Err(conflict());
         }
-        exact::prove_empty(db, stock, None, session).await?;
+        exact::prove_empty(db, stock, session).await?;
         (0, 0)
     } else {
         let row = balances

@@ -2,7 +2,7 @@
 //! and has reserved) and Master Data (article prices and preferred suppliers). Every call
 //! forwards the caller's bearer and verified scope; nothing is read from another database.
 use super::{ArticleFacts, ArticleVersion, Coverage, Part, Pieces, PreferredSupplier, PriceBreak};
-use crate::{Scope, master_data, material_plan::canonical_id, owner_http, terms::Supplier};
+use crate::{Scope, master_data, owner_http, partners::Supplier, wire::canonical_id};
 use axum::http::{HeaderValue, StatusCode};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use nabs_owner_http::hyper_transport::Peer;
@@ -36,11 +36,6 @@ impl Inventory {
             }
             _ => Err(invalid()),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn none() -> Self {
-        Self(None)
     }
 
     /// The order's stock coverage, or `404` if Inventory has no confirmed lines for it.

@@ -3,7 +3,7 @@
 
 use super::{Reject, http::bounded_with, journal, stock, store};
 use crate::values::count_unit;
-use crate::{netting, owner_http, preview, query::Inventory, stock_admission};
+use crate::{item, owner_http, preview, query::Inventory, stock_admission};
 use axum::{
     Extension, Json, Router,
     body::to_bytes,
@@ -97,7 +97,7 @@ struct Batch {
 }
 
 struct Delta {
-    item: netting::Item,
+    item: item::Item,
     quantity: i32,
 }
 
@@ -113,17 +113,17 @@ impl Completion {
         {
             return Err(UNAVAILABLE);
         }
-        let output = netting::Item {
+        let output = item::Item {
             sku: self.sku,
             revision: Some(self.revision),
         };
-        let good = netting::positive(&self.good_output).ok_or(UNAVAILABLE)?;
+        let good = item::positive(&self.good_output).ok_or(UNAVAILABLE)?;
         if !output.valid() || self.inputs.windows(2).any(|xs| xs[0].sku >= xs[1].sku) {
             return Err(UNAVAILABLE);
         }
         let mut deltas = Vec::with_capacity(self.inputs.len() + 1);
         for input in self.inputs {
-            let item = netting::Item {
+            let item = item::Item {
                 sku: input.sku,
                 revision: input.revision,
             };
@@ -132,7 +132,7 @@ impl Completion {
             }
             deltas.push(Delta {
                 item,
-                quantity: -netting::positive(&input.quantity).ok_or(UNAVAILABLE)?,
+                quantity: -item::positive(&input.quantity).ok_or(UNAVAILABLE)?,
             });
         }
         deltas.push(Delta {
@@ -204,7 +204,7 @@ struct Posting {
 struct Movement {
     movement_id: Uuid,
     #[serde(flatten)]
-    item: netting::Item,
+    item: item::Item,
     quantity: String,
 }
 

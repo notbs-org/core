@@ -17,21 +17,14 @@ use uuid::Uuid;
 mod assembly;
 mod cancellation;
 mod consumer;
-#[cfg(test)]
-#[path = "../../../tests/integration/exact_handoff_broker.rs"]
-mod exact_handoff_broker;
 mod exact_stock;
+mod item;
 mod legacy_stock;
-mod material_plan;
-mod netting;
 mod order_coverage;
 mod order_receipt;
 mod owner_http;
 mod preview;
 mod query;
-#[cfg(test)]
-#[path = "../../../tests/integration/receipt_transport.rs"]
-mod receipt_transport_fixture;
 mod refusal;
 mod sales_order;
 mod shipment;
@@ -40,8 +33,6 @@ mod stock_correction;
 mod stock_identity;
 mod stock_import;
 mod stock_threshold;
-#[cfg(test)]
-mod test_auth;
 mod values;
 mod warehouse;
 
@@ -227,9 +218,6 @@ async fn run_role(mode: Option<&str>) -> io::Result<()> {
             order_receipt::events::consume(preview::Warehouses::load()?).await
         }
         Some("relay-purchase-receipts") => order_receipt::events::relay().await,
-        Some("relay-plans") => material_plan::handoff::relay(preview::Warehouse::load()?).await,
-        Some("relay-exact-plans") => material_plan::relay_exact().await,
-        Some("relay-shortage-notifications") => material_plan::shortage_notification::run().await,
         Some(_) => Err(io::Error::other("Unknown Inventory role")),
     }
 }

@@ -1,5 +1,5 @@
 use super::{Failure, get};
-use crate::{Scope, material_plan::canonical_id};
+use crate::{Scope, wire::canonical_id};
 use axum::http::HeaderValue;
 use procurement::purchase_intent::{ArticleLookup, Intent};
 use serde::{Deserialize, Serialize};

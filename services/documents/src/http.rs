@@ -380,14 +380,6 @@ pub(crate) fn router(app: App) -> Router {
             post(dl::grant).route_layer(guard("documents.version.read")),
         )
         .route(
-            "/v1/documents/{id}/versions/{version}/purchase-orders/{purchase_order_id}/mail-evidence",
-            get(crate::mail_evidence::read).route_layer(guard("documents.version.read")),
-        )
-        .route(
-            "/v1/documents/{id}/versions/{version}/purchase-orders/{purchase_order_id}/pdf-evidence",
-            get(crate::pdf_evidence::read).route_layer(guard("documents.version.read")),
-        )
-        .route(
             "/v1/documents/{id}/audit",
             get(d::audit_history).route_layer(guard("documents.audit.read")),
         )

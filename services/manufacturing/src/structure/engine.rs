@@ -7,7 +7,7 @@ use crate::bom::versions::Requirement;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// The planning limits are shared with the legacy `requirements:preview` explosion.
+/// The planning limits of every explosion.
 pub(crate) const MAX_DEPTH: usize = 16;
 pub(crate) const MAX_EDGES: usize = 1024;
 

@@ -8,7 +8,6 @@ use super::{
 };
 use crate::{
     Scope,
-    material_plan::revision,
     order_purchasing::{
         OrderState, Part, Pieces,
         delivery::{
@@ -16,6 +15,7 @@ use crate::{
         },
         owners::{self, ArticleStock},
     },
+    wire::revision,
 };
 use axum::{
     Json, Router,

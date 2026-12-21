@@ -96,7 +96,7 @@ pub(crate) async fn attachment_text(kind: Kind, bytes: &[u8]) -> Option<String> 
 
 #[cfg(target_os = "linux")]
 async fn pdf(bytes: Vec<u8>) -> Option<String> {
-    use crate::pdf_evidence::{PdfText, page_text};
+    use crate::pdf_text::{PdfText, page_text};
     match page_text(bytes).await.ok()? {
         PdfText::Pages { pages } => Some(
             pages

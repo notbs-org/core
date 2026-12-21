@@ -2,10 +2,11 @@
 pub(super) mod store;
 
 use crate::{
-    budget_policy::JsonObject,
-    drafts::Status,
-    material_plan::{canonical_id, canonical_uuid},
-    terms::{Currency, Supplier, UnitPrice},
+    money::{Currency, UnitPrice},
+    partners::Supplier,
+    wire::JsonObject,
+    wire::Status,
+    wire::{canonical_id, canonical_uuid},
 };
 use nabs_values::{Decimal, UnitCode};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};

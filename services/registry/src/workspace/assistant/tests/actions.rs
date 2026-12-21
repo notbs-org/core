@@ -24,7 +24,7 @@ const APPLIED_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f2";
 const STOCK_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f4";
 const SHIPPED_ORDER_ID: &str = "00000000-0000-4000-8000-0000000000c5";
 const SECOND_LINE_ID: &str = "00000000-0000-4000-8000-0000000000c6";
-const WRITERS: [&str; 23] = [
+const WRITERS: [&str; 22] = [
     "sales.invoice.read",
     "sales.quotation.draft.write",
     "sales.quotation.read",
@@ -41,7 +41,6 @@ const WRITERS: [&str; 23] = [
     "inventory.purchase-receipt.write",
     "inventory.shipment.write",
     "inventory.stock-threshold.read",
-    "inventory.material-plan.read",
     "master-data.import.check",
     "master-data.import.apply",
     "inventory.stock-correction.write",
@@ -126,12 +125,9 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
         ),
         "/v1/articles/00000000-0000-4000-8000-0000000000a1" => (
             200,
-            json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM", "revision": 1}),
-        ),
-        "/v1/manufacturing/products" => (
-            200,
-            json!([{"sku": "NM-1000", "name": "Machine NM", "revision": "A", "price_eur": "1200.00"},
-                   {"sku": "NM-2000", "name": "Spare", "revision": "B", "price_eur": "5.00"}]),
+            json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM", "revision": 1,
+                   "commercial": {"sales_price": {"amount": "1200.00", "currency": "EUR",
+                                                  "per": {"value": "1", "unit": "EA"}}}}),
         ),
         "/v1/sales/invoices/by-number/INV-00000012" => (
             200,
@@ -358,8 +354,8 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
             "Create a quotation for 2 machines for customer Synthetic Works",
             "sales_quotation",
             WRITES[0],
-            "Create a draft quotation for Synthetic Works (CUST-SYN): 2 EA NM-1000 A Machine NM \
-             at EUR 1,200.00 = EUR 2,400.00. Total EUR 2,400.00 at today's catalog prices; Sales \
+            "Create a draft quotation for Synthetic Works (CUST-SYN): 2 EA NM-1000 Machine NM \
+             at EUR 1,200.00 = EUR 2,400.00. Total EUR 2,400.00 at today's sales prices; Sales \
              prices the draft when it saves it.",
         ),
         (
@@ -577,11 +573,11 @@ async fn the_model_proposes_free_phrasing_with_ids_it_has_read() {
     assert_eq!(body["proposal"]["command"], "sales_quotation", "{body}");
     assert_eq!(
         body["proposal"]["request"]["body"]["offer"]["lines"],
-        json!([{"sku": "NM-1000", "product_revision": "A", "quantity": each(2)}])
+        json!([{"sku": "NM-1000", "quantity": each(2)}])
     );
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
     let system = request["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("propose_shipment") && !system.contains("sales_products"));
+    assert!(system.contains("propose_shipment"));
     assert!(writes(&owner).is_empty());
 
     // A command phrase with no permission to prepare anything never reaches the model.

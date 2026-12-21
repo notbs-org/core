@@ -7,7 +7,7 @@ use super::{
     ArticleVersion, Part,
     store::{PostalAddress, PurchaseOrder},
 };
-use crate::terms::Supplier;
+use crate::partners::Supplier;
 use nabs_letter::{
     BOLD, Document, LEFT, Language, Letter, Letterhead, REGULAR, RIGHT, Recipient, fit,
 };

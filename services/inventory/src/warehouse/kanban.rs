@@ -1,7 +1,7 @@
 //! Managed Kanban: an empty signal records demand, and only explicit
 //! fulfillment moves stock. The request outcome shares the movement transaction.
 use super::{Layout, Reject, journal, relocation, stock::CountSnapshot, store, transfer};
-use crate::{Unit, netting, preview, stock_admission};
+use crate::{Unit, item, preview, stock_admission};
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
@@ -63,8 +63,8 @@ struct Terms {
 }
 
 impl Terms {
-    fn item(&self) -> netting::Item {
-        netting::Item {
+    fn item(&self) -> item::Item {
+        item::Item {
             sku: self.sku.clone(),
             revision: Some(self.revision.clone()),
         }
@@ -76,7 +76,7 @@ impl Terms {
             && self.source != self.destination
             && self.item().valid()
         {
-            netting::positive(&self.container_quantity)
+            item::positive(&self.container_quantity)
         } else {
             None
         }

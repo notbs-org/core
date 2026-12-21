@@ -14,9 +14,9 @@ pub(crate) mod store;
 
 use crate::{
     manual_drafts::optional_id,
-    material_plan::canonical_id,
     order_purchasing::store::{PurchaseOrder, State as OrderState},
-    terms::Supplier,
+    partners::Supplier,
+    wire::canonical_id,
 };
 use einvoice::{DocumentKind, Invoice};
 use nabs_values::Decimal;

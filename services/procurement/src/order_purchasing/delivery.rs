@@ -14,7 +14,7 @@
 //! last component is there, plus the assembly lead time. The order date is the latest line date.
 //! Computing it reads and reserves nothing.
 use super::Pieces;
-use crate::terms::Supplier;
+use crate::partners::Supplier;
 use jiff::{ToSpan, civil::Date};
 use serde::Serialize;
 use uuid::Uuid;

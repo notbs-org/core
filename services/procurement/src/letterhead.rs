@@ -5,7 +5,7 @@
 //! print renders the letterhead it was issued with, even after the profile changed.
 use crate::{
     Scope,
-    terms_store::{DB_TIMEOUT, duplicate_key, majority_collection},
+    db::{DB_TIMEOUT, duplicate_key, majority_collection},
 };
 use axum::http::{HeaderValue, StatusCode};
 use mongodb::{

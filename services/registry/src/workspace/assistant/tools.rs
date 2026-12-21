@@ -38,7 +38,6 @@ pub(super) enum Tool {
     PartnerSearch,
     PartnerGet,
     StockBelow,
-    MaterialShortages,
     SalesOrderByNumber,
     /// Where a Sales order stands, as the order board and the order file show it.
     SalesOrderStage,
@@ -50,7 +49,6 @@ pub(super) enum Tool {
     // Reads that prepare a command; the gateway calls them, the model never selects them.
     QuotationByNumber,
     InvoiceByNumber,
-    SalesProducts,
     PurchaseProposal,
     PurchaseOrderByNumber,
     PurchaseOrderReceipts,
@@ -75,25 +73,16 @@ pub(super) enum Tool {
 #[derive(Clone, Copy)]
 pub(super) struct Context {
     pub(super) warehouse: Option<Uuid>,
-    pub(super) shortage: Option<ShortageSelection>,
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::workspace) struct ShortageSelection {
-    pub(in crate::workspace) order_id: Uuid,
-    pub(in crate::workspace) line_id: Uuid,
-    pub(in crate::workspace) plan_id: Uuid,
 }
 
 impl Tool {
-    pub(super) const ALL: [Self; 31] = [
+    pub(super) const ALL: [Self; 29] = [
         Self::ArticleSearch,
         Self::ArticleBySku,
         Self::ArticleGet,
         Self::PartnerSearch,
         Self::PartnerGet,
         Self::StockBelow,
-        Self::MaterialShortages,
         Self::SalesOrderByNumber,
         Self::SalesOrderStage,
         Self::OrderAvailability,
@@ -103,7 +92,6 @@ impl Tool {
         Self::SearchDocuments,
         Self::QuotationByNumber,
         Self::InvoiceByNumber,
-        Self::SalesProducts,
         Self::PurchaseProposal,
         Self::PurchaseOrderByNumber,
         Self::PurchaseOrderReceipts,
@@ -128,7 +116,6 @@ impl Tool {
             Self::PartnerSearch => "partner_search",
             Self::PartnerGet => "partner_get",
             Self::StockBelow => "stock_below",
-            Self::MaterialShortages => "material_shortages",
             Self::SalesOrderByNumber => "sales_order_by_number",
             Self::SalesOrderStage => "sales_order_stage",
             Self::OrderAvailability => "order_availability",
@@ -138,7 +125,6 @@ impl Tool {
             Self::SearchDocuments => "search_documents",
             Self::QuotationByNumber => "quotation_by_number",
             Self::InvoiceByNumber => "invoice_by_number",
-            Self::SalesProducts => "sales_products",
             Self::PurchaseProposal => "purchase_proposal",
             Self::PurchaseOrderByNumber => "purchase_order_by_number",
             Self::PurchaseOrderReceipts => "purchase_order_receipts",
@@ -162,7 +148,6 @@ impl Tool {
             self,
             Self::QuotationByNumber
                 | Self::InvoiceByNumber
-                | Self::SalesProducts
                 | Self::PurchaseProposal
                 | Self::PurchaseOrderByNumber
                 | Self::PurchaseOrderReceipts
@@ -185,7 +170,6 @@ impl Tool {
             Self::ArticleSearch | Self::ArticleBySku | Self::ArticleGet => Catalog::Article,
             Self::PartnerSearch | Self::PartnerGet => Catalog::Partner,
             Self::StockBelow => Catalog::Stock,
-            Self::MaterialShortages => Catalog::Shortage,
             Self::SalesOrderByNumber | Self::SalesOrderStage => Catalog::SalesOrder,
             Self::OrderAvailability => Catalog::OrderAvailability,
             Self::OrderPurchaseOrders | Self::LatePurchaseOrders => Catalog::PurchaseOrders,
@@ -193,7 +177,6 @@ impl Tool {
             Self::SearchDocuments => Catalog::Documents,
             Self::QuotationByNumber => Catalog::QuotationConversion,
             Self::InvoiceByNumber => Catalog::InvoiceMail,
-            Self::SalesProducts => Catalog::QuotationDraft,
             Self::PurchaseProposal => Catalog::PurchaseDrafts,
             Self::PurchaseOrderByNumber | Self::PurchaseOrderReceipts => Catalog::GoodsReceipt,
             Self::OrderShipments => Catalog::Shipment,
@@ -218,7 +201,6 @@ impl Tool {
             | Self::PartnerGet
             | Self::ImportGet => Owner::MasterData,
             Self::StockBelow
-            | Self::MaterialShortages
             | Self::ArticleStock
             | Self::PurchaseOrderReceipts
             | Self::OrderShipments
@@ -238,7 +220,7 @@ impl Tool {
             | Self::DeliveryDate
             | Self::OrderDeliveryDate
             | Self::ReorderProposal => Owner::Procurement,
-            Self::SalesProducts | Self::AssemblyOrders | Self::ReleasedBoms => Owner::Manufacturing,
+            Self::AssemblyOrders | Self::ReleasedBoms => Owner::Manufacturing,
             Self::SearchDocuments => Owner::Documents,
         }
     }
@@ -263,9 +245,6 @@ impl Tool {
             Self::StockBelow => {
                 r#"stock_below {"threshold": whole number}: items in the selected warehouse with available stock strictly below the threshold in pieces."#
             }
-            Self::MaterialShortages => {
-                r#"material_shortages {}: uncovered materials of the selected sales order line at the time its material plan was calculated. Historical evidence; not a build readiness decision."#
-            }
             Self::SalesOrderByNumber => {
                 r#"sales_order_by_number {"order_number": text}: the Sales order with this number (SO-00000042, or just 42), with its status, lines and per line shipped and open quantities."#
             }
@@ -289,7 +268,6 @@ impl Tool {
             }
             Self::QuotationByNumber
             | Self::InvoiceByNumber
-            | Self::SalesProducts
             | Self::PurchaseProposal
             | Self::PurchaseOrderByNumber
             | Self::PurchaseOrderReceipts
@@ -317,7 +295,6 @@ impl Tool {
         owners.serves(self.owner())
             && match self {
                 Self::StockBelow => context.warehouse.is_some(),
-                Self::MaterialShortages => context.shortage.is_some(),
                 _ => true,
             }
     }
@@ -462,7 +439,7 @@ pub(super) fn validate(
                 .ok_or(InvalidArguments)?;
             json!({"threshold": threshold})
         }
-        Tool::MaterialShortages | Tool::LatePurchaseOrders => {
+        Tool::LatePurchaseOrders => {
             only(arguments, &[])?;
             json!({})
         }
@@ -486,7 +463,6 @@ pub(super) fn validate(
         }
         Tool::QuotationByNumber
         | Tool::InvoiceByNumber
-        | Tool::SalesProducts
         | Tool::PurchaseProposal
         | Tool::PurchaseOrderByNumber
         | Tool::PurchaseOrderReceipts
@@ -705,13 +681,9 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
         Tool::ArticleBySku | Tool::ArticleGet => article(data).into_iter().collect(),
         Tool::PartnerSearch => list(data, "matches").filter_map(partner).collect(),
         Tool::PartnerGet => partner(data).into_iter().collect(),
-        Tool::StockBelow | Tool::MaterialShortages => vec![Citation {
+        Tool::StockBelow => vec![Citation {
             service: Owner::Inventory.service(),
-            resource: if invocation.tool == Tool::StockBelow {
-                "stock_threshold"
-            } else {
-                "material_shortages"
-            },
+            resource: "stock_threshold",
             id: String::new(),
             label: None,
             api: evidence(),
@@ -851,18 +823,6 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
                 })
             })
             .collect(),
-        Tool::SalesProducts => vec![Citation {
-            service: Owner::Manufacturing.service(),
-            resource: "products",
-            id: String::new(),
-            label: None,
-            api: evidence(),
-            ui: None,
-            version: None,
-            page: None,
-            support: None,
-            basis: Basis::CurrentFact,
-        }],
         Tool::PurchaseProposal | Tool::OrderShipments => canonical(&data["sales_order_id"])
             .map(|id| Citation {
                 service: invocation.tool.owner().service(),
@@ -1363,36 +1323,6 @@ pub(super) async fn execute(
                 argument("assembly_order_id")
             );
             return read(owners, Owner::Inventory, evidence, scope, bearer, |_| true).await;
-        }
-        Tool::SalesProducts => {
-            let evidence = "/v1/manufacturing/products".to_owned();
-            let (outcome, data) = match owners
-                .get_items(Owner::Manufacturing, &evidence, scope, bearer)
-                .await
-            {
-                Ok(Some(data)) => (Outcome::Found, data),
-                Ok(None) => (Outcome::NoMatch, Value::Null),
-                Err(StatusCode::FORBIDDEN) => (Outcome::Forbidden, Value::Null),
-                Err(StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY) => {
-                    (Outcome::Rejected, Value::Null)
-                }
-                Err(status) => return Err(status),
-            };
-            return Ok(Executed {
-                evidence,
-                outcome,
-                data,
-            });
-        }
-        Tool::MaterialShortages => {
-            let selection = context.shortage.ok_or(StatusCode::BAD_REQUEST)?;
-            (
-                format!(
-                    "/v1/inventory/reservations/{}/{}/material-plan/{}/shortages",
-                    selection.order_id, selection.line_id, selection.plan_id
-                ),
-                Owner::Inventory,
-            )
         }
     };
     match owners.get(observed, &evidence, scope, bearer).await {

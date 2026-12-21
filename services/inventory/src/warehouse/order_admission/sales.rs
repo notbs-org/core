@@ -1,5 +1,5 @@
 use super::ConfirmedLine;
-use crate::{netting, owner_http};
+use crate::{item, owner_http};
 use axum::http::{HeaderValue, StatusCode, uri::Authority};
 use nabs_identity::Scope;
 use nabs_owner_http::{
@@ -89,7 +89,7 @@ fn eligible(
     if snapshot.revision != revision || found.shipment_terms.is_some() {
         return Err(StatusCode::CONFLICT);
     }
-    let item = netting::Item {
+    let item = item::Item {
         sku: found.sku,
         revision: Some(found.product_revision),
     };
@@ -204,7 +204,7 @@ pub(crate) async fn read_partial(
     if saved.order_revision != revision {
         return Err(StatusCode::CONFLICT);
     }
-    let item = netting::Item {
+    let item = item::Item {
         sku: saved.sku,
         revision: Some(saved.product_revision),
     };

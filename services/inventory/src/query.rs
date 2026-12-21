@@ -1,5 +1,5 @@
 use crate::values::count_unit;
-use crate::{line_key, material_plan, preview, stock_threshold};
+use crate::{line_key, preview, stock_threshold};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
@@ -149,7 +149,6 @@ pub(super) async fn serve() -> io::Result<()> {
     let lifecycle = Lifecycle::default();
     let probe_lifecycle = lifecycle.clone();
     let ping = Arc::new(Ping::new(db.clone()));
-    let shortage_notifications = material_plan::shortage_notification::configured_scope()?;
     let router = Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
         .merge(nabs_service_runtime::version::router("inventory"))
@@ -172,29 +171,15 @@ pub(super) async fn serve() -> io::Result<()> {
             get(lookup),
         )
         .route(stock_threshold::PATH, get(stock_threshold::get))
-        .route(crate::order_coverage::PATH, get(crate::order_coverage::get))
-        .route(
-            "/v1/inventory/reservations/{order_id}/{line_id}/material-plan",
-            get(material_plan::get)
-                .post(material_plan::create)
-                .layer(Extension(shortage_notifications)),
-        );
+        .route(crate::order_coverage::PATH, get(crate::order_coverage::get));
     let router = crate::assembly::routes(crate::shipment::http::routes(
         crate::order_receipt::http::routes(router),
-    ))
-    .route(
-        "/v1/inventory/reservations/{order_id}/{line_id}/material-plan/procurement-handoff",
-        get(material_plan::handoff::get).post(material_plan::handoff::send),
-    );
+    ));
     let warehouses = preview::Warehouses::serving();
     let router = crate::stock_correction::http::routes(router, warehouses);
     let router = crate::stock_import::routes(router, warehouses);
     let router = crate::warehouse::stock_run::routes(crate::warehouse::routes(router))?
-        .layer(Extension(crate::warehouse::order_admission::sales_peer()?))
-        .route(
-            material_plan::shortages::PATH,
-            get(material_plan::shortages::get),
-        );
+        .layer(Extension(crate::warehouse::order_admission::sales_peer()?));
     let router = router
         .layer(DefaultBodyLimit::max(1024))
         .layer(middleware::from_fn(crate::refusal::explain))

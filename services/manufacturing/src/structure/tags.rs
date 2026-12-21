@@ -1,5 +1,5 @@
 //! Tags on BOMs: one set per product (SKU), shared by its revisions.
-use super::{Reply, recipes, require, store};
+use super::{Reply, require, store};
 use crate::{App, PLAN_READ};
 use axum::{
     Json,
@@ -39,24 +39,15 @@ async fn existing(
     scope: Scope,
     skus: Vec<String>,
 ) -> mongodb::error::Result<Vec<String>> {
-    let legacy = recipes(app, scope, Vec::new())
-        .await
-        .map_err(|_| mongodb::error::Error::custom("BOM catalog unavailable"))?;
-    let mut found: Vec<String> = legacy
-        .values()
-        .map(|document| document.sku.clone())
-        .filter(|sku| skus.contains(sku))
-        .collect();
     let mut filter = store::base(scope);
     filter.insert("sku", doc! { "$in": &skus });
-    found.extend(
-        app.boms
-            .distinct("sku", filter)
-            .await?
-            .into_iter()
-            .filter_map(|sku| sku.as_str().map(str::to_owned)),
-    );
-    Ok(found)
+    Ok(app
+        .boms
+        .distinct("sku", filter)
+        .await?
+        .into_iter()
+        .filter_map(|sku| sku.as_str().map(str::to_owned))
+        .collect())
 }
 
 /// The tags of these SKUs.

@@ -26,7 +26,7 @@ use intent::{
     PartnerRole,
 };
 use nabs_identity::{Auth, Denial, Scope};
-use owner::{ArticleRanking, Missing, Observation, Owners, PlannedPurchaseLine};
+use owner::{ArticleRanking, Missing, Observation, Owners};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::{env, io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
@@ -105,13 +105,10 @@ struct Goal {
     #[serde(default)]
     allow_model: bool,
     quote_selection: Option<quote::Selection>,
-    planned_purchase_line: Option<Box<RawValue>>,
     /// Assistant only: a client-chosen conversation key for per-session token limits.
     session_id: Option<String>,
     /// Assistant only: `deep` selects the operator's reasoning route.
     effort: Option<assistant::Effort>,
-    /// Assistant only: the sales order line and material plan the user is looking at.
-    shortage_context: Option<ShortageContext>,
     /// Assistant only: the uploaded spreadsheet import (Master Data) the person wants applied.
     import_id: Option<String>,
     /// Assistant only: the uploaded stock spreadsheet (Inventory) the person wants booked.
@@ -120,14 +117,6 @@ struct Goal {
     document_id: Option<String>,
     /// Assistant only: a request the person mailed to the assistant mailbox.
     request_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShortageContext {
-    order_id: String,
-    line_id: String,
-    plan_id: String,
 }
 
 #[derive(Deserialize)]
@@ -314,7 +303,6 @@ impl Goal {
     fn assistant_fields(&self) -> bool {
         self.session_id.is_some()
             || self.effort.is_some()
-            || self.shortage_context.is_some()
             || self.import_id.is_some()
             || self.stock_import_id.is_some()
             || self.document_id.is_some()
@@ -342,8 +330,6 @@ impl Grants {
             Catalog::Partner,
             Catalog::Stock,
             Catalog::Quote,
-            Catalog::SavedQuotes,
-            Catalog::Shortage,
             Catalog::SalesOrder,
             Catalog::Quotations,
             Catalog::OrderAvailability,
@@ -463,10 +449,7 @@ async fn answer_goal(
         if !grants.catalog.contains(&Catalog::Article) {
             return Err(StatusCode::FORBIDDEN);
         }
-        if goal.warehouse_id.is_some()
-            || goal.quote_selection.is_some()
-            || goal.planned_purchase_line.is_some()
-            || goal.assistant_fields()
+        if goal.warehouse_id.is_some() || goal.quote_selection.is_some() || goal.assistant_fields()
         {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -507,8 +490,7 @@ async fn answer_goal(
         return Err(StatusCode::BAD_REQUEST);
     }
     if goal.assistant_fields() && !assistant_mode
-        || assistant_mode
-            && (goal.quote_selection.is_some() || goal.planned_purchase_line.is_some())
+        || assistant_mode && goal.quote_selection.is_some()
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -524,7 +506,7 @@ async fn answer_goal(
         if let Some((dates, language)) = assistant::days_asked(&cleaned)
             .filter(|_| goal.document_id.is_none() && goal.request_id.is_none())
         {
-            if goal.shortage_context.is_some() || warehouse.is_some() {
+            if warehouse.is_some() {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let answer = assistant::answer_days(&dates, &noted, language);
@@ -546,7 +528,7 @@ async fn answer_goal(
         (None, None) => None,
     };
     if let Some(command) = selected_import {
-        if goal.shortage_context.is_some() || warehouse.is_some() {
+        if warehouse.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         if !command.served(&workspace.owners) {
@@ -567,7 +549,7 @@ async fn answer_goal(
     // A file or a mailed request the person gave the assistant: a proposal from its text,
     // prepared with the person's own rights, nothing written before they confirm.
     if goal.document_id.is_some() || goal.request_id.is_some() {
-        if goal.shortage_context.is_some() || warehouse.is_some() || !assistant_mode {
+        if warehouse.is_some() || !assistant_mode {
             return Err(StatusCode::BAD_REQUEST);
         }
         if !workspace.owners.serves(owner::Owner::Documents) {
@@ -636,7 +618,7 @@ async fn answer_goal(
         if !grants.catalog.contains(&Catalog::ManageUsers) {
             return Err(StatusCode::FORBIDDEN);
         }
-        if goal.shortage_context.is_some() || warehouse.is_some() {
+        if warehouse.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut answer = assistant::users::prepare(change, &workspace, &grants, &bearer).await?;
@@ -647,7 +629,7 @@ async fn answer_goal(
         if !grants.catalog.contains(&Catalog::ConfirmationReview) {
             return Err(StatusCode::FORBIDDEN);
         }
-        if goal.shortage_context.is_some() || warehouse.is_some() {
+        if warehouse.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut answer =
@@ -656,7 +638,7 @@ async fn answer_goal(
         return Ok(answered(Source::Deterministic, answer, language));
     }
     if assistant_mode && let Some(from) = assistant::from_mail::recognize(question) {
-        if goal.shortage_context.is_some() || warehouse.is_some() {
+        if warehouse.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         if !workspace.owners.serves(owner::Owner::Documents) {
@@ -670,9 +652,6 @@ async fn answer_goal(
     // Questions an owner's typed tool answers exactly, and follow-ups on the last result,
     // need no model.
     if assistant_mode && let Some(lookup) = assistant::recognize_lookup(question) {
-        if goal.shortage_context.is_some() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
         let session = goal.session()?;
         let typed = if lookup.attention_today() {
             if !grants.catalog.contains(&Catalog::PurchaseOrders) {
@@ -720,10 +699,7 @@ async fn answer_goal(
     if let Some(recognized) =
         assistant::recognize(question).filter(|recognized| recognized.served(&workspace.owners))
     {
-        if goal.quote_selection.is_some()
-            || goal.planned_purchase_line.is_some()
-            || goal.shortage_context.is_some()
-        {
+        if goal.quote_selection.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let answer = assistant::answer_exactly(
@@ -742,7 +718,7 @@ async fn answer_goal(
         && let Some(command) = assistant::recognize_command(question)
             .filter(|command| command.served(&workspace.owners))
     {
-        if goal.shortage_context.is_some() || warehouse.is_some() {
+        if warehouse.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut answer = assistant::prepare_exactly(
@@ -783,10 +759,6 @@ async fn answer_goal(
             }
             other => other,
         };
-    }
-    if goal.planned_purchase_line.is_some() && !matches!(&parsed, Parse::Read(Intent::SavedQuotes))
-    {
-        return Err(StatusCode::BAD_REQUEST);
     }
     if let Some(selection) = &goal.quote_selection
         && (!selection.valid() || quote::quote_text(question).is_none())
@@ -859,31 +831,6 @@ async fn answer_goal(
         }
         return Ok(Json(ranked_result(result)));
     }
-    if let Intent::SavedQuotes = intent {
-        if grants.scope.actor.is_nil() {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let Some(context) = goal.planned_purchase_line else {
-            return Ok(clarify(Clarification::PlannedPurchaseLine));
-        };
-        if !context.get().starts_with('{') {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let line: PlannedPurchaseLine =
-            serde_json::from_str(context.get()).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let Some((evidence, limit)) = line.discovery()? else {
-            return Ok(clarify(Clarification::PlannedPurchaseLine));
-        };
-        let data = workspace
-            .owners
-            .saved_quotes(&evidence, limit, grants.scope, &bearer)
-            .await?;
-        return Ok(Json(ResultBody::Answer {
-            source,
-            evidence,
-            data,
-        }));
-    }
     if let Intent::Quote(commercial) = intent {
         let mut handoff = quote::Handoff::new(commercial, goal.quote_selection.unwrap_or_default());
         workspace
@@ -936,17 +883,6 @@ async fn assistant_goal(
 ) -> Result<Json<ResultBody>, StatusCode> {
     let question = goal.text.trim();
     let session = goal.session()?;
-    let shortage = goal
-        .shortage_context
-        .as_ref()
-        .map(|context| {
-            Ok::<_, StatusCode>(assistant::ShortageSelection {
-                order_id: canonical_id(&context.order_id)?,
-                line_id: canonical_id(&context.line_id)?,
-                plan_id: canonical_id(&context.plan_id)?,
-            })
-        })
-        .transpose()?;
     let typed = typed_tools(workspace, grants, bearer).await;
     if !goal.allow_model {
         return Ok(without_model(workspace, grants, &typed, question, language));
@@ -981,7 +917,6 @@ async fn assistant_goal(
         granted: &grants.catalog,
         denied: &grants.denied,
         warehouse,
-        shortage,
         bearer,
         typed: &typed,
         previous: previous.as_ref(),

@@ -10,7 +10,11 @@ use super::{
     Pieces,
     store::{self, Failure, Line, Received},
 };
-use crate::{Scope, drafts, required, terms_store::WriteGuard};
+use crate::{
+    Scope,
+    db::{self, WriteGuard},
+    required,
+};
 use nabs_messaging::{
     Actor, ConnectOptions, Connection, Contract, Delivery, Envelope, Error, JetStream, Kind, Layer,
     Outcome, Quarantine, Route, Scope as Subject, Version, Worker, consumer,
@@ -384,10 +388,10 @@ async fn connect(user: &str, inbox: &str, retry: bool) -> io::Result<Connection>
         .map_err(|_| io::Error::other("Procurement broker operation unavailable"))
 }
 
-async fn open_store() -> io::Result<(drafts::Store, store::Store)> {
-    let drafts = drafts::Store::open().await?;
-    let orders = store::Store::open(drafts.database()).await?;
-    Ok((drafts, orders))
+async fn open_store() -> io::Result<(db::Store, store::Store)> {
+    let db = db::Store::open().await?;
+    let orders = store::Store::open(db.database()).await?;
+    Ok((db, orders))
 }
 
 /// Publishes the order purchase outbox of every tenant; each event goes to its own tenant's

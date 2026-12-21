@@ -11,11 +11,10 @@ use super::{
 };
 use crate::{
     Scope,
+    db::{DB_TIMEOUT, TransactionError, WriteGuard, majority_collection},
     manual_drafts::optional_id,
-    material_plan::canonical_id,
-    purchase_store,
-    terms::Supplier,
-    terms_store::{DB_TIMEOUT, TransactionError, WriteGuard, majority_collection},
+    partners::Supplier,
+    wire::canonical_id,
 };
 use futures_util::TryStreamExt;
 use jiff::civil::Date;
@@ -125,12 +124,6 @@ pub(crate) struct Printed {
     /// The supplier's postal address; none if the supplier has no profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_address: Option<PostalAddress>,
-}
-
-impl Printed {
-    pub(crate) fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -732,7 +725,7 @@ impl Store {
             .map_err(|_| {
                 io::Error::other("Cannot initialize Procurement order purchase indexes")
             })?;
-        crate::terms_store::ensure_collection(db, COMMANDS)
+        crate::db::ensure_collection(db, COMMANDS)
             .await
             .map_err(|_| {
                 io::Error::other("Cannot initialize Procurement order purchase commands")
@@ -1305,7 +1298,7 @@ impl Store {
     pub(crate) async fn change(
         &self,
         guard: &WriteGuard,
-        numbers: &purchase_store::Store,
+        numbers: &crate::numbers::Numbers,
         scope: Scope,
         (actor_id, actor_name): (Uuid, Option<String>),
         id: Uuid,
@@ -1357,7 +1350,7 @@ impl Store {
             today,
         ): &(
             &Self,
-            &purchase_store::Store,
+            &crate::numbers::Numbers,
             Scope,
             (Uuid, Option<String>),
             Uuid,
@@ -1804,7 +1797,7 @@ fn replayed(
     let purchase_order_ids = receipt
         .purchase_order_ids
         .iter()
-        .map(|id| crate::material_plan::canonical_uuid(id).ok_or(Failure::Unavailable))
+        .map(|id| crate::wire::canonical_uuid(id).ok_or(Failure::Unavailable))
         .collect::<Result<_, _>>()?;
     Ok(Created {
         replay: true,

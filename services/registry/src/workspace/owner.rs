@@ -7,7 +7,6 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, body::Bytes, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use nabs_identity::{ORGANIZATION_HEADER, Scope, TENANT_HEADER};
-use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::{net::SocketAddr, time::Duration};
 use tokio::{net::TcpStream, task::JoinSet, time::timeout};
@@ -17,7 +16,6 @@ const OWNER_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_OWNER_BYTES: usize = 256 * 1024;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const QUOTE_PREVIEW: &str = "/v1/procurement/supplier-quote-draft-preview/policy-versioned";
-const MAX_SAVED_QUOTES: u16 = 20;
 const ARTICLE_SEARCH: &str = "/v1/articles:search";
 const PARTNER_SEARCH: &str = "/v1/partners:search";
 const SEARCH_LIMIT: usize = 10;
@@ -26,74 +24,6 @@ const DOCUMENT_SEARCH: &str = "/v1/documents/search";
 pub(super) enum ArticleRanking {
     Literal,
     ExactSkuFirst,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PlannedPurchaseLine {
-    plan_id: Option<String>,
-    sku: Option<String>,
-    #[serde(default, deserialize_with = "selected_revision")]
-    revision: Option<Option<String>>,
-    supplier_id: Option<String>,
-    limit: Option<u16>,
-}
-
-fn selected_revision<'de, D: Deserializer<'de>>(
-    input: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    // Missing context is different from an explicitly selected unrevisioned line.
-    Option::deserialize(input).map(Some)
-}
-
-impl PlannedPurchaseLine {
-    pub(super) fn discovery(self) -> Result<Option<(String, u16)>, StatusCode> {
-        let canonical_id = |value: &str| {
-            Uuid::try_parse(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
-        };
-        let limit = self.limit.unwrap_or(MAX_SAVED_QUOTES);
-        if self.plan_id.as_deref().is_some_and(|id| !canonical_id(id))
-            || self
-                .supplier_id
-                .as_deref()
-                .is_some_and(|id| !canonical_id(id))
-            || self
-                .sku
-                .as_ref()
-                .is_some_and(|sku| !nabs_article_code::is_valid(sku))
-            || self
-                .revision
-                .as_ref()
-                .and_then(Option::as_ref)
-                .is_some_and(|revision| {
-                    !(1..=32).contains(&revision.len())
-                        || !revision
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                })
-            || !(1..=MAX_SAVED_QUOTES).contains(&limit)
-        {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let (Some(plan), Some(sku), Some(revision)) = (self.plan_id, self.sku, self.revision)
-        else {
-            return Ok(None);
-        };
-        let mut query = form_urlencoded::Serializer::new(String::new());
-        query.append_pair("sku", &sku);
-        if let Some(revision) = revision {
-            query.append_pair("revision", &revision);
-        }
-        if let Some(supplier) = self.supplier_id {
-            query.append_pair("supplier_id", &supplier);
-        }
-        query.append_pair("limit", &limit.to_string());
-        let query = query.finish();
-        Ok(Some((
-            format!("/v1/procurement/proposals/by-plan/{plan}/configured-quote-drafts?{query}"),
-            limit,
-        )))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,34 +213,6 @@ impl Owners {
         Ok((path.to_owned(), data, empty))
     }
 
-    pub(super) async fn saved_quotes(
-        &self,
-        evidence: &str,
-        limit: u16,
-        scope: Scope,
-        bearer: &HeaderValue,
-    ) -> Result<Value, StatusCode> {
-        let data = observe(
-            self.procurement.ok_or(UNAVAILABLE)?,
-            Request::get(evidence),
-            Bytes::new(),
-            scope,
-            bearer,
-        )
-        .await
-        .map_err(|status| match status {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => status,
-            _ => UNAVAILABLE,
-        })?;
-        let items = data["items"].as_array().ok_or(UNAVAILABLE)?;
-        let truncated = data["truncated"].as_bool().ok_or(UNAVAILABLE)?;
-        let limit = usize::from(limit);
-        if items.len() > limit || (truncated && items.len() != limit) {
-            return Err(UNAVAILABLE);
-        }
-        Ok(data)
-    }
-
     pub(super) async fn preview_quote(
         &self,
         handoff: &mut Handoff,
@@ -414,33 +316,6 @@ impl Owners {
         }
     }
 
-    /// An authorized read of an owner list that is a bare JSON array, as `{"items": [...]}`.
-    pub(super) async fn get_items(
-        &self,
-        owner: Owner,
-        path: &str,
-        scope: Scope,
-        bearer: &HeaderValue,
-    ) -> Result<Option<Value>, StatusCode> {
-        let target = self.address(owner).ok_or(UNAVAILABLE)?;
-        let request = scoped(target, Request::get(path), Bytes::new(), scope, bearer)?;
-        let (status, body) = timeout(OWNER_TIMEOUT, deliver(target, request))
-            .await
-            .map_err(|_| UNAVAILABLE)??;
-        match status {
-            StatusCode::OK => match body {
-                Value::Array(items) => Ok(Some(serde_json::json!({"items": items}))),
-                _ => Err(UNAVAILABLE),
-            },
-            StatusCode::NOT_FOUND => Ok(None),
-            StatusCode::UNAUTHORIZED
-            | StatusCode::FORBIDDEN
-            | StatusCode::CONFLICT
-            | StatusCode::UNPROCESSABLE_ENTITY => Err(status),
-            _ => Err(UNAVAILABLE),
-        }
-    }
-
     /// Send one confirmed command to its owner with the confirming person's own bearer and
     /// scope. Every definite answer of the owner is returned as it is; `Err` means the
     /// outcome is unknown (no connection, timeout or a server error), so the same command
@@ -491,10 +366,7 @@ impl Owners {
                 ),
                 Missing::StockEvidence,
             ),
-            Intent::ArticleSearch(_)
-            | Intent::Partner(..)
-            | Intent::Quote(_)
-            | Intent::SavedQuotes => {
+            Intent::ArticleSearch(_) | Intent::Partner(..) | Intent::Quote(_) => {
                 return None;
             }
         };

@@ -4,8 +4,8 @@
 use super::store::Failure;
 use crate::{
     Scope,
-    material_plan::canonical_id,
-    terms_store::{DB_TIMEOUT, ensure_collection, majority_collection},
+    db::{DB_TIMEOUT, ensure_collection, majority_collection},
+    wire::canonical_id,
 };
 use futures_util::TryStreamExt;
 use mongodb::{

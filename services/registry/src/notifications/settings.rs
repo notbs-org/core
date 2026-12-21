@@ -1,6 +1,5 @@
 //! Which kinds of notifications a person wants, and whether they want toasts and browser
 //! notifications. Personal: one record per person and company, nothing else depends on it.
-use super::CODE;
 use crate::workspace::notice_codes;
 use axum::http::StatusCode;
 use mongodb::{
@@ -51,9 +50,9 @@ pub(super) struct Change {
     browser: bool,
 }
 
-/// Every kind a person can switch: the shortage and the derived ones.
+/// Every kind a person can switch.
 pub(super) fn codes() -> impl Iterator<Item = &'static str> {
-    std::iter::once(CODE).chain(notice_codes().iter().copied())
+    notice_codes().iter().copied()
 }
 
 fn key(scope: Scope) -> Document {

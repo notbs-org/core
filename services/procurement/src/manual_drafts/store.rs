@@ -1,9 +1,9 @@
 use super::{Command, Draft, Failure};
 use crate::{
     Scope,
-    material_plan::canonical_id,
-    terms::Supplier,
-    terms_store::{DB_TIMEOUT, duplicate_key, majority_collection},
+    db::{DB_TIMEOUT, duplicate_key, majority_collection},
+    partners::Supplier,
+    wire::canonical_id,
 };
 use mongodb::{
     Collection, Database, IndexModel,

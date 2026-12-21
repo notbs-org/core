@@ -1,5 +1,5 @@
 use super::{Failure, object, valid_unit};
-use crate::{Scope, material_plan::canonical_id};
+use crate::{Scope, wire::canonical_id};
 use nabs_values::Decimal;
 use procurement::values::{is_multiple_of, times};
 use serde::{Deserialize, Serialize};
@@ -45,16 +45,6 @@ struct PackReference {
 }
 
 impl UnitRoles {
-    #[cfg(test)]
-    pub(super) fn pins(&self) -> (i32, Option<(Uuid, i32)>) {
-        (
-            self.revision,
-            self.purchase_pack_rule
-                .as_ref()
-                .map(|rule| (rule.rule_id, rule.revision)),
-        )
-    }
-
     pub(crate) fn validate(&self, scope: Scope, article: Uuid) -> Result<(), Failure> {
         let valid_binding = match &self.purchase_pack_rule {
             Some(rule) => rule.revision > 0 && self.stock.unit != self.purchase.unit,

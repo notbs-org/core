@@ -86,13 +86,10 @@ struct Step {
 // Map only known names. A typed tool may come from an independently updated owner.
 fn kind(tool: &str) -> &'static str {
     match tool {
-        "article_search" | "article_by_sku" | "article_get" | "article_prices"
-        | "sales_products" => "search_articles",
+        "article_search" | "article_by_sku" | "article_get" | "article_prices" => "search_articles",
         "partner_search" | "partner_get" => "search_partners",
         "search_documents" => "read_documents",
-        "stock_below" | "stock_age" | "article_stock" | "bin_usage" | "material_shortages" => {
-            "read_stock"
-        }
+        "stock_below" | "stock_age" | "article_stock" | "bin_usage" => "read_stock",
         "sales_order_by_number"
         | "open_quotations"
         | "overdue_orders"

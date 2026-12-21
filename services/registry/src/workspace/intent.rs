@@ -12,7 +12,6 @@ pub(super) enum Intent {
     Partner(PartnerRole, String),
     Stock(u32),
     Quote(Commercial),
-    SavedQuotes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -28,8 +27,6 @@ pub(super) enum Catalog {
     Partner,
     Stock,
     Quote,
-    SavedQuotes,
-    Shortage,
     /// Sales orders by business number.
     SalesOrder,
     Quotations,
@@ -104,12 +101,6 @@ impl Catalog {
             Self::Partner => &["master-data.partner.read"],
             Self::Stock => &["inventory.stock-threshold.read"],
             Self::Quote => quote::PERMISSIONS,
-            Self::Shortage => &["inventory.material-plan.read", "manufacturing.plan.read"],
-            Self::SavedQuotes => &[
-                "procurement.proposal.read",
-                "procurement.supplier-quote-draft.read",
-                "master-data.article.read",
-            ],
             Self::SalesOrder => &["sales.order.read"],
             Self::Quotations => &["sales.quotation.read"],
             Self::OrderAvailability => &[
@@ -127,7 +118,6 @@ impl Catalog {
                 "sales.quotation.draft.write",
                 "master-data.partner.read",
                 "master-data.article.read",
-                "manufacturing.plan.read",
             ],
             Self::QuotationConversion => &[
                 "sales.quotation.convert",
@@ -239,8 +229,6 @@ impl Catalog {
             ),
             Self::Quote => Some(quote::MODEL_INSTRUCTION),
             Self::Partner
-            | Self::SavedQuotes
-            | Self::Shortage
             | Self::SalesOrder
             | Self::Quotations
             | Self::OrderAvailability
@@ -284,7 +272,6 @@ impl Intent {
             Self::Partner(..) => Catalog::Partner,
             Self::Stock(_) => Catalog::Stock,
             Self::Quote(_) => Catalog::Quote,
-            Self::SavedQuotes => Catalog::SavedQuotes,
         }
     }
 }
@@ -305,7 +292,6 @@ pub(super) enum Clarification {
     ModelInvalid,
     QuoteTerms,
     QuoteUnavailable,
-    PlannedPurchaseLine,
     AssistantLimit,
     /// A follow-up needs an earlier result in the same conversation.
     FollowUp,
@@ -600,13 +586,6 @@ pub(super) fn parse(text: &str) -> Parse {
         }
     }
     let lower = question.to_lowercase();
-    if matches!(
-        lower.as_str(),
-        "show saved supplier quotes for this planned purchase line"
-            | "zeige gespeicherte lieferantenangebote für diese geplante einkaufsposition"
-    ) {
-        return Parse::Read(Intent::SavedQuotes);
-    }
     if let Some(value) = exact_stock(&lower) {
         return threshold(value).map_or(Parse::Clarify(Clarification::Threshold), |value| {
             Parse::Read(Intent::Stock(value))

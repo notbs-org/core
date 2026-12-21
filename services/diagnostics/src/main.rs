@@ -327,7 +327,7 @@ mod tests {
                 ],
                 "jetstream": {
                     "stream": null, "consumer": null,
-                    "pipeline_consumers": {"inventory_sales": null, "procurement_material_plans": null}
+                    "pipeline_consumers": {"inventory_sales": null}
                 },
                 "article_relay_heartbeat": {
                     "state": "unavailable", "interval_seconds": null, "instance_id": null, "age_seconds": null

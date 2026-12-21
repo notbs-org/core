@@ -82,8 +82,6 @@ pub(crate) fn counted(quantity: &Quantity, max: i32) -> Option<i32> {
         .flatten()
 }
 
-/// Millionths of a unit: the representation of stored exact stock pools.
-pub(crate) const MICRO: u128 = 1_000_000;
 /// Pools stay below 10^18 units, the integer range of `nabs-values`.
 pub(crate) const STOCK_LIMIT: u128 = 10_u128.pow(24);
 

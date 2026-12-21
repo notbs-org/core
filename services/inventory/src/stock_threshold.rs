@@ -2,7 +2,7 @@
 use crate::values::count_unit;
 use crate::{
     exact_stock,
-    netting::{Item, positive},
+    item::{Item, positive},
     preview::{self, Warehouse},
     query::{Inventory, authorize},
 };

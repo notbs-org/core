@@ -2,7 +2,7 @@
 //! post its signed variance. Both commands serialize with located writers.
 use super::{Layout, Reject, journal, stock, store};
 use crate::values::count_unit;
-use crate::{netting::Item, stock_admission};
+use crate::{item::Item, stock_admission};
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,

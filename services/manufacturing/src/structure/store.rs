@@ -1,9 +1,8 @@
 //! MongoDB access for BOM revisions. Every query carries the verified tenant and organization.
 use super::{
     engine::MAX_DEPTH,
-    model::{BomDoc, Key, Source, Status},
+    model::{BomDoc, Key, Status},
 };
-use crate::Record;
 use mongodb::{
     Collection, IndexModel,
     bson::{Bson, Document, doc},
@@ -54,7 +53,6 @@ pub(crate) async fn ensure_indexes(boms: &Collection<BomDoc>) -> Result<()> {
 }
 
 /// A scoped SKU/revision is claimed once, whichever authoring API creates it first.
-/// The unique index on this collection is the atomic exclusion across `catalogs` and `bom_revisions`.
 pub(crate) async fn ensure_claim_index(claims: &Collection<Document>) -> Result<()> {
     claims
         .create_index(
@@ -78,44 +76,27 @@ fn duplicate(error: &Error) -> bool {
     matches!(&*error.kind, ErrorKind::Write(WriteFailure::WriteError(write)) if write.code == 11000)
 }
 
-/// The record a create writes next to its pin claim.
-pub(crate) enum Write<'a> {
-    Draft(&'a Collection<BomDoc>, &'a BomDoc),
-    /// Appends to the legacy per-scope catalog; a pin already there fails the filter.
-    Legacy(&'a Collection<Record>, Document, Document),
-}
-
-/// Writes the pin claim and `write` in one transaction. They commit or roll back together, so a
+/// Writes the pin claim and the draft in one transaction. They commit or roll back together, so a
 /// failed or uncertain write can never free a claim that a committed write holds, and no claim
 /// needs time-based recovery. `false` means the pin is already taken.
 pub(crate) async fn create_claimed(
     claims: &Collection<Document>,
     scope: Scope,
     (sku, revision): &Key,
-    write: Write<'_>,
+    boms: &Collection<BomDoc>,
+    document: &BomDoc,
 ) -> Result<bool> {
     let claim = pin(scope, sku, revision);
     let mut session = claims.client().start_session().await?;
     let run = session.start_transaction().and_run(
-        (claims, claim, write),
-        |session, (claims, claim, write)| {
+        (claims, claim, boms, document),
+        |session, (claims, claim, boms, document)| {
             Box::pin(async move {
                 claims
                     .insert_one(claim.clone())
                     .session(&mut *session)
                     .await?;
-                match write {
-                    Write::Draft(boms, document) => {
-                        boms.insert_one(*document).session(session).await?;
-                    }
-                    Write::Legacy(catalogs, filter, update) => {
-                        catalogs
-                            .update_one(filter.clone(), update.clone())
-                            .upsert(true)
-                            .session(session)
-                            .await?;
-                    }
-                }
+                boms.insert_one(*document).session(session).await?;
                 Ok(())
             })
         },
@@ -249,13 +230,10 @@ async fn stored_pins(
 
 /// Released revisions reachable downward from `roots`, loaded one level per query; with
 /// `drafts` also draft revisions, so that a draft can be explored before its parts are released.
-/// Pins that `known` already resolves (the legacy catalog) are not requested, but the
-/// pins they return are followed, so a path may pass through legacy and new revisions.
 pub(crate) async fn closure(
     boms: &Collection<BomDoc>,
     scope: Scope,
     roots: Vec<Key>,
-    known: &(dyn Fn(&Key) -> Option<Vec<Key>> + Sync),
     drafts: bool,
 ) -> Result<BTreeMap<Key, BomDoc>> {
     let mut found = BTreeMap::new();
@@ -263,19 +241,8 @@ pub(crate) async fn closure(
     let mut frontier: Vec<Key> = roots;
     for _ in 0..=MAX_DEPTH + 1 {
         let mut next = Vec::new();
-        frontier.retain(|key| {
-            if !requested.insert(key.clone()) {
-                return false;
-            }
-            match known(key) {
-                Some(pins) => {
-                    next.extend(pins);
-                    false
-                }
-                None => true,
-            }
-        });
-        if frontier.is_empty() && next.is_empty() {
+        frontier.retain(|key| requested.insert(key.clone()));
+        if frontier.is_empty() {
             break;
         }
         for document in stored_pins(boms, scope, &frontier, drafts).await? {
@@ -368,44 +335,4 @@ pub(crate) async fn skus_with_boms(
             _ => None,
         })
         .collect())
-}
-
-/// The legacy per-scope catalog document as read-only released revisions.
-pub(crate) fn legacy_revisions(record: &Record, scope: Scope) -> Vec<BomDoc> {
-    let (tenant, organization) = (scope.tenant.to_string(), scope.organization.to_string());
-    let recipes = || {
-        record
-            .catalog
-            .recipes
-            .iter()
-            .chain(&record.authored_recipes)
-    };
-    recipes()
-        .map(|recipe| {
-            let name = recipe
-                .authored
-                .as_ref()
-                .map(|authored| authored.name.clone())
-                .or_else(|| {
-                    record
-                        .catalog
-                        .products
-                        .iter()
-                        .find(|product| product.sku == recipe.sku)
-                        .map(|product| product.name.clone())
-                })
-                .or_else(|| {
-                    recipes()
-                        .flat_map(|other| &other.components)
-                        .find(|component| component.sku == recipe.sku)
-                        .map(|component| component.name.clone())
-                })
-                .unwrap_or_else(|| recipe.sku.clone());
-            let mut document = BomDoc::from_recipe(recipe, name, &tenant, &organization);
-            if recipe.authored.is_none() {
-                document.source = Source::Seeded;
-            }
-            document
-        })
-        .collect()
 }

@@ -14,11 +14,7 @@ use tokio::time::timeout;
 const NATS_READ: &str = "platform.nats.read";
 const STREAM: &str = "NABS_BUSINESS_EVENTS_V1";
 const SUBJECT_FILTER: &str = "v1.business.*.*.event.*.*.*";
-const CONSUMERS: [&str; 3] = [
-    "article-receipts",
-    "inventory-sales-v1",
-    "procurement-material-plans-v1",
-];
+const CONSUMERS: [&str; 2] = ["article-receipts", "inventory-sales-v1"];
 
 #[derive(Default, Serialize)]
 pub(super) struct Counters {
@@ -30,7 +26,6 @@ pub(super) struct Counters {
 #[derive(Default, Serialize)]
 struct PipelineConsumers {
     inventory_sales: Option<ConsumerCounters>,
-    procurement_material_plans: Option<ConsumerCounters>,
 }
 
 #[derive(Serialize)]
@@ -74,7 +69,7 @@ struct Sample {
     readiness: Readiness,
     account_storage: Option<AccountStorage>,
     stream: Option<StreamMetrics>,
-    consumers: [Option<ConsumerMetrics>; 3],
+    consumers: [Option<ConsumerMetrics>; 2],
 }
 
 impl Sample {
@@ -83,7 +78,7 @@ impl Sample {
             readiness: Readiness::Unreachable,
             account_storage: None,
             stream: None,
-            consumers: [None, None, None],
+            consumers: [None, None],
         }
     }
 
@@ -95,25 +90,22 @@ impl Sample {
 
     async fn read(broker: &Connection) -> Self {
         let context = broker.jetstream(PROBE_TIMEOUT);
-        let ((readiness, account_storage), stream, receipts, inventory_sales, procurement_plans) = tokio::join!(
+        let ((readiness, account_storage), stream, receipts, inventory_sales) = tokio::join!(
             account(&context),
             timeout(PROBE_TIMEOUT, stream(&context)),
             timeout(PROBE_TIMEOUT, consumer(&context, CONSUMERS[0])),
-            timeout(PROBE_TIMEOUT, consumer(&context, CONSUMERS[1])),
-            timeout(PROBE_TIMEOUT, consumer(&context, CONSUMERS[2]))
+            timeout(PROBE_TIMEOUT, consumer(&context, CONSUMERS[1]))
         );
         Self {
             readiness,
             account_storage,
             stream: stream.ok().flatten(),
-            consumers: [receipts, inventory_sales, procurement_plans]
-                .map(|result| result.ok().flatten()),
+            consumers: [receipts, inventory_sales].map(|result| result.ok().flatten()),
         }
     }
 
     fn application_health(self) -> (Observation, Counters) {
-        let [receipts, inventory_sales, procurement_plans] =
-            self.consumers.map(|metrics| metrics.map(|m| m.counters));
+        let [receipts, inventory_sales] = self.consumers.map(|metrics| metrics.map(|m| m.counters));
         (
             Observation {
                 service: "jetstream",
@@ -122,10 +114,7 @@ impl Sample {
             Counters {
                 stream: self.stream.map(|metrics| metrics.counters),
                 consumer: receipts,
-                pipeline_consumers: PipelineConsumers {
-                    inventory_sales,
-                    procurement_material_plans: procurement_plans,
-                },
+                pipeline_consumers: PipelineConsumers { inventory_sales },
             },
         )
     }
@@ -248,7 +237,7 @@ struct Snapshot {
     readiness: Readiness,
     account_storage: Option<AccountStorage>,
     stream: Resource<StreamMetrics>,
-    consumers: [Resource<ConsumerMetrics>; 3],
+    consumers: [Resource<ConsumerMetrics>; 2],
 }
 
 #[derive(Serialize)]
@@ -302,7 +291,7 @@ impl Report {
             Reachability::Unknown
         };
 
-        let [receipts, sales, plans] = sample.consumers;
+        let [receipts, sales] = sample.consumers;
         Self {
             observed_at_unix_ms,
             expires_at_unix_ms: observed_at_unix_ms + FRESH_MS,
@@ -326,10 +315,6 @@ impl Report {
                     Resource {
                         name: CONSUMERS[1],
                         metrics: sales,
-                    },
-                    Resource {
-                        name: CONSUMERS[2],
-                        metrics: plans,
                     },
                 ],
             },
@@ -387,7 +372,6 @@ fn pipeline_counts_leave_legacy_values_intact_and_distinguish_zero_from_absence(
                 delivered_consumer_sequence: 11,
                 ack_floor_consumer_sequence: 2,
             }),
-            None,
         ],
         ..Sample::unavailable()
     };
@@ -398,8 +382,7 @@ fn pipeline_counts_leave_legacy_values_intact_and_distinguish_zero_from_absence(
             "stream": {"messages": 12, "bytes": 1024},
             "consumer": {"pending": 1, "ack_pending": 2, "redelivered": 3},
             "pipeline_consumers": {
-                "inventory_sales": {"pending": 0, "ack_pending": 4, "redelivered": 5},
-                "procurement_material_plans": null
+                "inventory_sales": {"pending": 0, "ack_pending": 4, "redelivered": 5}
             }
         })
     );

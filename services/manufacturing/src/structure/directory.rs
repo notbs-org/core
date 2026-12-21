@@ -2,7 +2,7 @@
 use super::{
     ARTICLE_READ, Api, ArticleView, Detail, LineView, Reply, Summary, bearer, may_draft,
     model::{BomDoc, Status},
-    parse_as_of, path_key, query, recipes, require, store, within,
+    parse_as_of, path_key, query, require, store, within,
 };
 use crate::{
     App, PLAN_READ,
@@ -214,51 +214,6 @@ pub(super) async fn list(
             Some(tag) => Some(super::tags::tagged(&app, scope, tag).await?),
             None => None,
         };
-        let legacy_documents = recipes(&app, scope, Vec::new()).await?;
-        let beyond = |document: &BomDoc| {
-            after.as_ref().is_none_or(|cursor| {
-                let after = (
-                    cursor.key.clone(),
-                    cursor.sku.clone(),
-                    cursor.revision.clone(),
-                );
-                let ordering = rank(document, &order).cmp(&after);
-                if order.descending {
-                    ordering == Ordering::Less
-                } else {
-                    ordering == Ordering::Greater
-                }
-            })
-        };
-        let mut merged: Vec<BomDoc> = if want_released {
-            legacy_documents
-                .values()
-                .filter(|document| params.sku.as_ref().is_none_or(|sku| *sku == document.sku))
-                .filter(|document| {
-                    tagged
-                        .as_ref()
-                        .is_none_or(|skus| skus.contains(&document.sku))
-                })
-                .filter(|document| {
-                    params
-                        .revision
-                        .as_ref()
-                        .is_none_or(|revision| *revision == document.revision)
-                })
-                .filter(|document| {
-                    needle
-                        .as_ref()
-                        .is_none_or(|needle| needle.accepts(document))
-                })
-                .filter(|document| document.applicable(as_of))
-                .filter(|document| beyond(document))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        merged.sort_by(|a, b| compare(a, b, &order));
-        merged.truncate(limit + 1);
         let search = Search {
             params: &params,
             needle: needle.as_ref(),
@@ -270,8 +225,7 @@ pub(super) async fn list(
             limit: limit + 1,
             tagged: tagged.as_deref(),
         };
-        let stored = directory_page(&app, scope, &search).await?;
-        merged.extend(stored);
+        let mut merged = directory_page(&app, scope, &search).await?;
         merged.sort_by(|a, b| compare(a, b, &order));
         let next_after = (merged.len() > limit).then(|| {
             let last = &merged[limit - 1];
@@ -285,14 +239,7 @@ pub(super) async fn list(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut pinned = store::pinned_skus(&app.boms, scope, &skus).await?;
-        pinned.extend(
-            legacy_documents
-                .values()
-                .flat_map(BomDoc::pinned)
-                .map(|(sku, _)| sku)
-                .filter(|sku| skus.contains(sku)),
-        );
+        let pinned = store::pinned_skus(&app.boms, scope, &skus).await?;
         let tags = super::tags::of(&app, scope, skus.iter().cloned()).await?;
         let items = merged
             .iter()
@@ -437,21 +384,13 @@ pub(super) async fn detail(
         }
     };
     let drafts = may_draft(&app, &headers);
-    let (document, legacy) = within(async {
-        let legacy = recipes(&app, scope, Vec::new()).await?;
-        let stored = store::get(&app.boms, scope, &key.0, &key.1).await?;
-        Ok((stored.or_else(|| legacy.get(&key).cloned()), legacy))
-    })
-    .await?;
+    let document =
+        within(async { Ok(store::get(&app.boms, scope, &key.0, &key.1).await?) }).await?;
     let document = document
         .filter(|document| document.status == Status::Released || drafts)
         .ok_or_else(|| Api::not_found("No such BOM revision"))?;
     let (revisions, pinned) = within(async {
-        let mut revisions: Vec<BomDoc> = legacy
-            .values()
-            .filter(|other| other.sku == document.sku)
-            .cloned()
-            .collect();
+        let mut revisions: Vec<BomDoc> = Vec::new();
         let mut filter = store::base(scope);
         filter.insert("sku", &document.sku);
         if !drafts {
@@ -466,15 +405,8 @@ pub(super) async fn detail(
             revisions.push(cursor.deserialize_current()?);
         }
         revisions.sort_by(|a, b| a.revision.cmp(&b.revision));
-        let mut pinned =
+        let pinned =
             store::pinned_skus(&app.boms, scope, std::slice::from_ref(&document.sku)).await?;
-        if legacy
-            .values()
-            .flat_map(BomDoc::pinned)
-            .any(|(sku, _)| sku == document.sku)
-        {
-            pinned.insert(document.sku.clone());
-        }
         Ok((revisions, pinned))
     })
     .await?;

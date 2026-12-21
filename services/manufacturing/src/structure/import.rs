@@ -673,7 +673,6 @@ async fn revisions(app: &App, scope: Scope, plan: &Plan) -> Reply<Vec<(RevisionO
                 .collect();
             ours == theirs
         };
-        let legacy = drafts::legacy_pin_taken(app, scope, &assembly.key).await?;
         let (outcome, status, version, new) = match stored {
             Some(document) if same(&document) => (
                 "unchanged",
@@ -687,7 +686,6 @@ async fn revisions(app: &App, scope: Scope, plan: &Plan) -> Reply<Vec<(RevisionO
                 Some(document.version),
                 false,
             ),
-            None if legacy => ("conflict", Status::Released.name(), None, false),
             None => ("created", Status::Draft.name(), None, true),
         };
         outcomes.push((

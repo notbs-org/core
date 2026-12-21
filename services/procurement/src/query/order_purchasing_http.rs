@@ -6,8 +6,6 @@ use super::{
 };
 use crate::{
     Scope,
-    budget_policy::JsonObject,
-    material_plan::{canonical_id, canonical_uuid},
     order_purchasing::{
         Availability, Proposal, UnresolvedPart, availability, document, owners, propose,
         store::{
@@ -16,6 +14,8 @@ use crate::{
         },
     },
     partners,
+    wire::JsonObject,
+    wire::{canonical_id, canonical_uuid},
 };
 use axum::{
     Json, Router,
@@ -277,7 +277,7 @@ async fn create_drafts(
                 before(deadline)?;
                 api.order_purchases
                     .create_drafts(
-                        api.terms.guard(),
+                        &api.guard,
                         (scope, actor, command.command_id),
                         Basis::Order(order_id, basis),
                         (proposal.purchase_orders, proposal.unresolved),
@@ -709,8 +709,8 @@ async fn change(
         let order = api
             .order_purchases
             .change(
-                api.terms.guard(),
-                api.terms.purchases(),
+                &api.guard,
+                &api.numbers,
                 scope,
                 (identity.actor, name),
                 order,

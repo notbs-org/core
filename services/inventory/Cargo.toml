@@ -12,9 +12,7 @@ nabs-assistant-tools.workspace = true
 nabs-spreadsheet.workspace = true
 axum = "=0.8.9"
 nabs-identity.workspace = true
-nabs-manufacturing.workspace = true
 nabs-messaging.workspace = true
-nabs-notifications.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "problem"] }
 nabs-record-file.workspace = true
 nabs-sales.workspace = true

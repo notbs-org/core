@@ -44,11 +44,10 @@ const ARTICLE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
 const PARTNER_ID: &str = "00000000-0000-4000-8000-0000000000b1";
 const SECRET: &str = "sk-synthetic-secret-0123456789";
 const QUESTION: &str = "Which parts have motor in their description?";
-const ALL: [&str; 5] = [
+const ALL: [&str; 4] = [
     "master-data.article.read",
     "master-data.partner.read",
     "inventory.stock-threshold.read",
-    "inventory.material-plan.read",
     "manufacturing.plan.read",
 ];
 // One call's reservation at the metered test price: every prompt here is longer than the
@@ -531,7 +530,7 @@ async fn cross_tenant_and_ungranted_requests_are_denied_before_any_model_or_owne
         .await;
     assert_eq!(status, 403);
     let mut none = Setup::new();
-    none.permissions = vec!["procurement.proposal.read"];
+    none.permissions = vec!["procurement.supplier-invoice.read"];
     let gateway = Gateway::start(&none, Some(&model), &owner).await;
     assert_eq!(gateway.ask(QUESTION).await.0, 403);
     let (status, _) = post(
@@ -623,7 +622,6 @@ async fn invalid_unknown_and_unoffered_tool_calls_are_rejected_before_the_owner_
         ("delete_article", json!({"article_id": ARTICLE_ID})),
         ("create_purchase_order", json!({})),
         ("stock_below", json!({"threshold": 5})),
-        ("material_shortages", json!({})),
     ];
     for (name, arguments) in calls {
         let ((status, body), _, owner) = run(
@@ -866,52 +864,6 @@ async fn deep_effort_uses_the_reasoning_route_only_when_configured() {
 }
 
 #[tokio::test]
-async fn shortage_questions_use_only_the_users_selected_order_line_and_plan() {
-    let (order, line, plan) = (
-        "00000000-0000-4000-8000-000000000011",
-        "00000000-0000-4000-8000-000000000012",
-        "00000000-0000-4000-8000-000000000013",
-    );
-    let inventory = owner(vec![(
-        "/v1/inventory/reservations/",
-        200,
-        json!({"items": [{"article_id": ARTICLE_ID, "missing": "12"}], "truncated": false}),
-    )])
-    .await;
-    let model = scripted(vec![
-        tool("material_shortages", &json!({})),
-        done(
-            "12 are missing for article 00000000-0000-4000-8000-0000000000a1.",
-            &[1],
-        ),
-    ])
-    .await;
-    let gateway = Gateway::start(&Setup::new(), Some(&model), &inventory).await;
-    let (status, body) = gateway
-        .send(
-            TENANT,
-            &json!({"text": "Why is the motor assembly short of material?",
-                    "mode": "assistant_v1", "allow_model": true,
-                    "shortage_context": {"order_id": order, "line_id": line, "plan_id": plan}}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["grounding"], "verified", "{body}");
-    assert_eq!(
-        inventory.requests()[0].path,
-        format!("/v1/inventory/reservations/{order}/{line}/material-plan/{plan}/shortages")
-    );
-    // Without a selected context the tool is not offered, and the model cannot supply ids.
-    let model = scripted(vec![tool("material_shortages", &json!({}))]).await;
-    let gateway = Gateway::start(&Setup::new(), Some(&model), &inventory).await;
-    let (_, body) = gateway
-        .ask("Why is the motor assembly short of material?")
-        .await;
-    assert_eq!(reason(&body), "model_invalid");
-    assert_eq!(inventory.count(), 1);
-}
-
-#[tokio::test]
 async fn assistant_fields_and_oversized_questions_are_rejected_up_front() {
     let owner = default_owner().await;
     let gateway = Gateway::start(&Setup::new(), None, &owner).await;
@@ -920,7 +872,6 @@ async fn assistant_fields_and_oversized_questions_are_rejected_up_front() {
         json!({"text": "find article named motor", "effort": "deep"}),
         json!({"text": "q".repeat(601), "mode": "assistant_v1"}),
         json!({"text": "motor\u{7}", "mode": "assistant_v1"}),
-        json!({"text": "motor", "mode": "assistant_v1", "planned_purchase_line": {}}),
     ] {
         assert_eq!(gateway.send(TENANT, &body).await.0, 400, "{body}");
     }

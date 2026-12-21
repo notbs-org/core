@@ -1,24 +1,19 @@
 mod assembly;
 mod bom;
-mod domain;
 mod measured_run;
 mod settings;
 mod stock_run;
 mod structure;
 
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    Router,
+    extract::{DefaultBodyLimit, Request},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::get,
 };
-use domain::{Catalog, Demand, PlanError};
-use mongodb::{
-    Collection, Database,
-    bson::{Document, doc},
-};
+use mongodb::{Collection, Database, bson::Document};
 use nabs_identity::{Auth, Denial, Scope};
 use nabs_owner_http::set_no_store_bearer_headers;
 use nabs_service_runtime::{
@@ -27,25 +22,15 @@ use nabs_service_runtime::{
     mongo::{self, Ping},
     telemetry,
 };
-use serde::Deserialize;
 use std::{env, io, sync::Arc, time::Duration};
-use uuid::Uuid;
 
 const PLAN_READ: &str = "manufacturing.plan.read";
 const MONGO_DEADLINE: Duration = Duration::from_secs(5);
 const READY_DEADLINE: Duration = Duration::from_secs(1);
 
-#[derive(Deserialize)]
-struct Record {
-    catalog: Catalog,
-    #[serde(default, rename = "authoredRecipes")]
-    authored_recipes: Vec<domain::Recipe>,
-}
-
 #[derive(Clone)]
 struct App {
     auth: Auth,
-    catalogs: Collection<Record>,
     boms: Collection<structure::model::BomDoc>,
     claims: Collection<Document>,
     imports: Collection<structure::import::Record>,
@@ -82,7 +67,6 @@ async fn serve(database: Database) -> io::Result<()> {
         &required("NABS_IDENTITY_POLICY")?,
         &required("NABS_ISSUER_JWKS")?,
     )?;
-    let catalogs = database.collection("catalogs");
     let boms = database.collection("bom_revisions");
     let claims = database.collection("bom_pin_claims");
     let imports = database.collection("bom_imports");
@@ -113,9 +97,6 @@ async fn serve(database: Database) -> io::Result<()> {
             "/health/ready",
             get(move || async move { ready(&probe_lifecycle, &ping).await }),
         )
-        .route("/v1/manufacturing/products", get(products))
-        .route("/v1/manufacturing/requirements:preview", post(plan))
-        .merge(bom::routes())
         .merge(structure::routes())
         .merge(stock_run::routes())
         .merge(measured_run::routes())
@@ -131,7 +112,6 @@ async fn serve(database: Database) -> io::Result<()> {
         .layer(DefaultBodyLimit::max(4096))
         .with_state(App {
             auth,
-            catalogs,
             boms,
             claims,
             imports,
@@ -181,89 +161,9 @@ fn storage_failure(_: mongodb::error::Error) -> io::Error {
     io::Error::other("Manufacturing storage is unavailable")
 }
 
-fn scope_filter(tenant: Uuid, organization: Uuid) -> Document {
-    doc! { "_id": { "tenant": tenant.to_string(), "organization": organization.to_string() } }
-}
-
 fn authorize(auth: &Auth, headers: &HeaderMap, permission: &str) -> Result<Scope, StatusCode> {
     auth.authorize(headers, permission)
         .map_err(Denial::scoped_http_status)
-}
-
-async fn load_record(app: &App, scope: Scope) -> Result<Option<Record>, StatusCode> {
-    app.catalogs
-        .find_one(scope_filter(scope.tenant, scope.organization))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
-}
-
-/// The legacy catalog plus the released structure revisions below `roots`.
-async fn load_catalog(
-    app: &App,
-    scope: Scope,
-    roots: Vec<(String, String)>,
-) -> Result<Option<Catalog>, StatusCode> {
-    let record = load_record(app, scope).await?;
-    let mut catalog = record.map(|mut record| {
-        record.catalog.recipes.extend(record.authored_recipes);
-        record.catalog
-    });
-    if !roots.is_empty() {
-        let known = |key: &(String, String)| {
-            catalog
-                .as_ref()
-                .and_then(|catalog| catalog.pins_of(&key.0, &key.1))
-        };
-        let released = structure::store::closure(&app.boms, scope, roots, &known, false)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if !released.is_empty() {
-            let catalog = catalog.get_or_insert_with(Catalog::default);
-            for document in released.values() {
-                catalog.recipes.push(
-                    document
-                        .to_recipe()
-                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
-                );
-            }
-        }
-    }
-    Ok(catalog)
-}
-
-async fn load(
-    app: App,
-    headers: HeaderMap,
-    roots: Vec<(String, String)>,
-) -> Result<Catalog, StatusCode> {
-    let scope = authorize(&app.auth, &headers, PLAN_READ)?;
-    load_catalog(&app, scope, roots)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)
-}
-
-async fn products(
-    State(app): State<App>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<domain::Product>>, StatusCode> {
-    Ok(Json(load(app, headers, Vec::new()).await?.products))
-}
-
-async fn plan(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Json(request): Json<Demand>,
-) -> Result<Json<domain::Plan>, StatusCode> {
-    let root = request.key();
-    load(app, headers, vec![root])
-        .await?
-        .plan(request)
-        .map(Json)
-        .map_err(|error| match error {
-            PlanError::UnknownProduct => StatusCode::NOT_FOUND,
-            PlanError::InvalidQuantity | PlanError::Overflow => StatusCode::UNPROCESSABLE_ENTITY,
-            PlanError::Cycle | PlanError::InvalidStructure => StatusCode::CONFLICT,
-        })
 }
 
 #[cfg(test)]

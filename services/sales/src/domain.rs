@@ -75,8 +75,8 @@ pub(crate) fn from_v1_pieces(pieces: &str) -> Option<Quantity> {
     each(pieces).ok().filter(valid_pieces)
 }
 
-/// The product owner publishes `price_eur` as EUR text per one EA. This is the only place
-/// Sales turns it into a [`UnitPrice`].
+/// EUR text per one EA as a [`UnitPrice`], for tests.
+#[cfg(test)]
 fn price_per_each(price_eur: &str) -> Option<UnitPrice> {
     let money = Money::parse(price_eur, "EUR")
         .ok()
@@ -250,8 +250,17 @@ pub(crate) struct Product {
 }
 
 impl Product {
-    /// A Manufacturing catalog product revision; `price_eur` is EUR text per one EA. `None` when
-    /// the published price breaks the Sales price rule.
+    /// The article sold as a released product revision, at the article's price; a service has
+    /// no product revision.
+    pub(crate) fn as_revision(self, revision: String) -> Option<Self> {
+        (self.price.per.unit.as_str() == EACH).then_some(Self {
+            revision: Some(revision),
+            ..self
+        })
+    }
+
+    /// A product revision at `price_eur` per one EA, for tests.
+    #[cfg(test)]
     pub(crate) fn revision_of(
         sku: String,
         revision: String,

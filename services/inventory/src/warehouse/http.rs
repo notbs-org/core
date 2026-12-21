@@ -4,7 +4,7 @@ use super::{
     relocation, reservation, stock, store, transfer, usage, valid_code, valid_name,
 };
 use crate::{
-    netting,
+    item,
     query::{Inventory, authorize},
 };
 use axum::{
@@ -578,8 +578,8 @@ struct StockQuery {
     location_id: Option<Uuid>,
 }
 
-fn stock_item(sku: String, revision: Option<String>) -> Result<netting::Item, StatusCode> {
-    let item = netting::Item { sku, revision };
+fn stock_item(sku: String, revision: Option<String>) -> Result<item::Item, StatusCode> {
+    let item = item::Item { sku, revision };
     item.valid().then_some(item).ok_or(StatusCode::BAD_REQUEST)
 }
 
@@ -733,7 +733,7 @@ async fn place_stock(
         expected_revision: revision(request.expected_revision)?,
         item: stock_item(request.sku, request.revision)?,
         direction: request.direction,
-        quantity: netting::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?,
+        quantity: item::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?,
     };
     bounded(stock::place(&state.db, scope, id(warehouse)?, command))
         .await
@@ -805,7 +805,7 @@ async fn transfer_stock(
     let movement_id = id(request.movement_id)?;
     let expected_revision = revision(request.expected_revision)?;
     let item = stock_item(request.sku, request.revision)?;
-    let quantity = netting::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?;
+    let quantity = item::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?;
     match (
         request.destination_warehouse_id,
         request.destination_expected_revision,
@@ -913,7 +913,7 @@ async fn reserve_stock(
         location_id: id(request.location_id)?,
         expected_revision: revision(request.expected_revision)?,
         item: stock_item(request.sku, request.revision)?,
-        requested: netting::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?,
+        requested: item::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?,
         business_reference: request.business_reference,
     };
     bounded(reservation::reserve(

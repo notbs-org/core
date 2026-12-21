@@ -3,15 +3,13 @@ use super::{
     canonical_identity,
 };
 use crate::{
-    Scope,
-    budget_policy::JsonObject,
-    master_data,
-    material_plan::canonical_uuid,
-    partners,
+    Scope, master_data, partners,
     supplier_quotes::{
         Calculation, Draft, Evidence, Failure, PackRule, Policy, SaveCommand, Terms, UnitRoles,
         store::{DraftView, InsertFailure, Store},
     },
+    wire::JsonObject,
+    wire::canonical_uuid,
 };
 use axum::{
     Json, Router,

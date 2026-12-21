@@ -6,9 +6,9 @@ use super::{
 };
 use crate::{
     Scope,
+    db::{DB_TIMEOUT, ensure_collection, majority_collection},
     manual_drafts::optional_id,
-    material_plan::canonical_id,
-    terms_store::{DB_TIMEOUT, ensure_collection, majority_collection},
+    wire::canonical_id,
 };
 use futures_util::TryStreamExt;
 use mongodb::{

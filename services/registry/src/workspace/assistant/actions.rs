@@ -1397,7 +1397,10 @@ async fn partner(run: &mut Run<'_>, party: Party, role: &str) -> Result<Option<V
 }
 
 /// The article's SKU and name, or `None` after explaining why not.
-async fn article(run: &mut Run<'_>, item: Item) -> Result<Option<(String, String)>, StatusCode> {
+async fn article(
+    run: &mut Run<'_>,
+    item: Item,
+) -> Result<Option<(String, String, Value)>, StatusCode> {
     let row = match item {
         Item::Text(wanted) => {
             let sku = (!wanted.contains(char::is_whitespace)
@@ -1443,10 +1446,8 @@ async fn article(run: &mut Run<'_>, item: Item) -> Result<Option<(String, String
     let sku = text(&row["sku"])
         .and_then(intent::sku)
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Some((
-        sku,
-        text(&row["name"]).unwrap_or_default().to_owned(),
-    )))
+    let name = text(&row["name"]).unwrap_or_default().to_owned();
+    Ok(Some((sku, name, row)))
 }
 
 pub(super) async fn prepare_quotation(
@@ -1457,100 +1458,99 @@ pub(super) async fn prepare_quotation(
     let Some(customer) = customer(run, party).await? else {
         return Ok(());
     };
-    let mut articles = Vec::with_capacity(wanted.len());
+    let mut lines = Vec::with_capacity(wanted.len());
+    let mut body_lines = Vec::with_capacity(wanted.len());
+    let mut said = Vec::with_capacity(wanted.len());
+    let mut said_german = Vec::with_capacity(wanted.len());
+    // A total only when every line has a sales price per piece; Sales prices the rest.
+    let mut total: Option<Money> = None;
+    let mut all_priced = true;
     for line in wanted {
-        let Some((sku, name)) = article(run, line.item).await? else {
+        let Some((sku, name, row)) = article(run, line.item).await? else {
             return Ok(());
         };
-        articles.push((line.quantity, sku, name));
-    }
-    let (outcome, catalog) = run.read(Tool::SalesProducts, json!({})).await?;
-    if outcome != Outcome::Found {
-        run.say(
-            "The sales catalog is not available to you.".to_owned(),
-            "Der Verkaufskatalog ist für Sie nicht verfügbar.".to_owned(),
-        );
-        return Ok(());
-    }
-    let products = catalog["items"].as_array().cloned().unwrap_or_default();
-    let mut lines = Vec::new();
-    let mut body_lines = Vec::new();
-    let mut said = Vec::new();
-    let mut said_german = Vec::new();
-    let mut total: Option<Money> = None;
-    for (quantity, sku, name) in articles {
-        let revisions: Vec<&Value> = products
-            .iter()
-            .filter(|product| text(&product["sku"]) == Some(sku.as_str()))
-            .collect();
-        let product = match revisions.as_slice() {
-            [product] => *product,
-            [] => {
-                run.say(
-                    format!("{sku} ({name}) is not in the sales catalog, so it cannot be quoted."),
-                    format!("{sku} ({name}) ist nicht im Verkaufskatalog und kann nicht angeboten werden."),
-                );
-                return Ok(());
+        let quantity = line.quantity;
+        body_lines.push(json!({"sku": sku, "quantity": count(quantity)}));
+        let price = match price_per_piece(&row) {
+            // A search match carries no prices; the article itself does.
+            None if row.get("commercial").is_none() => {
+                match canonical(&row["article_id"]).or_else(|| canonical(&row["id"])) {
+                    Some(id) => {
+                        let (outcome, full) = run
+                            .read(Tool::ArticleGet, json!({"article_id": id}))
+                            .await?;
+                        (outcome == Outcome::Found)
+                            .then(|| price_per_piece(&full))
+                            .flatten()
+                    }
+                    None => None,
+                }
             }
-            several => {
-                let list = several
-                    .iter()
-                    .filter_map(|product| text(&product["revision"]))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                run.say(
-                    format!("{sku} is sold in several product revisions ({list}); choose one in the quotation form."),
-                    format!("{sku} wird in mehreren Produktrevisionen verkauft ({list}); bitte im Angebotsformular wählen."),
-                );
-                return Ok(());
-            }
+            price => price,
         };
-        let revision = text(&product["revision"]).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let price = text(&product["price_eur"])
-            .and_then(|price| Money::parse(price, "EUR").ok())
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let net = price
-            .minor_units()
-            .checked_mul(i128::from(quantity))
-            .and_then(|minor| Money::from_minor(minor, price.currency()).ok())
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        total = Some(match total {
-            Some(total) => total
-                .checked_add(&net)
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
-            None => net,
+        let net = price.as_ref().and_then(|price| {
+            Money::from_minor(
+                price.minor_units().checked_mul(i128::from(quantity))?,
+                price.currency(),
+            )
+            .ok()
         });
-        said.push(format!(
-            "{quantity} EA {sku} {revision} {name} at {} = {}",
-            amount::of(&price, Language::English),
-            amount::of(&net, Language::English)
-        ));
-        said_german.push(format!(
-            "{quantity} EA {sku} {revision} {name} zu {} = {}",
-            amount::of(&price, Language::German),
-            amount::of(&net, Language::German)
-        ));
-        body_lines
-            .push(json!({"sku": sku, "product_revision": revision, "quantity": count(quantity)}));
+        total = match (total, &net) {
+            (Some(total), Some(net)) => total.checked_add(net).ok(),
+            (None, Some(net)) => Some(net.clone()),
+            (_, None) => None,
+        };
+        all_priced &= total.is_some();
+        match (&price, &net) {
+            (Some(price), Some(net)) => {
+                said.push(format!(
+                    "{quantity} EA {sku} {name} at {} = {}",
+                    amount::of(price, Language::English),
+                    amount::of(net, Language::English)
+                ));
+                said_german.push(format!(
+                    "{quantity} EA {sku} {name} zu {} = {}",
+                    amount::of(price, Language::German),
+                    amount::of(net, Language::German)
+                ));
+            }
+            _ => {
+                said.push(format!("{quantity} EA {sku} {name}"));
+                said_german.push(format!("{quantity} EA {sku} {name}"));
+            }
+        }
         lines.push(json!({
-            "sku": sku, "product_revision": revision, "name": name,
-            "quantity": count(quantity), "unit_price": price, "net": net
+            "sku": sku, "name": name, "quantity": count(quantity),
+            "unit_price": price, "net": net
         }));
     }
-    let total = total.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let who = format!(
         "{} ({})",
         text(&customer["name"]).unwrap_or_default(),
         text(&customer["code"]).unwrap_or_default()
     );
     let (list, german_list) = (said.join("; "), said_german.join("; "));
-    let (total_en, total_de) = (
-        amount::of(&total, Language::English),
-        amount::of(&total, Language::German),
-    );
+    let total = total.filter(|_| all_priced);
+    let (english, german) = match &total {
+        Some(total) => (
+            format!(
+                "Total {} at today's sales prices; Sales prices the draft when it saves it.",
+                amount::of(total, Language::English)
+            ),
+            format!(
+                "Summe {} zu heutigen Verkaufspreisen; Sales berechnet die Preise beim Speichern.",
+                amount::of(total, Language::German)
+            ),
+        ),
+        None => (
+            "Sales prices each line at the article's sales price when it saves the draft."
+                .to_owned(),
+            "Sales setzt beim Speichern den Verkaufspreis jedes Artikels ein.".to_owned(),
+        ),
+    };
     run.say(
-        format!("Create a draft quotation for {who}: {list}. Total {total_en} at today's catalog prices; Sales prices the draft when it saves it."),
-        format!("Angebotsentwurf für {who} anlegen: {german_list}. Summe {total_de} zu heutigen Katalogpreisen; Sales berechnet die Preise beim Speichern."),
+        format!("Create a draft quotation for {who}: {list}. {english}"),
+        format!("Angebotsentwurf für {who} anlegen: {german_list}. {german}"),
     );
     let customer_id = customer["id"].clone();
     run.prepared = Some(Prepared {
@@ -1564,6 +1564,14 @@ pub(super) async fn prepare_quotation(
         details: json!({"customer": customer, "lines": lines, "total": total}),
     });
     Ok(())
+}
+
+/// The article's Master Data sales price when it is quoted per one EA.
+fn price_per_piece(row: &Value) -> Option<Money> {
+    let price = &row["commercial"]["sales_price"];
+    (text(&price["per"]["unit"]) == Some("EA") && text(&price["per"]["value"]) == Some("1"))
+        .then(|| money(price))
+        .flatten()
 }
 
 /// A purchase order for stock from the named supplier. Procurement prices each article line
@@ -1580,7 +1588,7 @@ async fn prepare_stock_purchase(
     let mut lines = Vec::with_capacity(wanted.len());
     let mut said = Vec::with_capacity(wanted.len());
     for line in wanted {
-        let Some((sku, name)) = article(run, line.item).await? else {
+        let Some((sku, name, _)) = article(run, line.item).await? else {
             return Ok(());
         };
         said.push(format!("{} EA {sku} {name}", line.quantity));
@@ -2345,7 +2353,7 @@ async fn prepare_stock_correction(
     counted: u32,
     reason: String,
 ) -> Result<(), StatusCode> {
-    let Some((sku, name)) = article(run, item).await? else {
+    let Some((sku, name, _)) = article(run, item).await? else {
         return Ok(());
     };
     // The stock pool to correct: the article's one product revision Inventory keeps, or none

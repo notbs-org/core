@@ -200,7 +200,7 @@ async fn extract(app: &App, version: &VersionRecord) -> Result<Text, Retry> {
 
 #[cfg(target_os = "linux")]
 async fn pdf(bytes: Vec<u8>) -> Result<Text, Retry> {
-    use crate::pdf_evidence::{PdfText, page_text};
+    use crate::pdf_text::{PdfText, page_text};
     Ok(match page_text(bytes).await.map_err(|_| Retry)? {
         PdfText::Pages { pages } => Text::Pages(
             pages

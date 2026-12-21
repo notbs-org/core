@@ -16,7 +16,7 @@ async fn exact(db: &Database, warehouse: Warehouse, sku: &str) -> Result<()> {
     transaction(db, (db, stock), |session, (db, stock)| {
         async move {
             super::exact::lock(db, stock, "KG", session).await?;
-            super::exact::prove_empty(db, stock, None, session).await
+            super::exact::prove_empty(db, stock, session).await
         }
         .boxed()
     })
@@ -48,14 +48,6 @@ async fn mongo_refuses_pre_guard_stock_evidence() {
             "reservations",
             doc! {"_id": &id, "stock": &stock, "reserved": 0},
         ),
-        (
-            "material_plans",
-            doc! {"_id": &id, "plan": {
-                "warehouse_id": warehouse.id.to_string(),
-                "materials": [{"sku": sku, "revision": null, "reserved": "0", "uncovered": "5"}],
-            }},
-        ),
-        ("material_plans", doc! {"_id": &id, "schemaVersion": 99}),
         (
             "purchase_receipt_lines",
             doc! {"_id": &id, "stockKey": &stock},

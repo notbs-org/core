@@ -12,7 +12,6 @@ use crate::{
         valid_revision, valid_sku,
         versions::{self, Requirement},
     },
-    load_catalog, load_record,
 };
 use axum::{
     Json,
@@ -24,7 +23,7 @@ use nabs_article_catalog::{Lifecycle, NewDocumentUse};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
-/// The largest demand the legacy preview accepts; a structure must explode at it.
+/// The demand a structure must explode at before it is saved or released.
 const CHECK_QUANTITY: u64 = 1000;
 
 #[derive(Deserialize)]
@@ -400,9 +399,6 @@ pub(super) async fn create(
     }
     let key = (command.sku.clone(), command.revision.clone());
     within(async {
-        if legacy_pin_taken(&app, scope, &key).await? {
-            return Err(pin_exists());
-        }
         let facts = article::facts(&bearer, scope, &key.0).await?;
         let facts = usable(facts.as_ref(), &key.0)?;
         let mut document = new_document(scope, key.clone(), facts.name.clone(), &facts);
@@ -450,15 +446,7 @@ fn pin_exists() -> Api {
 
 /// Stores a new draft unless its SKU and revision are taken.
 async fn insert(app: &App, scope: nabs_identity::Scope, key: &Key, document: &BomDoc) -> Reply<()> {
-    if legacy_pin_taken(app, scope, key).await?
-        || !store::create_claimed(
-            &app.claims,
-            scope,
-            key,
-            store::Write::Draft(&app.boms, document),
-        )
-        .await?
-    {
+    if !store::create_claimed(&app.claims, scope, key, &app.boms, document).await? {
         return Err(pin_exists());
     }
     Ok(())
@@ -499,9 +487,6 @@ pub(super) async fn create_imported(
     for candidate in &candidates {
         check_candidate(&key.0, candidate)?;
     }
-    if legacy_pin_taken(app, scope, key).await? {
-        return Err(pin_exists());
-    }
     let facts = article::facts(bearer, scope, &key.0).await?;
     let facts = usable(facts.as_ref(), &key.0)?;
     let mut document = new_document(scope, key.clone(), facts.name.clone(), &facts);
@@ -513,28 +498,9 @@ pub(super) async fn create_imported(
 }
 
 async fn existing(app: &App, scope: nabs_identity::Scope, key: &Key) -> Reply<BomDoc> {
-    if let Some(document) = store::get(&app.boms, scope, &key.0, &key.1).await? {
-        return Ok(document);
-    }
-    recipes(app, scope, Vec::new())
+    store::get(&app.boms, scope, &key.0, &key.1)
         .await?
-        .remove(key)
         .ok_or_else(|| Api::not_found("The based_on revision does not exist"))
-}
-
-pub(super) async fn legacy_pin_taken(
-    app: &App,
-    scope: nabs_identity::Scope,
-    (sku, revision): &Key,
-) -> Reply<bool> {
-    let Some(record) = load_record(app, scope).await? else {
-        return Ok(false);
-    };
-    Ok(record.catalog.has_pin(sku, revision)
-        || record
-            .authored_recipes
-            .iter()
-            .any(|recipe| recipe.sku == *sku && recipe.revision == *revision))
 }
 
 pub(super) async fn set_line(
@@ -752,13 +718,6 @@ async fn assess(
             "A released revision needs at least one component line",
         ));
     }
-    if legacy_pin_taken(app, scope, &draft.key()).await? {
-        issues.push(Issue::error(
-            "pin_exists",
-            Some(&draft.sku),
-            "This SKU and revision already exists in the legacy catalog",
-        ));
-    }
     let skus: Vec<String> = std::iter::once(draft.sku.clone())
         .chain(draft.lines.iter().map(|line| line.sku.clone()))
         .collect::<BTreeSet<_>>()
@@ -834,14 +793,7 @@ async fn assess(
         .collect();
     if !unpinned.is_empty() {
         let with_bom = store::skus_with_boms(&app.boms, scope, &unpinned).await?;
-        let legacy = recipes
-            .keys()
-            .map(|(sku, _)| sku.as_str())
-            .collect::<BTreeSet<_>>();
-        for sku in unpinned
-            .iter()
-            .filter(|sku| with_bom.contains(*sku) || legacy.contains(sku.as_str()))
-        {
+        for sku in unpinned.iter().filter(|sku| with_bom.contains(*sku)) {
             issues.push(Issue::warning(
                 "component_has_bom_without_pin",
                 Some(sku),
@@ -849,17 +801,11 @@ async fn assess(
             ));
         }
     }
-    let mut assessment = Assessment {
+    Ok(Assessment {
         issues,
         refreshed,
         gross,
-    };
-    if !assessment.failed() {
-        compatibility(app, scope, &assessment.refreshed)
-            .await
-            .unwrap_or_else(|issue| assessment.issues.push(issue));
-    }
-    Ok(assessment)
+    })
 }
 
 fn article_issues(issues: &mut Vec<Issue>, sku: &str, facts: &Facts) {
@@ -904,33 +850,6 @@ impl std::fmt::Display for ArticleLifecycle {
             _ => "in an unsupported lifecycle",
         })
     }
-}
-
-/// The released revision must also be explodable by the legacy requirements preview.
-async fn compatibility(
-    app: &App,
-    scope: nabs_identity::Scope,
-    document: &BomDoc,
-) -> Result<(), Issue> {
-    let unavailable = || {
-        Issue::error(
-            "preview_unavailable",
-            None,
-            "The planning catalog could not be checked",
-        )
-    };
-    let mut catalog = load_catalog(app, scope, document.pinned().collect())
-        .await
-        .map_err(|_| unavailable())?
-        .unwrap_or_default();
-    let recipe = document.to_recipe().ok_or_else(unavailable)?;
-    catalog.append(recipe).map(|_| ()).map_err(|_| {
-        Issue::error(
-            "preview_incompatible",
-            None,
-            "Requirements preview cannot explode this structure, for example because one component has different names in different revisions",
-        )
-    })
 }
 
 pub(super) async fn validate(

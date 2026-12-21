@@ -27,7 +27,6 @@ pub(crate) async fn lock(
 pub(crate) async fn prove_empty(
     db: &Database,
     stock: &CatalogStock<'_>,
-    checked_plan: Option<&Document>,
     session: &mut ClientSession,
 ) -> Result<()> {
     let key = stock.key();
@@ -58,24 +57,7 @@ pub(crate) async fn prove_empty(
         },
         session,
     )
-    .await?;
-
-    // Historical netting records commitments inside a plan even when the
-    // leaf has no balance or separate hold. Conservatively exclude any
-    // plan in this warehouse. A plan without a legacy warehouse pin cannot
-    // establish absence either; this proof does not interpret it as empty.
-    let mut plans = doc! {
-            "_id.tenantId": stock.tenant.to_string(),
-            "_id.organizationId": stock.organization.to_string(),
-            "$or": [
-                {"plan.warehouse_id": stock.warehouse.to_string()},
-                {"plan.warehouse_id": {"$not": {"$type": "string"}}},
-            ],
-    };
-    if let Some(id) = checked_plan {
-        plans.insert("_id", doc! {"$ne": id});
-    }
-    reject_existing(db, "material_plans", plans, session).await
+    .await
 }
 
 async fn reject_existing(

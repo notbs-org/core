@@ -1986,9 +1986,7 @@ dependencies = [
  "nabs-article-code",
  "nabs-assistant-tools",
  "nabs-identity",
- "nabs-manufacturing",
  "nabs-messaging",
- "nabs-notifications",
  "nabs-owner-http",
  "nabs-record-file",
  "nabs-sales",
@@ -2638,20 +2636,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nabs-notifications"
-version = "0.1.0"
-source = "git+https://github.com/notbs-org/sdk?rev=7712dbff962a081252d2325b1a3b39f61c3e5964#7712dbff962a081252d2325b1a3b39f61c3e5964"
-dependencies = [
- "nabs-identity",
- "nabs-messaging",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
- "uuid",
-]
-
-[[package]]
 name = "nabs-owner-http"
 version = "0.2.0"
 source = "git+https://github.com/notbs-org/sdk?rev=7712dbff962a081252d2325b1a3b39f61c3e5964#7712dbff962a081252d2325b1a3b39f61c3e5964"
@@ -3238,9 +3222,7 @@ dependencies = [
  "nabs-article-code",
  "nabs-assistant-tools",
  "nabs-identity",
- "nabs-messaging",
  "nabs-model-adapter",
- "nabs-notifications",
  "nabs-owner-http",
  "nabs-record-file",
  "nabs-service-runtime",

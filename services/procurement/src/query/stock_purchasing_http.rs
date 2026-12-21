@@ -10,12 +10,12 @@ use super::{
 };
 use crate::{
     Scope,
-    material_plan::{canonical_id, revision},
     order_purchasing::{
         BelowMinimum, Inconsistent, Part, Pieces, ProposedOrder, Refused, StockLevel,
         UnresolvedPart, Wanted, owners, reorder, stated,
         store::{Basis, Created, PurchaseOrder},
     },
+    wire::{canonical_id, revision},
 };
 use axum::{
     Json, Router,
@@ -185,7 +185,7 @@ mod optional_canonical_id {
     ) -> Result<Option<Uuid>, D::Error> {
         Option::<String>::deserialize(input)?
             .map(|text| {
-                crate::material_plan::canonical_uuid(&text)
+                crate::wire::canonical_uuid(&text)
                     .ok_or_else(|| de::Error::custom("expected a nonzero canonical UUID"))
             })
             .transpose()
@@ -258,7 +258,7 @@ async fn create_reorder(
                 before(deadline)?;
                 api.order_purchases
                     .create_drafts(
-                        api.terms.guard(),
+                        &api.guard,
                         (scope, actor, command.command_id),
                         Basis::Stock(basis),
                         (view.purchase_orders, view.unresolved),
@@ -410,7 +410,7 @@ pub(super) async fn create_stated(
                 before(deadline)?;
                 api.order_purchases
                     .create_drafts(
-                        api.terms.guard(),
+                        &api.guard,
                         (scope, actor, command.command_id),
                         Basis::Stated,
                         (vec![order], Vec::new()),

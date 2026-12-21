@@ -1,7 +1,7 @@
 //! The exact pool representation shared by held receipts and free-stock postings.
 
 use crate::stock_identity::CatalogStock;
-pub(crate) use crate::values::{MICRO, STOCK_LIMIT, StockQuantity};
+pub(crate) use crate::values::StockQuantity;
 use mongodb::bson::{self, Document, doc};
 pub(crate) use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};

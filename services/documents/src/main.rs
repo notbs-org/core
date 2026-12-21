@@ -8,7 +8,6 @@ mod mail;
 mod mail_analysis;
 mod mail_api;
 mod mail_events;
-mod mail_evidence;
 mod mail_intake;
 mod mail_match;
 mod mail_search;
@@ -17,8 +16,7 @@ mod mail_work;
 mod model;
 mod model_endpoint;
 mod owners;
-mod pdf_evidence;
-mod purchase_order_evidence;
+mod pdf_text;
 mod search;
 mod storage;
 mod store;
@@ -45,9 +43,8 @@ fn number(name: &str, default: u64, min: u64, max: u64) -> io::Result<u64> {
 fn main() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1) {
-        Some(arg) if arg == pdf_evidence::WORKER_ARG => return pdf_evidence::run_worker(),
-        Some(arg) if arg == pdf_evidence::TEXT_WORKER_ARG => {
-            return pdf_evidence::run_text_worker();
+        Some(arg) if arg == pdf_text::TEXT_WORKER_ARG => {
+            return pdf_text::run_text_worker();
         }
         _ => {}
     }

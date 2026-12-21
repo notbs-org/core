@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{
     Scope,
+    documents_owner::DocumentsOwner,
     order_purchasing::store::{PurchaseOrder, Selection as OrderSelection},
-    supplier_confirmation_source::DocumentsOwner,
     supplier_invoices::{
         self, CheckState,
         einvoice::{self, Invoice, MAX_PDF_BYTES},

@@ -1,18 +1,24 @@
 //! Verify supplier choices through the owning API, never through another service's database.
-use crate::{
-    Scope, master_data, material_plan::canonical_id, order_purchasing::store::PostalAddress,
-    terms::Supplier,
-};
+use crate::{Scope, master_data, order_purchasing::store::PostalAddress, wire::canonical_id};
 use axum::http::HeaderValue;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use nabs_partner_catalog::{Role, partner_path};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 const PARALLEL_LOOKUPS: usize = 8;
 pub(super) use master_data::Failure;
+
+/// A supplier as a purchase order names it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Supplier {
+    #[serde(with = "canonical_id")]
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+}
 
 #[derive(Deserialize)]
 struct Partner {

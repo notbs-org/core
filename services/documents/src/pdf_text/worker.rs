@@ -1,11 +1,4 @@
-use super::{
-    Extraction, MAX_LINES, MAX_PAGES, MAX_PDF_BYTES, MAX_TEXT_BYTES, PdfText, pages, parser,
-};
-use crate::{
-    downloads::verified_bytes,
-    http::{App, Reply, unavailable},
-    model::VersionRecord,
-};
+use super::{PdfText, pages};
 use rustix::process::{Resource, Rlimit, Signal, setrlimit};
 use std::{
     env,
@@ -21,32 +14,14 @@ use tokio::{
     time::timeout,
 };
 
-pub(crate) const WORKER_ARG: &str = "--read-pdf-evidence";
 pub(crate) const TEXT_WORKER_ARG: &str = "--read-pdf-text";
-const WORKER_TIMEOUT: Duration = Duration::from_secs(2);
 const TEXT_WORKER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Larger PDFs are not indexed.
 pub(crate) const MAX_TEXT_PDF_BYTES: usize = 16 * 1024 * 1024;
 // JSON escaping at most doubles printable text; control characters take six bytes.
 const MAX_TEXT_REPLY_BYTES: u64 = 6 * pages::MAX_TEXT_BYTES as u64 + 64 * pages::MAX_PAGES as u64;
-// Printable ASCII and line breaks can each take two bytes in JSON.
-const MAX_REPLY_BYTES: u64 = 2 * MAX_TEXT_BYTES as u64 + 128;
-static EXTRACTIONS: Semaphore = Semaphore::const_new(2);
 
-pub(super) async fn extract(app: &App, version: &VersionRecord) -> Reply<Extraction> {
-    let permit = EXTRACTIONS.try_acquire().map_err(|_| unavailable())?;
-    let bytes = verified_bytes(app, version).await?;
-    // Keep the slot until the child exits, including when a caller disconnects.
-    tokio::spawn(async move {
-        let _permit = permit;
-        extract_in_child(&bytes).await.map_err(|_| unavailable())
-    })
-    .await
-    .map_err(|_| unavailable())?
-}
-
-/// Page text for the search index, read by a sandboxed child process. One at a
-/// time, so indexing cannot starve evidence reads.
+/// Page text for the search index, read by a sandboxed child process, one at a time.
 pub(crate) async fn page_text(bytes: Vec<u8>) -> io::Result<PdfText> {
     static TEXT: Semaphore = Semaphore::const_new(1);
     if bytes.len() > MAX_TEXT_PDF_BYTES {
@@ -131,45 +106,6 @@ async fn run_child(
         read?;
     }
     Ok(Some((reply, status)))
-}
-
-async fn extract_in_child(bytes: &[u8]) -> io::Result<Extraction> {
-    let Some((reply, status)) =
-        run_child(WORKER_ARG, bytes, MAX_REPLY_BYTES, WORKER_TIMEOUT).await?
-    else {
-        return Ok(Extraction::PdfLimitExceeded);
-    };
-    if limit_signal(status) {
-        return Ok(Extraction::PdfLimitExceeded);
-    }
-    if !status.success() || reply.len() as u64 > MAX_REPLY_BYTES {
-        return Err(io::Error::other("PDF worker failed"));
-    }
-    let result: Extraction = serde_json::from_slice(&reply)?;
-    if let Extraction::TextAvailable { page, text } = &result
-        && (!(1..=MAX_PAGES).contains(page)
-            || text.is_empty()
-            || text.len() > MAX_TEXT_BYTES
-            || text.lines().count() > MAX_LINES)
-    {
-        return Err(io::Error::other("PDF worker returned invalid evidence"));
-    }
-    Ok(result)
-}
-
-pub(crate) fn run_worker() -> io::Result<()> {
-    limit_self(256 * 1024 * 1024, 1)?;
-    let mut bytes = Vec::new();
-    io::stdin()
-        .take(MAX_PDF_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    let result = if bytes.len() <= MAX_PDF_BYTES {
-        parser::extract(&bytes)
-    } else {
-        Extraction::PdfLimitExceeded
-    };
-    serde_json::to_writer(io::stdout().lock(), &result)?;
-    Ok(())
 }
 
 pub(crate) fn run_text_worker() -> io::Result<()> {

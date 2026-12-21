@@ -3,7 +3,7 @@
 //! referencing this allocation can release or consume its held quantity.
 use super::{Reject, journal, stock, store};
 use crate::values::count_unit;
-use crate::{netting::Item, stock_admission};
+use crate::{item::Item, stock_admission};
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Collection, Database,
