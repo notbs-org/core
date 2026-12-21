@@ -550,8 +550,8 @@ def exercise_assistant(call, ports):
     assert detail["text"].startswith("Angebot wie SQ-12"), detail
     # The attachment waits as a document in the sender's person's inbox, with the real file.
     (kept,) = detail["attachments_text"]
-    inbox = call.ok(200, "GET", "/v1/documents/inbox", scope=NO_MAILBOX)["items"]
-    (filed,) = [item for item in inbox if item["document_id"] == kept["document_id"]]
+    unfiled = call.ok(200, "GET", "/v1/documents/inbox", scope=NO_MAILBOX)["items"]
+    (filed,) = [item for item in unfiled if item["document_id"] == kept["document_id"]]
     assert filed["references"] == [] and filed["received_from"] == "boss@example.test", filed
     assert filed["current"]["file_name"] == "datenblatt.pdf", filed
     assert filed["current"]["released_by"] == person and filed["current"]["released_by_name"] == "Synthetic Boss"
