@@ -51,7 +51,10 @@ struct Workspace {
     owners: Owners,
     model: Option<Arc<model::Configuration>>,
     article_retrieval_fixture: Option<retrieval::Fixtures>,
+    /// Assistant questions and confirmations, which wait on the model and the owners.
     requests: Semaphore,
+    /// Page reads (today, tasks, attention, partner file); never held by the assistant.
+    reads: Semaphore,
     proposals: proposal::Proposals,
     /// Each conversation's last typed result, for follow-up questions.
     memory: assistant::Memory,
@@ -1131,6 +1134,7 @@ fn router(
         model,
         article_retrieval_fixture,
         requests: Semaphore::new(4),
+        reads: Semaphore::new(crate::READ_SLOTS),
         proposals: proposal::Proposals::default(),
         memory: assistant::Memory::default(),
         notes: assistant::Notes::default(),

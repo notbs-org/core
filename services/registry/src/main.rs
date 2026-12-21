@@ -105,6 +105,20 @@ fn store_status(failure: Failure) -> StatusCode {
     }
 }
 
+/// Parallel reads that one Registry serves at once. A small office has several people with a
+/// few tabs each; their pages ask together when they open or come back.
+const READ_SLOTS: usize = 32;
+
+/// A read slot: a burst waits briefly for a free one instead of failing at once.
+async fn read_slot(
+    slots: &tokio::sync::Semaphore,
+) -> Result<tokio::sync::SemaphorePermit<'_>, StatusCode> {
+    tokio::time::timeout(Duration::from_secs(5), slots.acquire())
+        .await
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
 fn denial_status(denial: Denial) -> StatusCode {
     match denial {
         Denial::Unauthenticated => StatusCode::UNAUTHORIZED,

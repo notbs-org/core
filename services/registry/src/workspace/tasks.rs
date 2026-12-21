@@ -61,18 +61,11 @@ fn bearer(headers: &HeaderMap) -> Result<HeaderValue, StatusCode> {
     Ok(bearer)
 }
 
-/// A workspace slot: a burst of parallel sessions waits briefly instead of getting an empty
-/// task list (429) while assistant questions hold the slots.
+/// A page read slot, apart from the assistant's: a burst of parallel sessions waits briefly.
 pub(super) async fn slot(
     workspace: &Workspace,
 ) -> Result<tokio::sync::SemaphorePermit<'_>, StatusCode> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        workspace.requests.acquire(),
-    )
-    .await
-    .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    crate::read_slot(&workspace.reads).await
 }
 
 fn may(workspace: &Workspace, headers: &HeaderMap, permission: &str) -> bool {
@@ -351,10 +344,7 @@ pub(super) async fn take_over(
         .store
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let _slot = workspace
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = crate::read_slot(&workspace.reads).await?;
     let mut collected = collect(&workspace, &headers, false).await?;
     let sections = &mut collected.sections;
     let Some(shown) = [

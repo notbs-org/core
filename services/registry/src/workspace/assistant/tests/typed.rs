@@ -3,6 +3,7 @@
 use super::support::{Mock, Reply, get, owner, serve};
 use super::{BEARER, Gateway, ORGANIZATION, Setup, TENANT, done, scripted, tool};
 use serde_json::{Value, json};
+use std::time::Duration;
 use uuid::Uuid;
 
 const SESSION: &str = "00000000-0000-4000-8000-0000000000e1";
@@ -412,6 +413,21 @@ async fn attention_today_uses_one_scoped_owner_read_for_each_entry_point() {
             ORGANIZATION.to_string()
         );
     }
+}
+
+#[tokio::test]
+async fn attention_today_serves_a_burst_of_parallel_sessions() {
+    // Several people with a few tabs each come back to the workspace at once.
+    let source = serve(|_| {
+        Reply::json(200, &json!({"overdue": 1, "unconfirmed": 2})).after(Duration::from_millis(150))
+    })
+    .await;
+    let gateway = Gateway::start_with_config(&BUYER, config(&source), None).await;
+    let reads = (0..12).map(|_| today(&gateway, TODAY, TENANT, ORGANIZATION));
+    for (status, body) in futures_util::future::join_all(reads).await {
+        assert_eq!(status, 200, "{body}");
+    }
+    assert_eq!(source.count(), 12);
 }
 
 #[tokio::test]

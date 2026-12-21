@@ -76,7 +76,7 @@ pub(super) fn load(
         settings,
         enabled,
         notices,
-        requests: Semaphore::new(8),
+        requests: Semaphore::new(super::READ_SLOTS),
     });
     Ok((
         Router::new()
@@ -95,7 +95,7 @@ pub(super) fn load(
 }
 
 impl WorkspaceInbox {
-    fn access(
+    async fn access(
         &self,
         headers: &HeaderMap,
     ) -> Result<(&store::Store, Scope, SemaphorePermit<'_>), StatusCode> {
@@ -119,10 +119,7 @@ impl WorkspaceInbox {
         {
             return Err(UNAVAILABLE);
         }
-        let slot = self
-            .requests
-            .try_acquire()
-            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        let slot = super::read_slot(&self.requests).await?;
         Ok((&self.store, scope, slot))
     }
 
@@ -349,7 +346,7 @@ async fn list(
     {
         return list_all(&inbox, notices, &headers, query).await;
     }
-    let (store, scope, _slot) = inbox.access(&headers)?;
+    let (store, scope, _slot) = inbox.access(&headers).await?;
     let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
     if !(1..=50).contains(&query.limit) {
         return Err(StatusCode::BAD_REQUEST);
@@ -374,10 +371,7 @@ async fn list_all(
     headers: &HeaderMap,
     query: &PageQuery,
 ) -> Result<Json<Page>, StatusCode> {
-    let _slot = inbox
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = super::read_slot(&inbox.requests).await?;
     if !(1..=50).contains(&query.limit) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -432,15 +426,12 @@ async fn count(
     let all = match (&query, &inbox.notices) {
         (Ok(Query(query)), Some(notices)) if query.include == Some(Include::All) => notices,
         _ => {
-            let (store, scope, _slot) = inbox.access(&headers)?;
+            let (store, scope, _slot) = inbox.access(&headers).await?;
             query.map_err(|_| StatusCode::BAD_REQUEST)?;
             return store.count(scope).await.map(Json);
         }
     };
-    let _slot = inbox
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = super::read_slot(&inbox.requests).await?;
     let (scope, shortages, derived) = inbox.everything(all, &headers).await?;
     let mut count = if shortages {
         inbox.store.count(scope).await?
@@ -475,7 +466,7 @@ async fn advance(
 ) -> Result<StatusCode, StatusCode> {
     let headers = request.headers().clone();
     let Some(notices) = &inbox.notices else {
-        let (store, scope, _slot) = inbox.access(&headers)?;
+        let (store, scope, _slot) = inbox.access(&headers).await?;
         let id = canonical_id(&id)?;
         let change: Change = super::request_json(request).await?;
         store.advance(scope, id, change.state).await?;
@@ -484,16 +475,13 @@ async fn advance(
     let id = canonical_id(&id)?;
     let change: Change = super::request_json(request).await?;
     // A shortage first, if the caller sees them; else one of their derived notices.
-    if let Ok((store, scope, _slot)) = inbox.access(&headers) {
+    if let Ok((store, scope, _slot)) = inbox.access(&headers).await {
         match store.advance(scope, id, change.state).await {
             Err(StatusCode::NOT_FOUND) => {}
             other => return other.map(|()| StatusCode::NO_CONTENT),
         }
     }
-    let _slot = inbox
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = super::read_slot(&inbox.requests).await?;
     let scope = crate::preferences::membership(&inbox.auth, &headers)?;
     let notice = notices
         .derive(&headers, retention())

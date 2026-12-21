@@ -1337,10 +1337,7 @@ pub(super) async fn file(
     Path(partner_id): Path<String>,
     query: Result<Query<FileQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<File>, StatusCode> {
-    let _slot = workspace
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = crate::read_slot(&workspace.reads).await?;
     let scope = workspace
         .auth
         .authorize(&headers, READ)

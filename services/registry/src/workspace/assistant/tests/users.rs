@@ -48,6 +48,7 @@ async fn start(permissions: &[&str], writes: Arc<AtomicUsize>) -> super::Gateway
         model: None,
         article_retrieval_fixture: None,
         requests: Semaphore::new(4),
+        reads: Semaphore::new(4),
         proposals: Default::default(),
         memory: Default::default(),
         notes: Default::default(),

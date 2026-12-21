@@ -42,10 +42,7 @@ pub(super) async fn today(
     State(workspace): State<Arc<Workspace>>,
     request: Request,
 ) -> Result<Json<Value>, StatusCode> {
-    let _slot = workspace
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = crate::read_slot(&workspace.reads).await?;
     let scope = workspace
         .auth
         .authorize(request.headers(), READ)
