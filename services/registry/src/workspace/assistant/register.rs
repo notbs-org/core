@@ -643,8 +643,14 @@ pub(super) async fn prepare_article(
     );
     if let Some(price) = &facts.price {
         run.say(
-            format!("The file names a price of {price} EUR; set prices and the supplier on the article after confirming."),
-            format!("Die Datei nennt einen Preis von {price} EUR; Preise und Lieferant trägst du nach dem Bestätigen am Artikel ein."),
+            format!(
+                "The file names a price of {}; set prices and the supplier on the article after confirming.",
+                super::amount::money(price, "EUR", Language::English)
+            ),
+            format!(
+                "Die Datei nennt einen Preis von {}; Preise und Lieferant trägst du nach dem Bestätigen am Artikel ein.",
+                super::amount::money(price, "EUR", Language::German)
+            ),
         );
     }
     if !alike.is_empty() {
