@@ -446,7 +446,16 @@ impl Keycloak {
     }
 
     async fn name_account(&self, account: Uuid, name: &str) -> Result<(), Failure> {
-        let current = self.account(account).await?;
+        // Not `account()`: that one shows only people, and this is the client's service account.
+        let current: Account = match self
+            .admin(Method::GET, &format!("/users/{account}"), None)
+            .await?
+        {
+            (StatusCode::OK, body) => {
+                serde_json::from_slice(&body).map_err(|_| Failure::Unavailable)?
+            }
+            _ => return Err(Failure::Unavailable),
+        };
         let body = json!({
             "username": current.username,
             "email": current.email,
