@@ -1983,7 +1983,7 @@ components:
         per:
           properties:
             value: { pattern: '^[1-9][0-9]{0,17}(?![\s\S])' }
-            unit: { enum: [EA, H] }
+            unit: { enum: [EA, H, LS] }
     Money:
       description: EUR amount with exactly two fractional digits.
       $ref: '../schemas/business-values-v1.json#/$defs/Money'
