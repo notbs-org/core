@@ -8,7 +8,7 @@ The manifest identifies a service by a publisher-controlled dotted name and a nu
 
 Optional `messaging` entries describe subjects, versions, delivery semantics and
 permissions. They grant no access. Never route a service endpoint from an unverified manifest.
-The [observer API](../../contracts/openapi/registry-observer-v1.yaml) covers one approved
+The [observer API](../../contracts/openapi/registry-v1.yaml) covers one approved
 bundle, not general deployment or registration.
 
 ## Semantic entity descriptor

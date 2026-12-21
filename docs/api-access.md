@@ -8,7 +8,7 @@ with an **API access** (OAuth 2.0 client credentials) instead of a person's acco
    `master-data.article.register`, `master-data.article-commercial.write` and
    `master-data.partner.read`. Releasing stays with people.
 2. In *Administration → API accesses* (or `POST /v1/admin/api-accesses`, see
-   [registry-access-v1](../contracts/openapi/registry-access-v1.yaml)) the administrator creates
+   [Registry API](../contracts/openapi/registry-v1.yaml)) the administrator creates
    the access with a name and that role. The secret is shown once; rotate it when it is lost.
    An API access never manages users or the platform.
 3. The system asks Keycloak for a token and calls the API with it and the company headers.

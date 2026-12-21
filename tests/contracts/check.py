@@ -900,7 +900,7 @@ def check_stock_purchasing(procurement):
     path = ROOT / "openapi/procurement-v1.yaml"
     example = load(ROOT / "examples/procurement/stock-purchasing-v1.json")
     proposal = api_validator(procurement, "ReorderProposal", path=path)
-    create = api_validator(procurement, "CreateOrderPurchaseDrafts", path=path)
+    create = api_validator(procurement, "CreateReorderPurchaseOrders", path=path)
     created = api_validator(procurement, "CreatedReorderPurchaseOrders", path=path)
     stated = api_validator(procurement, "CreateStatedPurchaseOrder", path=path)
     order = api_validator(procurement, "OrderPurchaseOrder", path=path)
@@ -1153,13 +1153,10 @@ for name in ("organizations", "users"):
 validate_url((ROOT / "openapi/manufacturing-v1.yaml").as_uri())
 check_measured_planning_contract(yaml.safe_load((ROOT / "openapi/manufacturing-v1.yaml").read_text()))
 validate_url((ROOT / "openapi/diagnostics-v1.yaml").as_uri())
-validate_url((ROOT / "openapi/registry-observer-v1.yaml").as_uri())
-validate_url((ROOT / "openapi/registry-workspace-attention-v1.yaml").as_uri())
-validate_url((ROOT / "openapi/registry-workspace-tasks-v1.yaml").as_uri())
-validate_url((ROOT / "openapi/registry-workspace-notifications-v1.yaml").as_uri())
-preferences_path = ROOT / "openapi/registry-workspace-preferences-v1.yaml"
-validate_url(preferences_path.as_uri())
-preferences = yaml.safe_load(preferences_path.read_text())
+registry_path = ROOT / "openapi/registry-v1.yaml"
+validate_url(registry_path.as_uri())
+registry_contract = yaml.safe_load(registry_path.read_text())
+preferences = registry_contract
 layout_change = api_validator(preferences, "Change")
 layout_example = preferences["components"]["schemas"]["Change"]["example"]
 layout_change.validate(layout_example)
@@ -1179,16 +1176,11 @@ for invalid in ({"actor": str(uuid4())}, {"expected_revision": -1}, {"expected_r
                 {"columns": ["sku", "sku"]}, {"columns": ["a" * 65]}, {"columns": ["sku\n"]},
                 {"columns": ["price $"]}, {"columns": [f"field{i}" for i in range(65)]}):
     assert not layout_change.is_valid(layout_example | invalid)
-validate_url((ROOT / "openapi/registry-workspace-proposals-v1.yaml").as_uri())
-access_path = ROOT / "openapi/registry-access-v1.yaml"
-validate_url(access_path.as_uri())
-access_contract = yaml.safe_load(access_path.read_text())
+access_contract = registry_contract
 for schema in ("Role", "User"):
     api_validator(access_contract, schema).validate(access_contract["components"]["schemas"][schema]["example"])
 assert not api_validator(access_contract, "RoleChange").is_valid({"name": "Buyer", "permissions": ["Not A Permission"]})
-model_admin_path = ROOT / "openapi/registry-workspace-models-v1.yaml"
-validate_url(model_admin_path.as_uri())
-model_admin = yaml.safe_load(model_admin_path.read_text())
+model_admin = registry_contract
 model_budget = api_validator(model_admin, "Budget")
 known_budget = {"currency": "EUR", "limit": "20.000000", "demo_ceiling": "20.000000",
                 "state": "known", "month": "2026-12", "spent": "12.000000",

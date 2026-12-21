@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.30.0
+  version: 1.31.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -1281,14 +1281,16 @@ paths:
       description: >
         Requires procurement.purchase-order.draft.write and the grants of the reorder
         proposal. Computes the proposal again and saves each proposed purchase order as a draft
-        for stock, in one transaction. If what is on order for a proposed article changed
-        meanwhile, nothing is saved (409); retry with a new command_id. The same actor retrying
-        the same command_id receives the original drafts (200). No supplier is contacted.
+        for stock, in one transaction. With supplier_id only that supplier's proposed purchase
+        order is saved and the others stay proposals, so each supplier can be drafted on its own.
+        If what is on order for a proposed article changed meanwhile, nothing is saved (409);
+        retry with a new command_id. The same actor retrying the same command_id receives the
+        original drafts (200). No supplier is contacted.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CreateOrderPurchaseDrafts' }
+            schema: { $ref: '#/components/schemas/CreateReorderPurchaseOrders' }
       responses:
         '200':
           description: Replay of the original command.
@@ -3419,8 +3421,11 @@ components:
             allOf:
               - { $ref: '#/components/schemas/OrderPart' }
               - type: object
-                required: [name, minimum_stock, available, on_order, waiting, reorder]
+                required: [article_id, name, minimum_stock, available, on_order, waiting, reorder]
                 properties:
+                  article_id:
+                    description: Master Data's ID of the article.
+                    oneOf: [{ $ref: '#/components/schemas/CanonicalId' }, { type: 'null' }]
                   name: { type: string, minLength: 1, maxLength: 200 }
                   minimum_stock: { $ref: '#/components/schemas/CountQuantity' }
                   available: { $ref: '#/components/schemas/CountQuantity' }
@@ -3611,6 +3616,15 @@ components:
       required: [command_id]
       properties:
         command_id: { $ref: '#/components/schemas/CanonicalId' }
+    CreateReorderPurchaseOrders:
+      type: object
+      additionalProperties: false
+      required: [command_id]
+      properties:
+        command_id: { $ref: '#/components/schemas/CanonicalId' }
+        supplier_id:
+          description: Draft only the proposed purchase order of this supplier.
+          $ref: '#/components/schemas/CanonicalId'
     CreatedOrderPurchaseDrafts:
       type: object
       additionalProperties: false

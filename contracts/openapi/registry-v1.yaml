@@ -1,0 +1,3317 @@
+openapi: 3.1.0
+info:
+  title: Not Another Business System — Registry
+  version: 1.0.0
+  description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
+    tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
+    Article observer. One contract for one service; each area is a tag.'
+security:
+- bearer: []
+tags:
+- name: Goals and proposals
+  description: 'Commands the assistant prepared in answer to a workspace goal (mode assistant_v1): a draft Sales
+    quotation, a Sales order from an accepted quotation, draft purchase orders for the missing parts of an order,
+    a goods receipt, a shipment, and applying a spreadsheet import that Master Data checked (goal field import_id,
+    the uploaded import the person selected; no model is involved), a stock correction for a counted article quantity,
+    recognized from the person''s words without a model, and booking a stock spreadsheet Inventory checked (goal
+    field stock_import_id), cancelling the open rest of a partly shipped Sales order, also recognized without a
+    model, and setting a Sales order''s delivery date to the date Procurement proposes from stock, open purchase
+    orders and lead times (recognized without a model from "When can we deliver order 42?"), and sending an issued
+    quotation or invoice to the customer or an issued purchase order to the supplier with its PDF from the company
+    mailbox (Documents). A goal answer carries the stored proposal in its proposal field; nothing is written to
+    an owner before it is confirmed. A proposal is bound to the verified tenant, organization and actor that asked;
+    any other caller gets 404. Confirming sends the stored owner request with the confirming person''s own bearer,
+    so the owner applies its own permission and validation checks; its answer is passed through, problems as the
+    owner''s application/problem+json. A proposal executes once: a repeated confirmation returns the recorded answer.
+    Pending proposals expire after 15 minutes and are kept for an hour after that. Errors of this API are application/problem+json.'
+- name: Attention and partner files
+  description: Workspace attention today and partner files
+- name: Tasks
+  description: 'The personal task list. Work belongs to an area (a role); a person can take an item over and it
+    stays visible to the whole area. Items are derived from the owners'' own lists with the caller''s token, so
+    a person only sees items of records they may read, and only steps they may do. Finishing the step in the system
+    closes the item. With one active person in an area (or when Registry does not manage users) everything open
+    there is simply "mine": no take-over, no absence handling. Absent people''s take-overs count as open in the
+    area again.'
+- name: Inbox
+  description: 'The workspace inbox: Inventory''s frozen material shortage alerts and derived notifications. Without
+    include=all, all operations require inventory.material-plan.read and manufacturing.plan.read in the selected
+    tenant and company. With include=all (list and count), any member of the company also gets what the Workspace
+    derives with their token from the open work of their areas and the owners'' logs (RecordNotification): nothing
+    is stored but their personal state, each occurrence has a stable id, and it leaves the inbox when it is no longer
+    true (e.g. the mail was processed, the order is ok again) or 30 days after it occurred. Shortages are included
+    when the projection is on and the caller may read them. Codes and who gets them: task.taken-over (someone took
+    over an item of your area; not to the taker), task.back-to-area (the person who took it over is absent; the
+    item is open in the area again), sales-order.blocked (to purchasing and sales) and sales-order.at-risk (to sales),
+    once per change of the order''s severity as Sales derives it (severity_since of record-stage-v1), mail.high-priority
+    (new mail analysed as high priority, to the mail''s area), export.finished (a tax-advisor export of sales or
+    supplier invoices, to whoever made it). Personal state is bound to the verified actor. Responses are non-cacheable.'
+- name: List columns
+  description: 'Registry stores ordered optional column IDs per verified tenant, organization, actor and list. Both
+    operations require membership in the selected scope and all permissions documented for the list. Platform permissions
+    are checked separately from company permissions. A saved empty array hides all optional columns. Required columns
+    are always displayed separately. To reset a layout, save the list''s default columns with the current revision.
+    Column IDs grant no access to business data. Responses use Cache-Control: no-store.'
+- name: Model administration
+  description: 'Private operator status for the existing Registry model routes and their
+
+    shared admission ledger, with a synthetic connection test. Requires the explicit scoped grant
+
+    `registry.workspace-model.admin` in the verified identity policy. When a
+
+    model section is loaded, the selected tenant and organization must also
+
+    match that section. Health, observer administration and business grants
+
+    do not imply this permission.'
+- name: Users, roles and API accesses
+  description: 'Registry manages who may do what in a company. The identity provider keeps the accounts (name, e-mail,
+    password, enabled); Registry keeps the roles and the role assignments per company. Every operation requires
+    registry.users.manage in the selected tenant and organization. A change applies to every owner within takes_effect_within_seconds:
+    Registry rewrites the managed principals file and the owners read it again, without new tokens. The predefined
+    roles (administrator, sales, purchasing, warehouse) ship with the release: unchanged they follow each release,
+    changed or new roles list the release''s permissions they were not saved with as new_permissions until they
+    are saved again. No change may take registry.users.manage from the last enabled user who has it (409). First
+    passwords are temporary, returned once and never again. Responses are not cacheable; errors are application/problem+json.
+    Labels of areas and permissions and the names of unchanged predefined roles follow Accept-Language (de or en,
+    the first of the two; English otherwise); a role name an administrator saved is returned as saved. API accesses
+    let other systems (for example a CAD or PDM system) use the API with the OAuth client credentials grant: The
+    identity provider keeps a confidential client per access, Registry gives its service account the access''s roles
+    in this company like a user''s, but never registry.users.manage or a platform permission. Its tokens carry the
+    same audience as a user''s and the access''s name as `name`, which services record as the actor.'
+- name: Observer
+  description: 'Backend-only proof for one SDK bundle and one host-approved tenant and
+
+    organization. All replies are no-store; errors have empty bodies.
+
+    Management requires registry.observer.manage and the approved operator
+
+    actor. Discovery requires registry.observer.discover. A verified grant
+
+    in another scope never exposes the registration.
+
+    No response authorizes runtime activation or materializes a broker grant.'
+paths:
+  /v1/workspace/goals:
+    post:
+      operationId: evaluateWorkspaceGoal
+      description: 'Answers follow Accept-Language (de or en), else the language of the question; an assistant answer''s
+        tables (result and the data of each step) carry column labels in that language and no ID column that a business
+        number column already names (see assistant-tools-v1 Table). By default the response is one JSON answer or
+        a problem. Explicitly accepting text/event-stream selects a 200 event stream. Each permitted model tool
+        call emits a step before work and a matching step on completion, in order. Progress contains no prompts,
+        arguments or record data. One terminal result carries the same JSON answer as a normal request, or error
+        carries its problem document. Deterministic requests need only a terminal event. Closing the stream cancels
+        further calls. Clients display unfamiliar step kinds as generic work.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - text
+              properties:
+                text:
+                  type: string
+                mode:
+                  enum:
+                  - article_search_v1
+                  - article_evidence_v1
+                  - assistant_v1
+                allow_model:
+                  type: boolean
+                  default: false
+                session_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: A single goal result or server-sent events with JSON data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GoalResult'
+            text/event-stream:
+              schema:
+                type: string
+              x-events:
+                step:
+                  $ref: '#/components/schemas/GoalStep'
+                result:
+                  $ref: '#/components/schemas/GoalResult'
+                error:
+                  $ref: '#/components/schemas/GoalProblem'
+        default:
+          $ref: '#/components/responses/GoalProblemResponse'
+      tags:
+      - Goals and proposals
+  /v1/workspace/proposals/{proposalId}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getWorkspaceProposal
+      responses:
+        '200':
+          description: The proposal and its status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '400':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '401':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '404':
+          $ref: '#/components/responses/GoalProblemResponse'
+      tags:
+      - Goals and proposals
+    delete:
+      operationId: cancelWorkspaceProposal
+      description: Cancels a pending proposal; cancelling again is a no-op.
+      responses:
+        '204':
+          description: Cancelled
+        '400':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '401':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '404':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '409':
+          $ref: '#/components/responses/GoalProblemResponse'
+      tags:
+      - Goals and proposals
+  /v1/workspace/proposals/{proposalId}/confirmation:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/ProposalId'
+    post:
+      operationId: confirmWorkspaceProposal
+      description: 'Sends the stored owner request. 201 or 200 is the owner''s success (200 also for a repeated
+        confirmation, with replayed true). 403, 404, 409, 422 and other client errors from the owner are its own
+        problem bodies and final for the proposal. 409 from this API means cancelled or being confirmed, 410 expired.
+        503 means the outcome is unknown; confirming again sends the same command ID, which the owner applies at
+        most once.
+
+        '
+      responses:
+        '200':
+          description: The recorded answer of an earlier confirmation, or the owner's replay.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Confirmed'
+        '201':
+          description: The owner executed the command.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Confirmed'
+        '400':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '401':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '403':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '404':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '409':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '410':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '422':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '429':
+          $ref: '#/components/responses/GoalProblemResponse'
+        '503':
+          $ref: '#/components/responses/GoalProblemResponse'
+      tags:
+      - Goals and proposals
+  /v1/workspace/attention-today:
+    get:
+      operationId: getWorkspaceAttentionToday
+      description: 'Requires procurement.purchase-order.read. The same read as the assistant''s attention_today
+        tool. Covers issued or partly received purchase orders only. Overdue means the confirmed date (otherwise
+        the expected date) has passed in UTC. Unconfirmed means no supplier confirmation. Counts may overlap. Apply
+        each filter separately to GET /v1/procurement/order-purchase-orders in the same scope.
+
+        '
+      parameters:
+      - in: header
+        name: X-Nabs-Tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: X-Nabs-Organization
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Both counts, including zeros. No partial results.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    minItems: 2
+                    maxItems: 2
+                    prefixItems:
+                    - type: object
+                      additionalProperties: false
+                      required:
+                      - key
+                      - count
+                      - filter
+                      properties:
+                        key:
+                          const: overdue_purchase_orders
+                        count:
+                          type: integer
+                          minimum: 0
+                        filter:
+                          const:
+                            overdue: true
+                    - type: object
+                      additionalProperties: false
+                      required:
+                      - key
+                      - count
+                      - filter
+                      properties:
+                        key:
+                          const: unconfirmed_purchase_orders
+                        count:
+                          type: integer
+                          minimum: 0
+                        filter:
+                          const:
+                            unconfirmed: true
+        '400':
+          $ref: '#/components/responses/AttentionProblem'
+        '401':
+          $ref: '#/components/responses/AttentionProblem'
+        '403':
+          $ref: '#/components/responses/AttentionProblem'
+        '429':
+          $ref: '#/components/responses/AttentionProblem'
+        '503':
+          $ref: '#/components/responses/AttentionProblem'
+      tags:
+      - Attention and partner files
+  /v1/workspace/partners/{partnerId}/file:
+    get:
+      operationId: getWorkspacePartnerFile
+      description: 'Requires master-data.partner.read. The customer or supplier file: what is going on with one
+        business partner right now and what needs doing. Put together on each request from the owners'' own APIs
+        with the caller''s token; nothing is stored and nothing is booked. For a customer Sales supplies quotations
+        (sales.quotation.read), orders and deliveries with the order board''s late or at-risk orders (sales.order.read)
+        and invoices (sales.invoice.read); for a supplier Procurement supplies purchase orders (procurement.purchase-order.read)
+        and supplier invoices (procurement.supplier-invoice.read), Inventory the goods receipts of the latest 20
+        received purchase orders (inventory.reservation.read); Documents supplies the mail (documents.mail.read).
+        A part the caller may not read, or that cannot be read right now, is left out and named in omitted, never
+        read another way. Figures: revenue (net invoiced, per year, current and previous), open_items, open_orders,
+        open_quotations, open_purchase_orders (with overdue, and outstanding: the net value of article lines not
+        received yet), delivery_reliability (received purchase orders whose last goods receipt came on or before
+        the confirmed or expected date: count of of, percent) and open_supplier_invoices. Exceptions come first,
+        most severe first, each with the record and the next step; a customer order shows each reason the order
+        board names for it. An open purchase order the supplier confirmed later than first expected, for a customer
+        order whose delivery date it misses (the order read with sales.order.read; named without it when that read
+        fails), is an announced delay. Entries are newest first and paged with before.
+
+        '
+      parameters:
+      - in: header
+        name: X-Nabs-Tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: X-Nabs-Organization
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: partnerId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 30
+      - in: query
+        name: before
+        description: next_before of the previous page.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The partner file
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - partner
+                - figures
+                - exceptions
+                - entries
+                - next_before
+                - omitted
+                properties:
+                  partner:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - id
+                    - code
+                    - name
+                    - roles
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      code:
+                        type: string
+                      name:
+                        type: string
+                      roles:
+                        type: array
+                        items:
+                          type: string
+                  figures:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                      - key
+                      properties:
+                        key:
+                          enum:
+                          - revenue
+                          - open_items
+                          - open_orders
+                          - open_quotations
+                          - open_purchase_orders
+                          - delivery_reliability
+                          - open_supplier_invoices
+                        year:
+                          type: integer
+                        count:
+                          type: integer
+                          minimum: 0
+                        amounts:
+                          description: One sum per currency.
+                          type: array
+                          items:
+                            $ref: ../schemas/business-values-v1.json#/$defs/Money
+                        overdue:
+                          type: integer
+                          minimum: 0
+                        outstanding:
+                          description: Open purchase orders only, one sum per currency.
+                          type: array
+                          items:
+                            $ref: ../schemas/business-values-v1.json#/$defs/Money
+                        of:
+                          type: integer
+                          minimum: 0
+                        percent:
+                          type: integer
+                          minimum: 0
+                          maximum: 100
+                  exceptions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                      - severity
+                      - record
+                      - title
+                      properties:
+                        severity:
+                          enum:
+                          - info
+                          - warning
+                          - problem
+                        record:
+                          $ref: ../schemas/record-timeline-v1.json#/$defs/RecordRef
+                        title:
+                          $ref: '#/components/schemas/AttentionTitle'
+                        next:
+                          $ref: '#/components/schemas/AttentionTitle'
+                        due:
+                          type: string
+                          format: date
+                  entries:
+                    type: array
+                    items:
+                      $ref: ../schemas/record-timeline-v1.json#/$defs/Entry
+                  next_before:
+                    description: Pass as before for older entries; null on the last page.
+                    type:
+                    - string
+                    - 'null'
+                  omitted:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                      - section
+                      - reason
+                      - text
+                      properties:
+                        section:
+                          enum:
+                          - quotations
+                          - orders
+                          - invoices
+                          - purchase_orders
+                          - goods_receipts
+                          - supplier_invoices
+                          - mail
+                        reason:
+                          enum:
+                          - denied
+                          - unavailable
+                        text:
+                          type: string
+                          description: Plain English.
+        '400':
+          $ref: '#/components/responses/AttentionProblem'
+        '401':
+          $ref: '#/components/responses/AttentionProblem'
+        '403':
+          $ref: '#/components/responses/AttentionProblem'
+        '404':
+          $ref: '#/components/responses/AttentionProblem'
+        '429':
+          $ref: '#/components/responses/AttentionProblem'
+        '503':
+          $ref: '#/components/responses/AttentionProblem'
+      tags:
+      - Attention and partner files
+  /v1/workspace/tasks:
+    get:
+      operationId: listMyTasks
+      description: 'Any member of the company. Reads, with the caller''s token and only where the caller holds the
+        read permission and a permission of the step: new mail (documents.mail.process), quotations to issue or
+        convert, orders to confirm, blocked or at risk (the order board), open purchase orders (unconfirmed, overdue,
+        goods expected within two days), supplier invoices to check or pay, overdue customer invoices, and the caller''s
+        pending assistant proposals. An item is in the caller''s area when they hold its default role or an own
+        role with the step''s permission; administrators stand in only where nobody else is present. Sorted by severity,
+        then due date. A list that could not be read is named in incomplete. Reads never write.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      responses:
+        '200':
+          description: The caller's tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - mine
+                - unowned
+                - others
+                - shared
+                - me
+                - incomplete
+                properties:
+                  mine:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Shown'
+                    description: Taken over by me
+                    and everything of areas I work alone.: null
+                  unowned:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Shown'
+                    description: Open in a shared area of mine.
+                  others:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Shown'
+                    description: Taken over by a present colleague in my areas.
+                  shared:
+                    type: boolean
+                    description: Any of my items is in a shared area; show take-over and absence.
+                  me:
+                    $ref: '#/components/schemas/Absence'
+                  incomplete:
+                    type: array
+                    items:
+                      type: string
+                      enum:
+                      - mail
+                      - quotations
+                      - orders
+                      - purchase-orders
+                      - supplier-invoices
+                      - sales-invoices
+        '400':
+          description: A query string or invalid scope
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Not a member of this company
+        '429':
+          description: Too many concurrent workspace requests
+        '503':
+          description: Users or take-overs unavailable
+      tags:
+      - Tasks
+  /v1/workspace/tasks/{id}/take-over:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: takeOverTask
+      description: 'The caller does this item now ("Übernommen von …"); also from a colleague. The item must be
+        one of the caller''s current items in a shared area; the name is the token''s display name. Take-overs of
+        steps that were done meanwhile are forgotten.
+
+        '
+      responses:
+        '200':
+          description: The item, now in mine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shown'
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Not a member, or the step's permission is missing
+        '404':
+          description: No such open item for the caller
+        '409':
+          description: 'Nothing to take over: nobody else works this area'
+        '503':
+          description: Take-overs unavailable
+      tags:
+      - Tasks
+    delete:
+      operationId: releaseTask
+      description: Back to the area. The person who took it over, or a user administrator (registry.users.manage).
+        Idempotent.
+      responses:
+        '204':
+          description: Released, or not taken over
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Taken over by someone else
+        '404':
+          description: Not an item id
+        '503':
+          description: Take-overs unavailable
+      tags:
+      - Tasks
+  /v1/workspace/tasks/taken-over:
+    get:
+      operationId: listTakenOver
+      description: 'Who took over open steps of records of one kind, for boards and record files (the record-stage-v1
+        assignee). Requires the kind''s read permission (e.g. sales.order.read). Absent people are left out. A take-over
+        can outlive its step until the next take-over command; readers check that kind is the record''s current
+        step.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - in: query
+        name: record_kind
+        required: true
+        schema:
+          type: string
+          enum:
+          - sales-order
+          - sales-quotation
+          - sales-invoice
+          - order-purchase-order
+          - supplier-invoice
+          - mail
+      responses:
+        '200':
+          description: Take-overs
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - task
+                      - kind
+                      - record_kind
+                      - record_id
+                      - taken_over_by
+                      properties:
+                        task:
+                          type: string
+                        kind:
+                          type: string
+                        record_kind:
+                          type: string
+                        record_id:
+                          type: string
+                          format: uuid
+                        taken_over_by:
+                          $ref: ../schemas/work-item-v1.json#/$defs/TakenOver
+        '400':
+          description: Unknown record kind
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Missing the record kind's read permission
+        '503':
+          description: Take-overs unavailable
+      tags:
+      - Tasks
+  /v1/workspace/absence:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getMyAbsence
+      description: Any member. Whether the caller is marked absent today.
+      responses:
+        '200':
+          description: The caller's absence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Absence'
+        '403':
+          description: Not a member of this company
+      tags:
+      - Tasks
+    put:
+      operationId: setMyAbsence
+      description: Any member marks themselves absent (optionally until a day) or back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AbsenceChange'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Absence'
+                - type: object
+                  required:
+                  - user_id
+                  properties:
+                    user_id:
+                      type: string
+                      format: uuid
+        '403':
+          description: Not a member of this company
+        '422':
+          description: Invalid or past until, or until without absent
+        '503':
+          description: Absences unavailable
+      tags:
+      - Tasks
+  /v1/workspace/absences:
+    get:
+      operationId: listAbsences
+      description: Any member. Who in the company is absent today.
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      responses:
+        '200':
+          description: Absent people
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - user_id
+                      - until
+                      properties:
+                        user_id:
+                          type: string
+                          format: uuid
+                        until:
+                          oneOf:
+                          - type: string
+                            format: date
+                          - type: 'null'
+        '403':
+          description: Not a member of this company
+      tags:
+      - Tasks
+  /v1/admin/users/{userId}/absence:
+    put:
+      operationId: setUserAbsence
+      description: Requires registry.users.manage. Marks a member of the company absent or back.
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AbsenceChange'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Absence'
+        '403':
+          description: Missing registry.users.manage
+        '404':
+          description: Not a member of this company, or users are not managed here
+        '422':
+          description: Invalid or past until, or until without absent
+        '503':
+          description: Absences unavailable
+      tags:
+      - Tasks
+  /v1/workspace/notifications:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listWorkspaceNotifications
+      description: 'Newest occurrence first to millisecond precision, breaking ties by descending notification ID.
+        Follow nextCursor with the same scope. Pages are live and can change on expiry or arrival of events; a cursor
+        grants no access. Empty means no retained alerts on this page of the caught-up projection.
+
+        '
+      parameters:
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 25
+      - in: query
+        name: cursor
+        schema:
+          $ref: '#/components/schemas/Cursor'
+      - $ref: '#/components/parameters/Include'
+      responses:
+        '200':
+          description: A page of retained alerts and the caller's personal state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          description: Invalid scope selector or query
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Missing grant or outside the inbox's configured company
+        '429':
+          description: Too many concurrent inbox requests
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      tags:
+      - Inbox
+  /v1/workspace/notifications/count:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: countWorkspaceNotifications
+      parameters:
+      - $ref: '#/components/parameters/Include'
+      responses:
+        '200':
+          description: Total and unread counts among up to the 1,000 most recent retained alerts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Count'
+        '400':
+          description: Invalid scope selector
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Missing grant or outside the inbox's configured company
+        '429':
+          description: Too many concurrent inbox requests
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      tags:
+      - Inbox
+  /v1/workspace/notifications/{notificationId}/state:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - in: path
+      name: notificationId
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    put:
+      operationId: advanceWorkspaceNotificationState
+      description: 'Idempotently advances only the verified caller''s state from unread to read or acknowledged,
+        of a shortage or of a notification derived for the caller. Acknowledgment implies read; a later read cannot
+        undo acknowledgment. This does not resolve a shortage or update an owner record.
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - state
+              properties:
+                state:
+                  enum:
+                  - read
+                  - acknowledged
+      responses:
+        '204':
+          description: Personal state advanced or already at the requested state or higher
+        '400':
+          description: Invalid scope selector, notification ID or JSON
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Missing grant or outside the inbox's configured company
+        '404':
+          description: No retained notification with this ID in the verified scope
+        '408':
+          description: Deadline reading the request body
+        '413':
+          description: Request body exceeds 256 bytes
+        '415':
+          description: Expected JSON content type
+        '422':
+          description: Unsupported state or request shape
+        '429':
+          description: Too many concurrent inbox requests
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      tags:
+      - Inbox
+  /v1/workspace/preferences/{key}:
+    parameters:
+    - in: header
+      name: X-Nabs-Tenant
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: header
+      name: X-Nabs-Organization
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: key
+      required: true
+      schema:
+        $ref: '#/components/schemas/ListKey'
+    get:
+      operationId: readWorkspaceListPreference
+      description: Returns only a saved layout. Reading never creates defaults.
+      responses:
+        '200':
+          $ref: '#/components/responses/Saved'
+        '400':
+          description: Invalid scope selector or unknown list
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: No grant for this list in the selected scope
+        '404':
+          description: No layout saved for this actor and list in this scope
+        '503':
+          description: Layout could not be read
+      tags:
+      - List columns
+    put:
+      operationId: saveWorkspaceListPreference
+      description: 'Send expected_revision 0 to create, otherwise send the last revision read. Each successful save
+        increments the revision by one.
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Change'
+      responses:
+        '200':
+          $ref: '#/components/responses/Saved'
+        '400':
+          description: Invalid scope selector, unknown list or malformed JSON
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: No grant for this list in the selected scope
+        '408':
+          description: Request body timed out
+        '409':
+          description: Revision mismatch. Read the current layout before saving again.
+        '413':
+          description: Body exceeds 8192 bytes
+        '415':
+          description: JSON content type required
+        '422':
+          description: Invalid request shape, revision or columns
+        '503':
+          description: Save could not be confirmed. Read again before retrying.
+      tags:
+      - List columns
+  /v1/admin/workspace-models:
+    get:
+      operationId: getWorkspaceModelStatus
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      responses:
+        '200':
+          description: Effective runtime configuration and admission ledger status. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '400':
+          description: Missing, duplicate or invalid scope header.
+        '401':
+          description: Missing or invalid access token.
+        '403':
+          description: Principal lacks the explicit grant in this scope or does not match the effective model scope.
+        '503':
+          description: Status read is temporarily unavailable.
+      tags:
+      - Model administration
+  /v1/admin/workspace-models/policy:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getWorkspaceModelPolicy
+      description: Reads the assistant routing policy and redacted host profile inventory. Requires the scoped admin
+        grant and host opt-in.
+      responses:
+        '200':
+          description: Saved and active routing, plus available profiles. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400':
+          description: Missing or invalid scope header.
+        '401':
+          description: Missing or invalid access token.
+        '403':
+          description: Missing admin grant or scope does not match the loaded model scope.
+        '409':
+          description: Editable assistant policy is not enabled in the host file.
+        '503':
+          description: Durable policy read unavailable. Editable model execution fails closed.
+      tags:
+      - Model administration
+    put:
+      operationId: replaceWorkspaceModelPolicy
+      description: 'Explicitly replaces the entire scoped policy. Requires both the admin grant and
+
+        `registry.workspace-model.policy.write`. Only host-provisioned compatible mock
+
+        profiles can be selected. A successful write is durable and applies to subsequent
+
+        assistant requests without a restart; an in-flight request can finish on its
+
+        previously selected route. Roll back by replacing the policy using the latest revision.
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplacePolicy'
+      responses:
+        '200':
+          description: Committed saved and active routing, plus available profiles. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400':
+          description: Missing or invalid scope header or malformed command, including an unknown role or field.
+        '401':
+          description: Missing or invalid access token.
+        '403':
+          description: Missing admin or write grant, or scope does not match the loaded model scope.
+        '408':
+          description: Request body did not complete before the input deadline; no write ran.
+        '409':
+          description: Stale revision (including a changed host configuration) or editable assistant policy is not
+            enabled.
+        '413':
+          description: Body exceeds the 2 KiB limit.
+        '415':
+          description: An application/json content type is required.
+        '422':
+          description: Unknown or incompatible profile, invalid profile ID, or enabled policy without an assistant
+            route.
+        '503':
+          description: Durable operation unavailable or commit could not be confirmed. Read back before retrying.
+      tags:
+      - Model administration
+  /v1/admin/workspace-models/{role}/connection-test:
+    post:
+      operationId: testWorkspaceModelConnection
+      description: 'Makes one bounded request to an effective, explicitly marked, free,
+
+        credential-free loopback mock. It sends fixed synthetic content without
+
+        caller identity, scope or business data. This never updates configuration
+
+        or the ledger and never tries an upstream or fallback provider. Send an
+
+        empty body. The limit is one in-flight test and one start per five seconds
+
+        per Registry process.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - in: path
+        name: role
+        required: true
+        schema:
+          $ref: '#/components/schemas/ModelRole'
+      responses:
+        '200':
+          description: Redacted observation from the attempt. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - observation
+                properties:
+                  observation:
+                    enum:
+                    - responded
+                    - unavailable
+                    - timed_out
+                    - rejected
+        '400':
+          description: Missing or invalid scope header, unrecognized role, or nonempty body.
+        '401':
+          description: Missing or invalid access token.
+        '403':
+          description: Principal lacks the explicit grant in this scope or does not match the effective model scope.
+        '408':
+          description: Request body did not complete before the input deadline; no test ran.
+        '409':
+          description: The role has no usable, eligible loopback mock.
+        '429':
+          description: A test is in progress or the process-wide cooldown has not elapsed.
+        '503':
+          description: The effective editable policy could not be read.
+      tags:
+      - Model administration
+  /v1/admin/permissions:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/AcceptLanguage'
+    get:
+      operationId: listAccessPermissions
+      responses:
+        '200':
+          description: The permissions of this release by business area, in business wording.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - areas
+                - takes_effect_within_seconds
+                properties:
+                  areas:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Area'
+                  takes_effect_within_seconds:
+                    $ref: '#/components/schemas/Effect'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/roles:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/AcceptLanguage'
+    get:
+      operationId: listAccessRoles
+      responses:
+        '200':
+          description: Predefined roles in release order, then the company's own roles by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - roles
+                properties:
+                  roles:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Role'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+    post:
+      operationId: createAccessRole
+      description: Create a role, also to copy one (send its permissions with a new name).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChange'
+      responses:
+        '201':
+          description: The new role.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/roles/{roleId}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/AcceptLanguage'
+    - $ref: '#/components/parameters/RoleId'
+    put:
+      operationId: changeAccessRole
+      description: 'Replace a role''s name and permissions. Saving acknowledges every permission of this release;
+        a changed predefined role no longer follows later releases.
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChange'
+      responses:
+        '200':
+          description: The changed role.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+    delete:
+      operationId: deleteAccessRole
+      description: Delete a role of the company that no user has. Predefined roles cannot be deleted.
+      responses:
+        '204':
+          description: Deleted.
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/users:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listAccessUsers
+      responses:
+        '200':
+          description: Every person with an account, with their roles in this company.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - users
+                - takes_effect_within_seconds
+                properties:
+                  users:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/User'
+                  takes_effect_within_seconds:
+                    $ref: '#/components/schemas/Effect'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+    post:
+      operationId: addAccessUser
+      description: 'Create the account with a temporary first password and give it roles. Only the e-mail address
+        is required; without names, lists show the e-mail address.
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - email
+              properties:
+                first_name:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 100
+                  description: Blank means none.
+                last_name:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 100
+                  description: Blank means none.
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                roles:
+                  $ref: '#/components/schemas/RoleIds'
+            example:
+              first_name: Max
+              last_name: Muster
+              email: max.muster@example.com
+              roles:
+              - purchasing
+      responses:
+        '201':
+          description: The user and the first password, shown only this once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - user
+                - first_password
+                - takes_effect_within_seconds
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+                  first_password:
+                    $ref: '#/components/schemas/FirstPassword'
+                  takes_effect_within_seconds:
+                    $ref: '#/components/schemas/Effect'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/users/{userId}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/UserId'
+    delete:
+      operationId: removeAccessUser
+      description: Remove the person's roles in every company and delete the account.
+      responses:
+        '204':
+          description: Removed.
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/users/{userId}/roles:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/UserId'
+    put:
+      operationId: setAccessUserRoles
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - roles
+              properties:
+                roles:
+                  $ref: '#/components/schemas/RoleIds'
+      responses:
+        '200':
+          description: The user with the new roles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/users/{userId}/disable:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/UserId'
+    post:
+      operationId: disableAccessUser
+      description: Take every grant away, block the sign-in and end the person's sessions.
+      responses:
+        '204':
+          description: Disabled.
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/users/{userId}/enable:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/UserId'
+    post:
+      operationId: enableAccessUser
+      responses:
+        '204':
+          description: Enabled.
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/users/{userId}/password-reset:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/UserId'
+    post:
+      operationId: resetAccessUserPassword
+      description: Set a new temporary password and end the person's sessions.
+      responses:
+        '200':
+          description: The new first password, shown only this once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - first_password
+                properties:
+                  first_password:
+                    $ref: '#/components/schemas/FirstPassword'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/api-accesses:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listApiAccesses
+      responses:
+        '200':
+          description: The company's API accesses by name, never with a secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - api_accesses
+                - token_url
+                - takes_effect_within_seconds
+                properties:
+                  api_accesses:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApiAccess'
+                  token_url:
+                    $ref: '#/components/schemas/TokenUrl'
+                  takes_effect_within_seconds:
+                    $ref: '#/components/schemas/Effect'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+    post:
+      operationId: createApiAccess
+      description: 'Create the client with at least one of the company''s roles. The secret is returned only this
+        once; a lost secret is replaced with rotateApiAccessSecret. A company has at most 50 API accesses with distinct
+        names (409).
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - name
+              - roles
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
+                roles:
+                  $ref: '#/components/schemas/RoleIds'
+            example:
+              name: CAD import
+              roles:
+              - cad-import
+      responses:
+        '201':
+          description: The API access and its secret, shown only this once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - api_access
+                - client_secret
+                - token_url
+                - takes_effect_within_seconds
+                properties:
+                  api_access:
+                    $ref: '#/components/schemas/ApiAccess'
+                  client_secret:
+                    $ref: '#/components/schemas/ClientSecret'
+                  token_url:
+                    $ref: '#/components/schemas/TokenUrl'
+                  takes_effect_within_seconds:
+                    $ref: '#/components/schemas/Effect'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/api-accesses/{accessId}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/AccessId'
+    delete:
+      operationId: deleteApiAccess
+      description: Take the grants away and delete the client; its tokens stop working within takes_effect_within_seconds.
+      responses:
+        '204':
+          description: Deleted.
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/admin/api-accesses/{accessId}/secret:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/AccessId'
+    post:
+      operationId: rotateApiAccessSecret
+      description: A new secret, shown only this once; the old one stops working at once. Tokens already issued
+        stay valid until they expire.
+      responses:
+        '200':
+          description: The new secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - api_access
+                - client_secret
+                - token_url
+                properties:
+                  api_access:
+                    $ref: '#/components/schemas/ApiAccess'
+                  client_secret:
+                    $ref: '#/components/schemas/ClientSecret'
+                  token_url:
+                    $ref: '#/components/schemas/TokenUrl'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/registry/observer:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: discoverArticleObserver
+      responses:
+        '200':
+          description: Metadata for an observer with active intent. This does not indicate a running observer. Bundle
+            references are not registry HTTP routes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - publisherId
+                - bundleSha256
+                - manifest
+                properties:
+                  publisherId:
+                    type: string
+                    description: Publisher identity attested in trusted host approval.
+                  bundleSha256:
+                    $ref: '#/components/schemas/BundleSha256'
+                  manifest:
+                    $ref: '#/components/schemas/Manifest'
+        '404':
+          description: No active bundle in the authorized scope.
+        default:
+          $ref: '#/components/responses/Error'
+      tags:
+      - Observer
+  /v1/registry/observer/registration:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getArticleObserverRegistration
+      responses:
+        '200':
+          $ref: '#/components/responses/Registration'
+        '404':
+          description: No registration.
+        default:
+          $ref: '#/components/responses/Error'
+      tags:
+      - Observer
+    post:
+      operationId: registerArticleObserver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - publisherId
+              - bundleSha256
+              - bundleIndex
+              - files
+              properties:
+                publisherId:
+                  type: string
+                  description: Must match the independently vetted publisher in host approval.
+                bundleSha256:
+                  $ref: '#/components/schemas/BundleSha256'
+                bundleIndex:
+                  type: string
+                  description: Verbatim UTF-8 text of the SDK bundle-v1.json (including final newline).
+                files:
+                  type: array
+                  minItems: 6
+                  maxItems: 6
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - path
+                    - contents
+                    properties:
+                      path:
+                        type: string
+                        description: Unique inventory key from the reviewed index.
+                      contents:
+                        type: string
+                        description: Verbatim UTF-8 text of the corresponding file.
+      responses:
+        '201':
+          $ref: '#/components/responses/Registration'
+        '200':
+          $ref: '#/components/responses/Registration'
+        '409':
+          description: The scope already has a registration under different immutable provenance.
+        '422':
+          description: Invalid body fields, unsupported digest or bytes outside the reviewed inventory.
+        default:
+          $ref: '#/components/responses/Error'
+      tags:
+      - Observer
+  /v1/registry/observer/activate:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: activateArticleObserverDiscovery
+      requestBody:
+        $ref: '#/components/requestBodies/Change'
+      responses:
+        '200':
+          $ref: '#/components/responses/Registration'
+        '404':
+          description: No registration.
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+      tags:
+      - Observer
+  /v1/registry/observer/deactivate:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: deactivateArticleObserverDiscovery
+      requestBody:
+        $ref: '#/components/requestBodies/Change'
+      responses:
+        '200':
+          $ref: '#/components/responses/Registration'
+        '404':
+          description: No registration.
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Error'
+      tags:
+      - Observer
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Tenant:
+      in: header
+      name: X-Nabs-Tenant
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Organization:
+      in: header
+      name: X-Nabs-Organization
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProposalId:
+      in: path
+      name: proposalId
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskId:
+      in: path
+      name: id
+      required: true
+      description: The item id, <kind>:<record id>.
+      schema:
+        type: string
+    Include:
+      in: query
+      name: include
+      description: all adds the derived notifications (RecordNotification); without it only shortages, as in 1.0.
+      schema:
+        enum:
+        - all
+    AcceptLanguage:
+      in: header
+      name: Accept-Language
+      required: false
+      description: de for German labels and predefined role names; English otherwise.
+      schema:
+        type: string
+        example: de-DE,de;q=0.9,en;q=0.8
+    RoleId:
+      in: path
+      name: roleId
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    AccessId:
+      in: path
+      name: accessId
+      required: true
+      description: The API access's id, which is the subject and actor of its tokens.
+      schema:
+        type: string
+        format: uuid
+    UserId:
+      in: path
+      name: userId
+      required: true
+      description: The identity provider's user ID, which is also the actor ID.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    GoalProblemResponse:
+      description: RFC 9457 problem details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/GoalProblem'
+    AttentionProblem:
+      description: RFC 9457 problem details.
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required:
+            - type
+            - title
+            - status
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+    Unavailable:
+      description: 'Inbox disabled, waiting on broker catch-up, or the broker or durable projection could not be
+        verified. Treat this as unavailable; do not render an empty inbox or zero count.
+
+        '
+    Saved:
+      description: Saved layout and revision
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Layout'
+    Problem:
+      description: A problem document.
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required:
+            - status
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+    Registration:
+      description: Persisted registration and desired lifecycle state. Re-registering the exact bundle returns the
+        existing record without changing its phase.
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+            - revision
+            - phase
+            - manifest
+            properties:
+              revision:
+                type: string
+                format: uuid
+              phase:
+                type: string
+                enum:
+                - registered
+                - active
+                - inactive
+                description: Desired discovery state. Only active exposes metadata. No phase grants runtime access.
+              manifest:
+                $ref: '#/components/schemas/Manifest'
+              publisherId:
+                type: string
+                description: Immutable publisher identity recorded at registration from trusted host approval.
+              bundleSha256:
+                $ref: '#/components/schemas/BundleSha256'
+              observedState:
+                type: string
+                const: unknown
+                description: Registry does not observe process, readiness or broker grant state.
+              runtimeBlocker:
+                type: string
+                const: organization_isolation_unavailable
+                description: 'Present for active intent. External runtime activation and grant
+
+                  materialization are refused because Article Registered v1 uses a
+
+                  tenant subject and cannot separate organizations at delivery.
+
+                  Absence of this field never authorizes runtime access.
+
+                  '
+            not:
+              required:
+              - grantPlan
+            if:
+              properties:
+                phase:
+                  const: active
+            then:
+              required:
+              - runtimeBlocker
+            else:
+              not:
+                required:
+                - runtimeBlocker
+    Conflict:
+      description: Stale revision or transition not permitted from current phase. Read registration to reconcile.
+    Error:
+      description: '400 invalid scope headers or malformed JSON; 401 unverified bearer
+
+        identity; 403 wrong grant, approved operator, management scope or
+
+        publisher; 408 body timeout; 413 body exceeds 64 KiB; 415 wrong media
+
+        type; 422 invalid fields; 503 registry state unavailable.
+
+        '
+  schemas:
+    GoalProblem:
+      type: object
+      required:
+      - type
+      - title
+      - status
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+    GoalStep:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - kind
+      - state
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,40}$
+          description: Stable within one goal.
+        kind:
+          enum:
+          - search_articles
+          - search_partners
+          - read_documents
+          - read_orders
+          - read_stock
+          - read_purchases
+          - prepare_proposal
+          - working
+        state:
+          enum:
+          - running
+          - done
+        count:
+          type: integer
+          minimum: 0
+          description: Matches returned or distinct documents read when known.
+    GoalResult:
+      type: object
+      required:
+      - kind
+      properties:
+        kind:
+          enum:
+          - answer
+          - no_match
+          - article_evidence
+          - no_stock_evidence
+          - clarification
+          - assistant_answer
+          - supplier_quote_review
+        message:
+          type: string
+          description: Safe guidance when the assistant could not validate the requested read or its evidence.
+        proposal:
+          $ref: '#/components/schemas/Proposal'
+    Proposal:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - command
+      - status
+      - summary
+      - details
+      - request
+      - permission
+      - expires_at
+      - confirm
+      properties:
+        id:
+          type: string
+          format: uuid
+        command:
+          enum:
+          - sales_quotation
+          - sales_order_from_quotation
+          - purchase_order_drafts
+          - goods_receipt
+          - shipment
+          - master_data_import
+          - stock_correction
+          - stock_import
+          - order_remainder_cancellation
+          - order_delivery_date
+          - reorder_purchase_orders
+          - stock_purchase_order
+          - quotation_mail
+          - invoice_mail
+          - purchase_order_mail
+          - add_user
+          - set_user_roles
+          - supplier_confirmation
+        status:
+          enum:
+          - pending
+          - expired
+          - confirming
+          - confirmed
+          - rejected
+          - cancelled
+        summary:
+          type: string
+          description: What confirming does, in the language of the question.
+        details:
+          type: object
+          description: The facts of the summary as the owners reported them. A supplier_confirmation includes purchase_order.purchase_order_number,
+            supplier, and lines with line_id, supplier_article_number and both ordered and confirmed terms (delivery_date,
+            quantity, unit_price). A quotation or order prepared from a received mail includes mail.id; confirming
+            it ties that mail to the new record (Documents' assign, with the confirming person's credentials).
+        request:
+          type: object
+          additionalProperties: false
+          required:
+          - service
+          - method
+          - path
+          - body
+          description: The exact owner request. Registry changes require registry.users.manage and are dispatched
+            once. Role changes replace the reviewed set and reject intervening edits.
+          properties:
+            service:
+              enum:
+              - sales
+              - procurement
+              - inventory
+              - master-data
+              - documents
+              - registry
+            method:
+              enum:
+              - POST
+              - PUT
+            path:
+              type: string
+            body:
+              type: object
+        permission:
+          type: string
+          description: The owner's write permission it checks.
+        expires_at:
+          type: string
+          format: date-time
+        confirm:
+          type: string
+          description: Path of the confirmation.
+    Confirmed:
+      type: object
+      additionalProperties: false
+      required:
+      - proposal
+      - replayed
+      - result
+      properties:
+        proposal:
+          $ref: '#/components/schemas/Proposal'
+        replayed:
+          type: boolean
+        result:
+          type: object
+          additionalProperties: false
+          required:
+          - service
+          - status
+          - body
+          properties:
+            service:
+              type: string
+            status:
+              type: integer
+            body:
+              description: The owner's response body. For add_user only the first confirmation includes first_password.
+    AttentionTitle:
+      type: object
+      additionalProperties: false
+      required:
+      - key
+      - params
+      - text
+      properties:
+        key:
+          type: string
+          description: Translation key.
+        params:
+          type: object
+          additionalProperties:
+            type: string
+        text:
+          type: string
+          description: Plain English fallback.
+    Shown:
+      allOf:
+      - $ref: ../schemas/work-item-v1.json#/$defs/WorkItem
+      - type: object
+        required:
+        - shared
+        properties:
+          shared:
+            type: boolean
+            description: More than one active person works this area; the item can be taken over.
+    Absence:
+      type: object
+      required:
+      - absent
+      - until
+      properties:
+        absent:
+          type: boolean
+        until:
+          oneOf:
+          - type: string
+            format: date
+          - type: 'null'
+          description: Inclusive last day; null for open-ended.
+    AbsenceChange:
+      type: object
+      additionalProperties: false
+      required:
+      - absent
+      properties:
+        absent:
+          type: boolean
+        until:
+          oneOf:
+          - type: string
+            format: date
+          - type: 'null'
+          description: 'Only with absent: true; not before today (UTC).'
+    Id:
+      type: string
+      format: uuid
+      pattern: ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$
+      not:
+        const: 00000000-0000-0000-0000-000000000000
+    Cursor:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Opaque position returned by the inbox.
+    Page:
+      type: object
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/Notification'
+            - $ref: '#/components/schemas/RecordNotification'
+        nextCursor:
+          anyOf:
+          - $ref: '#/components/schemas/Cursor'
+          - type: 'null'
+    Count:
+      type: object
+      required:
+      - total
+      - unread
+      - truncated
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        unread:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        truncated:
+          type: boolean
+          description: True if older retained alerts were excluded; unread may be a lower bound.
+    Notification:
+      type: object
+      required:
+      - id
+      - code
+      - category
+      - severity
+      - occurredAt
+      - correlationId
+      - parameters
+      - evidence
+      - state
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          const: inventory.material-shortage
+        category:
+          const: business-alert
+        severity:
+          const: warning
+        occurredAt:
+          type: string
+          format: date-time
+        correlationId:
+          $ref: '#/components/schemas/Id'
+        parameters:
+          type: object
+          required:
+          - uncoveredMaterials
+          properties:
+            uncoveredMaterials:
+              type: integer
+              minimum: 1
+              maximum: 256
+        evidence:
+          type: object
+          required:
+          - kind
+          - orderId
+          - lineId
+          - planId
+          - path
+          properties:
+            kind:
+              const: frozen-material-shortages
+            orderId:
+              $ref: '#/components/schemas/Id'
+            lineId:
+              $ref: '#/components/schemas/Id'
+            planId:
+              $ref: '#/components/schemas/Id'
+            path:
+              type: string
+              description: Relative path to Inventory's separately authorized historical evidence.
+              pattern: ^/v1/inventory/reservations/[a-f0-9-]+/[a-f0-9-]+/material-plan/[a-f0-9-]+/shortages$
+        state:
+          enum:
+          - unread
+          - read
+          - acknowledged
+    Title:
+      type: object
+      required:
+      - key
+      - params
+      - text
+      properties:
+        key:
+          type: string
+          description: Translation key, e.g. notification.sales-order.blocked.
+        params:
+          type: object
+          additionalProperties:
+            type: string
+        text:
+          type: string
+          description: Plain English fallback.
+    RecordNotification:
+      type: object
+      description: Derived with include=all. Readers must accept new codes (show title.text).
+      required:
+      - id
+      - code
+      - category
+      - severity
+      - occurredAt
+      - title
+      - record
+      - state
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          type: string
+          examples:
+          - task.taken-over
+          - task.back-to-area
+          - sales-order.blocked
+          - sales-order.at-risk
+          - mail.high-priority
+          - export.finished
+        category:
+          enum:
+          - task
+          - business-alert
+          - business-event
+        severity:
+          enum:
+          - info
+          - warning
+        occurredAt:
+          type: string
+          format: date-time
+        title:
+          allOf:
+          - $ref: '#/components/schemas/Title'
+          description: 'notification.<code> with params: task.* {person}; sales-order.* {order, customer}; mail.high-priority
+            {from, subject}; export.finished {from, to, invoices}.
+
+            '
+        detail:
+          allOf:
+          - $ref: '#/components/schemas/Title'
+          description: 'A second line: the task (task.<kind>), the main reason (sales-order.reason.*), the mail
+            summary.'
+        record:
+          type: object
+          description: 'The record to open (record-timeline-v1 RecordRef): the task''s record, sales-order, mail,
+            sales-invoice-export or supplier-invoice-export.
+
+            '
+          required:
+          - kind
+          - id
+          properties:
+            kind:
+              type: string
+            id:
+              $ref: '#/components/schemas/Id'
+            number:
+              type: string
+        state:
+          enum:
+          - unread
+          - read
+          - acknowledged
+    ListKey:
+      type: string
+      oneOf:
+      - enum:
+        - articles
+        - article-history
+        - article-versions
+        description: master-data.article.read
+      - description: 'master-data.article.read and master-data.classification.read. One independent layout per class
+          UUID and positive class revision (up to 2147483647). Only attribute UUIDs may be saved as columns for
+          these keys.
+
+          '
+        pattern: ^articles\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[1-9][0-9]{0,9}$
+        not:
+          pattern: ^articles\.00000000-0000-0000-0000-000000000000\.|[^a-z0-9.-]
+        if:
+          pattern: \.[0-9]{10}$
+        then:
+          pattern: \.(1[0-9]{9}|20[0-9]{8}|21[0-3][0-9]{7}|214[0-6][0-9]{6}|2147[0-3][0-9]{5}|21474[0-7][0-9]{4}|214748[0-2][0-9]{3}|2147483[0-5][0-9]{2}|21474836[0-3][0-9]|214748364[0-7])$
+      - enum:
+        - classification.candidates
+        - classification.attributes
+        description: master-data.classification.read
+      - enum:
+        - partners
+        description: master-data.partner.read
+      - enum:
+        - supplier-prices
+        description: master-data.supplier-catalog.read and master-data.partner.read
+      - enum:
+        - sales-orders
+        - sales-orders.lines
+        description: sales.order.read
+      - enum:
+        - sales-orders.fulfillment
+        description: sales.order.read and inventory.reservation.read
+      - enum:
+        - sales-quotations
+        - sales-quotations.lines
+        description: sales.quotation.read
+      - enum:
+        - sales-invoices
+        description: sales.invoice.read
+      - enum:
+        - purchase-orders.issued
+        - purchase-orders.sales-stock
+        - purchase-orders.lines
+        description: procurement.purchase-order.read
+      - enum:
+        - goods-receipt
+        - goods-receipt.lines
+        description: procurement.purchase-order.read and inventory.reservation.read
+      - enum:
+        - planned-quotes
+        description: procurement.supplier-quote-draft.read and procurement.proposal.read
+      - enum:
+        - reorder
+        description: 'procurement.purchase-order.read, inventory.reservation.read, master-data.article.read and
+          master-data.partner.read
+
+          '
+      - enum:
+        - warehouses
+        description: inventory.warehouse.read
+      - enum:
+        - warehouse-stock
+        description: inventory.warehouse-stock.read and inventory.warehouse-stock.directory.read
+      - enum:
+        - warehouse-balances
+        - stock-run.balances
+        description: inventory.warehouse-stock.read
+      - enum:
+        - stock-run.journal
+        description: inventory.warehouse-stock.journal.read
+      - enum:
+        - stock-counts
+        description: inventory.warehouse-stock.count.read
+      - enum:
+        - stock-threshold
+        description: inventory.stock-threshold.read
+      - enum:
+        - kanban.requests
+        description: inventory.kanban.read
+      - enum:
+        - bom-revisions
+        description: manufacturing.plan.read
+      - enum:
+        - documents
+        description: documents.document.read and documents.directory.read
+      - enum:
+        - documents.files
+        description: documents.document.read
+      - enum:
+        - admin.roles
+        - admin.users
+        description: registry.users.manage
+      - enum:
+        - admin.directory-users
+        - admin.directory-organizations
+        description: master-data.identity-directory.read
+      - enum:
+        - admin.scopes
+        description: The caller's own verified scopes; membership only.
+      - enum:
+        - admin.services
+        - admin.history
+        description: platform.services.read
+      - enum:
+        - admin.runtime
+        description: platform.services.read and platform.runtime.read
+      - enum:
+        - admin.logs
+        - admin.log-window
+        description: platform.logs.read
+      - enum:
+        - admin.databases
+        description: platform.database.read
+      - enum:
+        - admin.messaging
+        description: platform.nats.read
+      - enum:
+        - admin.consumers
+        - admin.health
+        description: platform.health.read
+    Columns:
+      type: array
+      description: Attribute UUIDs for articles.<uuid>.<revision>, named IDs for all other lists.
+      maxItems: 64
+      uniqueItems: true
+      anyOf:
+      - items:
+          type: string
+          maxLength: 64
+          pattern: ^[A-Za-z]
+          not:
+            pattern: '[^A-Za-z0-9._-]'
+      - items:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+    Layout:
+      type: object
+      additionalProperties: false
+      required:
+      - revision
+      - columns
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        columns:
+          $ref: '#/components/schemas/Columns'
+    Change:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_revision
+      - columns
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 0
+          maximum: 2147483646
+        columns:
+          $ref: '#/components/schemas/Columns'
+      example:
+        expected_revision: 0
+        columns:
+        - status
+        - stock
+        - ordered
+        - price
+    Status:
+      type: object
+      required:
+      - configuration_management
+      - configuration_file
+      - effective
+      properties:
+        configuration_management:
+          const: operator_file_restart
+          description: The trusted host file remains restart-managed. Editable assistant routing, where enabled,
+            has its own policy endpoint.
+        configuration_file:
+          enum:
+          - not_configured
+          - unchanged
+          - restart_required
+          - unavailable
+          description: 'Compares the configured workspace file''s current bytes to those loaded at startup.
+
+            A changed file is pending restart and has not been validated; no pending content
+
+            is returned. Unavailable means it cannot be read within the 16 KiB limit.
+
+            This does not monitor changes to referenced files, such as credentials.
+
+            '
+        effective:
+          oneOf:
+          - $ref: '#/components/schemas/EffectiveModel'
+          - type: 'null'
+          description: Null when Registry started without model configuration. Classical Workspace can still be
+            enabled.
+    EffectiveModel:
+      type: object
+      required:
+      - endpoint_policy
+      - profiles
+      - budget
+      properties:
+        endpoint_policy:
+          enum:
+          - loopback_no_upstream
+          - trusted_https
+          description: 'Host policy loaded at startup: literal loopback with no upstream, or an
+
+            operator-pinned HTTPS origin, connect IP and trust anchor. This API
+
+            does not supply or accept network destinations.
+
+            '
+        profiles:
+          type: array
+          minItems: 3
+          maxItems: 3
+          description: 'One selection for each role in assistant, reasoning, fast order. Document search
+
+            embeddings are Documents'' own; see `GET /v1/documents/admin/search-status`.
+
+            '
+          items:
+            $ref: '#/components/schemas/Profile'
+        budget:
+          $ref: '#/components/schemas/Budget'
+    ModelRole:
+      enum:
+      - assistant
+      - reasoning
+      - fast
+    Profile:
+      type: object
+      required:
+      - role
+      - profile_id
+      - configured
+      - usable
+      - reason
+      - capability
+      - provider
+      - connection_test_available
+      - last_success_at
+      - last_error
+      properties:
+        role:
+          $ref: '#/components/schemas/ModelRole'
+        profile_id:
+          type:
+          - string
+          - 'null'
+          description: Operator-selected profile key, or null when the role has no route.
+        configured:
+          type: boolean
+          description: A route selection exists, even when invalid or its execution lane is disabled.
+        usable:
+          type: boolean
+          description: Locally validated and wired for the effective selection. Live provider health, permissions
+            and per-call budget admission are separate.
+        reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - null
+          - disabled
+          - unrouted
+          - policy
+          - missing_profile
+          - unsupported_capability
+          - invalid_provider
+          - invalid_secret
+          - invalid_trust_anchor
+          - invalid_limits
+          - invalid_budget
+          - missing_ledger
+          - ledger_locked
+          - ledger_unsettled
+          - public_demo_paid_disabled
+          - unknown_cost
+          - invalid_price
+          description: Null for a usable lane; otherwise a payload-free reason.
+        capability:
+          type:
+          - string
+          - 'null'
+          enum:
+          - null
+          - text
+          - structured_proposal
+          description: Declared profile capability, null when there is no corresponding profile definition.
+        provider:
+          oneOf:
+          - $ref: '#/components/schemas/Provider'
+          - type: 'null'
+        connection_test_available:
+          type: boolean
+          description: The effective route is eligible for the synthetic loopback test, independent of cooldown
+            or reachability.
+        last_success_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When a call on this role last got a model answer since the Registry started. Connection tests
+            do not count.
+        last_error:
+          oneOf:
+          - type: 'null'
+          - type: object
+            required:
+            - kind
+            - at
+            additionalProperties: false
+            properties:
+              kind:
+                enum:
+                - unavailable
+                - timed_out
+                - rejected
+              at:
+                type: string
+                format: date-time
+          description: The latest failed call on this role since the Registry started; never prompts, answers or
+            provider messages.
+    Provider:
+      type: object
+      required:
+      - protocol
+      - model
+      - max_input_tokens
+      - json_mode
+      - secret_reference
+      properties:
+        protocol:
+          const: openai_compatible
+        model:
+          type: string
+          description: Model name from the selected provider profile.
+        max_input_tokens:
+          type: integer
+          minimum: 1
+          maximum: 4294967295
+          description: Declared provider input ceiling, not a per-request allocation.
+        json_mode:
+          type: boolean
+          description: Whether the selected lane is configured to request a JSON object response from the provider.
+        secret_reference:
+          enum:
+          - null
+          - operator_file
+          description: Reference kind only. Neither filesystem paths nor credential values are returned.
+    EditableRole:
+      enum:
+      - assistant
+      - reasoning
+    ProfileId:
+      type: string
+      pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$
+    PolicyRevision:
+      type: string
+      pattern: ^[0-9a-f]{64}$
+      description: Opaque compare-and-swap token from the policy read, including the loaded host configuration generation.
+    PolicyRoutes:
+      type: object
+      additionalProperties: false
+      description: Missing roles have no route. Deep requests use reasoning and never fall back to assistant.
+      properties:
+        assistant:
+          $ref: '#/components/schemas/ProfileId'
+        reasoning:
+          $ref: '#/components/schemas/ProfileId'
+    PolicySelection:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      - routes
+      properties:
+        enabled:
+          type: boolean
+        routes:
+          $ref: '#/components/schemas/PolicyRoutes'
+      if:
+        properties:
+          enabled:
+            const: true
+      then:
+        properties:
+          routes:
+            required:
+            - assistant
+    ReplacePolicy:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_revision
+      - enabled
+      - routes
+      properties:
+        expected_revision:
+          $ref: '#/components/schemas/PolicyRevision'
+        enabled:
+          type: boolean
+          description: Explicit activation or deactivation. Activation requires an assistant route.
+        routes:
+          $ref: '#/components/schemas/PolicyRoutes'
+      if:
+        properties:
+          enabled:
+            const: true
+      then:
+        properties:
+          routes:
+            required:
+            - assistant
+    Policy:
+      type: object
+      required:
+      - revision
+      - saved
+      - active
+      - state
+      - available_profiles
+      properties:
+        revision:
+          $ref: '#/components/schemas/PolicyRevision'
+        saved:
+          oneOf:
+          - $ref: '#/components/schemas/PolicySelection'
+          - type: 'null'
+          description: Null until first save. Disabled policies can retain compatible selections for later reactivation.
+        active:
+          $ref: '#/components/schemas/PolicyRoutes'
+          description: Currently routed roles. Empty unless the saved policy is enabled and passes startup and policy
+            validation. This is not a provider health or budget guarantee.
+        state:
+          enum:
+          - disabled
+          - active
+          - review_required
+          description: Review required means Registry kept routing off after a host configuration change or when
+            saved selections no longer validate.
+        available_profiles:
+          type: array
+          description: Redacted profile inventory sorted by ID. An empty eligible_roles list means the profile cannot
+            be selected by this API.
+          items:
+            type: object
+            required:
+            - profile_id
+            - capability
+            - eligible_roles
+            properties:
+              profile_id:
+                $ref: '#/components/schemas/ProfileId'
+              capability:
+                enum:
+                - text
+                - structured_proposal
+              eligible_roles:
+                type: array
+                uniqueItems: true
+                items:
+                  $ref: '#/components/schemas/EditableRole'
+    Euro:
+      type: string
+      pattern: ^(0|[1-9][0-9]*)\.[0-9]{6}$
+      description: Exact EUR amount with six fractional digits (one micro-EUR precision).
+    Budget:
+      type: object
+      required:
+      - currency
+      - limit
+      - demo_ceiling
+      - state
+      properties:
+        currency:
+          const: EUR
+        limit:
+          oneOf:
+          - $ref: '#/components/schemas/Euro'
+          - type: 'null'
+          description: Validated configured monthly cap; null if absent or invalid.
+        demo_ceiling:
+          oneOf:
+          - $ref: '#/components/schemas/Euro'
+          - type: 'null'
+          description: Immutable 20.000000 EUR ceiling in public demo mode, null otherwise. Demo metered and upstream
+            calls remain disabled.
+      oneOf:
+      - required:
+        - state
+        - month
+        - spent
+        - reserved
+        - available
+        - warning
+        properties:
+          state:
+            const: known
+          reason: false
+          month:
+            type: string
+            pattern: ^[0-9]{4}-(0[1-9]|1[0-2])$
+            description: UTC calendar month used for admission, retained through clock rollback.
+          spent:
+            $ref: '#/components/schemas/Euro'
+            description: Settled local charges, including worst-case charges when usage was not reported. This is
+              not a provider invoice.
+          reserved:
+            $ref: '#/components/schemas/Euro'
+            description: Outstanding worst-case reservations.
+          available:
+            $ref: '#/components/schemas/Euro'
+            description: Monthly cap less spent and reserved, floored at zero.
+          warning:
+            type: boolean
+            description: True when spent plus reserved reaches or exceeds 80 percent of the cap.
+      - required:
+        - state
+        - reason
+        properties:
+          state:
+            const: unknown
+          month: false
+          spent: false
+          reserved: false
+          available: false
+          warning: false
+          reason:
+            enum:
+            - invalid_budget
+            - not_persistent
+            - ledger_missing
+            - ledger_locked
+            - ledger_unavailable
+            - ledger_unsettled
+            - ledger_uncertain
+            - month_rollover_pending
+            description: No balances or warning are asserted. Uncertain accounting prevents metered admission.
+      - required:
+        - state
+        properties:
+          state:
+            const: not_configured
+          reason: false
+          month: false
+          spent: false
+          reserved: false
+          available: false
+          warning: false
+    ApiAccess:
+      type: object
+      required:
+      - id
+      - client_id
+      - name
+      - roles
+      - created_at
+      - rotated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The subject and ERP actor of its tokens.
+        client_id:
+          type: string
+          description: The OAuth client_id for the token request.
+        name:
+          type: string
+          description: Recorded as the actor name of everything it does.
+        roles:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        rotated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      example:
+        id: 0c9f6d4e-58a1-4b8e-9f3a-2d7c1e6b5a40
+        client_id: api-3f9a1c7e2b40
+        name: CAD import
+        roles:
+        - cad-import
+        created_at: '2026-12-20T09:15:00Z'
+        rotated_at: null
+    ClientSecret:
+      type: string
+      minLength: 16
+      description: Shown once; send it only to token_url.
+    TokenUrl:
+      type: string
+      format: uri
+      description: The OAuth 2.0 token endpoint for the client credentials grant.
+    Effect:
+      type: integer
+      minimum: 1
+      description: Seconds until a change applies to every owner, for the page to say so.
+    FirstPassword:
+      type: string
+      minLength: 12
+      description: Temporary; the identity provider asks for a new password at the first sign-in.
+    PermissionId:
+      type: string
+      pattern: ^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$
+    RoleIds:
+      type: array
+      maxItems: 32
+      uniqueItems: true
+      items:
+        type: string
+        minLength: 1
+        maxLength: 64
+    Area:
+      type: object
+      required:
+      - id
+      - label
+      - permissions
+      properties:
+        id:
+          type: string
+          enum:
+          - sales
+          - purchasing
+          - warehouse
+          - production
+          - master_data
+          - documents
+          - administration
+        label:
+          type: string
+          description: In the language of Accept-Language.
+        permissions:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - label
+            properties:
+              id:
+                $ref: '#/components/schemas/PermissionId'
+              label:
+                type: string
+                description: Business wording in the language of Accept-Language, e.g. "Create and issue quotations"
+                  or "Angebote erstellen und ausstellen".
+    Role:
+      type: object
+      required:
+      - id
+      - name
+      - predefined
+      - modified
+      - permissions
+      - new_permissions
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: An unchanged predefined role in the language of Accept-Language (Sales or Vertrieb); otherwise
+            the saved name. No two roles share a name in either language.
+        predefined:
+          type: boolean
+        modified:
+          type: boolean
+          description: A predefined role that no longer follows the release.
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PermissionId'
+        new_permissions:
+          type: array
+          description: Permissions of this release the role was not saved with; show them for the administrator
+            to tick.
+          items:
+            $ref: '#/components/schemas/PermissionId'
+      example:
+        id: sales
+        name: Sales
+        predefined: true
+        modified: true
+        permissions:
+        - sales.quotation.read
+        - sales.quotation.issue
+        new_permissions:
+        - sales.order.cancel
+    RoleChange:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - permissions
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PermissionId'
+    User:
+      type: object
+      required:
+      - id
+      - username
+      - first_name
+      - last_name
+      - email
+      - enabled
+      - roles
+      - last_sign_in
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        first_name:
+          type:
+          - string
+          - 'null'
+        last_name:
+          type:
+          - string
+          - 'null'
+        email:
+          type:
+          - string
+          - 'null'
+        enabled:
+          type: boolean
+        roles:
+          type: array
+          items:
+            type: string
+        last_sign_in:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      example:
+        id: 7a0c5b0e-3c55-4a7c-9c43-5c3f0d1b8e21
+        username: max.muster@example.com
+        first_name: Max
+        last_name: Muster
+        email: max.muster@example.com
+        enabled: true
+        roles:
+        - purchasing
+        last_sign_in: null
+    BundleSha256:
+      type: string
+      const: 6fb0e873737e7b680753891a7f805288de5b5bdd78c04d3e57434e6037f017bb
+    Manifest:
+      type: object
+      description: Verified pinned SDK manifest, for display and discovery only.
+      required:
+      - service
+      - version
+      properties:
+        service:
+          const: example.article-observer
+        version:
+          const: 0.1.0
+  requestBodies:
+    Change:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+            - expectedRevision
+            properties:
+              expectedRevision:
+                type: string
+                format: uuid
+                description: Opaque revision returned by registration. Changes after each transition.
