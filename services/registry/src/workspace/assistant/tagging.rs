@@ -229,13 +229,13 @@ pub(super) async fn prepare(
         .join(", ");
     let count = rows.len();
     run.say(
-        format!("Tag {count} with #{tag}: {list}."),
-        format!("{count} mit #{tag} taggen: {list}."),
+        format!("Tag {count} with \"{tag}\": {list}."),
+        format!("{count} mit „{tag}“ taggen: {list}."),
     );
     if vocabulary.is_some() && known.is_none() {
         run.say(
-            format!("#{tag} is a new tag; it is not in the company's list yet."),
-            format!("#{tag} ist ein neuer Tag; in der Liste der Firma steht er noch nicht."),
+            format!("\"{tag}\" is a new tag; it is not in the company's list yet."),
+            format!("„{tag}“ ist ein neuer Tag; in der Liste der Firma steht er noch nicht."),
         );
     }
     if truncated {

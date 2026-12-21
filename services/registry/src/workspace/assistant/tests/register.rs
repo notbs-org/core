@@ -130,7 +130,7 @@ async fn a_supplier_quotation_becomes_an_article_with_price_supplier_tags_and_it
         answer.contains("Merkmale in der Datei: Nennleistung 2 kW"),
         "{answer}"
     );
-    assert!(answer.contains("Vorgeschlagene Tags: #Antrieb"), "{answer}");
+    assert!(answer.contains("Vorgeschlagene Tags: Antrieb"), "{answer}");
     let proposal = &body["proposal"];
     assert_eq!(proposal["command"], "article_registration");
     assert_eq!(proposal["details"]["tags"], json!(["Antrieb"]));
@@ -177,7 +177,7 @@ async fn records_found_by_words_are_tagged_only_after_confirmation() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body["answer"],
-        "1 mit #Antrieb taggen: SA-100 (Servoantrieb SA-100)."
+        "1 mit „Antrieb“ taggen: SA-100 (Servoantrieb SA-100)."
     );
     let proposal = &body["proposal"];
     assert_eq!(proposal["command"], "record_tagging");
@@ -201,7 +201,7 @@ async fn records_found_by_words_are_tagged_only_after_confirmation() {
         body["answer"]
             .as_str()
             .unwrap()
-            .contains("#Servo ist ein neuer Tag"),
+            .contains("„Servo“ ist ein neuer Tag"),
         "{body}"
     );
 }

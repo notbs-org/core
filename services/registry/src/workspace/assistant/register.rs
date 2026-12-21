@@ -1051,7 +1051,7 @@ fn say_tags(run: &mut Run<'_>, tags: &[String]) {
     }
     let list = tags
         .iter()
-        .map(|tag| format!("#{tag}"))
+        .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ");
     run.say(
