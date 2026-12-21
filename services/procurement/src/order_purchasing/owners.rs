@@ -314,6 +314,7 @@ fn decode_article(body: &[u8], scope: Scope, sku: &str) -> Result<ArticleFacts, 
         _ => Vec::new(),
     };
     Ok(ArticleFacts {
+        article_id: article.id,
         discontinued: match article
             .current_version
             .as_ref()

@@ -5,6 +5,7 @@
       {
         "sku": "NM-SPARE-BELT",
         "product_revision": "B",
+        "article_id": "3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a51",
         "name": "Synthetic spare belt",
         "minimum_stock": {
           "value": "20",
@@ -30,6 +31,7 @@
       {
         "sku": "NM-SPARE-SEAL",
         "product_revision": null,
+        "article_id": "3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a52",
         "name": "Synthetic seal kit",
         "minimum_stock": {
           "value": "10",
@@ -107,7 +109,8 @@
     ]
   },
   "create_reorder": {
-    "command_id": "6a2f4c8e-1b3d-4e5f-a7c9-0d2e4f6a8b10"
+    "command_id": "6a2f4c8e-1b3d-4e5f-a7c9-0d2e4f6a8b10",
+    "supplier_id": "3c9e1f27-8d4b-4a6e-b2c5-1f0e9d8a7b64"
   },
   "created_reorder": {
     "command_id": "6a2f4c8e-1b3d-4e5f-a7c9-0d2e4f6a8b10",

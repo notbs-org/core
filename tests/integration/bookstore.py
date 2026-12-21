@@ -246,8 +246,11 @@ def main():
     skus = {line["sku"] for line in wholesale["lines"]}
     # The seed's books below their minimum are on order already; its notebooks are not.
     assert {book_sku, pen_sku, "SW-2003"} <= skus and "BUCH-1002" not in skus, wholesale
-    created, replayed = twice(lambda command={"command_id": str(uuid4())}: back_room(
+    assert all(row["article_id"] for row in proposal["articles"] if row["sku"] in {book_sku, pen_sku}), proposal
+    # Only the wholesaler's proposal becomes a draft; the other suppliers' stay proposals.
+    created, replayed = twice(lambda command={"command_id": str(uuid4()), "supplier_id": wholesaler}: back_room(
         PROCUREMENT, "/v1/procurement/reorder-purchase-orders", command))
+    assert {order["supplier"]["id"] for order in created["purchase_orders"]} == {wholesaler}, created
     assert replayed == created
     [order] = [order for order in created["purchase_orders"]
                if any(line.get("sku") == book_sku for line in order["lines"])]

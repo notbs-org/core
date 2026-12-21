@@ -171,6 +171,25 @@ async fn read_reorder(
 struct CreateReorder {
     #[serde(with = "canonical_id")]
     command_id: Uuid,
+    /// Draft only the proposed purchase order of this supplier; the others stay proposals.
+    #[serde(default, with = "optional_canonical_id")]
+    supplier_id: Option<Uuid>,
+}
+
+mod optional_canonical_id {
+    use serde::{Deserialize, Deserializer, de};
+    use uuid::Uuid;
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<Uuid>, D::Error> {
+        Option::<String>::deserialize(input)?
+            .map(|text| {
+                crate::material_plan::canonical_uuid(&text)
+                    .ok_or_else(|| de::Error::custom("expected a nonzero canonical UUID"))
+            })
+            .transpose()
+    }
 }
 
 #[derive(Serialize)]
@@ -223,7 +242,19 @@ async fn create_reorder(
         {
             Some(created) => created,
             None => {
-                let (view, basis) = current_reorder(&api, &bearer, scope, deadline).await?;
+                let (mut view, mut basis) = current_reorder(&api, &bearer, scope, deadline).await?;
+                if let Some(supplier) = command.supplier_id {
+                    view.purchase_orders
+                        .retain(|order| order.supplier.id == supplier);
+                    let ordered: std::collections::HashSet<&str> = view
+                        .purchase_orders
+                        .iter()
+                        .flat_map(|order| &order.lines)
+                        .filter_map(|line| line.part.as_ref().map(|part| part.sku.as_str()))
+                        .collect();
+                    basis.retain(|sku, _| ordered.contains(sku.as_str()));
+                    view.unresolved.clear();
+                }
                 before(deadline)?;
                 api.order_purchases
                     .create_drafts(

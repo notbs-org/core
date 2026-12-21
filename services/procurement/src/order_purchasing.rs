@@ -262,6 +262,8 @@ pub(super) fn availability(
 /// The commercial facts of an article as Master Data publishes them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ArticleFacts {
+    /// Master Data's ID of the article.
+    pub article_id: Uuid,
     pub name: String,
     pub discontinued: bool,
     /// The article's current released version, which new purchase order lines order; none
@@ -614,6 +616,8 @@ impl StockLevel {
 pub(super) struct BelowMinimum {
     #[serde(flatten)]
     pub part: Part,
+    /// Master Data's ID of the article, to open or link it.
+    pub article_id: Option<Uuid>,
     pub name: String,
     pub minimum_stock: Pieces,
     pub available: Pieces,
@@ -645,14 +649,11 @@ pub(super) fn reorder(
         let Some(reorder) = level.reorder()? else {
             continue;
         };
-        let name = facts
-            .get(&level.part.sku)
-            .ok_or(Inconsistent)?
-            .as_ref()
-            .map_or_else(|| level.part.sku.clone(), |facts| facts.name.clone());
+        let known = facts.get(&level.part.sku).ok_or(Inconsistent)?.as_ref();
         articles.push(BelowMinimum {
             part: level.part.clone(),
-            name,
+            article_id: known.map(|facts| facts.article_id),
+            name: known.map_or_else(|| level.part.sku.clone(), |facts| facts.name.clone()),
             minimum_stock: level.minimum_stock,
             available: level.available,
             on_order: level.on_order,
@@ -867,6 +868,7 @@ pub(super) mod tests {
 
     fn facts(price: Option<UnitPrice>, supplier: Option<(u128, u16)>) -> Option<ArticleFacts> {
         Some(ArticleFacts {
+            article_id: Uuid::from_u128(7),
             name: "Synthetic part".into(),
             discontinued: false,
             version: None,
@@ -1215,6 +1217,7 @@ pub(super) mod tests {
         let json = serde_json::to_value(&proposal.articles[0]).unwrap();
         assert_eq!(json["reorder"], json!({"value": "15", "unit": "EA"}));
         assert_eq!(json["product_revision"], json!(null));
+        assert_eq!(json["article_id"], json!(Uuid::from_u128(7)));
     }
 
     #[test]
