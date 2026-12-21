@@ -229,6 +229,19 @@ async def after_restart(url, passwords, env, inventory_env, original, count_rows
             assert access(port, INBOX + "/count")["unread"] == 0
             assert access(port, INBOX + "/count", subject="synthetic-reader")["unread"] == 1
 
+            # Personal notification settings: every kind on, toasts on, browser only after opting in.
+            settings = access(port, INBOX + "/settings")
+            assert settings["toasts"] is True and settings["browser"] is False
+            assert {"code": "inventory.material-shortage", "enabled": True} in settings["kinds"]
+            saved = access(port, INBOX + "/settings", method="PUT",
+                           body={"disabled": ["inventory.material-shortage"], "toasts": False, "browser": True})
+            assert {"code": "inventory.material-shortage", "enabled": False} in saved["kinds"]
+            assert access(port, INBOX + "/settings") == saved
+            assert access(port, INBOX + "/settings", subject="synthetic-reader")["toasts"] is True
+            access(port, INBOX + "/settings", 422, method="PUT",
+                   body={"disabled": ["no.such-kind"], "toasts": True, "browser": False})
+            access(port, INBOX + "/settings", 401, subject=None)
+
             await send(js, body, original.headers, key=f"replay-1-{message_id}", raw=original.data)
             foreign = deepcopy(body)
             foreign["organizationId"] = identity.OTHER_ORGANIZATION

@@ -1055,6 +1055,11 @@ pub(super) fn load(
 
 pub(crate) use tasks::notices::Notice;
 
+/// Every kind of derived notice, for the person's notification settings.
+pub(crate) fn notice_codes() -> &'static [&'static str] {
+    tasks::notices::CODES
+}
+
 /// What the Workspace tells a person about their areas' work, for the inbox.
 #[derive(Clone)]
 pub(crate) struct Notices(Arc<Workspace>);
@@ -1143,6 +1148,7 @@ fn goal_routes(state: Arc<Workspace>) -> Router {
         .route("/v1/workspace/attention-today", get(attention::today))
         .route("/v1/workspace/partners/{id}/file", get(partner_file::file))
         .route("/v1/workspace/tasks", get(tasks::list))
+        .route("/v1/workspace/today", get(tasks::today::today))
         .route("/v1/workspace/tasks/taken-over", get(tasks::taken_over))
         .route(
             "/v1/workspace/tasks/{id}/take-over",

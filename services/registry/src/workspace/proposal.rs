@@ -147,6 +147,25 @@ impl Proposals {
     }
 }
 
+impl Proposals {
+    /// When the caller's pending proposals were prepared (RFC 3339), for the inbox.
+    pub(super) fn prepared_at(&self, scope: Scope) -> Vec<(Uuid, String, String)> {
+        let now = Instant::now();
+        let Ok(entries) = self.0.lock() else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter(|(_, entry)| same(entry.scope, scope) && entry.status(now) == "pending")
+            .filter_map(|(id, entry)| {
+                let expires = OffsetDateTime::parse(&entry.expires_at, &Rfc3339).ok()?;
+                let at = (expires - LIFETIME).format(&Rfc3339).ok()?;
+                Some((*id, entry.prepared.summary.clone(), at))
+            })
+            .collect()
+    }
+}
+
 fn same(left: Scope, right: Scope) -> bool {
     left.tenant == right.tenant
         && left.organization == right.organization

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Registry
-  version: 1.1.0
+  version: 1.2.0
   description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
     tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
     Article observer. One contract for one service; each area is a tag.'
@@ -539,9 +539,12 @@ paths:
         read permission and a permission of the step: new mail (documents.mail.process), quotations to issue or
         convert, orders to confirm, blocked or at risk (the order board), open purchase orders (unconfirmed, overdue,
         goods expected within two days), supplier invoices to check or pay, overdue customer invoices, and the caller''s
-        pending assistant proposals. An item is in the caller''s area when they hold its default role or an own
+        pending assistant proposals, issued quotations the customer has not decided on, orders ready to ship and due
+        within two days, mail with a supplier confirmation to apply, articles below their minimum stock (reorder
+        proposal) and open assembly orders. An item is in the caller''s area when they hold its default role or an own
         role with the step''s permission; administrators stand in only where nobody else is present. Sorted by severity,
-        then due date. A list that could not be read is named in incomplete. Reads never write.
+        then due date. A list that could not be read, or whose owner could not read every fact behind it (the order
+        board without Procurement), is named in incomplete: items may be missing there. Reads never write.
 
         '
       parameters:
@@ -594,12 +597,88 @@ paths:
                       - purchase-orders
                       - supplier-invoices
                       - sales-invoices
+                      - reorder
+                      - assembly-orders
         '400':
           description: A query string or invalid scope
         '401':
           description: Missing or invalid bearer token
         '403':
           description: Not a member of this company
+        '429':
+          description: Too many concurrent workspace requests
+        '503':
+          description: Users or take-overs unavailable
+      tags:
+      - Tasks
+  /v1/workspace/today:
+    get:
+      operationId: getWorkspaceToday
+      description: 'Any member of the company. The open items of the task list (the same owner reads, one source per
+        status) seen from one role''s viewpoint, for every source the caller may read: management (exceptions only:
+        blocked and at-risk orders, overdue purchase orders and invoices, orders to ship, supplier invoices with an
+        exception), sales, purchasing, warehouse, and production where Manufacturing reports assembly switched on with
+        a released bill of materials. views lists the viewpoints the caller may use; default follows their predefined
+        role (administrator: management), else their permissions. Items are sorted by business impact (the kind of
+        step, its severity, then how late or near its date is), not by date only. taken_over_by names a present
+        colleague who took the step over. A list that could not be read completely is named in incomplete. Reads never
+        write.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - in: query
+        name: view
+        schema:
+          $ref: '#/components/schemas/TodayView'
+        description: Omitted, the caller's default viewpoint.
+      responses:
+        '200':
+          description: The viewpoint's items
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - view
+                - default
+                - views
+                - items
+                - incomplete
+                properties:
+                  view:
+                    $ref: '#/components/schemas/TodayView'
+                  default:
+                    $ref: '#/components/schemas/TodayView'
+                  views:
+                    type: array
+                    minItems: 1
+                    items:
+                      $ref: '#/components/schemas/TodayView'
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                      - $ref: ../schemas/work-item-v1.json#/$defs/WorkItem
+                      - type: object
+                        required:
+                        - impact
+                        properties:
+                          impact:
+                            type: integer
+                            minimum: 0
+                            description: Business impact; higher first.
+                  incomplete:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: Unknown viewpoint or invalid scope
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Not a member of this company, or a viewpoint the caller may not use
         '429':
           description: Too many concurrent workspace requests
         '503':
@@ -911,6 +990,68 @@ paths:
           description: Too many concurrent inbox requests
         '503':
           $ref: '#/components/responses/Unavailable'
+      tags:
+      - Inbox
+  /v1/workspace/notifications/settings:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getWorkspaceNotificationSettings
+      description: 'Any member of the company. The caller''s own choice: every notification kind with on or off,
+        and whether they want toasts for new ones and browser notifications (only after they opted in). Kinds switched
+        off stay out of the inbox list and count (include=all). Without a saved choice every kind is on, toasts on,
+        browser off.
+
+        '
+      responses:
+        '200':
+          $ref: '#/components/responses/NotificationSettings'
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Not a member of this company
+        '503':
+          description: Settings unavailable
+      tags:
+      - Inbox
+    put:
+      operationId: putWorkspaceNotificationSettings
+      description: Any member of the company, for themselves. Replaces their choice; disabled names known codes only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - disabled
+              - toasts
+              - browser
+              properties:
+                disabled:
+                  type: array
+                  maxItems: 32
+                  items:
+                    type: string
+                toasts:
+                  type: boolean
+                browser:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/NotificationSettings'
+        '400':
+          description: Invalid JSON or scope
+        '401':
+          description: Missing or invalid bearer token
+        '403':
+          description: Not a member of this company
+        '422':
+          description: Unknown notification code
+        '503':
+          description: Settings unavailable
       tags:
       - Inbox
   /v1/workspace/notifications/{notificationId}/state:
@@ -1973,6 +2114,36 @@ components:
         type: string
         format: uuid
   responses:
+    NotificationSettings:
+      description: The caller's notification settings
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+            - kinds
+            - toasts
+            - browser
+            properties:
+              kinds:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required:
+                  - code
+                  - enabled
+                  properties:
+                    code:
+                      type: string
+                      description: inventory.material-shortage or a RecordNotification code.
+                    enabled:
+                      type: boolean
+              toasts:
+                type: boolean
+              browser:
+                type: boolean
     GoalProblemResponse:
       description: RFC 9457 problem details.
       content:
@@ -2303,6 +2474,14 @@ components:
         text:
           type: string
           description: Plain English fallback.
+    TodayView:
+      type: string
+      enum:
+      - management
+      - sales
+      - purchasing
+      - warehouse
+      - production
     Shown:
       allOf:
       - $ref: ../schemas/work-item-v1.json#/$defs/WorkItem
@@ -2488,6 +2667,11 @@ components:
           - sales-order.blocked
           - sales-order.at-risk
           - mail.high-priority
+          - mail.assigned
+          - purchase-order.confirmed
+          - purchase-order.overdue
+          - sales-invoice.overdue
+          - assistant.proposal-ready
           - export.finished
         category:
           enum:
@@ -2505,7 +2689,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/Title'
           description: 'notification.<code> with params: task.* {person}; sales-order.* {order, customer}; mail.high-priority
-            {from, subject}; export.finished {from, to, invoices}.
+            {from, subject}; mail.assigned {from, subject}; purchase-order.confirmed {purchase_order, supplier, date};
+            purchase-order.overdue {purchase_order, supplier}; sales-invoice.overdue {invoice, customer};
+            assistant.proposal-ready {summary}; export.finished {from, to, invoices}.
 
             '
         detail:

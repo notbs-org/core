@@ -36,6 +36,8 @@ pub(crate) enum NumberFilter {
 pub(crate) enum Pending {
     /// A draft to issue.
     Issue,
+    /// Issued, the customer has not decided yet: to follow up.
+    Answer,
     /// Accepted by the customer, not turned into an order yet.
     Convert,
 }
@@ -446,6 +448,10 @@ impl Store {
             }
             Some(NumberFilter::Pending(Pending::Issue)) => {
                 filter.insert("issuance", doc! { "$exists": false });
+            }
+            Some(NumberFilter::Pending(Pending::Answer)) => {
+                filter.insert("issuance", doc! { "$exists": true });
+                filter.insert("decision", doc! { "$exists": false });
             }
             Some(NumberFilter::Pending(Pending::Convert)) => {
                 filter.insert("decision.outcome", "accepted");

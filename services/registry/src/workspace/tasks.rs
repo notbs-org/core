@@ -7,6 +7,7 @@ mod sources;
 mod store;
 #[cfg(test)]
 mod tests;
+pub(super) mod today;
 
 use super::Workspace;
 use crate::access::{Access, MANAGE};
@@ -60,6 +61,20 @@ fn bearer(headers: &HeaderMap) -> Result<HeaderValue, StatusCode> {
     Ok(bearer)
 }
 
+/// A workspace slot: a burst of parallel sessions waits briefly instead of getting an empty
+/// task list (429) while assistant questions hold the slots.
+pub(super) async fn slot(
+    workspace: &Workspace,
+) -> Result<tokio::sync::SemaphorePermit<'_>, StatusCode> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        workspace.requests.acquire(),
+    )
+    .await
+    .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
 fn may(workspace: &Workspace, headers: &HeaderMap, permission: &str) -> bool {
     workspace.auth.authorize(headers, permission).is_ok()
 }
@@ -77,6 +92,9 @@ struct Collected {
     taken: BTreeMap<String, TakenOver>,
     /// Blocked orders also told to sales (notifications only).
     blocked_for_sales: Vec<nabs_record_file::task::WorkItem>,
+    /// What happened in the caller's areas, not done by them (notifications only).
+    events: Vec<sources::Event>,
+    company: Option<Company>,
 }
 
 async fn company(tasks: &Tasks, scope: Scope) -> Result<Option<Company>, StatusCode> {
@@ -93,11 +111,25 @@ async fn company(tasks: &Tasks, scope: Scope) -> Result<Option<Company>, StatusC
     Ok(Some(Company { roles, members }))
 }
 
-async fn collect(
+/// The open items of every source the caller may read, before they are sorted into areas.
+struct Gathered {
+    scope: Scope,
+    open: Vec<Open>,
+    incomplete: Vec<&'static str>,
+    complete: Vec<&'static str>,
+    events: Vec<sources::Event>,
+    company: Option<Company>,
+    absent: BTreeMap<Uuid, Absent>,
+    taken: BTreeMap<String, TakenOver>,
+}
+
+/// Reads the sources. `overview`: every source the caller may read, also where they do not do
+/// the step themselves (the Today views); otherwise only sources with a step of theirs.
+async fn gather(
     workspace: &Workspace,
     headers: &HeaderMap,
-    notices: bool,
-) -> Result<Collected, StatusCode> {
+    overview: bool,
+) -> Result<Gathered, StatusCode> {
     let scope = crate::preferences::membership(&workspace.auth, headers)?;
     let bearer = bearer(headers)?;
     let now = now()?;
@@ -106,10 +138,11 @@ async fn collect(
         .iter()
         .filter(|source| {
             may(workspace, headers, source.read)
-                && source
-                    .kinds
-                    .iter()
-                    .any(|kind| may(workspace, headers, kind.act))
+                && (overview
+                    || source
+                        .kinds
+                        .iter()
+                        .any(|kind| may(workspace, headers, kind.act)))
         })
         .collect();
     let reads = futures_util::future::join_all(
@@ -144,19 +177,65 @@ async fn collect(
     let mut open: Vec<Open> = Vec::new();
     let mut incomplete = Vec::new();
     let mut complete = Vec::new();
+    let mut events = Vec::new();
     for (source, read) in wanted.iter().zip(reads) {
         match read {
             Ok(found) => {
-                if found.complete {
+                if found.complete && !found.partial {
                     complete.extend(source.kinds.iter().map(|kind| kind.id));
                 }
+                if found.partial {
+                    incomplete.push(source.name);
+                }
                 open.extend(found.open);
+                events.extend(found.events);
             }
             Err(Failed::Unauthorized) => return Err(StatusCode::UNAUTHORIZED),
             Err(Failed::Denied) => {}
             Err(Failed::Unavailable) => incomplete.push(source.name),
         }
     }
+    for (id, summary) in workspace.proposals.pending(scope) {
+        open.push(sources::proposal(id, &summary, &now));
+    }
+    if let Ok(page) = sources::read(
+        &workspace.owners,
+        crate::workspace::owner::Owner::Documents,
+        "/v1/documents/assistant/requests?open=true&limit=20",
+        scope,
+        &bearer,
+    )
+    .await
+    {
+        open.extend(sources::assistant_requests(&page, &now));
+    }
+    Ok(Gathered {
+        scope,
+        open,
+        incomplete,
+        complete,
+        events,
+        company,
+        absent,
+        taken,
+    })
+}
+
+async fn collect(
+    workspace: &Workspace,
+    headers: &HeaderMap,
+    notices: bool,
+) -> Result<Collected, StatusCode> {
+    let Gathered {
+        scope,
+        mut open,
+        incomplete,
+        complete,
+        events,
+        company,
+        absent,
+        taken,
+    } = gather(workspace, headers, false).await?;
     let open_ids = open.iter().map(|open| open.item.id.clone()).collect();
     let away: BTreeSet<Uuid> = absent.keys().copied().collect();
     // A blocked order is purchasing's step; sales hears of it too.
@@ -173,27 +252,28 @@ async fn collect(
     } else {
         Vec::new()
     };
-    // Only the steps this person may do are their work.
+    // Only the steps this person may do are their work (their own proposals always are).
     let mut acts: BTreeMap<&str, bool> = BTreeMap::new();
     open.retain(|open| {
-        *acts
-            .entry(open.act)
-            .or_insert_with(|| may(workspace, headers, open.act))
+        open.act.is_empty()
+            || *acts
+                .entry(open.act)
+                .or_insert_with(|| may(workspace, headers, open.act))
     });
-    for (id, summary) in workspace.proposals.pending(scope) {
-        open.push(sources::proposal(id, &summary, &now));
-    }
-    if let Ok(page) = sources::read(
-        &workspace.owners,
-        crate::workspace::owner::Owner::Documents,
-        "/v1/documents/assistant/requests?open=true&limit=20",
-        scope,
-        &bearer,
-    )
-    .await
-    {
-        open.extend(sources::assistant_requests(&page, &now));
-    }
+    // The inbox tells the area of an event, never the person who did it.
+    let events = if notices {
+        events
+            .into_iter()
+            .filter(|event| event.by.as_deref() != Some(scope.actor.to_string().as_str()))
+            .filter(|event| {
+                company.as_ref().is_none_or(|company| {
+                    arrange::in_area(company, event.area, event.act, scope.actor, &away)
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let sections = arrange::arrange(scope.actor, company.as_ref(), open, &taken, &away);
     Ok(Collected {
         scope,
@@ -204,6 +284,8 @@ async fn collect(
         absent,
         taken,
         blocked_for_sales,
+        events,
+        company,
     })
 }
 
@@ -219,10 +301,7 @@ pub(super) async fn list(
     State(workspace): State<Arc<Workspace>>,
     request: Request,
 ) -> Result<Json<Value>, StatusCode> {
-    let _slot = workspace
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = slot(&workspace).await?;
     if request.uri().query().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }

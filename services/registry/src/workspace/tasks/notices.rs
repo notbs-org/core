@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 /// Sales hears of blocked orders too (purchasing does the step).
 pub(super) const SALES_ACT: &str = "sales.order.change";
+const MAIL_ACT: &str = "documents.mail.process";
 
 pub(crate) const TAKEN_OVER: &str = "task.taken-over";
 pub(crate) const BACK_TO_AREA: &str = "task.back-to-area";
@@ -22,6 +23,26 @@ pub(crate) const ORDER_BLOCKED: &str = "sales-order.blocked";
 pub(crate) const ORDER_AT_RISK: &str = "sales-order.at-risk";
 pub(crate) const MAIL_HIGH: &str = "mail.high-priority";
 pub(crate) const EXPORT_FINISHED: &str = "export.finished";
+pub(crate) const PURCHASE_CONFIRMED: &str = "purchase-order.confirmed";
+pub(crate) const PURCHASE_OVERDUE: &str = "purchase-order.overdue";
+pub(crate) const INVOICE_OVERDUE: &str = "sales-invoice.overdue";
+pub(crate) const MAIL_ASSIGNED: &str = "mail.assigned";
+pub(crate) const PROPOSAL_READY: &str = "assistant.proposal-ready";
+
+/// Every kind of derived notice; a person can switch each off.
+pub(crate) const CODES: &[&str] = &[
+    TAKEN_OVER,
+    BACK_TO_AREA,
+    ORDER_BLOCKED,
+    ORDER_AT_RISK,
+    PURCHASE_CONFIRMED,
+    PURCHASE_OVERDUE,
+    INVOICE_OVERDUE,
+    MAIL_HIGH,
+    MAIL_ASSIGNED,
+    PROPOSAL_READY,
+    EXPORT_FINISHED,
+];
 
 /// One occurrence for the inbox.
 #[derive(Debug)]
@@ -192,7 +213,163 @@ fn from_work(collected: &Collected) -> Vec<Notice> {
             record: item.record.clone(),
         });
     }
+    // Dates that passed: a purchase order the supplier did not deliver, an invoice the
+    // customer did not pay. The occurrence is the day after the due date.
+    for item in sections
+        .mine
+        .iter()
+        .chain(&sections.unowned)
+        .chain(&sections.others)
+        .map(|shown| &shown.item)
+    {
+        let (code, text, params) = match item.kind.as_str() {
+            "purchase-order-overdue" => (
+                PURCHASE_OVERDUE,
+                "Purchase order {purchase_order} from {supplier} is overdue",
+                vec![
+                    ("purchase_order", param(item, "purchase_order")),
+                    ("supplier", param(item, "supplier")),
+                ],
+            ),
+            "sales-invoice-overdue" => (
+                INVOICE_OVERDUE,
+                "Invoice {invoice} to {customer} is overdue",
+                vec![
+                    ("invoice", param(item, "invoice")),
+                    ("customer", param(item, "customer")),
+                ],
+            ),
+            _ => continue,
+        };
+        let Some(due) = item.due.as_deref() else {
+            continue;
+        };
+        let Some(occurred_at) =
+            time::Date::parse(due, &time::format_description::well_known::Iso8601::DATE)
+                .ok()
+                .and_then(time::Date::next_day)
+                .map(|day| day.midnight().assume_utc())
+        else {
+            continue;
+        };
+        found.push(Notice {
+            id: notice_id(code, &[&item.record.id.to_string(), due]),
+            code,
+            category: "business-alert",
+            severity: "warning",
+            occurred_at,
+            title: title(code, &params, text),
+            detail: None,
+            record: item.record.clone(),
+        });
+    }
+    for event in &collected.events {
+        let Some(occurred_at) = at(&event.at) else {
+            continue;
+        };
+        let params = event.params.clone();
+        found.push(Notice {
+            id: notice_id(event.code, &[&event.record.id.to_string(), &event.at]),
+            code: PURCHASE_CONFIRMED,
+            category: "business-event",
+            severity: if event.warning { "warning" } else { "info" },
+            occurred_at,
+            title: title(
+                PURCHASE_CONFIRMED,
+                &params,
+                "{supplier} confirmed purchase order {purchase_order} for {date}",
+            ),
+            detail: None,
+            record: event.record.clone(),
+        });
+    }
     found
+}
+
+/// Mail a colleague assigned to records, for the people of the mail's role.
+fn from_assigned_mail(page: &Value, me: Uuid, hears: impl Fn(&str) -> bool) -> Vec<Notice> {
+    let Some(items) = page.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for mail in items {
+        let (Some(id), Some(history)) = (
+            mail.get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<Uuid>().ok()),
+            mail.get("history").and_then(Value::as_array),
+        ) else {
+            continue;
+        };
+        let role = mail
+            .pointer("/work/role")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !hears(role) {
+            continue;
+        }
+        let text = |pointer: &str| {
+            mail.pointer(pointer)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let Some(entry) = history
+            .iter()
+            .rev()
+            .find(|entry| entry.get("action").and_then(Value::as_str) == Some("assigned"))
+        else {
+            continue;
+        };
+        let by = entry.get("actor_id").and_then(Value::as_str);
+        let Some(when) = entry.get("at").and_then(Value::as_str) else {
+            continue;
+        };
+        if by == Some(me.to_string().as_str()) {
+            continue;
+        }
+        let Some(occurred_at) = at(when) else {
+            continue;
+        };
+        found.push(Notice {
+            id: notice_id(MAIL_ASSIGNED, &[&id.to_string(), when]),
+            code: MAIL_ASSIGNED,
+            category: "task",
+            severity: "info",
+            occurred_at,
+            title: title(
+                MAIL_ASSIGNED,
+                &[("from", text("/from")), ("subject", text("/subject"))],
+                "Mail from {from} was assigned: {subject}",
+            ),
+            detail: None,
+            record: RecordRef::new("mail", id, None),
+        });
+    }
+    found
+}
+
+/// The caller's own assistant proposals waiting for their confirmation.
+fn from_proposals(pending: Vec<(Uuid, String, String)>) -> Vec<Notice> {
+    pending
+        .into_iter()
+        .filter_map(|(id, summary, prepared)| {
+            Some(Notice {
+                id: notice_id(PROPOSAL_READY, &[&id.to_string()]),
+                code: PROPOSAL_READY,
+                category: "task",
+                severity: "info",
+                occurred_at: at(&prepared)?,
+                title: title(
+                    PROPOSAL_READY,
+                    &[("summary", summary)],
+                    "The assistant prepared: {summary}",
+                ),
+                detail: None,
+                record: RecordRef::new("workspace-proposal", id, None),
+            })
+        })
+        .collect()
 }
 
 /// The caller's own tax-advisor export runs from an export log (newest first).
@@ -253,10 +430,7 @@ pub(crate) async fn derive(
     headers: &HeaderMap,
     retention: time::Duration,
 ) -> Result<Vec<Notice>, StatusCode> {
-    let _slot = workspace
-        .requests
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let _slot = super::slot(workspace).await?;
     let collected = collect(workspace, headers, true).await?;
     let scope = collected.scope;
     let bearer = bearer(headers)?;
@@ -282,7 +456,35 @@ pub(crate) async fn derive(
             sources::read(&workspace.owners, *owner, path, scope, &bearer).await
         }))
         .await;
+    let mail = async {
+        if !may(workspace, headers, MAIL_ACT) {
+            return Err(sources::Failed::Denied);
+        }
+        sources::read(
+            &workspace.owners,
+            Owner::Documents,
+            "/v1/documents/mail/work?state=assigned&limit=100",
+            scope,
+            &bearer,
+        )
+        .await
+    }
+    .await;
     let mut found = from_work(&collected);
+    found.extend(from_proposals(workspace.proposals.prepared_at(scope)));
+    match mail {
+        Ok(page) => {
+            let away: BTreeSet<Uuid> = collected.absent.keys().copied().collect();
+            let company = collected.company.as_ref();
+            found.extend(from_assigned_mail(&page, scope.actor, |role| {
+                company.is_none_or(|company| {
+                    super::arrange::in_area(company, role, MAIL_ACT, scope.actor, &away)
+                })
+            }));
+        }
+        Err(sources::Failed::Unauthorized) => return Err(StatusCode::UNAUTHORIZED),
+        Err(_) => {}
+    }
     for ((_, _, _, kind), read) in exports.iter().zip(reads) {
         match read {
             Ok(page) => found.extend(from_exports(&page, kind, scope.actor)),

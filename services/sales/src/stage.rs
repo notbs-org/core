@@ -968,6 +968,9 @@ struct BoardQuery {
     /// `YYYY-MM-DD`, inclusive.
     due_from: Option<String>,
     due_to: Option<String>,
+    /// Only cards with an open step: a draft to confirm, an order blocked or at risk, or one
+    /// ready to ship. One read for the Workspace's work instead of one per filter.
+    open_step: Option<bool>,
 }
 
 /// One order's stage, with the process it moves through.
@@ -1140,6 +1143,10 @@ async fn board(
             && query
                 .severity
                 .is_none_or(|severity| item.severity == severity)
+            && (query.open_step != Some(true)
+                || item.stage == RECEIVED
+                || item.stage == SHIPMENT
+                || item.severity != Health::Ok)
     });
     board.truncated = truncated;
     board.incomplete = incomplete;

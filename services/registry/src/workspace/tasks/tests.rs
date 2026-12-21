@@ -474,3 +474,49 @@ fn absence_ends_on_a_real_day_not_in_the_past() {
     assert!(until(Some("2026-02-30".into()), "2026-01-01").is_err());
     assert!(until(Some("2026-3-1".into()), "2026-01-01").is_err());
 }
+
+#[test]
+fn ready_orders_due_soon_are_shipped_and_quotations_followed_up() {
+    let board = json!({
+        "items": [
+            {"record": {"kind": "sales-order", "id": Uuid::from_u128(5).to_string(), "number": "SO-00000005"},
+             "title": "Synthetic Customer", "stage": "shipment", "severity": "ok", "reasons": [],
+             "due": "2026-03-09", "file": ""},
+            {"record": {"kind": "sales-order", "id": Uuid::from_u128(6).to_string(), "number": "SO-00000006"},
+             "title": "Synthetic Customer", "stage": "shipment", "severity": "ok", "reasons": [],
+             "due": "2026-04-30", "file": ""}
+        ],
+        "truncated": false,
+        "incomplete": []
+    });
+    let (open, _) = sources::orders(&board, &now()).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].item.kind, "sales-order-ship");
+    assert_eq!(open[0].item.area, "warehouse");
+    // Late: the date passed.
+    assert_eq!(open[0].item.severity, nabs_record_file::Severity::Warning);
+
+    let quotation = |n: u128, status: &str, valid: &str| {
+        json!({"id": Uuid::from_u128(n).to_string(), "status": status, "quotation_number": format!("SQ-{n}"),
+               "valid_until": valid, "offer": {"customer": {"name": "Synthetic Customer"}}})
+    };
+    let open = sources::follow_ups(
+        &[
+            quotation(1, "issued", "2026-03-11T00:00:00Z"),
+            quotation(2, "issued", "2026-05-01T00:00:00Z"),
+            quotation(3, "expired", "2026-03-01T00:00:00Z"),
+        ],
+        &now(),
+    );
+    let found: Vec<(&str, nabs_record_file::Severity)> = open
+        .iter()
+        .map(|o| (o.item.kind.as_str(), o.item.severity))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("quotation-follow-up", nabs_record_file::Severity::Warning),
+            ("quotation-follow-up", nabs_record_file::Severity::Info)
+        ]
+    );
+}

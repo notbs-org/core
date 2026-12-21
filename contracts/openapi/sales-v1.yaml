@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.21.0
+  version: 4.22.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -354,8 +354,8 @@ paths:
           schema: { type: string, pattern: '^([sS]|[sS][qQ]|[sS][qQ]-[0-9]{0,19})$' }
         - in: query
           name: pending
-          description: 'Quotations waiting for a step: issue (drafts) or convert (accepted, no order yet). Not together with a number filter.'
-          schema: { type: string, enum: [issue, convert] }
+          description: 'Quotations waiting for a step: issue (drafts), answer (issued, the customer has not decided yet) or convert (accepted, no order yet). Not together with a number filter.'
+          schema: { type: string, enum: [issue, answer, convert] }
         - in: query
           name: tag
           schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
@@ -958,6 +958,7 @@ paths:
         - { in: query, name: customer_id, schema: { type: string, format: uuid } }
         - { in: query, name: due_from, schema: { type: string, format: date } }
         - { in: query, name: due_to, schema: { type: string, format: date } }
+        - { in: query, name: open_step, description: 'true selects only cards with an open step: received, shipment, or blocked or at risk', schema: { type: boolean } }
       responses:
         '200':
           description: The board

@@ -20,7 +20,7 @@
       "properties": {
         "id": { "description": "<kind>:<record id>, stable while the step is open.", "type": "string" },
         "kind": {
-          "description": "The step, e.g. mail-new, quotation-issue, quotation-convert, sales-order-confirm, sales-order-blocked, sales-order-at-risk, purchase-order-unconfirmed, purchase-order-overdue, goods-receipt-expected, supplier-invoice-check, supplier-invoice-overdue, sales-invoice-overdue, article-duplicate, partner-duplicate (record is the pair, refs are both records), assistant-request (a mail to the assistant waiting for its sender), assistant-proposal.",
+          "description": "The step, e.g. mail-new, quotation-issue, quotation-convert, quotation-follow-up, sales-order-confirm, sales-order-blocked, sales-order-at-risk, sales-order-ship, purchase-order-unconfirmed, purchase-order-overdue, supplier-confirmation-mail, reorder, goods-receipt-expected, assembly-order-complete, supplier-invoice-check, supplier-invoice-overdue, sales-invoice-overdue, article-duplicate, partner-duplicate (record is the pair, refs are both records), assistant-request (a mail to the assistant waiting for its sender), assistant-proposal.",
           "type": "string"
         },
         "record": { "$ref": "record-timeline-v1.json#/$defs/RecordRef" },

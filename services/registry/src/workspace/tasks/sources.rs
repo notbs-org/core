@@ -90,6 +90,36 @@ pub(super) const SALES_INVOICE_OVERDUE: Kind = Kind {
     act: "sales.payment.record",
     text: "Invoice {invoice} to {customer} is overdue",
 };
+pub(super) const QUOTATION_FOLLOW_UP: Kind = Kind {
+    id: "quotation-follow-up",
+    area: "sales",
+    act: "sales.quotation.record-decision",
+    text: "Ask {customer} about quotation {quotation}",
+};
+pub(super) const ORDER_SHIP: Kind = Kind {
+    id: "sales-order-ship",
+    area: "warehouse",
+    act: "inventory.shipment.write",
+    text: "Ship order {order} to {customer}",
+};
+pub(super) const CONFIRMATION_MAIL: Kind = Kind {
+    id: "supplier-confirmation-mail",
+    area: "purchasing",
+    act: "procurement.purchase-order.confirmation.write",
+    text: "Apply the confirmation from {from}: {subject}",
+};
+pub(super) const REORDER: Kind = Kind {
+    id: "reorder",
+    area: "purchasing",
+    act: "procurement.purchase-order.draft.write",
+    text: "Reorder {article}: below its minimum stock",
+};
+pub(super) const ASSEMBLY: Kind = Kind {
+    id: "assembly-order-complete",
+    area: "warehouse",
+    act: "manufacturing.assembly-order.complete",
+    text: "Assemble {article} for order {order} ({assembly_order})",
+};
 pub(super) const PROPOSAL: Kind = Kind {
     id: "assistant-proposal",
     area: super::arrange::PERSONAL,
@@ -133,6 +163,11 @@ pub(super) const KINDS: &[&Kind] = &[
     &ARTICLE_DUPLICATE,
     &PARTNER_DUPLICATE,
     &ASSISTANT_REQUEST,
+    &QUOTATION_FOLLOW_UP,
+    &ORDER_SHIP,
+    &CONFIRMATION_MAIL,
+    &REORDER,
+    &ASSEMBLY,
     &PROPOSAL,
 ];
 
@@ -153,19 +188,19 @@ pub(super) const SOURCES: &[Source] = &[
         name: "mail",
         owner: Owner::Documents,
         read: "documents.mail.process",
-        kinds: &[&MAIL],
+        kinds: &[&MAIL, &CONFIRMATION_MAIL],
     },
     Source {
         name: "quotations",
         owner: Owner::Sales,
         read: "sales.quotation.read",
-        kinds: &[&QUOTATION_ISSUE, &QUOTATION_CONVERT],
+        kinds: &[&QUOTATION_ISSUE, &QUOTATION_CONVERT, &QUOTATION_FOLLOW_UP],
     },
     Source {
         name: "orders",
         owner: Owner::Sales,
         read: "sales.order.read",
-        kinds: &[&ORDER_CONFIRM, &ORDER_BLOCKED, &ORDER_AT_RISK],
+        kinds: &[&ORDER_CONFIRM, &ORDER_BLOCKED, &ORDER_AT_RISK, &ORDER_SHIP],
     },
     Source {
         name: "purchase-orders",
@@ -197,6 +232,18 @@ pub(super) const SOURCES: &[Source] = &[
         read: "master-data.partner.read",
         kinds: &[&PARTNER_DUPLICATE],
     },
+    Source {
+        name: "reorder",
+        owner: Owner::Procurement,
+        read: "procurement.purchase-order.read",
+        kinds: &[&REORDER],
+    },
+    Source {
+        name: "assembly-orders",
+        owner: Owner::Manufacturing,
+        read: "manufacturing.assembly-order.read",
+        kinds: &[&ASSEMBLY],
+    },
 ];
 
 /// The open items of one source. `complete`: the list covers every record of its kinds in the
@@ -204,6 +251,25 @@ pub(super) const SOURCES: &[Source] = &[
 pub(super) struct Found {
     pub(super) open: Vec<Open>,
     pub(super) complete: bool,
+    /// The owner could not read every fact behind its list (Sales without Procurement): items
+    /// may be missing, so the source is named incomplete. A missing warning is no all-clear.
+    pub(super) partial: bool,
+    /// What happened recently, for the inbox (supplier confirmations).
+    pub(super) events: Vec<Event>,
+}
+
+/// Something that happened to a record, from an owner's list: the inbox tells the area.
+#[derive(Clone, Debug)]
+pub(crate) struct Event {
+    pub(crate) code: &'static str,
+    pub(crate) at: String,
+    pub(crate) by: Option<String>,
+    pub(crate) area: &'static str,
+    /// The permission of the area's step: its people hear of it.
+    pub(crate) act: &'static str,
+    pub(crate) record: RecordRef,
+    pub(crate) params: Vec<(&'static str, String)>,
+    pub(crate) warning: bool,
 }
 
 /// Why a source gave nothing.
@@ -314,6 +380,13 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
             params.push(("purpose", purpose));
         }
         let high = mail.pointer("/work/priority").and_then(Value::as_str) == Some("high");
+        let kind = if mail.pointer("/analysis/type").and_then(Value::as_str)
+            == Some("supplier_confirmation")
+        {
+            &CONFIRMATION_MAIL
+        } else {
+            &MAIL
+        };
         // A customer waits for the answer to a request: due the day it came in, so it ranks
         // with the day's work instead of below everything that has a date.
         let since = text(mail, "/created_at");
@@ -326,7 +399,7 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
             .map(str::to_owned);
         open.push(
             Draft {
-                kind: &MAIL,
+                kind,
                 record: RecordRef::new("mail", mail_id, None),
                 area: text(mail, "/work/role"),
                 params,
@@ -357,7 +430,48 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
     Some(Found {
         complete: new <= open.len() as u64,
         open,
+        partial: false,
+        events: Vec::new(),
     })
+}
+
+/// Issued quotations the customer has not decided on: ask before they expire. Expired ones
+/// can no longer be accepted and leave the list.
+pub(super) fn follow_ups(items: &[Value], now: &Now) -> Vec<Open> {
+    items
+        .iter()
+        .filter(|quotation| quotation.get("status").and_then(Value::as_str) == Some("issued"))
+        .filter_map(|quotation| {
+            let quotation_id = id(quotation, "/id")?;
+            let number = text(quotation, "/quotation_number");
+            let due = date(text(quotation, "/valid_until"));
+            let soon = due.as_deref().is_some_and(|due| due <= now.soon.as_str());
+            Some(
+                Draft {
+                    kind: &QUOTATION_FOLLOW_UP,
+                    record: RecordRef::new("sales-quotation", quotation_id, number.as_deref()),
+                    area: None,
+                    params: vec![
+                        ("quotation", number.clone().unwrap_or_default()),
+                        (
+                            "customer",
+                            text(quotation, "/offer/customer/name").unwrap_or_default(),
+                        ),
+                    ],
+                    detail: None,
+                    refs: Vec::new(),
+                    due,
+                    severity: if soon {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    },
+                    since: text(quotation, "/issued_at"),
+                }
+                .open(now),
+            )
+        })
+        .collect()
 }
 
 /// Quotation drafts to issue (`issue`) or accepted quotations to convert (`convert`).
@@ -433,6 +547,31 @@ pub(super) fn orders(board: &Value, now: &Now) -> Option<(Vec<Open>, bool)> {
             .get("severity")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let due = date(text(card, "/due"));
+        // Ready (or partly shipped) and due by the day after tomorrow: the warehouse ships.
+        if stage == "shipment" && due.as_deref().is_some_and(|due| due <= now.soon.as_str()) {
+            open.push(
+                Draft {
+                    kind: &ORDER_SHIP,
+                    params: vec![
+                        ("order", record.number.clone().unwrap_or_default()),
+                        ("customer", text(card, "/title").unwrap_or_default()),
+                    ],
+                    record: record.clone(),
+                    area: None,
+                    detail: None,
+                    refs: Vec::new(),
+                    severity: if due.as_deref().is_some_and(|due| due < now.today.as_str()) {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    },
+                    due: due.clone(),
+                    since: None,
+                }
+                .open(now),
+            );
+        }
         let kind = match (stage, severity) {
             ("received", _) => &ORDER_CONFIRM,
             (_, "blocked") => &ORDER_BLOCKED,
@@ -484,7 +623,7 @@ pub(super) fn orders(board: &Value, now: &Now) -> Option<(Vec<Open>, bool)> {
                     area: None,
                     detail,
                     refs,
-                    due: date(text(card, "/due")),
+                    due: due.clone(),
                     severity: match severity {
                         "blocked" => Severity::Problem,
                         "at_risk" => Severity::Warning,
@@ -556,6 +695,113 @@ pub(super) fn purchase_orders(items: &[Value], now: &Now) -> Vec<Open> {
         }
     }
     open
+}
+
+/// Supplier confirmations recorded on open purchase orders, for the inbox. A confirmed date
+/// after the expected one is a warning: the goods come later than planned.
+pub(super) fn confirmations(items: &[Value]) -> Vec<Event> {
+    items
+        .iter()
+        .filter_map(|order| {
+            let confirmation = order.get("confirmation").filter(|c| !c.is_null())?;
+            let order_id = id(order, "/purchase_order_id")?;
+            let number = text(order, "/purchase_order_number");
+            let confirmed = text(confirmation, "/delivery_date")?;
+            let expected = text(order, "/expected_date").unwrap_or_default();
+            Some(Event {
+                code: "purchase-order.confirmed",
+                at: text(confirmation, "/confirmed_at")?,
+                by: text(confirmation, "/confirmed_by"),
+                area: PURCHASE_UNCONFIRMED.area,
+                act: PURCHASE_UNCONFIRMED.act,
+                warning: !expected.is_empty() && confirmed > expected,
+                record: RecordRef::new("order-purchase-order", order_id, number.as_deref()),
+                params: vec![
+                    ("purchase_order", number.unwrap_or_default()),
+                    (
+                        "supplier",
+                        text(order, "/supplier/name").unwrap_or_default(),
+                    ),
+                    ("date", confirmed),
+                ],
+            })
+        })
+        .collect()
+}
+
+/// Articles below their minimum stock, from Procurement's reorder proposal.
+pub(super) fn reorder(proposal: &Value, now: &Now) -> Option<Found> {
+    let articles = proposal.get("articles")?.as_array()?;
+    let open = articles
+        .iter()
+        .filter_map(|article| {
+            let article_id = id(article, "/article_id")?;
+            let sku = text(article, "/sku");
+            let name = text(article, "/name").unwrap_or_default();
+            let quantity = text(article, "/reorder/value").unwrap_or_default();
+            Some(
+                Draft {
+                    kind: &REORDER,
+                    record: RecordRef::new("article", article_id, sku.as_deref()),
+                    area: None,
+                    params: vec![("article", name), ("quantity", quantity)],
+                    detail: None,
+                    refs: Vec::new(),
+                    due: None,
+                    severity: Severity::Info,
+                    since: None,
+                }
+                .open(now),
+            )
+        })
+        .collect();
+    Some(Found {
+        complete: proposal.get("complete").and_then(Value::as_bool) == Some(true),
+        open,
+        partial: false,
+        events: Vec::new(),
+    })
+}
+
+/// Open assembly orders: pieces to build and report done.
+pub(super) fn assemblies(items: &[Value], now: &Now) -> Vec<Open> {
+    items
+        .iter()
+        .filter(|order| order.get("state").and_then(Value::as_str) == Some("open"))
+        .filter_map(|order| {
+            let order_id = id(order, "/id")?;
+            let number = text(order, "/assembly_order_number");
+            let mut refs = Vec::new();
+            if let Some(sales) = id(order, "/sales_order_id") {
+                refs.push(RecordRef::new(
+                    "sales-order",
+                    sales,
+                    text(order, "/sales_order_number").as_deref(),
+                ));
+            }
+            Some(
+                Draft {
+                    kind: &ASSEMBLY,
+                    record: RecordRef::new("assembly-order", order_id, number.as_deref()),
+                    area: None,
+                    params: vec![
+                        ("assembly_order", number.clone().unwrap_or_default()),
+                        ("article", text(order, "/article_name").unwrap_or_default()),
+                        (
+                            "order",
+                            text(order, "/sales_order_number").unwrap_or_default(),
+                        ),
+                    ],
+                    detail: None,
+                    refs,
+                    due: None,
+                    severity: Severity::Info,
+                    since: text(order, "/created_at"),
+                }
+                .open(now),
+            )
+        })
+        .collect()
 }
 
 /// Supplier invoices waiting for a decision (matched, exception) or approved and overdue.
@@ -678,7 +924,9 @@ pub(super) fn duplicates(page: &Value, kind: &'static Kind, now: &Now) -> Option
     }
     Some(Found {
         complete: page.get("complete").and_then(Value::as_bool) == Some(true),
+        partial: false,
         open,
+        events: Vec::new(),
     })
 }
 
@@ -814,7 +1062,7 @@ pub(super) async fn read_source(
             mail(&page, now).ok_or(Failed::Unavailable)
         }
         "quotations" => {
-            let (issue, convert) = tokio::join!(
+            let (issue, convert, answer) = tokio::join!(
                 pages(
                     o,
                     List {
@@ -839,48 +1087,52 @@ pub(super) async fn read_source(
                     s,
                     b
                 ),
+                pages(
+                    o,
+                    List {
+                        owner: source.owner,
+                        path: "/v1/sales/quotations?pending=answer",
+                        next: "next_after",
+                        limit: 20,
+                        max_pages: 5
+                    },
+                    s,
+                    b
+                ),
             );
-            let ((issue, a), (convert, c)) = (issue?, convert?);
+            let ((issue, a), (convert, c), (answer, d)) = (issue?, convert?, answer?);
             let mut open = quotations(&issue, false, now);
             open.extend(quotations(&convert, true, now));
+            open.extend(follow_ups(&answer, now));
             Ok(Found {
                 open,
-                complete: a && c,
+                complete: a && c && d,
+                partial: false,
+                events: Vec::new(),
             })
         }
         "orders" => {
-            let (received, blocked, at_risk) = tokio::join!(
-                read(
-                    o,
-                    source.owner,
-                    "/v1/sales/board/sales-order?stage=received",
-                    s,
-                    b
-                ),
-                read(
-                    o,
-                    source.owner,
-                    "/v1/sales/board/sales-order?severity=blocked",
-                    s,
-                    b
-                ),
-                read(
-                    o,
-                    source.owner,
-                    "/v1/sales/board/sales-order?severity=at_risk",
-                    s,
-                    b
-                ),
-            );
-            let mut open = Vec::new();
-            let mut complete = true;
-            let mut seen = std::collections::BTreeSet::new();
-            for board in [received?, blocked?, at_risk?] {
-                let (items, whole) = orders(&board, now).ok_or(Failed::Unavailable)?;
-                complete &= whole;
-                open.extend(items.into_iter().filter(|o| seen.insert(o.item.id.clone())));
-            }
-            Ok(Found { open, complete })
+            // One read of the board: Sales asks Procurement about each order once per read,
+            // so three filtered reads tripled that load (and the chance of a failed lookup).
+            let board = read(
+                o,
+                source.owner,
+                "/v1/sales/board/sales-order?open_step=true",
+                s,
+                b,
+            )
+            .await?;
+            let (open, complete) = orders(&board, now).ok_or(Failed::Unavailable)?;
+            let partial = board
+                .get("incomplete")
+                .and_then(Value::as_array)
+                .is_none_or(|incomplete| !incomplete.is_empty());
+            Ok(Found {
+                open,
+                complete,
+                partial,
+                events: Vec::new(),
+            })
         }
         "purchase-orders" => {
             let (issued, partly) = tokio::join!(
@@ -914,6 +1166,8 @@ pub(super) async fn read_source(
             Ok(Found {
                 open: purchase_orders(&items, now),
                 complete: a && c,
+                partial: false,
+                events: confirmations(&items),
             })
         }
         "supplier-invoices" => {
@@ -961,6 +1215,8 @@ pub(super) async fn read_source(
             Ok(Found {
                 open: supplier_invoices(&items, now),
                 complete: a && c && d,
+                partial: false,
+                events: Vec::new(),
             })
         }
         "sales-invoices" => {
@@ -980,6 +1236,34 @@ pub(super) async fn read_source(
             Ok(Found {
                 open: sales_invoices(&items, now),
                 complete,
+                partial: false,
+                events: Vec::new(),
+            })
+        }
+        "reorder" => {
+            let proposal = read(o, source.owner, "/v1/procurement/reorder-proposal", s, b).await?;
+            reorder(&proposal, now).ok_or(Failed::Unavailable)
+        }
+        "assembly-orders" => {
+            // Manufacturing pages by 50 with a numeric cursor; one page is the open work.
+            let page = read(
+                o,
+                source.owner,
+                "/v1/manufacturing/assembly-orders?state=open",
+                s,
+                b,
+            )
+            .await?;
+            let items = page
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or(Failed::Unavailable)?;
+            let complete = page.get("next_after").is_none_or(Value::is_null);
+            Ok(Found {
+                open: assemblies(items, now),
+                complete,
+                partial: false,
+                events: Vec::new(),
             })
         }
         "article-duplicates" => {

@@ -216,9 +216,12 @@ async fn bounded<T: Send + 'static>(
     deadline: Instant,
     task: impl Future<Output = Result<T, StatusCode>> + Send + 'static,
 ) -> Result<T, StatusCode> {
-    let permit = operations
-        .clone()
-        .try_acquire_owned()
+    // A short burst (several sessions opening their task lists at once) waits for a slot
+    // until the deadline instead of failing at once: a failed read made Sales' board drop a
+    // blocked order from the task list.
+    let permit = timeout_at(deadline, operations.clone().acquire_owned())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     // Timing out a request must not drop MongoDB driver futures. The detached
     // operation retains its slot until it ends, even when the client disconnects.

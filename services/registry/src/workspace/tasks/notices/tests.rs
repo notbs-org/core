@@ -154,6 +154,8 @@ fn told(me: u128, taken: &[(&str, u128)], absent: &[u128]) -> Vec<Notice> {
             .collect(),
         taken,
         blocked_for_sales,
+        events: Vec::new(),
+        company: Some(company),
     };
     let at = OffsetDateTime::parse("2026-03-10T08:00:00Z", &Rfc3339).unwrap();
     settle(from_work(&collected), at, time::Duration::days(30))

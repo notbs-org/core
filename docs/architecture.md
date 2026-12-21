@@ -60,12 +60,15 @@ derives open steps (new mail, quotations to issue, orders to confirm or blocked,
 to confirm or receive, invoices to check) from the owners' lists with the caller's token
 (`GET /v1/workspace/tasks`). The area (a role) owns an item; a person may take it over and absent
 people's items are open again. Items are never stored: doing the step closes them.
+`GET /v1/workspace/today` shows the same items from one role's viewpoint (management sees only
+the exceptions, purchasing its purchase orders and confirmations, the warehouse what comes in and
+goes out today), sorted by business impact; the default view follows the person's roles.
 
 The Workspace inbox (`GET /v1/workspace/notifications?include=all`) is derived the same way: a
 take-over in your area, an absent colleague's item back in the area, an order newly blocked or at
 risk (Sales derives since when from the facts: the confirmation, the passed date), new
 high-priority mail, your finished tax-advisor export. Each occurrence has a stable id; Registry
-stores only who read or finished it. Inventory's shortages join from their NATS projection.
+stores only who read or finished it. Inventory's shortages join from their NATS projection. Each person switches kinds on or off (`/v1/workspace/notifications/settings`); that choice is all Registry keeps besides the read state.
 
 ## Rules
 

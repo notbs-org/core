@@ -3,6 +3,7 @@
 //! open work and the owners' logs (task take-overs, blocked and at-risk orders, high-priority
 //! mail, finished exports). Personal read/done state is kept here for both.
 mod receiver;
+mod settings;
 mod store;
 
 use crate::workspace::{Notice, Notices};
@@ -32,6 +33,7 @@ const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 struct WorkspaceInbox {
     auth: Auth,
     store: store::Store,
+    settings: settings::Settings,
     enabled: Option<Enabled>,
     notices: Option<Notices>,
     requests: Semaphore,
@@ -48,6 +50,7 @@ pub(super) fn load(
     notices: Option<Notices>,
 ) -> io::Result<(Router, Option<JoinHandle<()>>)> {
     let store = store::Store::new(&database);
+    let settings = settings::Settings::new(&database);
     let (enabled, worker) = match receiver::Config::load()? {
         Some(config) => {
             let (health, ready) = watch::channel(None);
@@ -70,6 +73,7 @@ pub(super) fn load(
     let state = Arc::new(WorkspaceInbox {
         auth,
         store,
+        settings,
         enabled,
         notices,
         requests: Semaphore::new(8),
@@ -80,6 +84,11 @@ pub(super) fn load(
             .route("/v1/workspace/notifications/count", get(count))
             .route("/v1/workspace/notifications/{id}/state", put(advance))
             .layer(DefaultBodyLimit::max(256))
+            .route(
+                "/v1/workspace/notifications/settings",
+                get(read_settings).put(save_settings),
+            )
+            .layer(DefaultBodyLimit::max(4096))
             .with_state(state),
         worker,
     ))
@@ -153,8 +162,11 @@ impl WorkspaceInbox {
         headers: &HeaderMap,
     ) -> Result<(Scope, bool, Vec<Notice>), StatusCode> {
         let scope = crate::preferences::membership(&self.auth, headers)?;
-        let shortages = self.shortages(headers)?.is_some();
-        let derived = notices.derive(headers, retention()).await?;
+        let disabled = self.settings.disabled(scope).await?;
+        let shortages = self.shortages(headers)?.is_some() && !disabled.contains(CODE);
+        let mut derived = notices.derive(headers, retention()).await?;
+        // Kinds the person switched off stay out of the list and the count.
+        derived.retain(|notice| !disabled.contains(notice.code));
         Ok((scope, shortages, derived))
     }
 }
@@ -494,4 +506,23 @@ async fn advance(
         .mark(scope, &id.to_string(), expires_at(&notice), change.state)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/workspace/notifications/settings`
+async fn read_settings(
+    State(inbox): State<Arc<WorkspaceInbox>>,
+    headers: HeaderMap,
+) -> Result<Json<settings::View>, StatusCode> {
+    let scope = crate::preferences::membership(&inbox.auth, &headers)?;
+    inbox.settings.view(scope).await.map(Json)
+}
+
+/// `PUT /v1/workspace/notifications/settings`
+async fn save_settings(
+    State(inbox): State<Arc<WorkspaceInbox>>,
+    request: Request,
+) -> Result<Json<settings::View>, StatusCode> {
+    let scope = crate::preferences::membership(&inbox.auth, request.headers())?;
+    let change: settings::Change = super::request_json(request).await?;
+    inbox.settings.save(scope, change).await.map(Json)
 }
