@@ -27,15 +27,42 @@ def _deletions(term):
     return {f"d:{term}"} | {f"d:{term[:i] + term[i + 1:]}" for i in range(len(term))}
 
 
-def search_keys(sku, name):
-    sku_normalized = sku.lower()
+def _term_keys(term):
+    keys = {f"t:{term}"} | {f"p:{term[:end]}" for end in range(MIN_PREFIX, len(term))}
+    return keys | _deletions(term)
+
+
+def name_keys(name):
+    """The keys Master Data derives from an article name alone."""
     terms = _terms(name)
-    keys = {f"b:{sku}", f"b:{name}", f"e:{sku_normalized}", f"e:{' '.join(terms)}"}
-    for term in [*terms, sku_normalized]:
-        keys.add(f"t:{term}")
-        keys.update(f"p:{term[:end]}" for end in range(MIN_PREFIX, len(term)))
-        keys.update(_deletions(term))
-    return sorted(keys)
+    keys = {f"b:{name}", f"e:{' '.join(terms)}"}
+    for term in terms:
+        keys |= _term_keys(term)
+    return keys
+
+
+def sku_keys(sku):
+    """The keys Master Data derives from an article number alone."""
+    return {f"b:{sku}", f"e:{sku.lower()}"} | _term_keys(sku.lower())
+
+
+def search_keys(sku, name):
+    return sorted(name_keys(name) | sku_keys(sku))
+
+
+# The same sku_keys for mongosh fixtures that clone rows in bulk (ASCII SKUs).
+SKU_KEYS_JS = """
+const skuKeys = (sku) => {
+    const term = sku.toLowerCase();
+    const keys = [`b:${sku}`, `e:${term}`, `t:${term}`];
+    for (let end = %d; end < term.length; end++) keys.push(`p:${term.slice(0, end)}`);
+    if (term.length >= %d && term.length <= %d && /[a-z]/.test(term)) {
+        keys.push(`d:${term}`);
+        for (let i = 0; i < term.length; i++) keys.push(`d:${term.slice(0, i)}${term.slice(i + 1)}`);
+    }
+    return keys;
+};
+""" % (MIN_PREFIX, FUZZY_LENGTH.start, FUZZY_LENGTH.stop - 1)
 
 
 def with_search_keys(row):

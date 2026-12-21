@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from article_classification import ATTRIBUTES, CATALOG_READER, CLASSES
+from article_rows import SKU_KEYS_JS, name_keys
 from identity_fixture import EXTERNAL_ORGANIZATION, ORGANIZATION, OTHER_ORGANIZATION, OTHER_TENANT, TENANT, token
 
 
@@ -191,8 +192,8 @@ def exercise(request, *, mongo=None, restart=None):
                          f"{{$set: {{revision: {twin['revision']}}}}}).matchedCount)") == 1
 
     if restart is not None:
-        # Clone real owner documents as a pre-index catalog. Rebuild the
-        # production search keys and current assignment heads on startup.
+        # Clone real owner documents in bulk, with the search keys and current
+        # assignment heads Master Data writes with every article.
         motor = article("MOTOR", "AC drive motor")
         decoy = article("PUMP", "Pump assembly")
         resume_query = {"query": "AC drive mot", "sort": "sku"}
@@ -229,23 +230,25 @@ def seed_legacy_catalog(mongo, marker, groups):
             **source, "id": f"{id_prefix}{i:04x}",
             "sku": f"FACET-{marker}-Z{len(batches)}-{i:04}",
         } for i in range(count)]
-        # Build documents in Mongo in small batches without replaying business
-        # writes or embedding a second search key implementation in the test.
+        # Build documents in Mongo in small batches without replaying business writes.
         assert mongo(f"""
+            {SKU_KEYS_JS}
             const prototype = db.articles.findOne({{_id: {json.dumps(source['id'])}}});
             const head = db.article_classification_current.findOne({{id: prototype._id}});
-            delete prototype.search_keys_v1;
+            const named = {json.dumps(sorted(name_keys(source['name'])))};
             delete head._id;
             for (let start = 0; start < {count}; start += 250) {{
                 const articles = [], assignments = [];
                 for (let i = start; i < Math.min(start + 250, {count}); i++) {{
                     const id = "{id_prefix}" + i.toString(16).padStart(4, "0");
                     const sku = "FACET-{marker}-Z{len(batches)}-" + i.toString().padStart(4, "0");
-                    articles.push({{...prototype, _id: id, sku}});
+                    const search_keys_v1 = [...new Set([...named, ...skuKeys(sku)])].sort();
+                    articles.push({{...prototype, _id: id, sku, search_keys_v1}});
                     assignments.push({{...head, id}});
                 }}
                 db.articles.insertMany(articles);
                 db.article_classification_revisions.insertMany(assignments);
+                db.article_classification_current.insertMany(assignments.map((row) => ({{...row}})));
             }}
             print({count});
         """) == count
