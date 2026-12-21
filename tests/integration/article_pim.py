@@ -959,6 +959,28 @@ def request_checks(call):
     assert [item["sku"] for item in exact["items"]][:1] == ["MGMT-1"]
 
 
+def seed_picture_checks(call):
+    """The demo seed's pictures (tools/seed/demo_images.py) decode in the service, and a rerun adds none."""
+    seed = Path(__file__).resolve().parents[2] / "tools" / "seed"
+    sys.path.insert(0, str(seed))
+    import demo_images
+    import seed_master_data
+    register(call, "BUCH-1003", "Die Uhr im Turm")
+    register(call, "SW-2003", "Notizbuch A5, liniert")
+    data = {"articles": [{"sku": "BUCH-1003", "name": "Die Uhr im Turm", "kind": "goods"},
+                         {"sku": "SW-2003", "name": "Notizbuch A5, liniert", "kind": "goods"},
+                         {"sku": "BUCH-9999", "name": "Not registered", "kind": "goods"}]}
+    master = seed_master_data.Client(f"http://127.0.0.1:{call.port}", TENANT, COMPANY_A,
+                                     identity.token(subject="synthetic-article-steward"))
+    assert demo_images.attach(master, data, "bookstore") == 2
+    assert demo_images.attach(master, data, "bookstore") == 0
+    book = call.ok(200, "GET", "/v1/articles:find-by-sku?sku=BUCH-1003")
+    images = call.ok(200, "GET", f"/v1/articles/{book['id']}/images")
+    assert [i["alt_text"] for i in images["items"]] == ["Die Uhr im Turm"], images
+    for picture in demo_images.IMAGES.glob("*.png"):
+        assert picture.stat().st_size < 40_000, picture
+
+
 def main():
     assert BINARY.exists(), f"Build {BINARY} first"
     with TemporaryDirectory() as directory, fixture_s3() as s3, fixture_replica_set("master_data") as (uri, mongo, internal):
@@ -981,6 +1003,7 @@ def main():
             old, new = substitution_checks(call)
             classified_checks(call)
             request_checks(call)
+            seed_picture_checks(call)
             print(f"Primary flow finished in {perf_counter() - started:.1f}s")
             snapshot = {
                 "images": call.ok(200, "GET", f"/v1/articles/{image_article['id']}/images"),

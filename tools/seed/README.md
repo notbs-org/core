@@ -110,3 +110,11 @@ records with it: the machine builders' spare parts ("Ersatzteil", "Sicherheitste
 key customers and framework suppliers, a quotation from a trade fair, urgent orders and purchase orders,
 the series machines' bills of materials and a document; the bookstore's new releases, bestsellers, gift
 ideas and its reading-club customers.
+
+## Pictures
+
+Then [`demo_images.py`](demo_images.py) uploads pictures through the image API: each machine its family's
+sketch, the demo assemblies and a few bought-in and spare parts of each common kind theirs, the books a cover
+with title, author and publisher, and the stationery and gift card a sketch. [`draw_images.py`](draw_images.py)
+draws all of them in [`images/`](images) from simple shapes and text, so they are free of photos, logos and
+trademarks. Without image storage the seed goes on without pictures.

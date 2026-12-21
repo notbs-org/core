@@ -81,7 +81,7 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
     *(f"master-data.{grant}" for grant in (
         "classification.read", "classification.define", "classification.assign", "article-unit-roles.read",
         "article-unit-roles.write", "article-pack-rule.read", "article-pack-rule.write",
-        "article-substitution.read", "article-substitution.write")),
+        "article-substitution.read", "article-substitution.write", "article-image.read", "article-image.write")),
     *(f"manufacturing.bom-revision.{grant}" for grant in ("create", "draft", "release")),
     "manufacturing.settings.write", "manufacturing.plan.read",
     "sales.tag.assign", "procurement.tag.assign", "manufacturing.tag.assign", "documents.tag.assign",

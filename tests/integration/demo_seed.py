@@ -48,6 +48,8 @@ def check(profile, summary):
     history = summary["history"]
     errors = {key: value for key, value in history.items() if key.endswith("_error")}
     assert not errors, errors
+    # Compose runs Master Data without image storage: the seed goes on without pictures.
+    assert summary.get("images") == 0 and "images_error" not in summary, summary
     for key, least in (("sales_orders", 12), ("quotations", 18), ("purchase_orders", 20), ("goods_receipts", 12),
                        ("shipments", 6), ("delivered_units", 3), ("invoices", 4), ("payments", 2),
                        ("service_entries", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),

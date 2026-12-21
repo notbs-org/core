@@ -18,7 +18,8 @@ warehouse, creating one if the company has none
 quotations (sales.quotation.{read,draft.write,issue}). With --procurement-url as well, the
 machine-builder profiles (English, and machine-builder-de in German) get a few months of business on top (tools/seed/demo_history.py, listed in
 tools/seed/README.md): it needs the grants of the people who sell, buy, receive, ship, invoice and
-service, and with --documents-url it also files a few PDFs. --into-empty-company refuses a company that
+service, and with --documents-url it also files a few PDFs. Pictures of the most visible articles
+(tools/seed/demo_images.py) need master-data.article-image.{read,write} and image storage. --into-empty-company refuses a company that
 already has a company profile of its own, partners, articles or sales documents (exit status 3), and
 reports "already_loaded" without changing anything when this profile is complete there.
 """
@@ -616,6 +617,14 @@ def main(argv=None):
                         summary["history"] = history.run(history_roles, placed)
                 import demo_tags
                 summary["tagged"] = demo_tags.tag(clients, data, ids, args.profile)
+                import demo_images
+                try:
+                    summary["images"] = demo_images.attach(
+                        clients["master"], data, args.profile,
+                        None if shop else load_words(PROFILES[args.profile].get("language") == "de"))
+                except SeedError as error:
+                    # Pictures are a nicety: an unavailable image store does not stop the demo.
+                    summary["images_error"] = str(error)
     except SeedError as error:
         sys.exit(f"seed failed: {error}")
     except Exception as error:  # noqa: BLE001 - the history's own errors, reported like the seed's
