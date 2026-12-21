@@ -10,6 +10,7 @@ mod actions;
 mod amount;
 mod assembly;
 pub(super) mod confirmation;
+mod conversation;
 mod delivery;
 pub(super) mod from_mail;
 mod invoices;
@@ -18,6 +19,7 @@ mod lookup;
 mod mail;
 mod partner;
 mod process;
+mod register;
 mod reply;
 mod stage;
 mod stock;
@@ -53,14 +55,16 @@ use tools::{Citation, Context, Invocation, Outcome, SeenIds, Tool};
 use uuid::Uuid;
 
 pub(in crate::workspace) use actions::{
-    Kind, Prepared, forms as command_forms, import as import_command,
+    Kind, Prepared, Recognized, forms as command_forms, import as import_command,
     recognize as recognize_command, stock_import as stock_import_command,
 };
+pub(in crate::workspace) use conversation::{Notes, answer_days, clean, days_asked, with_order};
 pub(in crate::workspace) use local::Local;
 pub(in crate::workspace) use lookup::{
     answer as answer_lookup, examples as lookup_examples, recognize as recognize_lookup,
 };
 pub(in crate::workspace) use process::{Language, answer as answer_exactly, recognize};
+pub(in crate::workspace) use register::{read_document, read_request};
 pub(in crate::workspace) use tools::ShortageSelection;
 pub(in crate::workspace) use typed::{Capability, Memory, Offered, capabilities, discover};
 
@@ -418,6 +422,11 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    /// The answer's text, if it has one.
+    pub(in crate::workspace) fn text(&self) -> Option<&str> {
+        self.answer.as_deref()
+    }
+
     /// The command prepared for confirmation, to be stored by the gateway.
     pub(in crate::workspace) fn take_prepared(&mut self) -> Option<Prepared> {
         self.prepared.take()

@@ -45,6 +45,7 @@ pub(crate) fn router(
         .merge(article_catalog::routes(&auth))
         .merge(identity_directory::routes(&auth, session.clone(), users))
         .merge(crate::article_substitution::routes(&auth))
+        .merge(crate::duplicates::routes(&auth))
         .merge(crate::article_versions::routes(&auth))
         .merge(crate::article_images::routes(
             &auth,

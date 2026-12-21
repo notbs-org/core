@@ -6,6 +6,7 @@
 use super::{
     amount, assembly, delivery, mail,
     process::{Language, Run, chosen, de_date, part, quantity, text},
+    register::{self, Attached, Like, Role},
     stock,
     tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
 };
@@ -58,6 +59,10 @@ pub(in crate::workspace) enum Kind {
     AssemblyOrder,
     /// Report what an assembly order finished.
     AssemblyCompletion,
+    /// Register a new Article, from words or from the text of a file.
+    ArticleRegistration,
+    /// Register a new customer or supplier.
+    PartnerRegistration,
 }
 
 impl Kind {
@@ -101,6 +106,8 @@ impl Kind {
             Self::SupplierConfirmation => Catalog::SupplierConfirmation,
             Self::AssemblyOrder => Catalog::AssemblyOrder,
             Self::AssemblyCompletion => Catalog::AssemblyCompletion,
+            Self::ArticleRegistration => Catalog::ArticleRegistration,
+            Self::PartnerRegistration => Catalog::PartnerRegistration,
         }
     }
 
@@ -118,7 +125,9 @@ impl Kind {
             Self::GoodsReceipt | Self::Shipment | Self::StockCorrection | Self::StockImport => {
                 Owner::Inventory
             }
-            Self::MasterDataImport => Owner::MasterData,
+            Self::MasterDataImport | Self::ArticleRegistration | Self::PartnerRegistration => {
+                Owner::MasterData
+            }
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
             Self::AddUser | Self::SetUserRoles => Owner::Registry,
             Self::AssemblyOrder | Self::AssemblyCompletion => Owner::Manufacturing,
@@ -138,7 +147,9 @@ impl Kind {
             Self::PurchaseOrderDrafts => &[Owner::Sales, Owner::Procurement],
             Self::GoodsReceipt => &[Owner::Procurement, Owner::Inventory],
             Self::Shipment => &[Owner::Sales, Owner::Inventory],
-            Self::MasterDataImport => &[Owner::MasterData],
+            Self::MasterDataImport | Self::ArticleRegistration | Self::PartnerRegistration => {
+                &[Owner::MasterData]
+            }
             Self::StockCorrection => &[Owner::MasterData, Owner::Inventory],
             Self::StockImport => &[Owner::Inventory],
             Self::OrderRemainderCancellation => &[Owner::Sales],
@@ -178,7 +189,9 @@ impl Kind {
             | Self::ReorderPurchaseOrders
             | Self::StockPurchaseOrder
             | Self::AssemblyOrder
-            | Self::AssemblyCompletion => "",
+            | Self::AssemblyCompletion
+            | Self::ArticleRegistration
+            | Self::PartnerRegistration => "",
         }
     }
 
@@ -219,7 +232,9 @@ impl Kind {
             | Self::ReorderPurchaseOrders
             | Self::StockPurchaseOrder
             | Self::AssemblyOrder
-            | Self::AssemblyCompletion => "",
+            | Self::AssemblyCompletion
+            | Self::ArticleRegistration
+            | Self::PartnerRegistration => "",
         }
     }
 
@@ -261,6 +276,11 @@ impl Kind {
             ),
             Self::AssemblyOrder => ("create assembly orders", "Montageaufträge anlegen"),
             Self::AssemblyCompletion => ("report assemblies as finished", "Montagen fertigmelden"),
+            Self::ArticleRegistration => ("create articles", "Artikel anlegen"),
+            Self::PartnerRegistration => (
+                "create customers or suppliers",
+                "Kunden oder Lieferanten anlegen",
+            ),
         }
     }
 }
@@ -304,6 +324,12 @@ pub(super) struct Wanted {
     item: Item,
 }
 
+impl Wanted {
+    pub(super) fn new(quantity: u32, item: Item) -> Self {
+        Self { quantity, item }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Quotation {
@@ -345,6 +371,21 @@ pub(super) enum Command {
     Assembly(String),
     /// "Complete assembly 7": what its reserved components allow.
     AssemblyCompletion(String),
+    /// A new Article: SKU and name as said, or read from an attached file.
+    Article {
+        sku: Option<String>,
+        name: Option<String>,
+        attached: Option<Attached>,
+    },
+    /// A new customer or supplier.
+    Partner {
+        role: Role,
+        name: Option<String>,
+        contact: Option<String>,
+        attached: Option<Attached>,
+    },
+    /// A quotation with the lines of an earlier one, at today's prices.
+    Like(Like),
 }
 
 impl Command {
@@ -367,6 +408,9 @@ impl Command {
             Self::PurchaseOrderMail(_) => Kind::PurchaseOrderMail,
             Self::Assembly(_) => Kind::AssemblyOrder,
             Self::AssemblyCompletion(_) => Kind::AssemblyCompletion,
+            Self::Article { .. } => Kind::ArticleRegistration,
+            Self::Partner { .. } => Kind::PartnerRegistration,
+            Self::Like(_) => Kind::SalesQuotation,
         }
     }
 }
@@ -399,6 +443,12 @@ impl Recognized {
             },
             language,
         }
+    }
+
+    /// A new record from the text of a file the person attached.
+    pub(in crate::workspace) fn attached(question: &str, attached: Attached) -> Self {
+        let (command, language) = register::from_attached(question, attached);
+        Self { command, language }
     }
 
     /// The order from an accepted quotation.
@@ -934,6 +984,10 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
         return Some(Recognized { command, language });
     }
     stock_count(&original, &lower)
+        .or_else(|| {
+            register::recognize(&original, &lower)
+                .map(|(command, language)| Recognized { command, language })
+        })
         .or_else(|| quotation(&original, &lower))
         .or_else(|| stock_purchase(&original, &lower))
 }
@@ -1104,7 +1158,9 @@ pub(super) fn validate(
         | Kind::ReorderPurchaseOrders
         | Kind::StockPurchaseOrder
         | Kind::AssemblyOrder
-        | Kind::AssemblyCompletion => {
+        | Kind::AssemblyCompletion
+        | Kind::ArticleRegistration
+        | Kind::PartnerRegistration => {
             return Err(InvalidArguments);
         }
     })
@@ -1173,6 +1229,18 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::PurchaseOrderMail(number) => mail::prepare_purchase_order(run, &number).await,
         Command::Assembly(number) => assembly::prepare_order(run, &number).await,
         Command::AssemblyCompletion(number) => assembly::prepare_completion(run, &number).await,
+        Command::Article {
+            sku,
+            name,
+            attached,
+        } => register::prepare_article(run, sku, name, attached).await,
+        Command::Partner {
+            role,
+            name,
+            contact,
+            attached,
+        } => register::prepare_partner(run, role, name, contact, attached).await,
+        Command::Like(like) => register::prepare_like(run, like).await,
     }
 }
 
@@ -1354,7 +1422,7 @@ async fn article(run: &mut Run<'_>, item: Item) -> Result<Option<(String, String
     )))
 }
 
-async fn prepare_quotation(
+pub(super) async fn prepare_quotation(
     run: &mut Run<'_>,
     party: Party,
     wanted: Vec<Wanted>,

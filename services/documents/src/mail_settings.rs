@@ -555,6 +555,11 @@ fn check_fields(mailbox: &Mailbox) -> Result<(), &'static str> {
     if mailbox.purposes.is_empty() {
         return Err("Choose at least one purpose for the mailbox");
     }
+    if mailbox.has(Purpose::Assistant) && mailbox.purposes.len() > 1 {
+        return Err(
+            "The assistant mailbox is a separate account: choose only the assistant purpose",
+        );
+    }
     Ok(())
 }
 

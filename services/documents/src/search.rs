@@ -11,7 +11,7 @@ mod status;
 mod store;
 
 pub(crate) use embedding::Embedder;
-pub(crate) use index::run_forever;
+pub(crate) use index::{run_forever, version_text};
 pub(crate) use status::status;
 pub(crate) use store::{ChunkRecord, IndexJob};
 

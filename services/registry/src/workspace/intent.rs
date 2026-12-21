@@ -78,6 +78,10 @@ pub(super) enum Catalog {
     /// Prepare reporting an assembly order as finished.
     AssemblyCompletion,
     ManageUsers,
+    /// Prepare registering a new Article.
+    ArticleRegistration,
+    /// Prepare registering a new customer or supplier.
+    PartnerRegistration,
     ConfirmationReview,
     SupplierConfirmation,
     AmendPurchase,
@@ -166,6 +170,12 @@ impl Catalog {
                 "master-data.partner.read",
             ],
             Self::ManageUsers => &[crate::access::MANAGE],
+            Self::ArticleRegistration => {
+                &["master-data.article.register", "master-data.article.read"]
+            }
+            Self::PartnerRegistration => {
+                &["master-data.partner.register", "master-data.partner.read"]
+            }
             Self::ConfirmationReview => &["documents.mail.read", "procurement.purchase-order.read"],
             Self::SupplierConfirmation => &[
                 "procurement.purchase-order.confirmation.write",
@@ -256,7 +266,9 @@ impl Catalog {
             | Self::AmendPurchase
             | Self::PurchaseOrderMail
             | Self::AssemblyOrder
-            | Self::AssemblyCompletion => None,
+            | Self::AssemblyCompletion
+            | Self::ArticleRegistration
+            | Self::PartnerRegistration => None,
         }
     }
 }

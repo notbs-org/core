@@ -165,6 +165,21 @@ enum Text {
     Unsupported,
 }
 
+/// The whole text of one version, read now: `Ok(None)` for a file without text or of a kind
+/// that has none; `Err` when the bytes could not be read.
+pub(crate) async fn version_text(app: &App, version: &VersionRecord) -> Result<Option<String>, ()> {
+    match extract(app, version).await.map_err(|_| ())? {
+        Text::Pages(pages) => Ok(Some(
+            pages
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )),
+        Text::None | Text::Unsupported => Ok(None),
+    }
+}
+
 async fn extract(app: &App, version: &VersionRecord) -> Result<Text, Retry> {
     let media_type = version.media_type.as_str();
     if !matches!(media_type, PDF | EML | "text/plain" | "text/csv") {

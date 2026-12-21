@@ -299,6 +299,90 @@ impl Store {
         Ok((total, self.chunks.count_documents(filter).await?))
     }
 
+    /// Documents of the scope per category (`None`: without one), most first.
+    pub(crate) async fn documents_by_category(
+        &self,
+        scope: Scope,
+    ) -> mongodb::error::Result<Vec<(Option<String>, u64)>> {
+        let mut cursor = self
+            .documents
+            .aggregate([
+                doc! { "$match": scoped(scope) },
+                doc! { "$group": { "_id": "$category", "count": { "$sum": 1 } } },
+                doc! { "$sort": { "count": -1, "_id": 1 } },
+                doc! { "$limit": 50 },
+            ])
+            .max_time(Duration::from_secs(5))
+            .await?;
+        let mut kinds = Vec::new();
+        while cursor.advance().await? {
+            let row = cursor.deserialize_current()?;
+            let count = match row.get("count") {
+                Some(Bson::Int32(count)) => u64::try_from(*count).unwrap_or_default(),
+                Some(Bson::Int64(count)) => u64::try_from(*count).unwrap_or_default(),
+                _ => 0,
+            };
+            kinds.push((row.get_str("_id").ok().map(str::to_owned), count));
+        }
+        Ok(kinds)
+    }
+
+    /// Index jobs of the scope still waiting, and the latest ones that failed for good.
+    pub(crate) async fn index_backlog(
+        &self,
+        scope: Scope,
+    ) -> mongodb::error::Result<(u64, u64, Vec<IndexJob>)> {
+        let state = |state: &str| {
+            let mut filter = scoped(scope);
+            filter.insert("state", state);
+            filter
+        };
+        let mut waiting = scoped(scope);
+        waiting.insert("state", doc! { "$in": [PENDING, RUNNING] });
+        let pending = self.index_jobs.count_documents(waiting).await?;
+        let failed = self.index_jobs.count_documents(state(FAILED)).await?;
+        let cursor = self
+            .index_jobs
+            .find(state(FAILED))
+            .sort(doc! { "updated_at": -1 })
+            .limit(20)
+            .max_time(Duration::from_secs(5))
+            .await?;
+        Ok((pending, failed, collect(cursor).await?))
+    }
+
+    /// Stored objects of the scope (document versions and received or sent mail with their
+    /// attachments) and their bytes, as recorded when they were written.
+    pub(crate) async fn stored_objects(&self, scope: Scope) -> mongodb::error::Result<(u64, u64)> {
+        let mut objects = 0;
+        let mut bytes = 0;
+        for collection in ["document_versions", "mail_messages"] {
+            let mut filter = scoped(scope);
+            filter.insert("storage_key", doc! { "$type": "string", "$ne": "" });
+            let mut cursor = self
+                .database
+                .collection::<Document>(collection)
+                .aggregate([
+                    doc! { "$match": filter },
+                    doc! { "$group": { "_id": Bson::Null, "objects": { "$sum": 1 }, "bytes": { "$sum": "$size_bytes" } } },
+                ])
+                .max_time(Duration::from_secs(5))
+                .await?;
+            if cursor.advance().await? {
+                let row = cursor.deserialize_current()?;
+                let number = |key: &str| match row.get(key) {
+                    Some(Bson::Int32(value)) => u64::try_from(*value).unwrap_or_default(),
+                    Some(Bson::Int64(value)) => u64::try_from(*value).unwrap_or_default(),
+                    Some(Bson::Double(value)) if *value >= 0.0 => *value as u64,
+                    _ => 0,
+                };
+                objects += number("objects");
+                bytes += number("bytes");
+            }
+        }
+        Ok((objects, bytes))
+    }
+
     /// The most recently indexed passages that have a vector of the given model.
     pub(crate) async fn vector_candidates(
         &self,

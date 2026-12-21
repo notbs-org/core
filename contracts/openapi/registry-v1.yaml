@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Registry
-  version: 1.0.0
+  version: 1.1.0
   description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
     tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
     Article observer. One contract for one service; each area is a tag.'
@@ -130,6 +130,19 @@ paths:
                 session_id:
                   type: string
                   format: uuid
+                document_id:
+                  type: string
+                  format: uuid
+                  description: Assistant only. An uploaded document (datasheet, quotation) whose text becomes a
+                    proposed Article, or a customer or supplier when the text asks for one. Read with the caller's
+                    rights (GET /v1/documents/{id}/text).
+                request_id:
+                  type: string
+                  format: uuid
+                  description: Assistant only. A request the caller mailed to the assistant mailbox (Documents'
+                    assistant requests). The first line of the mail that is a known command is prepared, else a
+                    record from its attachment; always with the caller's own rights, nothing is written before they
+                    confirm.
       responses:
         '200':
           description: A single goal result or server-sent events with JSON data.
@@ -2184,6 +2197,10 @@ components:
           - add_user
           - set_user_roles
           - supplier_confirmation
+          - assembly_order
+          - assembly_completion
+          - article_registration
+          - partner_registration
         status:
           enum:
           - pending
@@ -2201,6 +2218,11 @@ components:
             supplier, and lines with line_id, supplier_article_number and both ordered and confirmed terms (delivery_date,
             quantity, unit_price). A quotation or order prepared from a received mail includes mail.id; confirming
             it ties that mail to the new record (Documents' assign, with the confirming person's credentials).
+            article_registration and partner_registration include the record to register (article or partner),
+            similar existing records found by name (similar) and their source ({kind document, assistant-request or
+            sales-quotation, id, label}); an Article from an uploaded document also lists the facts read from it
+            (supplier_article_number, price, manufacturer), and confirming it links the document to the new
+            Article. A quotation like an earlier one names that quotation as source.
         request:
           type: object
           additionalProperties: false

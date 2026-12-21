@@ -301,6 +301,28 @@ pub(crate) fn router(app: App) -> Router {
             get(crate::mail_api::attachment_file).route_layer(guard("documents.mail.read")),
         )
         .route(
+            "/v1/documents/{id}/text",
+            get(crate::documents::get_text).route_layer(guard("documents.document.read")),
+        )
+        .route(
+            "/v1/documents/assistant/senders",
+            get(crate::assistant_mail::get_senders)
+                .put(crate::assistant_mail::put_senders)
+                .route_layer(guard("documents.mail.configure")),
+        )
+        .route(
+            "/v1/documents/assistant/requests",
+            get(crate::assistant_mail::list).route_layer(guard("documents.document.read")),
+        )
+        .route(
+            "/v1/documents/assistant/requests/{id}",
+            get(crate::assistant_mail::get).route_layer(guard("documents.document.read")),
+        )
+        .route(
+            "/v1/documents/assistant/requests/{id}/done",
+            post(crate::assistant_mail::done).route_layer(guard("documents.document.read")),
+        )
+        .route(
             "/v1/documents/admin/search-status",
             get(crate::search::status).route_layer(guard("documents.search.admin")),
         )

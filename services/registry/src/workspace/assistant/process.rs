@@ -121,6 +121,8 @@ enum Question {
     OrderStatusAndDate(String),
     /// The sales price of an article by SKU and how much of it is free, in one answer.
     ArticlePriceAndStock(String),
+    /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
+    Order(super::conversation::About, String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,7 +142,9 @@ impl Recognized {
     /// The tool that must succeed for any answer; its owner must be configured.
     fn primary(&self) -> Tool {
         match &self.question {
-            Question::OrderMissing(_) | Question::OrderStatusAndDate(_) => Tool::SalesOrderByNumber,
+            Question::OrderMissing(_) | Question::OrderStatusAndDate(_) | Question::Order(..) => {
+                Tool::SalesOrderByNumber
+            }
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) | Question::ArticlePriceAndStock(_) => Tool::ArticleStock,
@@ -326,6 +330,28 @@ fn purchase_order_date(original: &str, lower: &str) -> Option<(String, Language)
     Some((purchase_order_number(first)?, language))
 }
 
+/// "Welcher Liefertermin ist für PO-00000030 bestätigt?": one purchase order and a date word.
+fn purchase_order_date_named(lower: &str) -> Option<(String, Language)> {
+    const GERMAN: &[&str] = &["liefertermin", "termin", "bestätigt", "bestätigte", "datum"];
+    const ENGLISH: &[&str] = &["date", "confirmed", "due", "delivery"];
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let numbers: Vec<String> = words
+        .iter()
+        .filter_map(|word| purchase_order_number(word))
+        .collect();
+    let [number] = numbers.as_slice() else {
+        return None;
+    };
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if has(GERMAN) {
+        Some((number.clone(), Language::German))
+    } else if has(ENGLISH) {
+        Some((number.clone(), Language::English))
+    } else {
+        None
+    }
+}
+
 /// One Sales order asked about: its state or what holds it up, and whether also its date. "Wie
 /// ist der Stand von SO-00000015 und wann können wir liefern?", "Was blockiert SO-00000001 und
 /// was muss ich als Nächstes tun?"
@@ -351,10 +377,15 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
         "cause",
         "critical",
         "promise",
+        "gedeckt",
+        "bestellen",
+        "eingang",
+        "covered",
     ];
     const DATE: &[&str] = &["wann", "termin", "liefertermin", "zusagen", "when", "date"];
     const ASKING: &[&str] = &[
-        "was", "wie", "warum", "wieso", "ist", "kann", "können", "what", "why", "how", "is", "can",
+        "was", "wie", "warum", "wieso", "ist", "kann", "können", "müssen", "welche", "what", "why",
+        "how", "is", "can", "must", "do",
     ];
     let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
     let mut numbers: Vec<String> = Vec::new();
@@ -388,6 +419,10 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
         "kann",
         "was",
         "zusagen",
+        "müssen",
+        "gedeckt",
+        "bestellen",
+        "eingang",
     ]);
     Some((
         number.clone(),
@@ -469,6 +504,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
+    if let Some((about, number, language)) = super::conversation::order_question(&lower) {
+        return Some(Recognized {
+            question: Question::Order(about, number),
+            language,
+        });
+    }
     if let Some((number, language, true)) = order_state(&lower) {
         return Some(Recognized {
             question: Question::OrderStatusAndDate(number),
@@ -481,7 +522,9 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
-    if let Some((number, language)) = purchase_order_date(&original, &lower) {
+    if let Some((number, language)) =
+        purchase_order_date(&original, &lower).or_else(|| purchase_order_date_named(&lower))
+    {
         return Some(Recognized {
             question: Question::PurchaseOrderDate(number),
             language,
@@ -762,6 +805,12 @@ pub(in crate::workspace) async fn answer(
             delivery::order_on_day(&mut run, &number, day).await?;
         }
         Question::PurchaseOrderDate(number) => purchase_order_arrival(&mut run, &number).await?,
+        Question::Order(super::conversation::About::Reply, number) => {
+            super::conversation::customer_reply(&mut run, &number).await?;
+        }
+        Question::Order(super::conversation::About::Shipped, number) => {
+            super::conversation::shipped(&mut run, &number).await?;
+        }
         Question::OrderStatusAndDate(number) => {
             if order_missing(&mut run, &number).await? {
                 delivery::order_date(&mut run, &number).await?;
@@ -1116,16 +1165,31 @@ fn order_purchases(run: &mut Run<'_>, page: &Value) {
         })
         .map(|order| {
             let number = text(&order["purchase_order_number"]).unwrap_or("draft");
-            let state = text(&order["state"]).unwrap_or("?").replace('_', " ");
+            let (state, zustand) = match text(&order["state"]) {
+                Some("draft") => ("draft", "Entwurf"),
+                Some("partly_received") => ("partly received", "teilweise eingegangen"),
+                _ => ("issued", "bestellt"),
+            };
+            let supplier = text(&order["supplier"]["name"])
+                .map(|name| (format!(" from {name}"), format!(" von {name}")))
+                .unwrap_or_default();
             let due = due(order).unwrap_or("?");
+            // Where the date comes from: the supplier's confirmation or the order itself.
+            let (origin, herkunft) = if order["due_date_source"] == "confirmed" {
+                ("confirmed", "bestätigt")
+            } else {
+                ("expected", "erwartet")
+            };
             let late = order["overdue"] == Value::Bool(true);
             (
                 format!(
-                    "{number} ({state}, due {due}{})",
+                    "{number}{} ({state}, {origin} {due}{})",
+                    supplier.0,
                     if late { ", late" } else { "" }
                 ),
                 format!(
-                    "{number} ({state}, fällig {}{})",
+                    "{number}{} ({zustand}, {herkunft} {}{})",
+                    supplier.1,
                     de_date(due),
                     if late { ", überfällig" } else { "" }
                 ),

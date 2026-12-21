@@ -196,7 +196,10 @@ paths:
       operationId: getDocumentSearchStatus
       description: >
         Requires documents.search.admin. Whether search ranks by meaning (embedding on) or by
-        keywords only, and why, for the administration. Call times and errors are kept in memory
+        keywords only, and why, for the administration; the documents per category, the indexing
+        backlog with the latest versions whose text could not be extracted, and the stored objects
+        (document versions and mail) with their bytes as recorded, and whether the object storage
+        answers now. Call times and errors are kept in memory
         since Documents started; no document text, model names or provider messages are returned.
       responses:
         '200':
@@ -228,6 +231,90 @@ paths:
         '200': { $ref: '#/components/responses/Document' }
         '409': { description: The expected revision is stale }
         '422': { description: Invalid metadata or unknown category }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/{id}/text:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getDocumentText
+      description: Requires documents.document.read, documents.version.read and owner read authorization as for getDocument. The text of the current version (PDF text, plain text, CSV, mail), read from the file now, at most 64 KiB; text is null for a file without text such as a scan.
+      responses:
+        '200':
+          description: The text
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentText' }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/assistant/senders:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getAssistantSenders
+      description: Requires documents.mail.configure. The sender addresses whose mail to the assistant mailbox becomes a request of the person each is tied to.
+      responses:
+        '200': { description: The list, content: { application/json: { schema: { $ref: '#/components/schemas/AssistantSenders' } } } }
+        default: { $ref: '#/components/responses/Failure' }
+    put:
+      operationId: saveAssistantSenders
+      description: Requires documents.mail.configure. Replaces the list; each address once, at most 50.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AssistantSendersInput' } } } }
+      responses:
+        '200': { description: The saved list, content: { application/json: { schema: { $ref: '#/components/schemas/AssistantSenders' } } } }
+        '422': { description: 'An address is invalid or listed twice, or a person is missing' }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/assistant/requests:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listAssistantRequests
+      description: >
+        Requires documents.document.read. Mail received by the assistant mailbox, newest first. With
+        documents.mail.configure every logged mail: accepted (a listed sender whose mail passed SPF or DKIM
+        per the receiving server's Authentication-Results and failed neither), ignored (sender not listed)
+        and rejected (check failed, automatic mail), each with its reason; without it only the caller's own
+        accepted requests. An accepted request gets one answer to the listed address (never Reply-To) with
+        a link to open it; the assistant prepares proposals only when the person opens it, with their own
+        rights. Only the text of the mail and its attachments is kept.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: open, in: query, description: Only accepted requests not yet marked done, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: The requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                additionalProperties: false
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AssistantRequest' } }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/assistant/requests/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getAssistantRequest
+      description: Requires documents.document.read; the caller's own accepted request, or any with documents.mail.configure. With the text of the mail and of its attachments.
+      responses:
+        '200': { description: The request, content: { application/json: { schema: { $ref: '#/components/schemas/AssistantRequestDetail' } } } }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/assistant/requests/{id}/done:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: markAssistantRequestDone
+      description: Requires documents.document.read; only the caller's own accepted request. Marks it done so it leaves their tasks; repeating keeps the first time.
+      responses:
+        '204': { description: Done }
         default: { $ref: '#/components/responses/Failure' }
   /v1/documents/{id}/versions:
     parameters:
@@ -858,6 +945,82 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
   schemas:
+    DocumentText:
+      type: object
+      required: [document_id, version, title, file_name, media_type, text, truncated]
+      additionalProperties: false
+      properties:
+        document_id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        title: { type: string }
+        file_name: { type: string }
+        media_type: { type: string }
+        text: { oneOf: [{ type: string }, { type: 'null' }] }
+        truncated: { type: boolean }
+    AssistantSender:
+      type: object
+      required: [address, user_id]
+      additionalProperties: false
+      properties:
+        address: { type: string, format: email, maxLength: 254 }
+        user_id: { type: string, format: uuid, description: The person whose request a mail from this address is }
+        name: { type: string, maxLength: 120, description: The person's name as shown when the list was saved }
+    AssistantSenders:
+      type: object
+      required: [items, updated_at]
+      additionalProperties: false
+      properties:
+        items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/AssistantSender' } }
+        updated_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+    AssistantSendersInput:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/AssistantSender' } }
+    AssistantRequest:
+      type: object
+      required: [id, received_at, from, subject, state, reason, user_id, user_name, reply, done_at, attachments]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        received_at: { type: string, format: date-time }
+        from: { type: string }
+        subject: { type: string }
+        state: { type: string, enum: [accepted, ignored, rejected] }
+        reason: { oneOf: [{ type: string }, { type: 'null' }] }
+        user_id: { oneOf: [{ type: string, format: uuid }, { type: 'null' }] }
+        user_name: { oneOf: [{ type: string }, { type: 'null' }] }
+        reply: { oneOf: [{ type: string, enum: [sent, failed] }, { type: 'null' }] }
+        done_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+        attachments: { type: array, items: { type: string }, description: File names }
+    AssistantRequestDetail:
+      type: object
+      required: [id, received_at, from, subject, state, reason, user_id, user_name, reply, done_at, attachments, text, attachments_text]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        received_at: { type: string, format: date-time }
+        from: { type: string }
+        subject: { type: string }
+        state: { type: string, enum: [accepted, ignored, rejected] }
+        reason: { oneOf: [{ type: string }, { type: 'null' }] }
+        user_id: { oneOf: [{ type: string, format: uuid }, { type: 'null' }] }
+        user_name: { oneOf: [{ type: string }, { type: 'null' }] }
+        reply: { oneOf: [{ type: string, enum: [sent, failed] }, { type: 'null' }] }
+        done_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+        attachments: { type: array, items: { type: string } }
+        text: { type: string, description: The plain text of the mail, at most 16 KiB }
+        attachments_text:
+          type: array
+          items:
+            type: object
+            required: [file_name, media_type, text]
+            additionalProperties: false
+            properties:
+              file_name: { type: string }
+              media_type: { type: string }
+              text: { oneOf: [{ type: string }, { type: 'null' }] }
     MailEndpoint:
       type: object
       required: [host, port, tls, user]
@@ -884,8 +1047,8 @@ components:
         fallback_purposes: { type: array, description: 'Purposes no enabled mailbox carries; their mail goes through the general mailbox', items: { $ref: '#/components/schemas/MailPurpose' } }
     MailPurpose:
       type: string
-      enum: [sales, purchasing, invoices_in, invoices_out, service, general]
-      description: 'What a mailbox is for. invoices_in are supplier invoices, invoices_out our invoices and payment reminders.'
+      enum: [sales, purchasing, invoices_in, invoices_out, service, general, assistant]
+      description: 'What a mailbox is for. invoices_in are supplier invoices, invoices_out our invoices and payment reminders. assistant is the assistant''s own account (see /v1/documents/assistant/requests); a mailbox with it carries no other purpose and is never used for company mail.'
     MailboxStatus:
       type: object
       required: [id, name, purposes, enabled, imap, smtp, last_poll_at, last_success_at, last_error, trash_failures]
@@ -1486,7 +1649,7 @@ components:
         snippet: { type: string, description: Text around the first word found; sender data, plain text only. }
     DocumentSearchStatus:
       type: object
-      required: [embedding, reason, keywords_only, vector_size, last_success_at, last_error, passages]
+      required: [embedding, reason, keywords_only, vector_size, last_success_at, last_error, passages, documents, indexing, storage]
       additionalProperties: false
       properties:
         embedding: { type: string, enum: ['on', 'off'] }
@@ -1524,6 +1687,43 @@ components:
           properties:
             total: { type: integer, minimum: 0, description: Indexed passages of the scope. }
             with_embedding: { type: integer, minimum: 0, description: Of those, the ones with a vector of the current model. The rest are embedded in the background or stay keyword-only. }
+        documents:
+          type: array
+          description: Documents per category, most first; category null for documents without one.
+          items:
+            type: object
+            required: [category, count]
+            additionalProperties: false
+            properties:
+              category: { oneOf: [{ type: string }, { type: 'null' }] }
+              count: { type: integer, minimum: 0 }
+        indexing:
+          type: object
+          required: [pending, failed, errors]
+          additionalProperties: false
+          properties:
+            pending: { type: integer, minimum: 0, description: Versions waiting to be indexed or being indexed now. }
+            failed: { type: integer, minimum: 0, description: Versions whose text could not be extracted after every attempt. }
+            errors:
+              type: array
+              maxItems: 20
+              description: The latest failed versions, newest first.
+              items:
+                type: object
+                required: [document_id, version, at]
+                additionalProperties: false
+                properties:
+                  document_id: { type: string, format: uuid }
+                  version: { type: integer, minimum: 1 }
+                  at: { type: string, format: date-time }
+        storage:
+          type: object
+          required: [reachable, objects, bytes]
+          additionalProperties: false
+          properties:
+            reachable: { type: boolean, description: The object storage answered just now. }
+            objects: { type: integer, minimum: 0 }
+            bytes: { type: integer, minimum: 0 }
     Passage:
       type: object
       required: [document_id, version, page, title, file_name, media_type, snippet, score, download_grant_path]

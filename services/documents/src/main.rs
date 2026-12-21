@@ -1,3 +1,4 @@
+mod assistant_mail;
 mod cleanup;
 mod content;
 mod documents;
@@ -102,6 +103,9 @@ async fn serve() -> io::Result<()> {
     let mut mail = mail_api::Mail::open(&store.database, mailboxes, panel)
         .await
         .map_err(|_| io::Error::other("Cannot initialize the Documents mail store"))?;
+    assistant_mail::prepare(&store.database)
+        .await
+        .map_err(|_| io::Error::other("Cannot initialize the assistant mail log"))?;
     mail.intake = mail_work::Intake::from_env()?.map(Arc::new);
     mail.analyzer = mail_analysis::Analyzer::from_env()?.map(Arc::new);
     // A broken embedding file must not stop documents and mail: search ranks by keywords,

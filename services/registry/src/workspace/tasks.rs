@@ -183,6 +183,17 @@ async fn collect(
     for (id, summary) in workspace.proposals.pending(scope) {
         open.push(sources::proposal(id, &summary, &now));
     }
+    if let Ok(page) = sources::read(
+        &workspace.owners,
+        crate::workspace::owner::Owner::Documents,
+        "/v1/documents/assistant/requests?open=true&limit=20",
+        scope,
+        &bearer,
+    )
+    .await
+    {
+        open.extend(sources::assistant_requests(&page, &now));
+    }
     let sections = arrange::arrange(scope.actor, company.as_ref(), open, &taken, &away);
     Ok(Collected {
         scope,

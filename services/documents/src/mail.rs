@@ -108,6 +108,9 @@ pub(crate) enum Purpose {
     InvoicesOut,
     Service,
     General,
+    /// The assistant's own account: mail from listed senders becomes their requests. Never
+    /// used for company mail, and a mailbox with it carries no other purpose.
+    Assistant,
 }
 
 impl Purpose {
@@ -126,7 +129,7 @@ impl Purpose {
         match self {
             Self::Sales | Self::InvoicesOut => "sales",
             Self::Purchasing | Self::InvoicesIn => "purchasing",
-            Self::Service | Self::General => "administrator",
+            Self::Service | Self::General | Self::Assistant => "administrator",
         }
     }
 }
@@ -228,7 +231,11 @@ pub(crate) fn valid_folder(folder: &str) -> bool {
 /// The mailbox for something sent with `purpose`: the first enabled mailbox with that purpose,
 /// else the first with `general`, else the first enabled one.
 pub(crate) fn choose(mailboxes: &[Arc<Mailbox>], purpose: Option<Purpose>) -> Option<Arc<Mailbox>> {
-    let enabled = || mailboxes.iter().filter(|mailbox| mailbox.enabled);
+    let enabled = || {
+        mailboxes
+            .iter()
+            .filter(|mailbox| mailbox.enabled && !mailbox.has(Purpose::Assistant))
+    };
     purpose
         .and_then(|purpose| enabled().find(|mailbox| mailbox.has(purpose)))
         .or_else(|| enabled().find(|mailbox| mailbox.has(Purpose::General)))
@@ -264,6 +271,7 @@ impl Mailbox {
             && valid_mailbox_id(&self.id)
             && self.name.as_deref().is_none_or(|name| valid_text(name, 80))
             && !self.purposes.is_empty()
+            && (!self.has(Purpose::Assistant) || self.purposes.len() == 1)
     }
 
     pub(crate) fn has(&self, purpose: Purpose) -> bool {

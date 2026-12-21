@@ -866,6 +866,11 @@ async fn take_unseen(app: &App, mailbox: &Mailbox, inbox: &mut Inbox) -> Result<
         let size = inbox.size(uid).await.map_err(MailError::text)?;
         if size.is_none_or(|size| size as usize > app.config.max_bytes) {
             // Not taken, but listed with its reason; it stays in the mailbox for a person.
+            // A too large mail to the assistant just stays unread there.
+            if mailbox.has(Purpose::Assistant) {
+                inbox.mark_seen(uid).await.map_err(MailError::text)?;
+                continue;
+            }
             let Some(header) = inbox.header(uid).await.map_err(MailError::text)? else {
                 continue;
             };
@@ -876,7 +881,11 @@ async fn take_unseen(app: &App, mailbox: &Mailbox, inbox: &mut Inbox) -> Result<
         let Some(bytes) = inbox.message(uid).await.map_err(MailError::text)? else {
             continue;
         };
-        store_inbound(app, mailbox, bytes).await?;
+        if mailbox.has(Purpose::Assistant) {
+            crate::assistant_mail::take(app, mailbox, bytes).await?;
+        } else {
+            store_inbound(app, mailbox, bytes).await?;
+        }
         inbox.mark_seen(uid).await.map_err(MailError::text)?;
     }
     Ok(())
@@ -2102,7 +2111,7 @@ fn validate(request: &SendRequest) -> Reply<Vec<Address>> {
     Ok(to)
 }
 
-fn rfc2822(now: DateTime) -> String {
+pub(crate) fn rfc2822(now: DateTime) -> String {
     let seconds = now.timestamp_millis().div_euclid(1000);
     let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).

@@ -89,6 +89,7 @@ impl Store {
 
     pub(crate) async fn open(database: Database) -> mongodb::error::Result<Self> {
         crate::partners::ensure_index(&database).await?;
+        crate::duplicates::ensure_index(&database).await?;
         crate::company_profile::ensure_index(&database).await?;
         crate::imports::ensure_index(&database).await?;
         crate::article_pack_rules::ensure_index(&database).await?;

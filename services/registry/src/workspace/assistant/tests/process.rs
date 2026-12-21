@@ -174,7 +174,7 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
              NM-1000 A: 2 EA needed, 1 EA reserved, 1 EA waiting, 1 EA on order; \
              NM-2000 A: 4 EA needed, 0 EA reserved, 4 EA waiting, 0 EA on order. \
              Not yet reserved or ordered: NM-2000 A 4 EA. \
-             Open purchase orders: PO-00000007 (issued, due 2026-12-01, late)."
+             Open purchase orders: PO-00000007 from Synthetic Works (issued, expected 2026-12-01, late)."
         );
         assert_eq!(body["usage"]["model_calls"], 0);
         assert!(body.get("missing_permissions").is_none(), "{body}");
@@ -546,7 +546,7 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
         "{answer}"
     );
     assert!(
-        answer.contains("Vereinbart ist der 07.01.2099."),
+        answer.contains("Im Auftrag eingetragen ist der 07.01.2099."),
         "{answer}"
     );
     assert!(

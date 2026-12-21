@@ -1366,6 +1366,86 @@ paths:
         '415': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:duplicates:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listArticleDuplicates
+      description: >
+        Requires master-data.article.read. Likely duplicate Articles, for a person to compare side by side;
+        nothing is changed. A pair is a candidate when the names are the same once case, punctuation and word
+        order are ignored, the SKUs differ only in separators, they carry the same supplier article number,
+        or the same two or more attribute values. Pairs a person dismissed are left out. At most 5000 Articles
+        are looked at (complete is false beyond) and at most 100 pairs returned, most reasons first.
+      responses:
+        '200':
+          description: The candidate pairs.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DuplicateCandidates' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:dismiss-duplicate:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: dismissArticleDuplicate
+      description: >
+        Requires master-data.article.register. Remembers that two Articles are not duplicates, so the pair is
+        no longer listed. Repeating it is a no-op. Neither Article is changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DuplicateDismissal' }
+      responses:
+        '204': { description: Remembered. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners:duplicates:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listPartnerDuplicates
+      description: >
+        Requires master-data.partner.read. Likely duplicate partners: the same name once case, punctuation,
+        word order and legal forms (GmbH, KG, ...) are ignored, or the same company mail domain in the contact
+        (shared mail providers do not count). Dismissed pairs are left out; bounds as for Articles.
+      responses:
+        '200':
+          description: The candidate pairs.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DuplicateCandidates' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners:dismiss-duplicate:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: dismissPartnerDuplicate
+      description: Requires master-data.partner.register. Remembers that two partners are not duplicates.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DuplicateDismissal' }
+      responses:
+        '204': { description: Remembered. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/articles/{id}/substitutions:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2786,6 +2866,53 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
   schemas:
+    DuplicateCandidates:
+      type: object
+      additionalProperties: false
+      required: [items, checked, complete]
+      properties:
+        items: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/DuplicateCandidate' } }
+        checked: { type: integer, minimum: 0, description: Records looked at }
+        complete: { type: boolean, description: False when there were more records than were looked at }
+    DuplicateCandidate:
+      type: object
+      additionalProperties: false
+      required: [id, kind, reasons, records]
+      properties:
+        id: { type: string, format: uuid, description: Stable for the pair }
+        kind: { type: string, enum: [article, partner] }
+        reasons:
+          type: array
+          minItems: 1
+          items: { type: string, enum: [same_name, similar_name, similar_sku, same_supplier_article_number, same_attributes, same_mail_domain] }
+        records:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, code, name]
+            properties:
+              id: { type: string, format: uuid }
+              code: { type: string, description: SKU or partner code }
+              name: { type: string }
+              facts:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [key, value]
+                  properties:
+                    key: { type: string, enum: [supplier_article_number, attributes, roles, contact, city] }
+                    value: { type: string }
+    DuplicateDismissal:
+      type: object
+      additionalProperties: false
+      required: [left_id, right_id]
+      properties:
+        left_id: { type: string, format: uuid }
+        right_id: { type: string, format: uuid }
     ArticleVersionFile:
       type: object
       additionalProperties: false

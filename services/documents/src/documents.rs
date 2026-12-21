@@ -326,6 +326,61 @@ pub(crate) async fn tag(
     .await
 }
 
+/// The most text a reader gets of one version.
+const MAX_TEXT: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct TextView {
+    document_id: String,
+    version: i64,
+    title: String,
+    file_name: String,
+    media_type: String,
+    /// Null for a file without text (a scan, an image).
+    text: Option<String>,
+    truncated: bool,
+}
+
+/// `GET /v1/documents/{id}/text`: the text of the current version, read from the file now.
+pub(crate) async fn get_text(
+    State(app): State<App>,
+    Extension(scope): Extension<Scope>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    require(&app, &headers, "documents.version.read")?;
+    let record = load(&app, &headers, scope, &id).await?;
+    let version = app
+        .store
+        .version(scope, &record.id, record.current_version)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(not_found)?;
+    let text = crate::search::version_text(&app, &version)
+        .await
+        .map_err(|()| unavailable())?;
+    let truncated = text.as_ref().is_some_and(|text| text.len() > MAX_TEXT);
+    let text = text.map(|text| {
+        let mut end = text.len().min(MAX_TEXT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    });
+    Ok(json(
+        StatusCode::OK,
+        &TextView {
+            document_id: record.id.clone(),
+            version: version.version,
+            title: record.title.clone(),
+            file_name: version.file_name,
+            media_type: version.media_type,
+            text,
+            truncated,
+        },
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PatchRequest {

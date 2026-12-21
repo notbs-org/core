@@ -227,6 +227,8 @@ def model():
 
 def ask(port, text, *, status=(200,), **options):
     body = {"text": text, "mode": "assistant_v1", "allow_model": options.pop("allow_model", False)}
+    if "session_id" in options:
+        body["session_id"] = options.pop("session_id")
     return call(port, status, GOAL, body=body, **options)[1]
 
 
@@ -246,7 +248,8 @@ def verify_exact(port, seen):
         "Not yet reserved or ordered: NM-1000 A 1 EA. "
         "Next step: in order SO-00000042 under “What is missing”, order the missing parts, "
         "create the assembly or set the article's supplier. "
-        "Open purchase orders: PO-00000007 (partly received, due 2026-11-25, late)."), answer
+        "Open purchase orders: PO-00000007 from Synthetic Works "
+        "(partly received, confirmed 2026-11-25, late)."), answer
     cited = sources(answer)
     assert cited[("sales", "sales_order")] == {
         "service": "sales", "resource": "sales_order", "id": ORDER_ID, "label": "SO-00000042",
@@ -255,6 +258,14 @@ def verify_exact(port, seen):
     assert cited[("procurement", "purchase_order")]["api"] == \
         f"/v1/procurement/order-purchase-orders/{PURCHASE_ORDER_ID}"
     assert identity.TENANT not in json.dumps(answer)
+
+    # A follow-up counts days from the last answer; a lead-in and a closing remark change nothing.
+    session = "6f1d2e3c-4b5a-4c6d-8e7f-90a1b2c3d4e5"
+    ask(port, "Back to the order: What is missing for order 42? Do not change anything.",
+        session_id=session)
+    answer = ask(port, "How many days are between this date and 2026-12-01?", session_id=session)
+    assert answer["answer"] == ("From my last answer: 2026-11-25. Between 2026-11-25 and "
+                                "2026-12-01 there are 6 calendar days; 2026-12-01 is the later one."), answer
 
     answer = ask(port, "Which purchase orders are late?")
     assert answer["answer"] == ("1 purchase order is late: PO-00000007 from Synthetic Works, "

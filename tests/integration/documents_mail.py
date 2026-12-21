@@ -34,6 +34,9 @@ from fixture_s3 import fixture_s3, free_port
 
 IMAGE = "greenmail/standalone@sha256:d556b8c7df01ba04a0e0f67dacab2c5f75a61207a51774e0654c179b83a671e1"
 USER, PASSWORD, ADDRESS = "buyer", "synthetic-mail-pass", "buyer@example.test"
+# The assistant's own account and the one person allowed to write to it.
+ASSISTANT, ASSISTANT_PASSWORD = "assistant", "synthetic-assistant-pass"
+BOSS, BOSS_PASSWORD = "boss", "synthetic-boss-pass"
 SUPPLIER = "Orders@Supplier.example"
 SCOPE_A = (doc.TENANT, doc.COMPANY_A)
 SCOPE_B = (doc.TENANT, doc.COMPANY_B)
@@ -50,7 +53,9 @@ def greenmail():
         "-p", f"127.0.0.1:{ports['smtp']}:3025", "-p", f"127.0.0.1:{ports['imap']}:3143",
         "-p", f"127.0.0.1:{ports['imaps']}:3993",
         "-e", "GREENMAIL_OPTS=-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 "
-              f"-Dgreenmail.users={USER}:{PASSWORD}@example.test -Dgreenmail.verbose=false",
+              f"-Dgreenmail.users={USER}:{PASSWORD}@example.test,"
+              f"{ASSISTANT}:{ASSISTANT_PASSWORD}@example.test,{BOSS}:{BOSS_PASSWORD}@example.test "
+              "-Dgreenmail.verbose=false",
         IMAGE,
     ], text=True, timeout=180).strip()
     try:
@@ -491,6 +496,72 @@ def exercise_mailboxes(call, ports):
     assert call.ok(200, "GET", path, scope=NO_MAILBOX)["items"] == []
 
 
+def exercise_assistant(call, ports):
+    """The assistant's own mailbox: mail from a listed sender with a passed check becomes a
+    request of that person, answered only to that address; everything else is logged."""
+    path = "/v1/documents/mailboxes"
+    box = {
+        "name": "Assistent", "purposes": ["assistant", "sales"],
+        "imap": {"host": "127.0.0.1", "port": ports["imap"], "tls": "none", "user": ASSISTANT,
+                 "password": ASSISTANT_PASSWORD},
+        "smtp": {"host": "127.0.0.1", "port": ports["smtp"], "tls": "none", "user": ASSISTANT,
+                 "password": ASSISTANT_PASSWORD, "from": "assistant@example.test"},
+    }
+    call.fails(422, "POST", path, box, scope=NO_MAILBOX)  # a separate account
+    created = call.ok(201, "POST", path, {**box, "purposes": ["assistant"]}, scope=NO_MAILBOX)
+    person = str(uuid4())
+    senders = call.ok(200, "PUT", "/v1/documents/assistant/senders", {"items": [
+        {"address": "Boss@Example.test", "user_id": person, "name": "Synthetic Boss"}]}, scope=NO_MAILBOX)
+    assert senders["items"] == [{"address": "boss@example.test", "user_id": person, "name": "Synthetic Boss"}]
+    call.fails(422, "PUT", "/v1/documents/assistant/senders", {"items": [
+        {"address": "not mail", "user_id": person}]}, scope=NO_MAILBOX)
+    call.fails(403, "GET", "/v1/documents/assistant/senders", who="reader")
+
+    def send(sender, subject, results, reply_to=None):
+        message = EmailMessage()
+        message["From"], message["To"], message["Subject"] = sender, "assistant@example.test", subject
+        message["Message-ID"] = f"<{uuid4().hex}@example.test>"
+        if results:
+            message["Authentication-Results"] = f"mx.example.test; {results}"
+        if reply_to:
+            message["Reply-To"] = reply_to
+        message.set_content(f"{subject}\n\n-- \nSynthetic signature")
+        with smtplib.SMTP("127.0.0.1", ports["smtp"], timeout=10) as smtp:
+            smtp.send_message(message)
+
+    send("boss@example.test", "Angebot wie SQ-12", "spf=pass smtp.mailfrom=example.test; dkim=pass",
+         reply_to=ADDRESS)
+    send("boss@example.test", "Angebot wie SQ-13", "spf=fail smtp.mailfrom=example.test")
+    send("stranger@example.test", "Angebot wie SQ-14", "spf=pass smtp.mailfrom=example.test")
+
+    listing = "/v1/documents/assistant/requests"
+    eventually(lambda: len(call.ok(200, "GET", listing, scope=NO_MAILBOX)["items"]) == 3,
+               "the three assistant mails logged")
+    items = {item["subject"]: item for item in call.ok(200, "GET", listing, scope=NO_MAILBOX)["items"]}
+    accepted = items["Angebot wie SQ-12"]
+    assert (accepted["state"], accepted["user_id"], accepted["reply"]) == ("accepted", person, "sent"), accepted
+    assert items["Angebot wie SQ-13"]["state"] == "rejected" and items["Angebot wie SQ-13"]["reply"] is None
+    assert items["Angebot wie SQ-14"]["state"] == "ignored" and items["Angebot wie SQ-14"]["user_id"] is None
+    detail = call.ok(200, "GET", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)
+    assert detail["text"].startswith("Angebot wie SQ-12"), detail
+    call.fails(404, "GET", f"{listing}/{items['Angebot wie SQ-14']['id']}", scope=SCOPE_A)
+
+    # The answer goes to the listed address, never to Reply-To.
+    def answered():
+        with imaplib.IMAP4("127.0.0.1", ports["imap"], timeout=5) as imap:
+            imap.login(BOSS, BOSS_PASSWORD)
+            imap.select("INBOX", readonly=True)
+            return len(imap.search(None, "ALL")[1][0].split()) == 1
+    eventually(answered, "the assistant's answer to the listed sender")
+    assert not any(b"Angebot wie SQ-12" in raw for raw in inbox(ports)[1])
+
+    done = call.ok(200, "POST", f"{listing}/{accepted['id']}/done", scope=NO_MAILBOX)
+    assert done["done_at"], done
+    open_items = call.ok(200, "GET", f"{listing}?open=true", scope=NO_MAILBOX)["items"]
+    assert accepted["id"] not in {item["id"] for item in open_items}
+    call.ok(204, "DELETE", f"{path}/{created['id']}", scope=NO_MAILBOX)
+
+
 def main():
     assert doc.BINARY.exists(), f"Build {doc.BINARY} first"
     with TemporaryDirectory() as directory, fixture_s3("documents") as s3, greenmail() as ports, \
@@ -518,8 +589,10 @@ def main():
                 exercise_thread(call, ports)
                 exercise_work(call, ports)
                 exercise_mailboxes(call, ports)
+                exercise_assistant(call, ports)
             log = (Path(directory) / "documents-mail.log").read_text()
             assert PASSWORD not in log and "wrong-synthetic-pass" not in log, "a mail password reached the log"
+            assert ASSISTANT_PASSWORD not in log, "the assistant's mail password reached the log"
     print("Documents mail: inbound once per Message-ID, connection test, idempotent sending, settings from Administration, threads and mail as work passed")
 
 

@@ -50,6 +50,7 @@ async fn start(permissions: &[&str], writes: Arc<AtomicUsize>) -> super::Gateway
         requests: Semaphore::new(4),
         proposals: Default::default(),
         memory: Default::default(),
+        notes: Default::default(),
         tasks: Default::default(),
     }));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

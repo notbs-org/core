@@ -97,6 +97,26 @@ pub(super) const PROPOSAL: Kind = Kind {
     text: "{summary}",
 };
 
+pub(super) const ARTICLE_DUPLICATE: Kind = Kind {
+    id: "article-duplicate",
+    area: "purchasing",
+    act: "master-data.article.register",
+    text: "Possible duplicate articles: {left} and {right}",
+};
+pub(super) const PARTNER_DUPLICATE: Kind = Kind {
+    id: "partner-duplicate",
+    area: "sales",
+    act: "master-data.partner.register",
+    text: "Possible duplicate partners: {left} and {right}",
+};
+
+pub(super) const ASSISTANT_REQUEST: Kind = Kind {
+    id: "assistant-request",
+    area: super::arrange::PERSONAL,
+    act: "",
+    text: "Your mail to the assistant: {subject}",
+};
+
 pub(super) const KINDS: &[&Kind] = &[
     &MAIL,
     &QUOTATION_ISSUE,
@@ -110,6 +130,9 @@ pub(super) const KINDS: &[&Kind] = &[
     &SUPPLIER_INVOICE_CHECK,
     &SUPPLIER_INVOICE_OVERDUE,
     &SALES_INVOICE_OVERDUE,
+    &ARTICLE_DUPLICATE,
+    &PARTNER_DUPLICATE,
+    &ASSISTANT_REQUEST,
     &PROPOSAL,
 ];
 
@@ -161,6 +184,18 @@ pub(super) const SOURCES: &[Source] = &[
         owner: Owner::Sales,
         read: "sales.invoice.read",
         kinds: &[&SALES_INVOICE_OVERDUE],
+    },
+    Source {
+        name: "article-duplicates",
+        owner: Owner::MasterData,
+        read: "master-data.article.read",
+        kinds: &[&ARTICLE_DUPLICATE],
+    },
+    Source {
+        name: "partner-duplicates",
+        owner: Owner::MasterData,
+        read: "master-data.partner.read",
+        kinds: &[&PARTNER_DUPLICATE],
     },
 ];
 
@@ -591,6 +626,88 @@ pub(super) fn sales_invoices(items: &[Value], now: &Now) -> Vec<Open> {
         .collect()
 }
 
+/// Likely duplicates Master Data found; a person compares them and decides.
+pub(super) fn duplicates(page: &Value, kind: &'static Kind, now: &Now) -> Option<Found> {
+    let record = if kind.id == ARTICLE_DUPLICATE.id {
+        "article"
+    } else {
+        "partner"
+    };
+    let mut open = Vec::new();
+    for candidate in page.get("items")?.as_array()? {
+        let (Some(pair), Some(records)) = (
+            id(candidate, "/id"),
+            candidate.get("records").and_then(Value::as_array),
+        ) else {
+            continue;
+        };
+        let refs: Vec<RecordRef> = records
+            .iter()
+            .filter_map(|side| {
+                Some(RecordRef::new(
+                    record,
+                    id(side, "/id")?,
+                    side.get("code").and_then(Value::as_str),
+                ))
+            })
+            .collect();
+        let name = |index: usize| {
+            records
+                .get(index)
+                .and_then(|side| {
+                    let code = side.get("code")?.as_str()?;
+                    let name = side.get("name")?.as_str()?;
+                    Some(format!("{name} ({code})"))
+                })
+                .unwrap_or_default()
+        };
+        open.push(
+            Draft {
+                kind,
+                record: RecordRef::new(kind.id, pair, None),
+                area: None,
+                params: vec![("left", name(0)), ("right", name(1))],
+                detail: None,
+                refs,
+                due: None,
+                severity: Severity::Info,
+                since: None,
+            }
+            .open(now),
+        );
+    }
+    Some(Found {
+        complete: page.get("complete").and_then(Value::as_bool) == Some(true),
+        open,
+    })
+}
+
+/// The caller's own mails to the assistant mailbox, waiting until they open them.
+pub(super) fn assistant_requests(page: &Value, now: &Now) -> Vec<Open> {
+    page.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|request| {
+            let request_id = id(request, "/id")?;
+            Some(
+                Draft {
+                    kind: &ASSISTANT_REQUEST,
+                    record: RecordRef::new("assistant-request", request_id, None),
+                    area: None,
+                    params: vec![("subject", text(request, "/subject").unwrap_or_default())],
+                    detail: None,
+                    refs: Vec::new(),
+                    due: None,
+                    severity: Severity::Info,
+                    since: text(request, "/received_at"),
+                }
+                .open(now),
+            )
+        })
+        .collect()
+}
+
 /// The caller's own assistant proposals waiting for confirmation.
 pub(super) fn proposal(id: Uuid, summary: &str, now: &Now) -> Open {
     Draft {
@@ -864,6 +981,14 @@ pub(super) async fn read_source(
                 open: sales_invoices(&items, now),
                 complete,
             })
+        }
+        "article-duplicates" => {
+            let page = read(o, source.owner, "/v1/articles:duplicates", s, b).await?;
+            duplicates(&page, &ARTICLE_DUPLICATE, now).ok_or(Failed::Unavailable)
+        }
+        "partner-duplicates" => {
+            let page = read(o, source.owner, "/v1/partners:duplicates", s, b).await?;
+            duplicates(&page, &PARTNER_DUPLICATE, now).ok_or(Failed::Unavailable)
         }
         _ => Err(Failed::Unavailable),
     }

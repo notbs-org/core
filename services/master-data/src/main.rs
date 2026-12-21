@@ -11,6 +11,7 @@ mod assistant_tools;
 mod classification;
 mod company_profile;
 mod domain;
+mod duplicates;
 mod http;
 mod identity_directory;
 mod image_format;

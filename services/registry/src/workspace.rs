@@ -55,6 +55,8 @@ struct Workspace {
     proposals: proposal::Proposals,
     /// Each conversation's last typed result, for follow-up questions.
     memory: assistant::Memory,
+    /// Each conversation's dates and order from the last answer, for "this date".
+    notes: assistant::Notes,
     local: assistant::Local,
     access: Option<Router>,
     /// Take-overs, absences and the users of an area (#826).
@@ -111,6 +113,10 @@ struct Goal {
     import_id: Option<String>,
     /// Assistant only: the uploaded stock spreadsheet (Inventory) the person wants booked.
     stock_import_id: Option<String>,
+    /// Assistant only: an uploaded document (datasheet, quotation) to make a record from.
+    document_id: Option<String>,
+    /// Assistant only: a request the person mailed to the assistant mailbox.
+    request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +314,8 @@ impl Goal {
             || self.shortage_context.is_some()
             || self.import_id.is_some()
             || self.stock_import_id.is_some()
+            || self.document_id.is_some()
+            || self.request_id.is_some()
     }
 }
 
@@ -359,6 +367,8 @@ impl Grants {
             Catalog::AssemblyOrder,
             Catalog::AssemblyCompletion,
             Catalog::ManageUsers,
+            Catalog::ArticleRegistration,
+            Catalog::PartnerRegistration,
             Catalog::ConfirmationReview,
             Catalog::SupplierConfirmation,
             Catalog::AmendPurchase,
@@ -408,6 +418,24 @@ async fn evaluate_goal(
     workspace: Arc<Workspace>,
     request: Request,
     progress: events::Progress,
+) -> Result<Json<ResultBody>, StatusCode> {
+    let mut conversation = None;
+    let result = answer_goal(workspace.clone(), request, progress, &mut conversation).await;
+    if let (Some((scope, session)), Ok(Json(ResultBody::AssistantAnswer { answer, .. }))) =
+        (conversation, &result)
+        && let Some(text) = answer.text()
+    {
+        workspace.notes.note(scope, session, text);
+    }
+    result
+}
+
+/// One goal; `conversation` is set to the assistant conversation it belongs to.
+async fn answer_goal(
+    workspace: Arc<Workspace>,
+    request: Request,
+    progress: events::Progress,
+    conversation: &mut Option<(Scope, Uuid)>,
 ) -> Result<Json<ResultBody>, StatusCode> {
     let _slot = workspace
         .requests
@@ -481,6 +509,27 @@ async fn evaluate_goal(
         return Err(StatusCode::BAD_REQUEST);
     }
     let warehouse = goal.warehouse()?;
+    // "Zurück zu Zarwenko:" and "Keine Buchung." say nothing the answer needs; "this order"
+    // is the order of the last answer.
+    let cleaned;
+    let question = if assistant_mode {
+        let session = goal.session()?;
+        *conversation = Some((grants.scope, session));
+        let noted = workspace.notes.recall(grants.scope, session);
+        cleaned = assistant::with_order(assistant::clean(question), &noted);
+        if let Some((dates, language)) = assistant::days_asked(&cleaned)
+            .filter(|_| goal.document_id.is_none() && goal.request_id.is_none())
+        {
+            if goal.shortage_context.is_some() || warehouse.is_some() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let answer = assistant::answer_days(&dates, &noted, language);
+            return Ok(answered(Source::Deterministic, answer, language));
+        }
+        cleaned.as_str()
+    } else {
+        question
+    };
     // A file the person uploaded is checked by Master Data; the assistant prepares applying
     // it, without a model, and nothing is written until the person confirms.
     let selected_import = match (goal.import_id.as_deref(), goal.stock_import_id.as_deref()) {
@@ -501,6 +550,69 @@ async fn evaluate_goal(
         }
         let mut answer = assistant::prepare_exactly(
             command,
+            &workspace.owners,
+            &grants.catalog,
+            &grants.denied,
+            grants.scope,
+            &bearer,
+        )
+        .await?;
+        workspace.propose(grants.scope, &mut answer)?;
+        return Ok(answered(Source::Deterministic, answer, language));
+    }
+    // A file or a mailed request the person gave the assistant: a proposal from its text,
+    // prepared with the person's own rights, nothing written before they confirm.
+    if goal.document_id.is_some() || goal.request_id.is_some() {
+        if goal.shortage_context.is_some() || warehouse.is_some() || !assistant_mode {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if !workspace.owners.serves(owner::Owner::Documents) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let recognized = match (goal.document_id.as_deref(), goal.request_id.as_deref()) {
+            (Some(id), None) => {
+                let attached = assistant::read_document(
+                    &workspace.owners,
+                    canonical_id(id)?,
+                    grants.scope,
+                    &bearer,
+                )
+                .await?
+                .ok_or(StatusCode::NOT_FOUND)?;
+                assistant::Recognized::attached(question, attached)
+            }
+            (None, Some(id)) => {
+                let request = assistant::read_request(
+                    &workspace.owners,
+                    canonical_id(id)?,
+                    grants.scope,
+                    &bearer,
+                )
+                .await?
+                .ok_or(StatusCode::NOT_FOUND)?;
+                let asked = request.lines.iter().find_map(|line| {
+                    assistant::recognize_command(line)
+                        .filter(|command| command.served(&workspace.owners))
+                });
+                match (asked, request.attached) {
+                    (Some(command), _) => command,
+                    (None, Some(attached)) => {
+                        assistant::Recognized::attached(&request.body, attached)
+                    }
+                    (None, None) => {
+                        return Ok(clarify_assistant(
+                            Clarification::Unsupported,
+                            &typed_tools(&workspace, &grants, &bearer).await,
+                            question,
+                            language,
+                        ));
+                    }
+                }
+            }
+            _ => return Err(StatusCode::BAD_REQUEST),
+        };
+        let mut answer = assistant::prepare_exactly(
+            recognized,
             &workspace.owners,
             &grants.catalog,
             &grants.denied,
@@ -1016,6 +1128,7 @@ fn router(
         requests: Semaphore::new(4),
         proposals: proposal::Proposals::default(),
         memory: assistant::Memory::default(),
+        notes: assistant::Notes::default(),
     };
     let state = Arc::new(state);
     Ok((

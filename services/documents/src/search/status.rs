@@ -38,6 +38,38 @@ struct Passages {
 }
 
 #[derive(Serialize)]
+struct Kind {
+    /// The document category; null for documents without one.
+    category: Option<String>,
+    count: u64,
+}
+
+#[derive(Serialize)]
+struct Failed {
+    document_id: String,
+    version: i64,
+    at: String,
+}
+
+#[derive(Serialize)]
+struct Indexing {
+    /// Versions waiting to be indexed or being indexed now.
+    pending: u64,
+    /// Versions whose text could not be extracted after every attempt.
+    failed: u64,
+    /// The latest of those, newest first.
+    errors: Vec<Failed>,
+}
+
+#[derive(Serialize)]
+struct Storage {
+    /// The object storage answered just now.
+    reachable: bool,
+    objects: u64,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
 struct Status {
     embedding: Embedding,
     reason: Option<Reason>,
@@ -47,6 +79,9 @@ struct Status {
     last_success_at: Option<String>,
     last_error: Option<CallError>,
     passages: Passages,
+    documents: Vec<Kind>,
+    indexing: Indexing,
+    storage: Storage,
 }
 
 /// Off without a model, with an invalid configuration, or while the latest call failed to
@@ -81,6 +116,17 @@ pub(crate) async fn status(State(app): State<App>, Extension(scope): Extension<S
         .passage_counts(scope, key.as_deref())
         .await
         .map_err(db_error)?;
+    let (kinds, backlog, stored, reachable) = tokio::join!(
+        app.store.documents_by_category(scope),
+        app.store.index_backlog(scope),
+        app.store.stored_objects(scope),
+        tokio::time::timeout(std::time::Duration::from_secs(5), app.storage.ping()),
+    );
+    let (kinds, (pending, failed, errors), (objects, bytes)) = (
+        kinds.map_err(db_error)?,
+        backlog.map_err(db_error)?,
+        stored.map_err(db_error)?,
+    );
     Ok(json(
         StatusCode::OK,
         &Status {
@@ -100,6 +146,27 @@ pub(crate) async fn status(State(app): State<App>, Extension(scope): Extension<S
             passages: Passages {
                 total,
                 with_embedding,
+            },
+            documents: kinds
+                .into_iter()
+                .map(|(category, count)| Kind { category, count })
+                .collect(),
+            indexing: Indexing {
+                pending,
+                failed,
+                errors: errors
+                    .into_iter()
+                    .map(|job| Failed {
+                        document_id: job.document_id,
+                        version: job.version,
+                        at: rfc3339(job.updated_at),
+                    })
+                    .collect(),
+            },
+            storage: Storage {
+                reachable: matches!(reachable, Ok(Ok(()))),
+                objects,
+                bytes,
             },
         },
     ))

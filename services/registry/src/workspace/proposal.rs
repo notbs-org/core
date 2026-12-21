@@ -364,6 +364,61 @@ fn mail_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)> {
     Some((mail, reference))
 }
 
+/// The uploaded document a new Article was made from, and the Article as a reference.
+fn document_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)> {
+    use super::assistant::Kind;
+    if command.kind != Kind::ArticleRegistration
+        || command.details["source"]["kind"].as_str() != Some("document")
+    {
+        return None;
+    }
+    let document = command.details["source"]["id"]
+        .as_str()
+        .and_then(|id| Uuid::try_parse(id).ok())?;
+    let article = created["id"]
+        .as_str()
+        .and_then(|id| Uuid::try_parse(id).ok())?;
+    Some((document, json!({ "kind": "article", "id": article })))
+}
+
+/// Keep the datasheet at the new Article, with the person's own credentials. If that fails,
+/// the Article stands and the document can still be linked by hand.
+async fn link_document(
+    workspace: &Workspace,
+    document: Uuid,
+    reference: Value,
+    scope: Scope,
+    bearer: &HeaderValue,
+) {
+    use super::owner::Owner;
+    let path = format!("/v1/documents/{document}");
+    let revision = match workspace
+        .owners
+        .get(Owner::Documents, &path, scope, bearer)
+        .await
+    {
+        Ok(Some(found)) => found["revision"].as_u64(),
+        _ => None,
+    };
+    let linked = match revision {
+        Some(revision) => workspace
+            .owners
+            .send(
+                Owner::Documents,
+                &format!("{path}/links"),
+                &json!({ "expected_revision": revision, "reference": reference }),
+                scope,
+                bearer,
+            )
+            .await
+            .is_ok_and(|linked| linked.status.is_success()),
+        None => false,
+    };
+    if !linked {
+        tracing::warn!("The document of a confirmed article could not be linked to it");
+    }
+}
+
 pub(super) async fn confirm(
     State(workspace): State<Arc<Workspace>>,
     Path(proposal): Path<String>,
@@ -421,6 +476,12 @@ pub(super) async fn confirm(
         if !assigned.is_ok_and(|assigned| assigned.status.is_success()) {
             tracing::warn!("The mail of a confirmed proposal could not be tied to its record");
         }
+    }
+    if let Ok(delivered) = &sent
+        && delivered.status.is_success()
+        && let Some((document, reference)) = document_record(&command, &delivered.body)
+    {
+        link_document(&workspace, document, reference, scope, &bearer).await;
     }
     let Ok(mut entries) = workspace.proposals.0.lock() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

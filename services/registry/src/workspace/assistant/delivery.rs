@@ -715,8 +715,8 @@ pub(super) async fn order_on_day(
     say_lines(run, &proposal, &names);
     if let Some(agreed) = text(&order["delivery_date"]) {
         run.say(
-            format!("The agreed delivery date is {agreed}."),
-            format!("Vereinbart ist der {}.", de_date(agreed)),
+            format!("The order records {agreed} as its delivery date."),
+            format!("Im Auftrag eingetragen ist der {}.", de_date(agreed)),
         );
     }
     if let Some(date) = earliest.filter(|date| *date > asked.to_string().as_str()) {
@@ -769,16 +769,20 @@ pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), St
     }
     say_lines(run, &proposal, &names);
     if let Some(agreed) = text(&order["delivery_date"]) {
-        let late = earliest.is_some_and(|date| date > agreed);
+        let late = earliest
+            .filter(|date| *date > agreed)
+            .and_then(|date| super::conversation::days(agreed, date));
         run.say(
             format!(
-                "The agreed delivery date is {agreed}{}.",
-                if late { "; it cannot be kept" } else { "" }
+                "The order records {agreed} as its delivery date{}.",
+                late.map(|days| format!("; it cannot be kept, {days} days late"))
+                    .unwrap_or_default()
             ),
             format!(
-                "Vereinbart ist der {}{}.",
+                "Im Auftrag eingetragen ist der {}{}.",
                 de_date(agreed),
-                if late { "; er ist nicht zu halten" } else { "" }
+                late.map(|days| format!("; er ist nicht zu halten, {days} Tage zu spät"))
+                    .unwrap_or_default()
             ),
         );
     }
