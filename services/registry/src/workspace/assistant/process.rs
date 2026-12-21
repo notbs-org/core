@@ -117,7 +117,8 @@ enum Question {
     /// What a Sales order still needs and when it can be delivered, in one answer.
     OrderStatusAndDate(String),
     /// The sales price of an article by SKU and how much of it is free, in one answer.
-    ArticlePriceAndStock(String),
+    /// Its price and stock; with a piece count also the total at the unit price.
+    ArticlePriceAndStock(String, Option<u32>),
     /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
     Order(super::conversation::About, String),
 }
@@ -136,6 +137,13 @@ pub(in crate::workspace) struct Recognized {
 }
 
 impl Recognized {
+    /// Answer in the person's language: a German session gets German sentences even when the
+    /// question's wording looked English.
+    pub(in crate::workspace) fn in_language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
+    }
+
     /// The tool that must succeed for any answer; its owner must be configured.
     fn primary(&self) -> Tool {
         match &self.question {
@@ -144,7 +152,7 @@ impl Recognized {
             }
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
-            Question::ArticleStock(_) | Question::ArticlePriceAndStock(_) => Tool::ArticleStock,
+            Question::ArticleStock(_) | Question::ArticlePriceAndStock(..) => Tool::ArticleStock,
             Question::DeliveryDate(..) | Question::QuotationDeliveryDate(_) => Tool::DeliveryDate,
             Question::OrderOnDay(..) => Tool::OrderDeliveryDate,
             Question::Reorder => Tool::ReorderProposal,
@@ -433,8 +441,56 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
 }
 
 /// "Was kostet MCH-1001 und wie viele sind frei verfügbar?": one SKU, its price and its stock.
-fn price_and_stock(lower: &str) -> Option<(String, Language)> {
-    const PRICE: &[&str] = &["kostet", "preis", "verkaufspreis", "cost", "costs", "price"];
+/// "zwei", "2", "two": a piece count of up to a thousand.
+fn pieces(word: &str) -> Option<u32> {
+    const WORDS: &[(&str, u32)] = &[
+        ("zwei", 2),
+        ("drei", 3),
+        ("vier", 4),
+        ("fünf", 5),
+        ("sechs", 6),
+        ("sieben", 7),
+        ("acht", 8),
+        ("neun", 9),
+        ("zehn", 10),
+        ("elf", 11),
+        ("zwölf", 12),
+        ("two", 2),
+        ("three", 3),
+        ("four", 4),
+        ("five", 5),
+        ("six", 6),
+        ("seven", 7),
+        ("eight", 8),
+        ("nine", 9),
+        ("ten", 10),
+        ("eleven", 11),
+        ("twelve", 12),
+    ];
+    if let Some((_, count)) = WORDS.iter().find(|(name, _)| *name == word) {
+        return Some(*count);
+    }
+    word.parse()
+        .ok()
+        .filter(|count| (1..=1000).contains(count) && word.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn price_and_stock(lower: &str) -> Option<(String, Option<u32>, Language)> {
+    const PRICE: &[&str] = &[
+        "kostet",
+        "kosten",
+        "preis",
+        "verkaufspreis",
+        "eur",
+        "euro",
+        "zusammen",
+        "insgesamt",
+        "cost",
+        "costs",
+        "price",
+        "together",
+        "total",
+    ];
     const STOCK: &[&str] = &[
         "verfügbar",
         "bestand",
@@ -449,16 +505,27 @@ fn price_and_stock(lower: &str) -> Option<(String, Language)> {
     if !has(PRICE) || !has(STOCK) {
         return None;
     }
-    let mut skus = words.iter().filter(|word| {
+    // An amount like "24,90" is no article number; an article number has a letter.
+    let mut skus = words.iter().enumerate().filter(|(_, word)| {
         word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(|b| b.is_ascii_alphabetic())
             && !["so-", "po-", "sq-"]
                 .iter()
                 .any(|code| word.starts_with(code))
     });
-    let sku = intent::sku(skus.next()?)?;
+    let (at, sku) = skus.next()?;
+    let sku = intent::sku(sku)?;
     if skus.next().is_some() {
         return None;
     }
+    // "Zwei SIM-ROLLE-620", "2 x SIM-ROLLE-620", "2 Stück SIM-ROLLE-620"
+    let count = words[..at]
+        .iter()
+        .rev()
+        .skip_while(|word| matches!(**word, "x" | "×" | "stück" | "stk" | "pieces" | "pcs" | ""))
+        .take(1)
+        .find_map(|word| pieces(word))
+        .filter(|count| *count > 1);
     let german = has(&[
         "kostet",
         "preis",
@@ -470,6 +537,7 @@ fn price_and_stock(lower: &str) -> Option<(String, Language)> {
     ]);
     Some((
         sku,
+        count,
         if german {
             Language::German
         } else {
@@ -513,9 +581,9 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
-    if let Some((sku, language)) = price_and_stock(&lower) {
+    if let Some((sku, count, language)) = price_and_stock(&lower) {
         return Some(Recognized {
-            question: Question::ArticlePriceAndStock(sku),
+            question: Question::ArticlePriceAndStock(sku, count),
             language,
         });
     }
@@ -787,9 +855,9 @@ pub(in crate::workspace) async fn answer(
             order_missing(&mut run, &number).await?;
         }
         Question::LatePurchaseOrders => late_purchase_orders(&mut run).await?,
-        Question::ArticleStock(article) => article_stock(&mut run, article, false).await?,
-        Question::ArticlePriceAndStock(sku) => {
-            article_stock(&mut run, Article::Sku(sku), true).await?;
+        Question::ArticleStock(article) => article_stock(&mut run, article, None).await?,
+        Question::ArticlePriceAndStock(sku, count) => {
+            article_stock(&mut run, Article::Sku(sku), Some(count)).await?;
         }
         Question::DeliveryDate(quantity, article) => {
             delivery::for_article(&mut run, quantity, article).await?;
@@ -804,6 +872,9 @@ pub(in crate::workspace) async fn answer(
         Question::PurchaseOrderDate(number) => purchase_order_arrival(&mut run, &number).await?,
         Question::Order(super::conversation::About::Reply, number) => {
             super::conversation::customer_reply(&mut run, &number).await?;
+        }
+        Question::Order(super::conversation::About::Ready, number) => {
+            super::conversation::ready(&mut run, &number).await?;
         }
         Question::Order(super::conversation::About::Shipped, number) => {
             super::conversation::shipped(&mut run, &number).await?;
@@ -1287,12 +1358,49 @@ fn price(value: &Value, language: Language) -> Option<String> {
     })
 }
 
-/// The stock of an article and, when asked, its sales price first.
+/// `count` pieces at the price per piece, when the price is per one piece.
+fn total(value: &Value, count: u32, language: Language) -> Option<String> {
+    if value["per"]["value"].as_str()? != "1" || value["per"]["unit"].as_str()? != "EA" {
+        return None;
+    }
+    // The amount keeps its decimal places ("24.90"): multiply its digits, keep the scale.
+    let amount = value["amount"].as_str()?;
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    if whole.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}")
+        .parse::<u128>()
+        .ok()?
+        .checked_mul(u128::from(count))?
+        .to_string();
+    let digits = format!("{digits:0>width$}", width = fraction.len() + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - fraction.len());
+    let sum = if fraction.is_empty() {
+        whole.to_owned()
+    } else {
+        format!("{whole}.{fraction}")
+    };
+    Some(super::amount::money(
+        &sum,
+        value["currency"].as_str().unwrap_or_default(),
+        language,
+    ))
+}
+
+/// The stock of an article and, when asked (`Some`), its sales price first, with the total
+/// for a piece count.
 async fn article_stock(
     run: &mut Run<'_>,
     article: Article,
-    with_price: bool,
+    price_for: Option<Option<u32>>,
 ) -> Result<(), StatusCode> {
+    let with_price = price_for.is_some();
     if !run.granted.contains(&Tool::ArticleStock.catalog()) {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -1309,10 +1417,23 @@ async fn article_stock(
                             price(sales, Language::English),
                             price(sales, Language::German),
                         ) {
-                            (Some(english), Some(german)) => run.say(
-                                format!("{sku} sells for {english}."),
-                                format!("{sku} kostet im Verkauf {german}."),
-                            ),
+                            (Some(english), Some(german)) => {
+                                run.say(
+                                    format!("{sku} sells for {english}."),
+                                    format!("{sku} kostet im Verkauf {german}."),
+                                );
+                                if let Some(count) = price_for.flatten()
+                                    && let (Some(en), Some(de)) = (
+                                        total(sales, count, Language::English),
+                                        total(sales, count, Language::German),
+                                    )
+                                {
+                                    run.say(
+                                        format!("{count} pieces cost {en} together."),
+                                        format!("{count} Stück kosten zusammen {de}."),
+                                    );
+                                }
+                            }
                             _ => run.say(
                                 format!("{sku} has no sales price."),
                                 format!("Für {sku} ist kein Verkaufspreis hinterlegt."),
@@ -1560,9 +1681,24 @@ mod tests {
         let asked = recognize("Was kostet MCH-1001 und wie viele sind frei verfügbar?").unwrap();
         assert_eq!(
             asked.question,
-            Question::ArticlePriceAndStock("MCH-1001".into())
+            Question::ArticlePriceAndStock("MCH-1001".into(), None)
         );
         assert_eq!(asked.language, Language::German);
+        // A piece count and a claimed total: the amount is no article number.
+        let asked = recognize("Zwei SIM-ROLLE-620 für zusammen 24,90 EUR ab Lager?").unwrap();
+        assert_eq!(
+            asked.question,
+            Question::ArticlePriceAndStock("SIM-ROLLE-620".into(), Some(2))
+        );
+        assert_eq!(
+            total(
+                &json!({"amount": "24.90", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}),
+                2,
+                Language::German
+            )
+            .as_deref(),
+            Some("49,80 €")
+        );
     }
 
     #[test]

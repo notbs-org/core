@@ -695,7 +695,14 @@ enum Proposal {
 
 pub(super) fn validate_proposal(text: &str, question: &str) -> Result<Intent, Clarification> {
     use Clarification::ModelInvalid;
-    if !text.trim_start().starts_with('{') {
+    // Models often wrap the object in a Markdown code fence; the object itself is checked.
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map_or(text, str::trim);
+    if !text.starts_with('{') {
         return Err(ModelInvalid);
     }
     let proposal = serde_json::from_str(text).map_err(|_| ModelInvalid)?;
@@ -709,7 +716,27 @@ pub(super) fn validate_proposal(text: &str, question: &str) -> Result<Intent, Cl
                 .split_whitespace()
                 .zip(question.split_whitespace().skip(1))
                 .filter(|(label, _)| label.trim_end_matches(':').eq_ignore_ascii_case("sku"));
-            let (_, value) = candidates.next().ok_or(Clarification::ArticleFilter)?;
+            let proposed = sku(&proposed).ok_or(ModelInvalid)?;
+            let Some((_, value)) = candidates.next() else {
+                // Without a "SKU" label: the one article-number-shaped word of the question.
+                let mut named = question
+                    .split_whitespace()
+                    .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+                    .filter(|word| {
+                        word.bytes().any(|b| b.is_ascii_digit())
+                            && word.bytes().any(|b| b.is_ascii_alphabetic())
+                    })
+                    .filter_map(sku);
+                let actual = named.next().ok_or(Clarification::ArticleFilter)?;
+                if named.any(|other| other != actual) {
+                    return Err(Clarification::ArticleFilter);
+                }
+                return if actual == proposed {
+                    Ok(Intent::Sku(actual))
+                } else {
+                    Err(ModelInvalid)
+                };
+            };
             let actual =
                 sku(value.trim_end_matches(['?', '.', ','])).ok_or(Clarification::ArticleFilter)?;
             if candidates.next().is_some() || actual != proposed {
@@ -889,7 +916,7 @@ mod tests {
             r#"{"intent":"article_sku","sku":"B-123"}"#,
             r#"{"intent":"article_sku","sku":42}"#,
             r#"["article_sku","A-123"]"#,
-            "```json\n{\"intent\":\"article_sku\",\"sku\":\"A-123\"}\n```",
+            "```json\n{\"intent\":\"article_sku\",\"sku\":\"B-123\"}\n```",
             "not JSON",
         ] {
             assert_eq!(
@@ -903,6 +930,32 @@ mod tests {
                 r#"{"intent":"article_sku","sku":"A-123"}"#,
                 "Could you pull up SKU A-123&name=all for me?"
             ),
+            Err(Clarification::ArticleFilter)
+        );
+        // A fenced object and a differently written SKU are the same proposal.
+        for proposal in [
+            "```json\n{\"intent\":\"article_sku\",\"sku\":\"A-123\"}\n```",
+            r#"{"intent":"article_sku","sku":"a-123"}"#,
+        ] {
+            assert_eq!(
+                validate_proposal(proposal, question),
+                Ok(Intent::Sku("A-123".into())),
+                "{proposal}"
+            );
+        }
+        // Without a "SKU" label the question's one article number counts; two different
+        // ones need the person to choose.
+        let proposal = r#"{"intent":"article_sku","sku":"PRT-3170"}"#;
+        assert_eq!(
+            validate_proposal(proposal, "Zeig mir den Artikel PRT-3170."),
+            Ok(Intent::Sku("PRT-3170".into()))
+        );
+        assert_eq!(
+            validate_proposal(proposal, "Zeig mir den Artikel PRT-3710."),
+            Err(Clarification::ModelInvalid)
+        );
+        assert_eq!(
+            validate_proposal(proposal, "Zeig mir den Artikel PRT-3170 oder PRT-3710."),
             Err(Clarification::ArticleFilter)
         );
         let stock = r#"{"intent":"stock_below","threshold":10}"#;

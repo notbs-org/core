@@ -805,6 +805,25 @@ async fn an_answer_with_a_figure_absent_from_the_evidence_is_withheld() {
 }
 
 #[tokio::test]
+async fn a_pickup_without_the_ready_quantity_is_withheld() {
+    // Every figure is in the evidence, but nothing read says what is ready to ship.
+    let ((_, body), ..) = run(
+        Setup::new(),
+        vec![
+            tool("article_search", &json!({"query": "motor"})),
+            done(
+                "NM2-AUT-00002 is in assembly; you may announce the pickup.",
+                &[1],
+            ),
+        ],
+        default_owner().await,
+    )
+    .await;
+    assert_eq!(body["grounding"], "withheld", "{body}");
+    assert_eq!(body["answer"], Value::Null);
+}
+
+#[tokio::test]
 async fn figures_from_the_question_or_an_uncited_step_are_not_grounded() {
     let owner = default_owner().await;
     for answer in ["There are 250 motors.", "Motor 24V is at revision 3."] {

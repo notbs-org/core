@@ -439,6 +439,12 @@ pub(in crate::workspace) struct Recognized {
 }
 
 impl Recognized {
+    /// Prepare in the person's language, whatever the words of the request looked like.
+    pub(in crate::workspace) fn in_language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
+    }
+
     /// Whether the operator configured every owner the command needs.
     pub(in crate::workspace) fn served(&self, owners: &Owners) -> bool {
         self.command.kind().served(owners)

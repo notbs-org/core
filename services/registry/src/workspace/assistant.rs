@@ -747,6 +747,34 @@ fn grounded(answer: &str, evidence: &[u8], steps: &[Step]) -> bool {
         .all(|token| known.contains(&token))
 }
 
+/// Whether a model answer speaks about picking up or what is ready to ship: only Inventory's
+/// ready quantity may back that, never "in assembly" or the open rest of an order.
+fn speaks_of_pickup(answer: &str) -> bool {
+    let lower = answer.to_lowercase();
+    [
+        "abhol",
+        "versandbereit",
+        "versandfertig",
+        "lieferbereit",
+        "lkw",
+        "pick up",
+        "pickup",
+        "pick-up",
+        "ready to ship",
+        "collect",
+        "truck",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+}
+
+/// Whether the answer cites Inventory's shipment overview, which holds the ready quantity.
+fn ready_read(evidence: &[u8], steps: &[Step]) -> bool {
+    steps.iter().any(|step| {
+        evidence.contains(&step.step) && step.tool == tools::Tool::OrderShipments.name()
+    })
+}
+
 /// Of the document passages an answer relies on, cite those that state a figure of the
 /// answer the question did not already name. Without such a figure all are kept.
 fn focus(sources: Vec<Citation>, answer: &str, question: &str) -> Vec<Citation> {
@@ -924,9 +952,7 @@ impl<P: ModelProvider> Assistant<P> {
                         correction = Some(hint);
                         continue;
                     }
-                    return Err(Stop::Invalid(
-                        error.message(process::Language::guess(request.question)),
-                    ));
+                    return Err(Stop::Invalid(error.message(request.language)));
                 }
             };
             if matches!(checked, reply::Checked::Typed(..) | reply::Checked::Read(_))
@@ -951,8 +977,7 @@ impl<P: ModelProvider> Assistant<P> {
                     .map_err(|_| Stop::Clarify(ModelTimedOut))?
                     .map_err(|status| match status {
                         StatusCode::UNPROCESSABLE_ENTITY => Stop::Invalid(
-                            reply::Invalid::Arguments(String::new())
-                                .message(process::Language::guess(request.question)),
+                            reply::Invalid::Arguments(String::new()).message(request.language),
                         ),
                         status => Stop::Status(status),
                     })?;
@@ -1024,7 +1049,7 @@ impl<P: ModelProvider> Assistant<P> {
                         request.denied,
                         request.scope,
                         request.bearer,
-                        process::Language::guess(request.question),
+                        request.language,
                     );
                     run.steps = steps;
                     let running = request.progress.start(usage.tool_calls + 1, None).await;
@@ -1039,7 +1064,8 @@ impl<P: ModelProvider> Assistant<P> {
                     return Ok(answer);
                 }
                 reply::Checked::Final(answer, evidence) => {
-                    let verified = grounded(&answer, &evidence, &steps);
+                    let verified = grounded(&answer, &evidence, &steps)
+                        && (!speaks_of_pickup(&answer) || ready_read(&evidence, &steps));
                     let result = tables
                         .into_iter()
                         .rev()

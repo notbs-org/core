@@ -28,7 +28,7 @@ fn canonical(value: &Value) -> Option<Uuid> {
 }
 
 /// Pieces still to build per order line: open assembly orders already cover them.
-fn in_assembly(orders: &Value, line: &str) -> u64 {
+pub(super) fn in_assembly(orders: &Value, line: &str) -> u64 {
     orders["items"]
         .as_array()
         .into_iter()

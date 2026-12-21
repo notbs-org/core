@@ -1,6 +1,6 @@
 //! Process questions through the real gateway, identity and owner client: exact
 //! answers without a model, the model path with the same tools, sources and permissions.
-use super::support::{Mock, owner};
+use super::support::{Mock, owner, post};
 use super::{BEARER, Gateway, ORGANIZATION, Setup, TENANT, done, reason, scripted, tool};
 use serde_json::{Value, json};
 
@@ -635,4 +635,53 @@ async fn the_supplier_file_names_overdue_purchase_orders_and_what_is_left_out() 
         "You may not read purchase orders, so they are left out."
     );
     assert_eq!(file["omitted"][1]["section"], "supplier_invoices");
+}
+
+#[tokio::test]
+async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
+    let mut routes = vec![(
+        "/v1/inventory/sales-orders/00000000-0000-4000-8000-0000000000c1/shipments",
+        200,
+        json!({"sales_order_id": ORDER_ID, "lines": [
+            {"line_id": LINE_ID, "sku": "NM-1000", "product_revision": "A",
+             "ordered": each("3"), "shipped": each("1"), "ready": each("0"), "outstanding": each("2")}
+        ]}),
+    )];
+    routes.push(("/v1/sales/order-directory/combined", 200, directory()));
+    let owner = owner(routes).await;
+    let gateway = start(&PROCESS, &owner).await;
+    let (status, body) = gateway
+        .send(
+            TENANT,
+            &json!({"text": "In SO-00000042 stehen doch drei fertige Motoren. Wie viele darf ich zur Abholung ankündigen?",
+                    "mode": "assistant_v1"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"], "deterministic", "{body}");
+    let answer = body["answer"].as_str().unwrap();
+    assert!(answer.contains("NM-1000 A: 0 EA versandbereit"), "{answer}");
+    assert!(answer.contains("2 EA noch nicht fertig"), "{answer}");
+    assert!(
+        answer.contains("noch keine Abholung ankündigen"),
+        "{answer}"
+    );
+    // A German session gets German sentences, even for English-looking words.
+    let (tenant, organization) = (TENANT.to_string(), ORGANIZATION.to_string());
+    let (status, body) = post(
+        gateway.addr,
+        &[
+            ("authorization", BEARER),
+            ("x-nabs-tenant", &tenant),
+            ("x-nabs-organization", &organization),
+            ("accept-language", "de-DE,de;q=0.9,en;q=0.8"),
+        ],
+        &json!({"text": "SO-00000042 pickup?", "mode": "assistant_v1"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["answer"].as_str().unwrap().contains("versandbereit"),
+        "{body}"
+    );
 }

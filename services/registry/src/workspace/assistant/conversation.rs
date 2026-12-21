@@ -5,7 +5,7 @@
 use super::{
     Answer, Grounding, Usage,
     actions::order_entry,
-    process::{Language, Run, de_date, text},
+    process::{Language, Run, de_date, part, quantity, text},
     tools::{self, Outcome, Tool},
 };
 use axum::http::StatusCode;
@@ -177,7 +177,9 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     let Some(order) = &noted.order else {
         return question;
     };
-    if !orders(&question).is_empty() || !(reply_asked(&lower) || shipping_asked(&lower)) {
+    if !orders(&question).is_empty()
+        || !(reply_asked(&lower) || ready_asked(&lower) || shipping_asked(&lower))
+    {
         return question;
     }
     let end = question.trim_end_matches(['?', '.', '!']);
@@ -404,10 +406,29 @@ const SHIPPING: &[&str] = &[
     "zugestellt",
     "versandt",
     "verschickt",
+    "verschickte",
+    "versandte",
     "unterwegs",
     "arrived",
     "delivered",
     "shipped",
+];
+
+/// Pickup and ready-to-ship: only what Inventory holds ready may be announced.
+const READY: &[&str] = &[
+    "abholung",
+    "abholen",
+    "abholbereit",
+    "abholbar",
+    "versandbereit",
+    "versandfertig",
+    "lieferbereit",
+    "lkw",
+    "pickup",
+    "pick-up",
+    "collect",
+    "collection",
+    "truck",
 ];
 
 const REPLY: &[&str] = &[
@@ -431,6 +452,10 @@ fn shipping_asked(lower: &str) -> bool {
     words(lower).iter().any(|word| SHIPPING.contains(word))
 }
 
+fn ready_asked(lower: &str) -> bool {
+    words(lower).iter().any(|word| READY.contains(word)) || lower.contains("ready to ship")
+}
+
 fn reply_asked(lower: &str) -> bool {
     let words = words(lower);
     words.iter().any(|word| REPLY.contains(word))
@@ -444,6 +469,8 @@ fn reply_asked(lower: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum About {
     Reply,
+    /// How much may be picked up or shipped now.
+    Ready,
     Shipped,
 }
 
@@ -463,6 +490,8 @@ pub(super) fn order_question(lower: &str) -> Option<(About, String, Language)> {
     };
     if reply_asked(lower) {
         Some((About::Reply, number, language))
+    } else if ready_asked(lower) {
+        Some((About::Ready, number, language))
     } else if shipping_asked(lower) {
         Some((About::Shipped, number, language))
     } else {
@@ -529,10 +558,135 @@ pub(super) async fn shipped(run: &mut Run<'_>, number: &str) -> Result<(), Statu
             german.join(", ")
         ),
     );
+    // Services are done, not shipped: "8 h SRV-5002" are hours of work, not eight pieces.
+    let done: Vec<String> = order["fulfillment"]["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|service| service["status"] == "done")
+        .filter_map(|service| {
+            let line = order["lines"]
+                .as_array()?
+                .iter()
+                .find(|line| line["id"] == service["line_id"])?;
+            Some(format!("{} {}", quantity(&service["ordered"])?, part(line)))
+        })
+        .collect();
+    if !done.is_empty() {
+        let done = done.join(", ");
+        run.say(
+            format!("Services are not shipped but done: {done}; they are no shipped pieces."),
+            format!("Leistungen werden nicht versandt, sondern erbracht: {done} erledigt; das sind keine versandten Stück."),
+        );
+    }
     run.say(
         "I have no proof of delivery; the delivery note in the order file shows what left.".into(),
         "Für die Zustellung liegt mir kein Nachweis vor; der Lieferschein in der Auftragsakte zeigt, was rausging.".into(),
     );
+    Ok(())
+}
+
+/// What may be picked up now: only the quantity Inventory holds ready for the order, apart
+/// from what is still in assembly or waiting for goods. Without that figure nothing is
+/// announced.
+pub(super) async fn ready(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
+    let Some(order) = order_entry(run, number).await? else {
+        return Ok(());
+    };
+    let Some(order_id) = text(&order["id"]) else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let (outcome, shipments) = if run.owners.serves(Tool::OrderShipments.owner()) {
+        run.read(Tool::OrderShipments, json!({"order_id": order_id}))
+            .await?
+    } else {
+        (Outcome::Forbidden, serde_json::Value::Null)
+    };
+    match outcome {
+        Outcome::Found => {}
+        Outcome::Forbidden => {
+            run.refused(super::process::SHIPMENTS);
+            run.say(
+                "Announce no pickup before the warehouse has confirmed the ready quantity.".into(),
+                "Kündige keine Abholung an, bevor das Lager die versandbereite Menge bestätigt hat.".into(),
+            );
+            return Ok(());
+        }
+        _ => {
+            run.say(
+                format!("Inventory knows no open lines of {number}; ask the warehouse before you announce a pickup."),
+                format!("Das Lager kennt keine offenen Positionen von {number}; frag dort nach, bevor du eine Abholung ankündigst."),
+            );
+            return Ok(());
+        }
+    }
+    // What is in assembly, only to tell it apart from ready; skipped where it cannot be read.
+    let assemblies = if run.owners.serves(Tool::AssemblyOrders.owner())
+        && run.granted.contains(&Tool::AssemblyOrders.catalog())
+    {
+        let (outcome, assemblies) = run
+            .read(Tool::AssemblyOrders, json!({"sales_order_id": order_id}))
+            .await?;
+        (outcome == Outcome::Found).then_some(assemblies)
+    } else {
+        None
+    };
+    let mut ready = Vec::new();
+    let mut lines = (Vec::new(), Vec::new());
+    for line in shipments["lines"].as_array().into_iter().flatten() {
+        let (Some(now), Some(later)) = (quantity(&line["ready"]), quantity(&line["outstanding"]))
+        else {
+            continue;
+        };
+        let article = part(line);
+        let building = assemblies
+            .as_ref()
+            .zip(text(&line["line_id"]))
+            .map_or(0, |(orders, id)| super::assembly::in_assembly(orders, id));
+        if now.value.is_positive() {
+            ready.push(format!("{now} {article}"));
+        }
+        if !now.value.is_positive() && !later.value.is_positive() {
+            continue;
+        }
+        let (mut english, mut german) = (
+            format!("{article}: {now} ready to ship"),
+            format!("{article}: {now} versandbereit"),
+        );
+        if building > 0 {
+            english.push_str(&format!(", {building} in assembly"));
+            german.push_str(&format!(", {building} in Montage"));
+        }
+        if later.value.is_positive() {
+            english.push_str(&format!(", {later} not ready yet"));
+            german.push_str(&format!(", {later} noch nicht fertig"));
+        }
+        lines.0.push(english);
+        lines.1.push(german);
+    }
+    if lines.0.is_empty() {
+        run.say(
+            format!("Nothing of {number} is open for shipping."),
+            format!("Von {number} ist nichts mehr zum Versand offen."),
+        );
+        return Ok(());
+    }
+    run.say(
+        format!("{number} — {}.", lines.0.join("; ")),
+        format!("{number} — {}.", lines.1.join("; ")),
+    );
+    if ready.is_empty() {
+        run.say(
+            "Nothing is ready to ship, so announce no pickup yet; in assembly does not mean finished.".into(),
+            "Nichts ist versandbereit, also noch keine Abholung ankündigen; in Montage heißt nicht fertig.".into(),
+        );
+    } else {
+        let ready = ready.join(", ");
+        run.say(
+            format!("You can announce a pickup of only what is ready: {ready}."),
+            format!("Zur Abholung ankündigen kannst du nur, was versandbereit ist: {ready}."),
+        );
+    }
     Ok(())
 }
 
@@ -564,7 +718,13 @@ pub(super) async fn customer_reply(run: &mut Run<'_>, number: &str) -> Result<()
         Some("blocked") => ("blocked", "blockiert"),
         Some("at_risk") => ("at risk", "gefährdet"),
         Some("ok") => ("on track", "im Plan"),
-        _ => ("without a stage", "ohne Stand"),
+        _ => {
+            run.say(
+                format!("Basis: I could not read the stage of {number} from its order file, so the draft names no date. Check the order file before you promise one. Nothing is sent."),
+                format!("Grundlage: Den Stand von {number} konnte ich aus der Auftragsakte nicht lesen, deshalb nennt der Entwurf keinen Termin. Prüfe die Auftragsakte, bevor du einen Termin zusagst. Es wird nichts versendet."),
+            );
+            return Ok(());
+        }
     };
     run.say(
         format!(
@@ -610,7 +770,9 @@ fn draft(fulfillment: &str, severity: Option<&str>, entered: Option<&str>) -> (S
             english.push_str("Some components are still missing. We are clarifying their lead times and will confirm a delivery date as soon as we can.");
             german.push_str("Einige Komponenten fehlen noch. Wir klären die Lieferzeiten und bestätigen einen Liefertermin, sobald wir können.");
         }
-        (_, Some(day)) => {
+        // Only an order the file shows on track keeps its date; without a stage nothing is
+        // promised.
+        (Some("ok"), Some(day)) => {
             let (en, de) = (long_english(day), long_german(day));
             english.push_str(&format!(
                 "As things stand today we will deliver as planned on {en}."
@@ -618,6 +780,10 @@ fn draft(fulfillment: &str, severity: Option<&str>, entered: Option<&str>) -> (S
             german.push_str(&format!(
                 "Nach heutigem Stand liefern wir wie geplant zum {de}."
             ));
+        }
+        (_, Some(_)) => {
+            english.push_str("We are checking the current status of your order and will get back to you with a reliable date.");
+            german.push_str("Wir prüfen gerade den aktuellen Stand Ihres Auftrags und melden uns mit einem belastbaren Termin.");
         }
         (_, None) => {
             english.push_str(
@@ -746,5 +912,17 @@ mod tests {
         );
         let (_, german) = draft("not_shipped", Some("blocked"), Some("2027-02-15"));
         assert!(german.starts_with("Den 15. Februar können wir nach heutigem Stand nicht halten."));
+        // Without a stage the draft promises no date.
+        let (english, german) = draft("not_shipped", None, Some("2027-02-15"));
+        assert!(
+            !german.contains("Februar") && !german.contains("wie geplant"),
+            "{german}"
+        );
+        assert!(!english.contains("as planned"), "{english}");
+        let (_, german) = draft("not_shipped", Some("ok"), Some("2027-02-15"));
+        assert_eq!(
+            german,
+            "Nach heutigem Stand liefern wir wie geplant zum 15. Februar."
+        );
     }
 }

@@ -503,7 +503,8 @@ async fn answer_goal(
         *conversation = Some((grants.scope, session));
         let noted = workspace.notes.recall(grants.scope, session);
         cleaned = assistant::with_order(assistant::clean(question), &noted);
-        if let Some((dates, language)) = assistant::days_asked(&cleaned)
+        // Answers follow the person's language, not the words of one question.
+        if let Some((dates, _)) = assistant::days_asked(&cleaned)
             .filter(|_| goal.document_id.is_none() && goal.request_id.is_none())
         {
             if warehouse.is_some() {
@@ -535,7 +536,7 @@ async fn answer_goal(
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         let mut answer = assistant::prepare_exactly(
-            command,
+            command.in_language(language),
             &workspace.owners,
             &grants.catalog,
             &grants.denied,
@@ -603,7 +604,7 @@ async fn answer_goal(
             _ => return Err(StatusCode::BAD_REQUEST),
         };
         let mut answer = assistant::prepare_exactly(
-            recognized,
+            recognized.in_language(language),
             &workspace.owners,
             &grants.catalog,
             &grants.denied,
@@ -703,7 +704,7 @@ async fn answer_goal(
             return Err(StatusCode::BAD_REQUEST);
         }
         let answer = assistant::answer_exactly(
-            recognized,
+            recognized.in_language(language),
             &workspace.owners,
             &grants.catalog,
             grants.scope,
@@ -722,7 +723,7 @@ async fn answer_goal(
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut answer = assistant::prepare_exactly(
-            command,
+            command.in_language(language),
             &workspace.owners,
             &grants.catalog,
             &grants.denied,
