@@ -375,12 +375,16 @@ fn secret((status, body): (StatusCode, Bytes)) -> Result<String, Failure> {
 pub(crate) struct NewClient<'a> {
     pub(crate) client_id: &'a str,
     pub(crate) name: &'a str,
-    pub(crate) audience: &'a str,
 }
 
 impl Keycloak {
     /// Create the client; returns Keycloak's id of it and of its service account, which is
     /// the subject of its tokens.
+    ///
+    /// Keycloak refuses protocol mappers from an account that only manages clients, so the
+    /// client has none: the realm's default client scope `nabs-api-access` (set up by the
+    /// platform) adds the NABS audience, and the `profile` scope turns the service account's
+    /// first name, set here to the access's name, into the `name` claim.
     pub(crate) async fn create_client(
         &self,
         client: &NewClient<'_>,
@@ -397,31 +401,6 @@ impl Keycloak {
             "implicitFlowEnabled": false,
             "directAccessGrantsEnabled": false,
             "clientAuthenticatorType": "client-secret",
-            "protocolMappers": [
-                {
-                    "name": "NABS audience",
-                    "protocol": "openid-connect",
-                    "protocolMapper": "oidc-audience-mapper",
-                    "config": {
-                        "included.custom.audience": client.audience,
-                        "access.token.claim": "true",
-                        "id.token.claim": "false",
-                    },
-                },
-                {
-                    "name": "API access name",
-                    "protocol": "openid-connect",
-                    "protocolMapper": "oidc-hardcoded-claim-mapper",
-                    "config": {
-                        "claim.name": "name",
-                        "claim.value": client.name,
-                        "jsonType.label": "String",
-                        "access.token.claim": "true",
-                        "id.token.claim": "false",
-                        "userinfo.token.claim": "false",
-                    },
-                },
-            ],
         });
         let id = match self.admin(Method::POST, "/clients", Some(body)).await? {
             (StatusCode::CREATED, location) => std::str::from_utf8(&location)
@@ -449,6 +428,13 @@ impl Keycloak {
                 .map_err(|_| Failure::Unavailable),
             _ => Err(Failure::Unavailable),
         };
+        let account = match account {
+            Ok(account) => self
+                .name_account(account, client.name)
+                .await
+                .map(|()| account),
+            Err(failure) => Err(failure),
+        };
         match account {
             Ok(account) => Ok((id, account)),
             Err(failure) => {
@@ -457,6 +443,21 @@ impl Keycloak {
                 Err(failure)
             }
         }
+    }
+
+    async fn name_account(&self, account: Uuid, name: &str) -> Result<(), Failure> {
+        let current = self.account(account).await?;
+        let body = json!({
+            "username": current.username,
+            "email": current.email,
+            "firstName": name,
+            "lastName": current.last_name,
+            "enabled": true,
+        });
+        expect_no_content(
+            self.admin(Method::PUT, &format!("/users/{account}"), Some(body))
+                .await?,
+        )
     }
 
     pub(crate) async fn client_secret(&self, id: Uuid) -> Result<String, Failure> {

@@ -56,9 +56,8 @@ pub(crate) struct Access {
     keycloak: Keycloak,
     catalog: &'static Catalog,
     principals_file: PathBuf,
-    /// Where API accesses ask for tokens, and the audience their tokens carry.
+    /// Where API accesses ask for tokens.
     token_url: String,
-    audience: String,
     /// Subjects and companies of the policy's principals that may manage users: the first
     /// administrators of a company that has no members yet.
     first_administrators: Vec<(Uuid, Uuid, Uuid)>,
@@ -70,8 +69,6 @@ pub(crate) struct Access {
 #[derive(Deserialize)]
 struct Policy {
     issuer: String,
-    #[serde(default)]
-    audience: Option<String>,
     #[serde(default)]
     principals_file: Option<PathBuf>,
     #[serde(default)]
@@ -163,7 +160,6 @@ impl Access {
                 "{}/protocol/openid-connect/token",
                 policy.issuer.trim_end_matches('/')
             ),
-            audience: policy.audience.clone().unwrap_or_else(|| "nabs".to_owned()),
             first_administrators,
             changes: tokio::sync::Mutex::new(()),
             written: std::sync::Mutex::new(None),
@@ -797,7 +793,6 @@ impl Access {
             .create_client(&keycloak::NewClient {
                 client_id: &client_id,
                 name: &name,
-                audience: &self.audience,
             })
             .await
             .map_err(keycloak_failure)?;
