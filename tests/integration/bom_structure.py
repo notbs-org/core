@@ -7,7 +7,6 @@ carries a real signed token. Usage, from the repository root:
     cargo build -p manufacturing -p master-data -p inventory && python3 tests/integration/bom_structure.py
 """
 
-from http import HTTPStatus
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from contextlib import contextmanager
@@ -34,9 +33,6 @@ TENANT, COMPANY_A, COMPANY_B = identity.TENANT, identity.ORGANIZATION, identity.
 A, B = (TENANT, COMPANY_A), (TENANT, COMPANY_B)
 RELEASER, AUTHOR, READER = "synthetic-bom-releaser", "synthetic-bom-author", "synthetic-bom-reader"
 BOMS = "/v1/manufacturing/boms"
-LEGACY_PLANNER = "synthetic-bom-planner"
-LEGACY = "/v1/manufacturing/bom-revisions"
-PLAN = "/v1/manufacturing/requirements:preview"
 
 
 def manufacturing_policy(directory):
@@ -44,7 +40,7 @@ def manufacturing_policy(directory):
     grant = next(grant for grant in policy["principals"][READER]["grants"]
                  if grant["organization_id"] == COMPANY_B)
     # Manufacturing admits this actor in B; the real peer's own policy still denies Article reads.
-    grant["permissions"] += ["manufacturing.bom-revision.create", "manufacturing.bom-revision.draft",
+    grant["permissions"] += ["manufacturing.bom-revision.draft",
                              "master-data.article.read"]
     (Path(directory) / "manufacturing-policy.json").write_text(json.dumps(policy))
 
@@ -176,12 +172,6 @@ def explosion_checks(call):
         expect(call, 400 if "as_of" not in bad else 422, "GET", query(sku="MACHINE-A", revision="A", **bad))
     expect(call, 404, "GET", query(sku="MACHINE-A", revision="Z"))
     expect(call, 404, "GET", query(sku="UNKNOWN"))
-    # The legacy requirements preview explodes the same structure with the same result.
-    status, headers, plan = call("POST", PLAN, {"sku": "MACHINE-A", "revision": "A", "pieces": "10"},
-                                 subject=RELEASER, scope=A)
-    assert status == 200 and headers.get("cache-control") == "no-store"
-    assert "www-authenticate" not in headers
-    assert {m["sku"]: m for m in plan["materials"]}["SCREW-M8"]["pieces"] == "360", plan["materials"]
     return ten
 
 
@@ -276,7 +266,7 @@ def requirement_checks(call, md):
     expect(call, 200, "POST", f"{bom}/release", {"expected_version": 4})
     copy = author(call, root["sku"], "B", None, based_on="A", release=False)
     assert copy["lines"][0]["requirement"] == requirement
-    plan = expect(call, 200, "POST", PLAN, {"sku": root["sku"], "revision": "A", "pieces": "3"})
+    plan = expect(call, 200, "GET", f"/v1/manufacturing/explosions?sku={root['sku']}&revision=A&quantity=3")
     assert plan["materials"][0]["requirement"] == requirement
     md.ok(200, "POST", f"{path}/{second}/change-lifecycle",
           {"expected_revision": 2, "state": "spare_parts_only", "reason": "For existing machines"})
@@ -356,7 +346,7 @@ def authoring_checks(call, md):
     assert still_draft["status"] == "draft"
     expect(call, 200, "DELETE", f"{BOMS}/KIT/A/lines/OLD-USE?expected_version=6")
     expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/OLD-USE", {"expected_version": 7, "pieces": 1}, error="article_not_usable")
-    # Release, then immutability and the legacy compatibility paths.
+    # Release, then immutability.
     released = expect(call, 200, "POST", f"{BOMS}/KIT/A/release", {"expected_version": 7})
     assert released["status"] == "released" and released["released_at"]
     for method, path, body in (
@@ -368,32 +358,6 @@ def authoring_checks(call, md):
     ):
         expect(call, 409, method, path, body, error="revision_released")
     assert expect(call, 200, "GET", f"{BOMS}/KIT/A", subject=READER)["status"] == "released"
-    legacy = expect(call, 200, "GET", "/v1/manufacturing/bom-revisions/KIT/A")
-    assert legacy["components"][0]["sku"] == "CLIP" and legacy["components"][0]["pieces"] == 6
-    expect(call, 409, "POST", "/v1/manufacturing/bom-revisions",
-           {"sku": "KIT", "revision": "A", "components": [{"sku": "CLIP", "pieces": 1}]}, subject="synthetic-bom-planner")
-    # A legacy-authored revision may pin a revision released through the new API.
-    output = register(md, "CASE", "Case", scope=A)
-    component = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=KIT", scope=A)
-    recipe = expect(call, 201, "POST", LEGACY,
-                    {"sku": "CASE", "revision": "A", "components": [{"sku": "KIT", "revision": "A", "pieces": 2}]},
-                    subject=LEGACY_PLANNER)
-    assert recipe["article_id"] == output["id"] and recipe["name"] == output["name"]
-    assert recipe["components"] == [{
-        "sku": "KIT", "revision": "A", "pieces": 2, "article_id": component["id"], "name": component["name"],
-        "requirement": {"kind": "compatible", "version_id": component["current_version"]["id"]},
-    }]
-    expect(call, 409, "POST", BOMS, {"sku": "CASE", "revision": "A"}, error="pin_exists")
-    case = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=CASE&revision=A&quantity=5")
-    assert totals(case) == {"CLIP": "60"}
-    # Legacy planning resolves a legacy recipe that pins a new revision, and a new revision may pin the legacy recipe.
-    preview = expect(call, 200, "POST", "/v1/manufacturing/requirements:preview", {"sku": "CASE", "revision": "A", "pieces": "5"})
-    assert {m["sku"]: m["pieces"] for m in preview["materials"]} == {"CLIP": "60"}, preview
-    register_articles(md, A, {"OUTER": "Outer"})
-    author(call, "OUTER", "A", [("CASE", 3, "A")])
-    assert totals(expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=OUTER&revision=A")) == {"CLIP": "36"}
-    outer = expect(call, 200, "GET", "/v1/manufacturing/where-used/CLIP?mode=top-level")
-    assert "OUTER/A" in [i["top_level"]["identifier"] for i in outer["items"]], outer
     # A new revision starts from the released one; the original stays as it was.
     revision_b = author(call, "KIT", "B", None, release=False, based_on="A")
     assert [l["pieces"] for l in revision_b["lines"]] == [6] and revision_b["based_on_revision"] == "A"
@@ -413,24 +377,17 @@ def article_read_checks(call, md):
     assert near["id"] in {item["id"] for item in matches["items"]}, matches
     assert all(item["sku"] != "SCOPE-PART" for item in matches["items"]), matches
 
-    def legacy(root, sku):
-        return {"sku": root, "revision": "SDK", "components": [{"sku": sku, "pieces": 2}]}
-
     for rejected in ("scope-part", "SCOPE-PART", "NO-SUCH-PART"):
-        expect(call, 422, "POST", LEGACY, legacy("CASE", rejected), subject=LEGACY_PLANNER)
         expect(call, 422, "POST", BOMS, {"sku": "CASE", "revision": "SDK", "lines": lines((rejected, 2, None))},
                error="invalid_line" if rejected == "scope-part" else "article_missing")
     expect(call, 404, "GET", f"{BOMS}/CASE/SDK", subject=AUTHOR)
-    expect(call, 404, "GET", f"{LEGACY}/CASE/SDK", subject=LEGACY_PLANNER)
 
     # The same bearer and company pass Manufacturing's guards, then Master Data denies both reads.
     expect(md, 403, "GET", path, subject=READER, scope=B)
     expect(md, 403, "POST", catalog, {"query": "SCOPE-PART", "limit": 10}, subject=READER, scope=B)
-    expect(call, 403, "POST", LEGACY, legacy("SCOPE-PART", "CASE"), subject=READER, scope=B)
     expect(call, 403, "POST", BOMS, {"sku": "SCOPE-PART", "revision": "SDK"},
            subject=READER, scope=B, error="forbidden")
     expect(call, 404, "GET", f"{BOMS}/SCOPE-PART/SDK", subject=AUTHOR, scope=B)
-    expect(call, 404, "GET", f"{LEGACY}/SCOPE-PART/SDK", subject=READER, scope=B)
 
     # This SKU is registrable and exact-searchable, but the catalog requires a search term.
     hyphens = register(md, "---", "Hyphen-only fixture", scope=B)
@@ -448,57 +405,51 @@ def article_read_checks(call, md):
 
 
 def race_once(call, sku, lag=0):
-    """Creates one scoped pin through the legacy and the draft API at once, with different content."""
+    """Creates one scoped pin twice at once, with different content."""
     gate = Barrier(2)
 
-    def legacy():
+    def first():
         gate.wait()
         sleep(lag)
-        return call("POST", LEGACY, {"sku": sku, "revision": "A", "components": [{"sku": "RACE-C1", "pieces": 3}]},
-                    subject=LEGACY_PLANNER, scope=A)
+        return call("POST", BOMS, {"sku": sku, "revision": "A", "lines": lines(("RACE-C1", 3, None))},
+                    subject=RELEASER, scope=A)
 
-    def draft():
+    def second():
         gate.wait()
         return call("POST", BOMS, {"sku": sku, "revision": "A", "lines": lines(("RACE-C2", 5, None))},
                     subject=RELEASER, scope=A)
 
     with ThreadPoolExecutor(2) as pool:
-        first, second = pool.submit(legacy), pool.submit(draft)
-        return first.result(), second.result()
+        one, other = pool.submit(first), pool.submit(second)
+        return one.result(), other.result()
 
 
-def one_identity(call, sku, legacy_result, draft_result):
-    """Exactly one create won; the detail, the legacy read, the directory and the explosion show only it."""
-    assert sorted([legacy_result[0], draft_result[0]]) == [201, 409], (sku, legacy_result, draft_result)
-    legacy_won = legacy_result[0] == 201
-    component, pieces = ("RACE-C1", 3) if legacy_won else ("RACE-C2", 5)
-    if legacy_won:
-        assert code(draft_result[2]) == "pin_exists", draft_result
-    else:
-        expect(call, 404, "GET", f"{LEGACY}/{sku}/A", subject=LEGACY_PLANNER)
+def one_identity(call, sku, first_result, second_result):
+    """Exactly one create won; the detail, the directory and the explosion show only it."""
+    assert sorted([first_result[0], second_result[0]]) == [201, 409], (sku, first_result, second_result)
+    first_won = first_result[0] == 201
+    component, pieces = ("RACE-C1", 3) if first_won else ("RACE-C2", 5)
+    assert code((second_result if first_won else first_result)[2]) == "pin_exists"
     detail = expect(call, 200, "GET", f"{BOMS}/{sku}/A", subject=RELEASER)
     assert [(l["sku"], l["pieces"]) for l in detail["lines"]] == [(component, pieces)], (sku, detail)
-    if not legacy_won:
-        expect(call, 200, "POST", f"{BOMS}/{sku}/A/release", {"expected_version": detail["version"]})
-    legacy_read = expect(call, 200, "GET", f"{LEGACY}/{sku}/A", subject=LEGACY_PLANNER)
-    assert [(c["sku"], c["pieces"]) for c in legacy_read["components"]] == [(component, pieces)]
+    expect(call, 200, "POST", f"{BOMS}/{sku}/A/release", {"expected_version": detail["version"]})
     assert totals(expect(call, 200, "GET", f"/v1/manufacturing/explosions?sku={sku}&revision=A&quantity=2",
                          subject=READER)) == {component: str(pieces * 2)}
     listed = expect(call, 200, "GET", f"{BOMS}?sku={sku}&revision=A", subject=READER)["items"]
     assert [i["identifier"] for i in listed] == [f"{sku}/A"], listed
-    return legacy_won
+    return first_won
 
 
 def pin_race_checks(call, md, rounds=20):
-    """Legacy and draft creation of one scoped pin race: exactly one wins and every read agrees with it."""
+    """Two creations of one scoped pin race: exactly one wins and every read agrees with it."""
     register_articles(md, A, {"RACE-C1": "Race one", "RACE-C2": "Race two"})
     winners = set()
     for n in range(rounds):
         sku = f"RACE-{n:02d}"
         register_articles(md, A, {sku: f"Race {n}"})
         lag = (0, 0.01, 0.03, 0.06, 0.1)[n % 5]  # shifts the overlap so either API can win
-        legacy_result, draft_result = race_once(call, sku, lag)
-        winners.add("legacy" if one_identity(call, sku, legacy_result, draft_result) else "draft")
+        first_result, second_result = race_once(call, sku, lag)
+        winners.add("first" if one_identity(call, sku, first_result, second_result) else "second")
     print(f"Pin race: {rounds} rounds, winners seen: {sorted(winners)}")
 
 
@@ -529,62 +480,33 @@ def slow_write_checks(call, md, mongo, uri):
     # A delayed writer that rolls back: both creates wait for it, then exactly one wins.
     held = hold_claim(mongo, uri, "SLOW-A", 4, "abort")
     started = monotonic()
-    legacy_result, draft_result = race_once(call, "SLOW-A")
+    first_result, second_result = race_once(call, "SLOW-A")
     assert monotonic() - started >= 0.5, "the creates did not wait for the claim holder"
     held.result()
-    one_identity(call, "SLOW-A", legacy_result, draft_result)
+    one_identity(call, "SLOW-A", first_result, second_result)
 
     # A delayed writer that commits: neither API may create the pin, now or later.
     held = hold_claim(mongo, uri, "SLOW-B", 4, "commit")
-    legacy_result, draft_result = race_once(call, "SLOW-B")
+    first_result, second_result = race_once(call, "SLOW-B")
     held.result()
-    assert (legacy_result[0], draft_result[0]) == (409, 409), (legacy_result, draft_result)
-    assert code(draft_result[2]) == "pin_exists"
+    assert (first_result[0], second_result[0]) == (409, 409), (first_result, second_result)
+    assert code(second_result[2]) == "pin_exists"
     # The claim holder wrote no record: the pin stays unusable and nothing half-exists.
     for _ in range(2):
-        legacy_result, draft_result = race_once(call, "SLOW-B")
-        assert (legacy_result[0], draft_result[0]) == (409, 409), (legacy_result, draft_result)
+        first_result, second_result = race_once(call, "SLOW-B")
+        assert (first_result[0], second_result[0]) == (409, 409), (first_result, second_result)
     expect(call, 404, "GET", f"{BOMS}/SLOW-B/A", subject=RELEASER)
-    expect(call, 404, "GET", f"{LEGACY}/SLOW-B/A", subject=LEGACY_PLANNER)
 
     # A writer slower than the request limit: the creates fail closed with 503 and the late commit wins.
     held = hold_claim(mongo, uri, "SLOW-C", 16, "commit")
-    legacy_result, draft_result = race_once(call, "SLOW-C")
-    assert (legacy_result[0], draft_result[0]) == (503, 503), (legacy_result, draft_result)
+    first_result, second_result = race_once(call, "SLOW-C")
+    assert (first_result[0], second_result[0]) == (503, 503), (first_result, second_result)
     held.result()
-    legacy_result, draft_result = race_once(call, "SLOW-C")
-    assert (legacy_result[0], draft_result[0]) == (409, 409), (legacy_result, draft_result)
+    first_result, second_result = race_once(call, "SLOW-C")
+    assert (first_result[0], second_result[0]) == (409, 409), (first_result, second_result)
     expect(call, 404, "GET", f"{BOMS}/SLOW-C/A", subject=RELEASER)
 
-    # Discard and a legacy create of the same pin never leave a draft next to a legacy revision.
-    register_articles(md, A, {f"DISC-{n}": f"Discard {n}" for n in range(8)})
-    outcomes = set()
-    for n in range(8):
-        sku = f"DISC-{n}"
-        draft = expect(call, 201, "POST", BOMS, {"sku": sku, "revision": "A"})
-        gate = Barrier(2)
-
-        def discard():
-            gate.wait()
-            return call("DELETE", f"{BOMS}/{sku}/A?expected_version={draft['version']}", subject=RELEASER, scope=A)
-
-        def legacy():
-            gate.wait()
-            sleep((0, 0.01, 0.03, 0.06)[n % 4])
-            return call("POST", LEGACY, {"sku": sku, "revision": "A", "components": [{"sku": "RACE-C1", "pieces": 1}]},
-                        subject=LEGACY_PLANNER, scope=A)
-
-        with ThreadPoolExecutor(2) as pool:
-            first, second = pool.submit(discard), pool.submit(legacy)
-            discarded, created = first.result(), second.result()
-        assert discarded[0] == 204 and created[0] in (201, 409), (sku, discarded, created)
-        # The pin is free exactly when the legacy create did not take it.
-        again = call("POST", BOMS, {"sku": sku, "revision": "A"}, subject=RELEASER, scope=A)
-        assert again[0] == (409 if created[0] == 201 else 201), (sku, again)
-        if again[0] == 201:
-            expect(call, 204, "DELETE", f"{BOMS}/{sku}/A?expected_version={again[2]['version']}")
-        outcomes.add((discarded[0], created[0]))
-    print(f"Slow writers: claim never taken over; discard/legacy outcomes: {sorted(outcomes)}")
+    print("Slow writers: a claim is never taken over or freed by time")
 
 
 def revision_checks(call, md):
@@ -617,21 +539,6 @@ def access_checks(call):
     assert status == 401 and code(body) == "unauthenticated", (status, body)
     assert headers.get("cache-control") == "no-store"
     assert headers.get("www-authenticate") == "Bearer"
-
-    command = {"sku": "MACHINE-A", "revision": "A", "pieces": "10"}
-    for expected, subject, scope, bearer in (
-        (401, RELEASER, None, False),
-        (400, RELEASER, None, True),
-        (400, RELEASER, (TENANT, "invalid"), True),
-        (403, "synthetic-reader", A, True),
-        (403, RELEASER, (identity.OTHER_TENANT, COMPANY_A), True),
-        (404, READER, B, True),
-    ):
-        status, headers, body = call("POST", PLAN, command, subject=subject, scope=scope, bearer=bearer)
-        problem = {"type": "about:blank", "title": HTTPStatus(expected).phrase, "status": expected}
-        assert (status, body) == (expected, problem), (expected, status, body)
-        assert headers.get("cache-control") == "no-store", expected
-        assert headers.get("www-authenticate") == ("Bearer" if expected == 401 else None), expected
 
     for method, path, body in (("POST", BOMS, {"sku": "NOPE", "revision": "A"}), ("GET", f"{BOMS}?status=draft", None)):
         expect(call, 403, method, path, body, subject=READER)

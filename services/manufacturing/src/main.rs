@@ -1,6 +1,7 @@
 mod assembly;
 mod bom;
 mod measured_run;
+mod products;
 mod settings;
 mod stock_run;
 mod structure;
@@ -31,6 +32,7 @@ const READY_DEADLINE: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 struct App {
     auth: Auth,
+    catalogs: Collection<products::Record>,
     boms: Collection<structure::model::BomDoc>,
     claims: Collection<Document>,
     imports: Collection<structure::import::Record>,
@@ -67,6 +69,7 @@ async fn serve(database: Database) -> io::Result<()> {
         &required("NABS_IDENTITY_POLICY")?,
         &required("NABS_ISSUER_JWKS")?,
     )?;
+    let catalogs = products::collection(&database);
     let boms = database.collection("bom_revisions");
     let claims = database.collection("bom_pin_claims");
     let imports = database.collection("bom_imports");
@@ -97,6 +100,7 @@ async fn serve(database: Database) -> io::Result<()> {
             "/health/ready",
             get(move || async move { ready(&probe_lifecycle, &ping).await }),
         )
+        .merge(products::routes())
         .merge(structure::routes())
         .merge(stock_run::routes())
         .merge(measured_run::routes())
@@ -112,6 +116,7 @@ async fn serve(database: Database) -> io::Result<()> {
         .layer(DefaultBodyLimit::max(4096))
         .with_state(App {
             auth,
+            catalogs,
             boms,
             claims,
             imports,

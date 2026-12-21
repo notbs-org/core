@@ -7,13 +7,14 @@ Each option loads one owner, so a stack can be filled as its services start:
 
 - --master-data-url: the articles and partners through Master Data's API
   (master-data.article.register, master-data.partner.register);
-- --manufacturing: the product catalog of Manufacturing, which has no API that writes it;
+- --manufacturing: Manufacturing's price catalog, which has no API that writes it, and the
+  released structures as seeded, read-only BOM revisions;
 - --warehouse: the opening stock of Inventory's configured one-company warehouse
   (INVENTORY_WAREHOUSE_ID), which no API books into.
 
 The last two are written with mongosh in the `mongo` container of the Compose project that
 --compose names. Every step is safe to repeat: existing articles and partners stay as they are,
-and the catalog and each stock row are written only once, so a repeat never restocks.
+and the catalog, each structure and each stock row are written only once, so a repeat never restocks.
 """
 
 import argparse
@@ -83,10 +84,30 @@ def ejson(value):
 
 
 def manufacturing(compose, tenant, organization):
+    """The price catalog and the released structures, as seeded BOM revisions."""
+    data = fixture("manufacturing.json")
     scope = {"_id": {"tenant": tenant, "organization": organization}}
-    record = {"catalog": fixture("manufacturing.json"), "schemaVersion": 1}
-    mongosh(compose, "manufacturing",
-            f"db.catalogs.updateOne({ejson(scope)}, {{$setOnInsert: {ejson(record)}}}, {{upsert: true}})")
+    record = {"catalog": {"products": data["products"]}, "schemaVersion": 1}
+    statements = [
+        f"db.catalogs.updateOne({ejson(scope)}, {{$setOnInsert: {ejson(record)}}}, {{upsert: true}})"]
+    names = {product["sku"]: product["name"] for product in data["products"]}
+    for recipe in data["recipes"]:
+        for component in recipe["components"]:
+            names.setdefault(component["sku"], component["name"])
+    for recipe in data["recipes"]:
+        pin = {"tenant": tenant, "organization": organization,
+               "sku": recipe["sku"], "revision": recipe["revision"]}
+        lines = [{"position": position, "sku": component["sku"], "name": component["name"],
+                  "pieces": component["pieces"], "unit": "EA",
+                  **({"revision": component["revision"]} if component["revision"] else {})}
+                 for position, component in enumerate(recipe["components"], start=1)]
+        bom = {**pin, "name": names[recipe["sku"]], "status": "released", "source": "seeded",
+               "version": 0, "line_count": len(lines), "lines": lines}
+        # The pin claim and the revision, as Manufacturing's own first write stores them.
+        statements.append(
+            f"if (db.bom_pin_claims.countDocuments({ejson(pin)}) === 0) {{"
+            f" db.bom_pin_claims.insertOne({ejson(pin)}); db.bom_revisions.insertOne({ejson(bom)}); }}")
+    mongosh(compose, "manufacturing", "\n".join(statements))
 
 
 def inventory(compose, tenant, organization, warehouse):
@@ -117,7 +138,7 @@ def main(argv=None):
     parser.add_argument("--organization", required=True)
     parser.add_argument("--master-data-url")
     parser.add_argument("--compose", help="the Compose command of the stack, for the next two")
-    parser.add_argument("--manufacturing", action="store_true", help="the Manufacturing catalog")
+    parser.add_argument("--manufacturing", action="store_true", help="the Manufacturing catalog and structures")
     parser.add_argument("--warehouse", help="the opening stock of this Inventory warehouse")
     args = parser.parse_args(argv)
     token = os.environ.get("NABS_SEED_TOKEN", "")

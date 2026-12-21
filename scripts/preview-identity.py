@@ -28,27 +28,15 @@ OTHER = ("a260610d-ebcf-4bb7-b871-9d221ace30a8", "2886c61e-85d8-4688-813a-b59c66
 USERS = {"production": "142a290f-4bbc-438e-aefe-e3697a8bcd16", "auditor": "154474cf-c105-473e-9843-38dd023d8a39",
          "platform-monitor": "163494cf-c105-473e-9843-38dd023d8a39",
          "seed": "1b6f3c0e-4a52-4d7e-9c1f-8e2d5a7b3c94"}
-APPROVERS = {
-    "department-approver": ("f54dff7f-ac9b-4551-b7f1-c60b58dcb360", "department"),
-    "budget-approver": ("0c875371-a771-4f09-b781-e040d251ab2a", "budget"),
-}
-BUDGET_PREVIEW = os.getenv("NABS_PREVIEW_BUDGET_APPROVALS") == "1"
-ISSUANCE_PREVIEW = os.getenv("NABS_PREVIEW_PURCHASE_ISSUANCE") == "1"
-RECEIVING_PREVIEW = os.getenv("NABS_PREVIEW_RECEIVING") == "1"
 SUPPLIER_QUOTE_PROOF = os.getenv("NABS_PREVIEW_SUPPLIER_QUOTE_PROOF") == "1"
 PURCHASE_READ = "procurement.purchase-order.read"
 PURCHASE_ISSUE = "procurement.purchase-order.issue"
+PURCHASE_DRAFT = "procurement.purchase-order.draft.write"
 PACK_READ = "master-data.article-pack-rule.read"
 PACK_WRITE = "master-data.article-pack-rule.write"
 QUOTE_READ = "procurement.supplier-quote-draft.read"
 QUOTE_WRITE = "procurement.supplier-quote-draft.write"
 CATALOG_STEWARD = ("catalog-steward", "bcd39949-bac3-4fdb-ae0c-18af79e2b9d1")
-if BUDGET_PREVIEW:
-    USERS.update({name: subject for name, (subject, _) in APPROVERS.items()})
-if BUDGET_PREVIEW and ISSUANCE_PREVIEW:
-    USERS["purchase-issuer"] = "12f3837a-0083-4994-9177-1e8c368d5817"
-    if RECEIVING_PREVIEW:
-        USERS["purchase-receiver"] = "cfae7a34-3603-44de-8c78-0e83fb4666e8"
 
 
 def save(path, value, mode=0o600):
@@ -68,9 +56,7 @@ def identity_policy(issuer=ISSUER):
             "manufacturing.plan.read", "master-data.article.read", "master-data.article.register",
             "master-data.partner.read", "master-data.unit.read", "sales.order.read", "sales.order.draft.create",
             "sales.order.confirm", "sales.order.change", "sales.order.cancel", "inventory.reservation.read",
-            "master-data.company-profile.read", "inventory.material-plan.read", "inventory.material-plan.create",
-            "inventory.material-plan.send", "procurement.proposal.read",
-            "procurement.proposal.terms.write",
+            "master-data.company-profile.read", PURCHASE_READ, PURCHASE_DRAFT, PURCHASE_ISSUE,
         ])]},
         USERS["auditor"]: {"actor_id": USERS["auditor"], "grants": [grant(OTHER, ["master-data.article.read"])]},
         USERS["platform-monitor"]: {"actor_id": USERS["platform-monitor"], "grants": [],
@@ -79,28 +65,6 @@ def identity_policy(issuer=ISSUER):
             "master-data.article.register", "master-data.partner.register",
         ])]},
     }
-    for username, (subject, stage) in APPROVERS.items():
-        if username in USERS:
-            principals[subject] = {"actor_id": subject, "grants": [grant(NOVA, [
-                "sales.order.read", "inventory.reservation.read", "inventory.material-plan.read",
-                "procurement.proposal.read", f"procurement.approval.{stage}",
-            ])]}
-    if "purchase-issuer" in USERS:
-        buyer = principals[USERS["production"]]["grants"][0]
-        buyer["permissions"].append(PURCHASE_READ)
-        issuer_subject = USERS["purchase-issuer"]
-        principals[issuer_subject] = {"actor_id": issuer_subject, "grants": [grant(NOVA, [
-            "sales.order.read", "inventory.reservation.read", "inventory.material-plan.read",
-            "procurement.proposal.read", PURCHASE_READ, PURCHASE_ISSUE,
-            "master-data.partner.read", "master-data.company-profile.read",
-        ])]}
-    if "purchase-receiver" in USERS:
-        receiver = USERS["purchase-receiver"]
-        principals[receiver] = {"actor_id": receiver, "grants": [grant(NOVA, [
-            "sales.order.read", "inventory.reservation.read", "inventory.material-plan.read",
-            "procurement.purchase-order.receipt-source.read",
-            "inventory.purchase-receipt.read", "inventory.purchase-receipt.post",
-        ])]}
     if issuer == ISSUER and SUPPLIER_QUOTE_PROOF:
         principals[USERS["production"]]["grants"][0]["permissions"].extend([
             PACK_READ, QUOTE_READ, QUOTE_WRITE,
@@ -140,10 +104,6 @@ def prepare(demo=DEMO, *, scoped_demo=False):
         users = {"demo": subject}
         policy = {"issuer": SCOPED_DEMO_ISSUER, "audience": AUDIENCE, "principals": {subject: principal}}
     else:
-        if RECEIVING_PREVIEW and not (BUDGET_PREVIEW and ISSUANCE_PREVIEW):
-            raise SystemExit("The receiving test realm requires both the budget and purchase issuance preview options")
-        if ISSUANCE_PREVIEW and not BUDGET_PREVIEW:
-            raise SystemExit("The purchase issuance preview requires NABS_PREVIEW_BUDGET_APPROVALS=1")
         origin, realm = ORIGIN, "nabs-preview"
         users = preview_accounts()
         policy = identity_policy()

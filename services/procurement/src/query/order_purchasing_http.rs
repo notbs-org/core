@@ -75,6 +75,10 @@ pub(super) fn routes() -> Router<Api> {
             get(read_order),
         )
         .route(
+            "/v1/procurement/order-purchase-orders/{id}/document-attach-check",
+            get(check_document_attachment),
+        )
+        .route(
             "/v1/procurement/order-purchase-orders/by-number/{number}",
             get(read_order_by_number),
         )
@@ -488,6 +492,26 @@ async fn read_order(
             api.order_purchases.with_tags(scope, &mut order).await?;
             let [order] = order;
             Ok(Json(order))
+        },
+    )
+    .await
+}
+
+/// Documents asks this before it links a file to the purchase order: the caller must be allowed
+/// to issue purchase orders in this scope, and the order must exist there.
+async fn check_document_attachment(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    Path(order): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    let scope: Scope = purchase_identity(&api.auth, &headers, true)?.into();
+    let order = id(&order)?;
+    bounded(
+        &api.operations.clone(),
+        Instant::now() + LOOKUP_TIMEOUT,
+        async move {
+            api.order_purchases.get(scope, order, today()).await?;
+            Ok(StatusCode::NO_CONTENT)
         },
     )
     .await

@@ -5,7 +5,6 @@ without Compose DNS or a broker. The partner, purchase issuance, document links
 and versions go through the running owners' public operations.
 """
 
-from base64 import encodebytes
 from contextlib import contextmanager
 import json
 import os
@@ -14,7 +13,6 @@ from struct import pack
 import subprocess
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-from zlib import compress
 
 import article_pim
 from article_pim import Client, eventually
@@ -30,13 +28,10 @@ DATE = "2026-12-14T10:00:00Z"
 AUTHOR = doc.WHO["author"]
 READER = doc.WHO["reader"]
 BLIND_TO_PURCHASE = "synthetic-doc-without-purchase-read"
-BLIND_TO_DOCUMENT = "synthetic-buyer-without-version-read"
-BLIND_TO_SALES = "synthetic-buyer-without-sales-order-read"
-CONFIRM_WRITE = "procurement.purchase-order.confirmation.write"
 OWNER_ROUTES = {
     "sales-quotation": ("sales", "/v1/sales/quotations/{id}", ""),
     "sales-order": ("sales", "/v1/sales/orders/{id}", ""),
-    "purchase-order": ("procurement", "/v1/procurement/purchase-orders/{id}", ""),
+    "order-purchase-order": ("procurement", "/v1/procurement/order-purchase-orders/{id}", ""),
     "partner": ("master-data", "/v1/partners/{id}", ""),
     "company-profile": ("master-data", "/v1/company-profile/{id}", ""),
 }
@@ -52,7 +47,7 @@ def fixture_policy():
     principals = policy["principals"]
     for grant in principals[AUTHOR]["grants"]:
         grant["permissions"] += [
-            *OWNER_READS, identity.PURCHASE_READ, identity.PURCHASE_ISSUE, CONFIRM_WRITE,
+            *OWNER_READS, identity.PURCHASE_READ, identity.PURCHASE_DRAFT_WRITE, identity.PURCHASE_ISSUE,
             "sales.quotation.draft.write", "sales.order.draft.create",
             "master-data.partner.details.write",
             "master-data.company-profile.write",
@@ -64,17 +59,6 @@ def fixture_policy():
         "grants": [{
             **reader,
             "permissions": [grant for grant in reader["permissions"] if grant != identity.PURCHASE_READ],
-        }],
-    }
-    principals[BLIND_TO_DOCUMENT] = {
-        "actor_id": str(uuid4()),
-        "grants": [{**reader, "permissions": [identity.PURCHASE_READ, CONFIRM_WRITE]}],
-    }
-    principals[BLIND_TO_SALES] = {
-        "actor_id": str(uuid4()),
-        "grants": [{
-            **reader,
-            "permissions": [grant for grant in reader["permissions"] if grant != "sales.order.read"],
         }],
     }
     path.write_text(json.dumps(policy))
@@ -150,34 +134,17 @@ def seed_sales(mongo, uri, partner):
     return order, quote
 
 
-def issue_purchase(call, mongo, uri, order, supplier):
-    plan, proposal, line = (str(uuid4()) for _ in range(3))
-    scope = dict(tenantId=SCOPE[0], organizationId=SCOPE[1])
-    row = dict(sku="END-PLATE", revision=None, unit="EA", pieces="2")
-    seed(mongo, uri, "material_plan_drafts", dict(
-        _id=dict(**scope, planId=plan), proposalId=proposal, status="draft",
-        plan=dict(planId=plan, orderId=order, lineId=line, bom=dict(sku="MOTOR", revision="A"), buyRows=[row]),
-        sourceEventId=str(uuid4()), origin=dict(
-            actorId=identity.ACTOR, actorKind="user", correlationId=str(uuid4()),
-            causationId=str(uuid4()), timestamp=DATE, serviceVersion="0.1.0",
-        ), createdAt=DATE, schemaVersion=1,
-    ), ("createdAt",))
-    seed(mongo, uri, "purchase_terms_revisions", dict(
-        **scope, commandId=str(uuid4()), expectedRevision=0, actorId=identity.ACTOR,
-        savedAt=DATE, schemaVersion=1, terms=dict(
-            plan_id=plan, proposal_id=proposal, revision=1, status="draft", currency="EUR", total="10.00",
-            lines=[dict(**row, supplier=supplier, unit_price="5.00", line_total="10.00")],
-        ),
-    ), ("savedAt",))
-    root = f"/v1/procurement/proposals/by-plan/{plan}"
-    pending = call.ok(200, "GET", root + "/approval", subject="synthetic-writer")
-    intent = {key: pending[key] for key in ("terms_revision", "policy_id", "policy_revision")}
-    call.ok(201, "POST", root + "/approval",
-            {**intent, "command_id": str(uuid4()), "stage_key": "department"},
-            subject="synthetic-department-approver")
-    batch = call.ok(201, "POST", root + "/purchase-orders",
-                    {**intent, "command_id": str(uuid4())}, subject=AUTHOR)
-    return batch
+def issue_purchase(call, supplier):
+    """A stated purchase order of one text line, issued through Procurement's public operations."""
+    path = "/v1/procurement/order-purchase-orders"
+    draft = call.ok(201, "POST", path, {
+        "command_id": str(uuid4()), "supplier_id": supplier["id"], "lines": [{
+            "text": "End plate", "quantity": {"value": "2", "unit": "EA"},
+            "unit_price": {"amount": "5.00", "currency": "EUR", "per": {"value": "1", "unit": "EA"}},
+        }],
+    }, subject=AUTHOR)
+    return call.ok(200, "POST", f"{path}/{draft['purchase_order_id']}/issue",
+                   {"command_id": str(uuid4()), "expected_revision": draft["revision"]}, subject=AUTHOR)
 
 
 def msg_fixture():
@@ -257,263 +224,6 @@ def exercise(call, s3, ids):
     assert call.ok(200, "GET", query, who=BLIND_TO_PURCHASE)["items"] == []
 
 
-def exercise_mail_confirmation(call, procurement, batch, ids):
-    order = batch["purchase_orders"][0]
-    line = order["lines"][0]
-    po = order["purchase_order_id"]
-    base = f"/v1/procurement/proposals/by-plan/{batch['plan_id']}/purchase-orders"
-    confirmation = f"{base}/{po}/lines/{line['purchase_line_id']}/supplier-confirmation"
-    header = b"From: supplier@example.invalid\r\nDate: Mon, 14 Dec 2026 10:00:00 +0000\r\n"
-    text = (f"Supplier: {order['supplier']['code']}\r\nPurchase order: {po}\r\n"
-            f"Line: {line['purchase_line_id']}\r\nQuantity: {line['pieces']} EA\r\n"
-            "Delivery date: 2027-03-17")
-    plain = b"Content-Type: text/plain; charset=utf-8\r\n"
-    alternative = b"MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n"
-    first_part = b"--alt\r\n" + plain + b"Content-Transfer-Encoding: base64\r\n\r\n"
-    first_part += encodebytes(text.encode()).replace(b"\n", b"\r\n")
-    eml = (header + alternative + first_part
-           + b"--alt\r\nContent-Type: text/html\r\n\r\n"
-             b"<img src='https://example.invalid/ignore'>Delivery date: 2027-04-01\r\n--alt--\r\n")
-    references = [{"kind": kind, "id": ids[kind]} for kind in ("purchase-order", "sales-order")]
-    _, release = call.upload(eml, document={"title": "Supplier confirmation", "references": references},
-                             media="message/rfc822", name="confirmation.eml")
-    document = release["document"]["document_id"]
-
-    def evidence_path(version, purchase=po):
-        return f"/v1/documents/{document}/versions/{version}/purchase-orders/{purchase}/mail-evidence"
-
-    def state():
-        return procurement.ok(200, "GET", confirmation, subject=READER)
-
-    def read_evidence(version):
-        status, headers, body = call("GET", evidence_path(version), who="reader")
-        assert status == 200 and headers["cache-control"] == "no-store"
-        return body
-
-    # Even a complete extraction and typed preview leave all owner state intact.
-    initial = state()
-    assert initial["revision"] == 0 and initial["confirmed_delivery_date"] is None
-    expected = dict(document_id=document, version=1, purchase_order_id=po,
-                    sha256=doc.digest(eml), media_type="message/rfc822",
-                    status="text_available", mime_part=2, text=text)
-    assert read_evidence(1) == read_evidence(1) == expected
-    for who, error in ((BLIND_TO_PURCHASE, 404), (BLIND_TO_DOCUMENT, 403)):
-        call.fails(error, "GET", evidence_path(1), who=who)
-    call.fails(401, "GET", evidence_path(1), who="reader", bearer=False)
-    call.fails(404, "GET", evidence_path(1, str(uuid4())), who="reader")
-    call.fails(404, "GET", evidence_path(99), who="reader")
-    for foreign in ((SCOPE[0], identity.OTHER_ORGANIZATION), (identity.OTHER_TENANT, SCOPE[1])):
-        call.fails(404, "GET", evidence_path(1), scope=foreign)
-
-    preview = base + "/confirmation-preview"
-    outcome = procurement.ok(200, "POST", preview, {"text": expected["text"]}, subject=READER)
-    match = outcome["review"]["resolution"]
-    fields = outcome["review"]["extracted"]
-    checked = outcome["current_confirmation"]
-    assert match["status"] == "matched" and match["quantity_differs"] is False
-    assert match["line"]["purchase_order_id"] == po
-    assert fields["proposed_delivery_date"] == {
-        "status": "extracted", "value": "2027-03-17", "source_lines": [5],
-    }
-    assert checked == {"revision": 0, "requested_delivery": None, "confirmed_delivery_date": None}
-
-    for version, (source, media, name, reason) in enumerate((
-        (header + alternative + first_part + b"--alt\r\n" + plain + b"\r\nOther date\r\n--alt--\r\n",
-         "message/rfc822", "ambiguous.eml", "ambiguous_plain_text"),
-        (header + alternative + first_part, "message/rfc822", "truncated.eml", "malformed_mail"),
-        (header + plain + b"Content-Transfer-Encoding: base64\r\n\r\n???",
-         "message/rfc822", "invalid-base64.eml", "malformed_mail"),
-        (header + plain + b"\r\n\x00", "message/rfc822", "binary.eml", "binary_text"),
-        (header + b"Content-Type: text/html\r\n\r\n<b>Untrusted</b>",
-         "message/rfc822", "html.eml", "no_plain_text"),
-        (header + b"\r\n" + b"x" * 4097, "message/rfc822", "large-text.eml", "text_too_large"),
-        (header + b"\r\n" + b"x" * (256 * 1024), "message/rfc822", "large-mail.eml", "mail_too_large"),
-        (msg_fixture(), "application/vnd.ms-outlook", "mail.msg", "unsupported_msg"),
-        (doc.pdf("Supplier file"), "application/pdf", "file.pdf", "unsupported_media_type"),
-    ), 2):
-        call.upload(source, document_id=document, expected_version=version - 1, media=media, name=name)
-        assert read_evidence(version) == {
-            "document_id": document, "version": version, "purchase_order_id": po,
-            "sha256": doc.digest(source), "media_type": media, "status": reason,
-        }
-
-    assert read_evidence(1) == expected
-    _, status, _, original_bytes = call.download(document, 1, who="reader")
-    assert (status, original_bytes) == (200, eml)
-    command = dict(
-        command_id=str(uuid4()), expected_revision=checked["revision"],
-        supplier_id=match["line"]["supplier"]["id"], supplier_code=fields["supplier_code"]["value"],
-        confirmed_pieces=fields["proposed_pieces"]["value"], confirmed_delivery_date="2027-03-17",
-        source_excerpt=expected["text"],
-        mail_source={key: expected[key] for key in ("document_id", "version", "sha256", "mime_part")},
-    )
-    procurement.ok(403, "POST", confirmation, command, subject=READER)
-    procurement.ok(403, "POST", confirmation, command, subject=BLIND_TO_DOCUMENT)
-    for foreign in ((SCOPE[0], identity.OTHER_ORGANIZATION), (identity.OTHER_TENANT, SCOPE[1])):
-        procurement.ok(404, "POST", confirmation, command, subject=AUTHOR, scope=foreign)
-    for altered in ({"sha256": "0" * 64}, {"mime_part": 1}, {"version": 2}):
-        procurement.ok(409, "POST", confirmation,
-                       {**command, "mail_source": {**command["mail_source"], **altered}}, subject=AUTHOR)
-    procurement.ok(409, "POST", confirmation, {**command, "source_excerpt": text + "\r\n"}, subject=AUTHOR)
-    assert state() == initial
-
-    applied = procurement.ok(201, "POST", confirmation, command, subject=AUTHOR)
-    assert applied["confirmed_delivery_date"] == "2027-03-17" and applied["revision"] == 1
-    assert applied["mail_source"] == command["mail_source"]
-    assert procurement.ok(200, "POST", confirmation, command, subject=AUTHOR) == applied
-    procurement.ok(409, "POST", confirmation, {**command, "command_id": str(uuid4())}, subject=AUTHOR)
-    assert state() == {**initial, "revision": 1, "confirmed_delivery_date": "2027-03-17"}
-
-    # The existing typed manual workflow still works, with no EML provenance claimed.
-    manual = {key: value for key, value in command.items() if key != "mail_source"}
-    procurement.ok(409, "POST", confirmation, manual, subject=AUTHOR)
-    manual.update(command_id=str(uuid4()), expected_revision=1, confirmed_delivery_date="2027-03-18",
-                  source_excerpt=text.replace("2027-03-17", "2027-03-18"))
-    corrected = procurement.ok(201, "POST", confirmation, manual, subject=AUTHOR)
-    assert corrected["previous_confirmed_delivery_date"] == "2027-03-17"
-    assert corrected["revision"] == 2 and "mail_source" not in corrected
-    assert procurement.ok(200, "POST", confirmation, command, subject=AUTHOR) == applied
-    latest = procurement.ok(200, "GET", confirmation, subject=READER)
-    assert latest == {"revision": 2, "requested_delivery": None, "confirmed_delivery_date": "2027-03-18"}
-
-    # A removed link invalidates even reuse of previously visible evidence.
-    record = call.ok(200, "GET", f"/v1/documents/{document}")
-    call.ok(200, "DELETE", f"/v1/documents/{document}/links/purchase-order/{po}"
-            f"?expected_revision={record['revision']}")
-    call.fails(404, "GET", evidence_path(1), who="reader")
-    procurement.ok(404, "POST", confirmation, command, subject=AUTHOR)
-
-
-def evidence_pdf(*streams):
-    """Build a synthetic PDF with an exact xref and real page tree."""
-    page_ids = " ".join(f"{page} 0 R" for page in range(5, 5 + len(streams) * 2, 2))
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        f"<< /Type /Pages /Count {len(streams)} /Kids [{page_ids}] >>".encode(),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        (b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray "
-         b"/BitsPerComponent 8 /Length 1 >>\nstream\n\xff\nendstream"),
-    ]
-    for data, filter_name in streams:
-        content_id = len(objects) + 2
-        objects.extend((
-            (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-             b"/Resources << /Font << /F1 3 0 R >> /XObject << /Scan 4 0 R >> >> "
-             + f"/Contents {content_id} 0 R >>".encode()),
-            f"<< /Length {len(data)} {filter_name} >>\nstream\n".encode() + data + b"\nendstream",
-        ))
-    pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for number, body in enumerate(objects, 1):
-        offsets.append(len(pdf))
-        pdf += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
-    xref = len(pdf)
-    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
-    pdf += "".join(f"{offset:010d} 00000 n \n" for offset in offsets).encode()
-    return bytes(pdf) + (f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-                         f"startxref\n{xref}\n%%EOF\n").encode()
-
-
-def exercise_pdf_confirmation(call, procurement, batch, ids):
-    order = batch["purchase_orders"][0]
-    line = order["lines"][0]
-    po = order["purchase_order_id"]
-    base = f"/v1/procurement/proposals/by-plan/{batch['plan_id']}/purchase-orders"
-    confirmation = f"{base}/{po}/lines/{line['purchase_line_id']}/supplier-confirmation"
-    text = (f"Supplier: {order['supplier']['code']}\nPurchase order: {po}\n"
-            f"Line: {line['purchase_line_id']}\nQuantity: {line['pieces']} EA\n"
-            "Delivery date: 2027-03-19")
-    operators = b"BT /F1 12 Tf 40 700 Td 18 TL\n"
-    operators += b"\nT*\n".join(f"({row}) Tj".encode() for row in text.splitlines()) + b"\nET"
-    plain = (operators, "")
-    blank = (b"", "")
-    original = evidence_pdf(blank, (compress(operators), "/Filter /FlateDecode"))
-    refs = [{"kind": kind, "id": ids[kind]} for kind in ("purchase-order", "sales-order")]
-    _, release = call.upload(original, document={"title": "Supplier PDF", "references": refs},
-                             media="application/pdf", name="confirmation.pdf")
-    document = release["document"]["document_id"]
-
-    def path(version, order_id=po):
-        return f"/v1/documents/{document}/versions/{version}/purchase-orders/{order_id}/pdf-evidence"
-
-    def state():
-        return procurement.ok(200, "GET", confirmation, subject=READER)
-
-    initial = state()
-    expected = dict(document_id=document, version=1, purchase_order_id=po, sha256=doc.digest(original),
-                    media_type="application/pdf", status="text_available", page=2, text=text)
-    status, headers, body = call("GET", path(1), who="reader")
-    assert (status, headers["cache-control"], body) == (200, "no-store", expected)
-    for who, error in ((BLIND_TO_PURCHASE, 404), (BLIND_TO_SALES, 404), (BLIND_TO_DOCUMENT, 403)):
-        call.fails(error, "GET", path(1), who=who)
-    call.fails(404, "GET", path(1, str(uuid4())), who="reader")
-    for foreign in ((SCOPE[0], identity.OTHER_ORGANIZATION), (identity.OTHER_TENANT, SCOPE[1])):
-        call.fails(404, "GET", path(1), scope=foreign)
-
-    scan = (b"q 50 0 0 50 10 10 cm /Scan Do Q", "")
-    for version, (source, media, name, outcome) in enumerate((
-        (evidence_pdf(plain, plain), "application/pdf", "competing.pdf", "ambiguous_text"),
-        (evidence_pdf(scan), "application/pdf", "scan.pdf", "scan_or_no_text"),
-        (evidence_pdf(scan, plain), "application/pdf", "mixed.pdf", "ambiguous_text"),
-        (evidence_pdf((operators.replace(b"12 Tf", b"12 Tf 3 Tr"), "")),
-         "application/pdf", "unsupported.pdf", "unsupported_pdf"),
-        (doc.pdf("Missing page tree"), "application/pdf", "malformed.pdf", "malformed_pdf"),
-        (doc.pdf("Too large", pad=512 * 1024), "application/pdf", "large.pdf", "pdf_limit_exceeded"),
-        (evidence_pdf((compress(b" " * (128 * 1024 + 1)), "/Filter /FlateDecode")),
-         "application/pdf", "large-stream.pdf", "pdf_limit_exceeded"),
-        (b"Text", "text/plain", "notes.txt", "unsupported_media_type"),
-    ), 2):
-        call.upload(source, document_id=document, expected_version=version - 1, media=media, name=name)
-        assert call.ok(200, "GET", path(version), who="reader") == {
-            "document_id": document, "version": version, "purchase_order_id": po,
-            "sha256": doc.digest(source), "media_type": media, "status": outcome,
-        }
-    # The worker protocol must allow JSON escape bytes in a maximum-sized excerpt.
-    quotes = '"' * 4096
-    quoted = evidence_pdf((f"BT /F1 12 Tf 40 700 Td 18 TL ({quotes}) Tj ET".encode(), ""))
-    call.upload(quoted, document_id=document, expected_version=version,
-                media="application/pdf", name="quoted.pdf")
-    assert call.ok(200, "GET", path(version + 1), who="reader")["text"] == quotes
-    assert call.ok(200, "GET", path(1), who="reader") == expected
-    _, status, _, downloaded = call.download(document, 1, who="reader")
-    assert (status, downloaded) == (200, original)
-
-    preview = base + "/confirmation-preview"
-    review = procurement.ok(200, "POST", preview, {"text": text}, subject=READER)
-    matched = review["review"]["resolution"]
-    assert matched["status"] == "matched" and matched["quantity_differs"] is False
-    assert matched["line"]["purchase_order_id"] == po
-    assert review["review"]["extracted"]["proposed_delivery_date"]["source_lines"] == [5]
-    assert state() == initial
-    source = {key: expected[key] for key in ("document_id", "version", "sha256", "page")}
-    command = dict(command_id=str(uuid4()), expected_revision=initial["revision"],
-                   supplier_id=order["supplier"]["id"], supplier_code=order["supplier"]["code"],
-                   confirmed_pieces=line["pieces"], confirmed_delivery_date="2027-03-19",
-                   source_excerpt=text, pdf_source=source)
-    for denied in (READER, BLIND_TO_DOCUMENT):
-        procurement.ok(403, "POST", confirmation, command, subject=denied)
-    for altered in ({"page": 1}, {"sha256": "0" * 64}, {"version": 2}):
-        procurement.ok(409, "POST", confirmation,
-                       {**command, "pdf_source": {**source, **altered}}, subject=AUTHOR)
-    procurement.ok(409, "POST", confirmation, {**command, "source_excerpt": text + "\n"}, subject=AUTHOR)
-    mail = {**{key: source[key] for key in ("document_id", "version", "sha256")}, "mime_part": 1}
-    procurement.ok(400, "POST", confirmation, {**command, "mail_source": mail}, subject=AUTHOR)
-    assert state() == initial
-    applied = procurement.ok(201, "POST", confirmation, command, subject=AUTHOR)
-    assert applied["confirmed_delivery_date"] == "2027-03-19"
-    assert applied["revision"] == initial["revision"] + 1 and applied["pdf_source"] == source
-    assert procurement.ok(200, "POST", confirmation, command, subject=AUTHOR) == applied
-    procurement.ok(409, "POST", confirmation, {**command, "command_id": str(uuid4())}, subject=AUTHOR)
-    procurement.ok(409, "POST", confirmation, {**command, "pdf_source": None}, subject=AUTHOR)
-
-    record = call.ok(200, "GET", f"/v1/documents/{document}")
-    call.ok(200, "DELETE", f"/v1/documents/{document}/links/purchase-order/{po}"
-            f"?expected_revision={record['revision']}")
-    call.fails(404, "GET", path(1), who="reader")
-    procurement.ok(404, "POST", confirmation, command, subject=AUTHOR)
-    assert state()["revision"] == applied["revision"]
-
-
 COMPANY = {
     "legal_name": "Fixture Maschinenbau GmbH",
     "address": {"street": "Fixture Road 2", "postal_code": "12345", "city": "Example", "country": "DE"},
@@ -563,13 +273,12 @@ def main():
         fixture_policy()
         article_pim.BINARY = ROOT / "master-data"
         doc.BINARY = ROOT / "documents"
-        policy = Path("contracts/examples/procurement/budget-policy-v1.json").resolve()
         documents_port = free_port()
         with article_pim.master_data(uris["master_data"], directory, environment={
                     "MASTER_DATA_DOCUMENTS_AUTHORITY": f"127.0.0.1:{documents_port}"}) as md_port, \
                 owner("sales", directory, {"SALES_MONGODB_URI": uris["sales"]}) as sales, \
                 owner("procurement", directory, {
-                    "PROCUREMENT_MONGO_URI": uris["procurement"], "NABS_PROCUREMENT_BUDGET_POLICY": str(policy),
+                    "PROCUREMENT_MONGO_URI": uris["procurement"],
                     "NABS_PROCUREMENT_DOCUMENTS_AUTHORITY": f"127.0.0.1:{documents_port}",
                     "NABS_PROCUREMENT_MASTER_DATA_AUTHORITY": f"127.0.0.1:{md_port}",
                 }, "serve") as buying:
@@ -587,8 +296,7 @@ def main():
             assert profile["revision"] == 1 and profile["logo"] is None
             assert profile["bank"]["iban"] == "DE89370400440532013000"
             order, quote = seed_sales(mongo, internal["sales"], partner_key)
-            batch = issue_purchase(Client(buying), mongo, internal["procurement"], order, partner_key)
-            purchase = batch["purchase_orders"][0]["purchase_order_id"]
+            purchase = issue_purchase(Client(buying), partner_key)["purchase_order_id"]
             ids = dict(zip(OWNER_ROUTES, (quote, order, purchase, partner["id"], profile["id"]), strict=True))
             ports = {"master-data": md_port, "sales": sales, "procurement": buying}
             config = {}
@@ -600,9 +308,9 @@ def main():
                 read = config[kind]["path"].replace("{id}", ids[kind])
                 check = config[kind]["attach_path"].replace("{id}", ids[kind])
                 record = client.ok(200, "GET", read, subject=READER)
-                if kind == "purchase-order":
-                    assert record["order"]["purchase_order_id"] == purchase
-                    assert record["order"]["total"] == "10.00" and record["state"] == "issued"
+                if kind == "order-purchase-order":
+                    assert record["purchase_order_id"] == purchase and record["state"] == "issued"
+                    assert record["total"] == {"amount": "10.00", "currency": "EUR"}
                 status, headers, body = client("GET", check, subject=AUTHOR)
                 assert (status, headers["cache-control"], body) == (204, "no-store", b"")
                 client.ok(403, "GET", check, subject=READER)
@@ -613,9 +321,7 @@ def main():
                                log="documents-business.log", port=documents_port) as port:
                 exercise(doc.Docs(port), s3, ids)
                 exercise_company_logo(doc.Docs(port), md, profile)
-                exercise_mail_confirmation(doc.Docs(port), Client(buying), batch, ids)
-                exercise_pdf_confirmation(doc.Docs(port), Client(buying), batch, ids)
-    print("Sales, Procurement, partner, native mail, PDF and supplier confirmation integration passed")
+    print("Documents linked to Sales, Procurement, partner and company profile records passed")
 
 
 if __name__ == "__main__":

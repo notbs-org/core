@@ -23,7 +23,6 @@ def exercise(origin, manage):
     manual_only = token(subject="synthetic-manual-buyer")
     draft_id, command_id = str(uuid4()), str(uuid4())
     draft_path = f"/v1/procurement/manual-drafts/{draft_id}"
-    planned_path = f"/v1/procurement/proposals/by-plan/{draft_id}"
     preview_path = "/v1/procurement/manual-draft-preview"
     ids = {"origin": "manual", "draft_id": draft_id, "command_id": command_id}
 
@@ -106,7 +105,7 @@ def exercise(origin, manage):
         assert preview(sku)[0] == 503
         assert preview(exact_name)[0] == 503
         reviewed(manual, bearer=manual_only)
-        assert call(draft_path)[0] == call(planned_path, bearer=token())[0] == 404
+        assert call(draft_path)[0] == 404
         # Send only the reviewed command, separately. Article evidence is not a stored reference.
         status, _, saved = call(draft_path, command)
         assert status == 201
@@ -121,7 +120,6 @@ def exercise(origin, manage):
         assert call(draft_path)[2] == saved
         status, _, replay = call(draft_path, command)
         assert status == 200 and replay == saved
-        assert call(planned_path, bearer=token())[0] == 404
     finally:
         manage("start", "master-data")
         wait_until_ready()

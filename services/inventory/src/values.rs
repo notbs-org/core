@@ -96,10 +96,6 @@ pub(crate) trait StockQuantity: Sized {
 
     /// The value in micro-units if it is a whole multiple of `increment` in the same unit.
     fn on_increment(&self, increment: &Self) -> Option<u128>;
-
-    fn uses_increment(&self, increment: &Self) -> bool {
-        self.on_increment(increment).is_some_and(|value| value > 0)
-    }
 }
 
 impl StockQuantity for Quantity {
@@ -174,7 +170,6 @@ mod tests {
         assert_eq!(kg("-1").microunits(), None);
         assert_eq!(kg("0.125").on_increment(&kg("0.005")), Some(125_000));
         assert_eq!(kg("0.127").on_increment(&kg("0.005")), None);
-        assert!(!kg("0").uses_increment(&kg("0.005")));
         assert_eq!(
             kg("1").on_increment(&Quantity::parse("1", "EA").unwrap()),
             None

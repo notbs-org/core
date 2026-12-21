@@ -118,6 +118,7 @@ impl Catalog {
                 "sales.quotation.draft.write",
                 "master-data.partner.read",
                 "master-data.article.read",
+                "manufacturing.plan.read",
             ],
             Self::QuotationConversion => &[
                 "sales.quotation.convert",

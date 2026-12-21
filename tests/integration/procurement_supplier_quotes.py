@@ -12,7 +12,7 @@ from identity_fixture import EXTERNAL_ORGANIZATION, ORGANIZATION, OTHER_ORGANIZA
 from smoke import request, wait_until_ready
 
 
-def exercise(origin, manage, prepare_planned_quotes=None):
+def exercise(origin, manage):
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Supplier quote tests require an isolated, named project")
 
@@ -30,13 +30,13 @@ def exercise(origin, manage, prepare_planned_quotes=None):
         manage("-f", str(overlay), "up", "--no-deps", "--no-build", "-d", "procurement")
         wait_until_ready(origin)
         try:
-            return exercise_quotes(origin, manage, prepare_planned_quotes)
+            exercise_quotes(origin, manage)
         finally:
             manage("up", "--no-deps", "--no-build", "-d", "procurement")
             wait_until_ready(origin)
 
 
-def exercise_quotes(origin, manage, prepare_planned_quotes):
+def exercise_quotes(origin, manage):
     fixture = json.loads(Path("contracts/examples/procurement/supplier-quote-draft-v1.json").read_text())
     policy_fixture = json.loads(
         Path("contracts/examples/procurement/supplier-quote-policy-versioned.json").read_text()
@@ -286,11 +286,6 @@ def exercise_quotes(origin, manage, prepare_planned_quotes):
     configured_target, configured_command, configured_receipt, configured_buyer = exercise_configured(
         master, article, call, prefix, command["terms"], buyer, foreign_supplier["id"],
     )
-    planned_quotes = prepare_planned_quotes(call) if prepare_planned_quotes else None
-    if planned_quotes is not None:
-        discovery_path = planned_quotes["discovery_path"]
-        discovery = call(target=discovery_path, bearer=configured_buyer)
-        assert discovery[0] == 200 and len(discovery[2]["items"]) == 5
 
     manage("restart", "procurement")
     wait_until_ready(origin)
@@ -302,8 +297,6 @@ def exercise_quotes(origin, manage, prepare_planned_quotes):
         assert call(configured_command, target=configured_target, bearer=configured_buyer)[0::2] == (
             200, configured_receipt,
         )
-        if planned_quotes is not None:
-            assert call(target=discovery_path, bearer=configured_buyer)[0] == 503
         assert call(pending, target=pending_target)[0] == 503
         assert call(target=pending_target)[0] == 404
         assert call(tie_terms, target=policy_preview)[0] == 503
@@ -320,14 +313,10 @@ def exercise_quotes(origin, manage, prepare_planned_quotes):
     finally:
         manage("start", "master-data")
     wait_until_ready()
-    if planned_quotes is not None:
-        assert call(target=discovery_path, bearer=configured_buyer)[0::2] == discovery[0::2]
     assert call(tie_terms, target=pending_target + "/preview")[0] == 503
     assert call(pending, target=pending_target)[0] == 503
     assert (rule["tenant_id"], rule["organization_id"]) == (TENANT, ORGANIZATION)
-    assert call(target=f"/v1/procurement/proposals/by-plan/{draft_id}", bearer=token())[0] == 404
     print("Supplier quote draft preserved exact terms, scope and replay after a pack revision, restart and outage")
-    return planned_quotes
 
 
 def exercise_configured(master, article, call, prefix, terms, legacy_buyer, foreign_supplier):

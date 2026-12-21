@@ -191,9 +191,7 @@ def initialize():
                     "sales.order.draft.create", *quote_permissions,
                     "sales.order.confirm", "sales.order.change", "sales.order.cancel",
                     "inventory.reservation.read",
-                    "inventory.material-plan.read", "inventory.material-plan.create",
-                    "inventory.material-plan.send", "procurement.proposal.read",
-                    "procurement.proposal.terms.write", PURCHASE_READ, MANUAL_DRAFT_READ, MANUAL_DRAFT_WRITE,
+                    PURCHASE_READ, MANUAL_DRAFT_READ, MANUAL_DRAFT_WRITE,
                     "procurement.supplier-quote-draft.read", "procurement.supplier-quote-draft.write",
                     PACK_READ, PACK_WRITE, UNIT_ROLES_READ, UNIT_ROLES_WRITE,
                 ],
@@ -201,8 +199,7 @@ def initialize():
             grant(TENANT, OTHER_ORGANIZATION, "read"),
             grant(OTHER_TENANT, ORGANIZATION, "read"),
             {"tenant_id": OTHER_TENANT, "organization_id": EXTERNAL_ORGANIZATION,
-             "permissions": ["master-data.article.read", "sales.order.read", "inventory.reservation.read",
-                             "inventory.material-plan.read", "procurement.proposal.read"]},
+             "permissions": ["master-data.article.read", "sales.order.read", "inventory.reservation.read"]},
         ]},
         # Buys what a Sales order is missing: reads the order's stock, articles and suppliers,
         # creates and issues purchase orders.
@@ -353,7 +350,7 @@ def initialize():
         "synthetic-saved-quote-reader": {
             "actor_id": "8696017a-75ff-4cd7-8fa9-ae80140099d4",
             "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["procurement.proposal.read", "procurement.supplier-quote-draft.read",
+                        "permissions": ["procurement.supplier-quote-draft.read",
                                         "master-data.article.read"]}],
         },
         "synthetic-unit-role-reader": {
@@ -415,18 +412,18 @@ def initialize():
         "synthetic-planning-reader": {
             "actor_id": "55842668-c776-45ae-8387-5418cb0306a4",
             "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["inventory.material-plan.read", "inventory.reservation.read"]}],
+                        "permissions": ["inventory.reservation.read"]}],
         },
         "synthetic-planning-no-bom": {
             "actor_id": "f07092b6-bdca-473f-bb14-4b76cc6f60d6",
             "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["inventory.material-plan.create"]}],
+                        "permissions": ["inventory.reservation.read"]}],
         },
         "synthetic-bom-planner": {
             "actor_id": "62c1824d-40c1-499c-8550-d16c80816146",
             "grants": [
                 {"tenant_id": tenant, "organization_id": organization, "permissions": [
-                    "manufacturing.plan.read", "manufacturing.bom-revision.create", "master-data.article.read",
+                    "manufacturing.plan.read", "master-data.article.read",
                 ]}
                 for tenant, organization in ((TENANT, ORGANIZATION), (OTHER_TENANT, EXTERNAL_ORGANIZATION))
             ],
@@ -452,7 +449,7 @@ def initialize():
         "synthetic-procurement-observer": {
             "actor_id": "280fd531-8e7a-4dea-a555-a12636f56c0b",
             "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["procurement.proposal.read"]}],
+                        "permissions": [PURCHASE_READ]}],
         },
         "synthetic-manual-buyer": {
             "actor_id": "049ae76b-e839-48b0-8d55-efd1b94c6c3e",
@@ -485,8 +482,7 @@ def initialize():
             "grants": [
                 {"tenant_id": tenant, "organization_id": organization,
                  "permissions": [permission for permission in QUOTE_PERMISSIONS if permission != PACK_READ]
-                 + [UNIT_ROLES_READ, "master-data.article.read", "procurement.proposal.read",
-                    "procurement.proposal.terms.write"]}
+                 + [UNIT_ROLES_READ, "master-data.article.read"]}
                 for tenant, organization in ((TENANT, ORGANIZATION), (TENANT, OTHER_ORGANIZATION),
                                              (OTHER_TENANT, EXTERNAL_ORGANIZATION))
             ],
@@ -518,55 +514,6 @@ def initialize():
             "actor_id": PARTNER_STEWARD,
             "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
                         "permissions": ["master-data.partner.addresses.write", "master-data.partner.roles.assign"]}],
-        },
-        "synthetic-department-approver": {
-            "actor_id": "f54dff7f-ac9b-4551-b7f1-c60b58dcb360",
-            "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["procurement.proposal.read", "procurement.approval.department",
-                                        "procurement.approval.budget"]}],
-        },
-        "synthetic-budget-approver": {
-            "actor_id": "0c875371-a771-4f09-b781-e040d251ab2a",
-            "grants": [
-                {"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                 "permissions": ["procurement.proposal.read", "procurement.approval.budget"]},
-                {"tenant_id": TENANT, "organization_id": OTHER_ORGANIZATION,
-                 "permissions": ["procurement.proposal.read", "procurement.approval.budget"]},
-            ],
-        },
-        "synthetic-dual-role-buyer": {
-            # Subject alias for the original actor: grants do not let a
-            # preparer approve or issue their own terms.
-            "actor_id": ACTOR,
-            "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["procurement.proposal.read", "procurement.approval.department",
-                                        PURCHASE_READ, PURCHASE_ISSUE, *PRINT_READS]}],
-        },
-        "synthetic-purchase-issuer": {
-            "actor_id": "12f3837a-0083-4994-9177-1e8c368d5817",
-            "grants": [
-                {"tenant_id": tenant, "organization_id": org, "permissions": [PURCHASE_READ, PURCHASE_ISSUE, *PRINT_READS]}
-                for tenant, org in ((TENANT, ORGANIZATION), (TENANT, OTHER_ORGANIZATION),
-                                    (OTHER_TENANT, EXTERNAL_ORGANIZATION))
-            ],
-        },
-        "synthetic-planned-quote-receiver": {
-            "actor_id": "c0da636a-9c2d-4362-9fb5-310aaeb50446",
-            "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["procurement.purchase-order.receipt-source.read"]}],
-        },
-        "synthetic-confirmation-buyer": {
-            "actor_id": "ace8ab00-15d7-435e-8ee2-c136858be102",
-            "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": [PURCHASE_READ, CONFIRMATION_WRITE]}],
-        },
-        "synthetic-other-confirmation-buyer": {
-            "actor_id": "a2c4f6e8-1357-4bdf-8ace-246813579bdf",
-            "grants": [
-                {"tenant_id": tenant, "organization_id": org, "permissions": [PURCHASE_READ, CONFIRMATION_WRITE]}
-                for tenant, org in ((TENANT, ORGANIZATION), (TENANT, OTHER_ORGANIZATION),
-                                    (OTHER_TENANT, EXTERNAL_ORGANIZATION))
-            ],
         },
         **{
             subject: {

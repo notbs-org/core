@@ -63,8 +63,6 @@ SHAPES = (
     ("POST", r"/v1/documents/[^/]+/links", "Document"),
     ("DELETE", r"/v1/documents/[^/]+/links/[^/]+/[^/?]+", "Document"),
     ("GET", r"/v1/documents/[^/]+/versions/\d+", "Version"),
-    ("GET", r"/v1/documents/[^/]+/versions/\d+/purchase-orders/[^/]+/mail-evidence", "PurchaseOrderMailEvidence"),
-    ("GET", r"/v1/documents/[^/]+/versions/\d+/purchase-orders/[^/]+/pdf-evidence", "PurchaseOrderPdfEvidence"),
     ("POST", r"/v1/documents/[^/]+/versions/\d+/download-grants", "DownloadGrant"),
     ("POST", r"/v1/documents/categories", "Category"),
 )

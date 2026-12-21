@@ -19,7 +19,7 @@ HEARTBEAT = "v1.diagnostics.system.article-delivery.event.service.heartbeat.v1"
 FOREIGN_HEARTBEATS = "v1.diagnostics.system.*.event.service.heartbeat.v1"
 STREAM = "NABS_BUSINESS_EVENTS_V1"
 BUSINESS_FILTER = "v1.business.*.*.event.*.*.*"
-CONSUMERS = ("article-receipts", "inventory-sales-v1", "procurement-material-plans-v1")
+CONSUMERS = ("article-receipts", "inventory-sales-v1")
 NATS_PATH = "/v1/admin/nats"
 
 
@@ -63,7 +63,6 @@ def check_broker_permissions():
         f"$JS.API.STREAM.DELETE.DIAG_NOT_A_REAL_STREAM_{uuid4().hex}",
         "$JS.API.CONSUMER.MSG.NEXT.NABS_BUSINESS_EVENTS_V1.article-receipts",
         "$JS.API.CONSUMER.MSG.NEXT.NABS_BUSINESS_EVENTS_V1.inventory-sales-v1",
-        "$JS.API.CONSUMER.MSG.NEXT.NABS_BUSINESS_EVENTS_V1.procurement-material-plans-v1",
         "$JS.API.STREAM.LIST",
         "$JS.API.CONSUMER.LIST.NABS_BUSINESS_EVENTS_V1",
         "$SYS.REQ.SERVER.PING.CONNZ",
@@ -288,9 +287,7 @@ if __name__ == "__main__":
     before = wait(credential, {"master-data": "ready", "manufacturing": "ready", "jetstream": "ready"},
                   lambda report: all(report["jetstream"][key] is not None for key in ("stream", "consumer")))
     # Neither business durable has been installed in this application-readiness stack yet.
-    assert before["jetstream"]["pipeline_consumers"] == {
-        "inventory_sales": None, "procurement_material_plans": None,
-    }
+    assert before["jetstream"]["pipeline_consumers"] == {"inventory_sales": None}
     assert query()[0] == 401
     assert query(token())[0] == 403  # Tenant writer is not a platform monitor.
     assert request("/v1/partners", bearer=credential)[0] == 403
@@ -312,9 +309,8 @@ if __name__ == "__main__":
     try:
         subprocess.run([*COMPOSE, "stop", "nats"], check=True, timeout=40)
         down = wait(credential, {"jetstream": "unreachable", "manufacturing": "ready"})
-        assert down["jetstream"] == {"stream": None, "consumer": None, "pipeline_consumers": {
-            "inventory_sales": None, "procurement_material_plans": None,
-        }}
+        assert down["jetstream"] == {"stream": None, "consumer": None,
+                                     "pipeline_consumers": {"inventory_sales": None}}
         assert down["article_relay_heartbeat"]["state"] == "unavailable"
         check_nats_unavailable(nats_operator)
     finally:

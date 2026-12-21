@@ -8,40 +8,24 @@ import tempfile
 from unittest.mock import patch
 
 
-def identity(budget=False, issuance=False, receiving=False, supplier_quote=False):
+def identity(supplier_quote=False):
     spec = importlib.util.spec_from_file_location('preview_identity', Path('scripts/preview-identity.py'))
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     with patch.dict(os.environ, {
-        'NABS_PREVIEW_BUDGET_APPROVALS': str(int(budget)),
-        'NABS_PREVIEW_PURCHASE_ISSUANCE': str(int(issuance)),
-        'NABS_PREVIEW_RECEIVING': str(int(receiving)),
         'NABS_PREVIEW_SUPPLIER_QUOTE_PROOF': str(int(supplier_quote)),
     }):
         spec.loader.exec_module(module)
     return module
 
 
-def check_receiving():
-    default = identity(budget=True, issuance=True)
-    assert 'purchase-receiver' not in default.USERS
-    fixture = identity(budget=True, issuance=True, receiving=True)
-    assert len(set(fixture.USERS.values())) == len(fixture.USERS)
-    grants = fixture.identity_policy()['principals']
-    receiver = fixture.USERS['purchase-receiver']
-    finance = [
-        fixture.USERS[name]
-        for name in ('production', 'department-approver', 'budget-approver', 'purchase-issuer')
-    ]
-    assert all(grants[actor] == default.identity_policy()['principals'][actor] for actor in finance)
-    assert grants[receiver] == {
-        'actor_id': receiver,
-        'grants': [fixture.grant(fixture.NOVA, [
-            'sales.order.read', 'inventory.reservation.read', 'inventory.material-plan.read',
-            'procurement.purchase-order.receipt-source.read',
-            'inventory.purchase-receipt.read', 'inventory.purchase-receipt.post',
-        ])],
-    }
+def check_accounts():
+    default = identity()
+    assert len(set(default.USERS.values())) == len(default.USERS)
+    buyer = default.identity_policy()['principals'][default.USERS['production']]
+    assert not any(permission.startswith(('inventory.material-plan', 'procurement.proposal', 'procurement.approval'))
+                   for permission in buyer['grants'][0]['permissions'])
+    fixture = identity(supplier_quote=True)
 
     with tempfile.TemporaryDirectory() as directory:
         demo = Path(directory) / 'disposable-preview'
@@ -49,7 +33,7 @@ def check_receiving():
         credentials = demo / 'credentials.json'
         policy = demo / 'identity-policy.json'
         realm = demo / 'realm/nabs-preview-realm.json'
-        assert {user['id'] for user in json.loads(realm.read_text())['users']} == set(fixture.USERS.values())
+        assert {user['id'] for user in json.loads(realm.read_text())['users']} == set(fixture.preview_accounts().values())
         originals = [(path, path.read_bytes()) for path in (credentials, policy, realm)]
         try:
             default.prepare(demo)
@@ -59,21 +43,10 @@ def check_receiving():
             raise AssertionError('an existing realm must not be changed to a different role set')
         assert all(path.read_bytes() == before for path, before in originals)
 
-        incomplete = identity(receiving=True)
-        missing = Path(directory) / 'missing-prerequisite'
-        try:
-            incomplete.prepare(missing)
-        except SystemExit as error:
-            assert 'requires both' in str(error)
-        else:
-            raise AssertionError('receiving must not skip purchasing approval and issuance')
-        assert not missing.exists()
-
-
 
 def check_supplier_quote():
-    baseline = identity(budget=True, issuance=True, receiving=True)
-    fixture = identity(budget=True, issuance=True, receiving=True, supplier_quote=True)
+    baseline = identity()
+    fixture = identity(supplier_quote=True)
     issuer = "https://example.invalid"
     assert fixture.identity_policy(issuer) == baseline.identity_policy(issuer)
 
@@ -102,7 +75,7 @@ def check_supplier_quote():
 
 
 def check_scoped_demo():
-    fixture = identity(budget=True, issuance=True, receiving=True, supplier_quote=True)
+    fixture = identity(supplier_quote=True)
     profile = json.loads(fixture.SCOPED_DEMO_PROFILE.read_text())
     subject = profile['actor_id']
     [grant] = profile['grants']
@@ -137,6 +110,6 @@ def check_scoped_demo():
 if __name__ == '__main__':
     # Inert values for serialization only; this suite never starts an identity provider.
     with patch('secrets.token_urlsafe', return_value='unused-test-placeholder'):
-        check_receiving()
+        check_accounts()
         check_supplier_quote()
         check_scoped_demo()

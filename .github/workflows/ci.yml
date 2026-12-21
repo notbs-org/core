@@ -42,9 +42,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes -r tests/integration/requirements-observer.txt
           sh scripts/init-dev.sh
-          for test in observer_registry inventory inventory_receipt workspace_shortage_inbox workspace_intent \
-              assistant_answers preview_receiving_identity procurement article_pim article_attributes \
-              bom_structure bom_import documents documents_business documents_mail document_search receipt_transport; do
+          for test in observer_registry inventory inventory_receipt workspace_intent \
+              assistant_answers preview_identity article_pim article_attributes \
+              bom_structure bom_import documents documents_business documents_mail document_search; do
             echo "::group::$test"
             "$RUNNER_TEMP/venv/bin/python" "tests/integration/$test.py"
             echo "::endgroup::"
@@ -114,7 +114,6 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: nabs-ci
       NABS_HEARTBEAT_SECONDS: "2"
-      NABS_PROCUREMENT_BUDGET_POLICY_FILE: ./contracts/examples/procurement/budget-policy-v1.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -191,14 +190,14 @@ jobs:
           compose -f tests/integration/compose.order-admission.yaml up --no-build -d sales inventory
           python3 tests/integration/partial_fulfillment.py
           python3 tests/integration/inventory_order_admission.py
-      - name: Material plans, purchase drafts, approval and issuance
+      - name: Manual purchase drafts and supplier quote drafts
         run: |
-          docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml \
-            up --no-build -d inventory-plan-relay procurement procurement-worker
-          python3 tests/integration/material_plan.py
+          docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml \
+            up --no-build -d procurement
+          python3 tests/integration/procurement_drafts.py
       - name: Quotation, order, purchase, goods receipt, shipment and invoice
         run: |
-          compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml "$@"; }
+          compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml "$@"; }
           python3 tests/integration/sales_quotations.py
           python3 tests/integration/order_purchasing.py
           compose up --no-build -d inventory-purchase-worker inventory-purchase-relay procurement-relay procurement-purchase-receipts
@@ -213,7 +212,7 @@ jobs:
           python3 tests/integration/two_tenants.py
           python3 tests/integration/demo_seed.py
       - if: failure()
-        run: if [ -f .env ]; then docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml -f compose.procurement-approvals.yaml logs --no-color --tail=80; fi
+        run: if [ -f .env ]; then docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.diagnostics.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml logs --no-color --tail=80; fi
 
   audit:
     runs-on: ubuntu-24.04

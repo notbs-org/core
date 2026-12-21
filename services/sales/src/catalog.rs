@@ -1,9 +1,9 @@
 //! Resolve sales references through the owners' published, scoped HTTP APIs: customers and
 //! articles from Master Data, product revisions from Manufacturing.
 //!
-//! Every line is priced from its Master Data article's sales price and quantity breaks. A line
-//! that names a product revision also needs that released BOM revision in Manufacturing, so a
-//! company that buys everything it sells needs no Manufacturing structures.
+//! A line that names a product revision is priced from the Manufacturing catalog. A line without
+//! one names a Master Data article and is priced from its Master Data sales price and its
+//! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
 use crate::domain::{ArticleVersion, CreateDraft, Customer, PriceBreak, Product};
 use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -88,17 +88,14 @@ pub(crate) async fn products(
     sellable(bearer(headers)?, owner_scope(scope), wanted).await
 }
 
-/// The released BOM revisions Manufacturing lists for one SKU and revision.
+/// The Manufacturing catalog as it publishes product revisions.
 #[derive(Deserialize)]
-struct Released {
-    items: Vec<ReleasedRevision>,
-}
-
-#[derive(Deserialize)]
-struct ReleasedRevision {
+#[serde(deny_unknown_fields)]
+struct CatalogProduct {
     sku: String,
     revision: String,
-    status: String,
+    name: String,
+    price_eur: String,
 }
 
 /// The parts of a Master Data Article Sales reads.
@@ -196,32 +193,37 @@ async fn sellable(
     scope: OwnerScope,
     wanted: &[Wanted<'_>],
 ) -> Result<Vec<Product>, StatusCode> {
-    let mut articles: Vec<String> = wanted.iter().map(|(sku, _)| (*sku).to_owned()).collect();
+    let mut articles: Vec<String> = wanted
+        .iter()
+        .filter(|(_, revision)| revision.is_none())
+        .map(|(sku, _)| (*sku).to_owned())
+        .collect();
     articles.sort_unstable();
     articles.dedup();
-    let mut revisions: Vec<(String, String)> = wanted
-        .iter()
-        .filter_map(|(sku, revision)| Some(((*sku).to_owned(), (*revision)?.to_owned())))
-        .collect();
-    revisions.sort_unstable();
-    revisions.dedup();
-    let released = stream::iter(revisions)
-        .map(|(sku, revision)| async move {
-            let found = get::<Released>(
-                MANUFACTURING,
-                "/v1/manufacturing/boms".into(),
-                Some(json!({"sku": &sku, "revision": &revision, "status": "released"})),
-                bearer,
-                scope,
-            )
-            .await?;
-            let is_released = found.items.iter().any(|item| {
-                item.sku == sku && item.revision == revision && item.status == "released"
-            });
-            Ok::<_, StatusCode>(is_released.then_some((sku, revision)))
-        })
-        .buffer_unordered(PARALLEL_LOOKUPS)
-        .try_collect::<Vec<_>>();
+    let catalog = async {
+        if wanted.iter().all(|(_, revision)| revision.is_none()) {
+            return Ok(Vec::new());
+        }
+        let products = get::<Vec<CatalogProduct>>(
+            MANUFACTURING,
+            "/v1/manufacturing/products".into(),
+            None,
+            bearer,
+            scope,
+        )
+        .await?;
+        Ok(products
+            .into_iter()
+            .filter_map(|product| {
+                Product::revision_of(
+                    product.sku,
+                    product.revision,
+                    product.name,
+                    &product.price_eur,
+                )
+            })
+            .collect::<Vec<_>>())
+    };
     let master_data = stream::iter(articles)
         .map(|sku| async move {
             let found = get::<Article>(
@@ -241,19 +243,8 @@ async fn sellable(
         })
         .buffer_unordered(PARALLEL_LOOKUPS)
         .try_collect::<Vec<_>>();
-    let (released, articles) = tokio::try_join!(released, master_data)?;
-    let articles: Vec<Product> = articles.into_iter().flatten().collect();
-    let mut products: Vec<Product> = released
-        .into_iter()
-        .flatten()
-        .filter_map(|(sku, revision)| {
-            articles
-                .iter()
-                .find(|article| article.sku == sku)
-                .and_then(|article| article.clone().as_revision(revision))
-        })
-        .collect();
-    products.extend(articles);
+    let (mut products, articles) = tokio::try_join!(catalog, master_data)?;
+    products.extend(articles.into_iter().flatten());
     Ok(products)
 }
 

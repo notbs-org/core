@@ -20,7 +20,7 @@ flowchart LR
 | master-data | Articles and versions, units, partners, company profile and imports |
 | sales | Quotations, orders, order confirmation, dispatch |
 | procurement | Purchase proposals, supplier quotes, purchase orders |
-| inventory | Warehouse, stock ledger, reservations, goods receipt, shortages |
+| inventory | Warehouse, stock ledger, reservations, goods receipt, shipments |
 | documents | Files and versions, the inbox of files not yet filed, private downloads and company mail |
 | registry | Assistant: questions in natural language, proposals and notifications; users and roles |
 | diagnostics | Health and logs; previews and confirmation of host agent actions |
@@ -74,11 +74,11 @@ people's items are open again. Items are never stored: doing the step closes the
 the exceptions, purchasing its purchase orders and confirmations, the warehouse what comes in and
 goes out today), sorted by business impact; the default view follows the person's roles.
 
-The Workspace inbox (`GET /v1/workspace/notifications?include=all`) is derived the same way: a
+The Workspace inbox (`GET /v1/workspace/notifications`) is derived the same way: a
 take-over in your area, an absent colleague's item back in the area, an order newly blocked or at
 risk (Sales derives since when from the facts: the confirmation, the passed date), new
 high-priority mail, your finished tax-advisor export. Each occurrence has a stable id; Registry
-stores only who read or finished it. Inventory's shortages join from their NATS projection. Each person switches kinds on or off (`/v1/workspace/notifications/settings`); that choice is all Registry keeps besides the read state.
+stores only who read or finished it. Each person switches kinds on or off (`/v1/workspace/notifications/settings`); that choice is all Registry keeps besides the read state.
 
 ## Rules
 

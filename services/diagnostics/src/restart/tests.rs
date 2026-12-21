@@ -553,7 +553,7 @@ async fn server_checks_grant_target_and_selectors_and_fails_closed_without_a_hos
         Some(TARGET.deployment_id),
     );
     let business = disabled_router(
-        auth(&[], &["procurement.proposal.read"]),
+        auth(&[], &["procurement.purchase-order.read"]),
         Some(TARGET.deployment_id),
     );
     let target = json!(TARGET);

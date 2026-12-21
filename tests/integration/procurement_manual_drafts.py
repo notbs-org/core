@@ -24,11 +24,9 @@ def exercise(origin, manage):
 
     draft_id = str(uuid4())
     path = f"/v1/procurement/manual-drafts/{draft_id}"
-    planned = f"/v1/procurement/proposals/by-plan/{draft_id}"
     writer = token()
     buyer = token(subject="synthetic-manual-buyer")
     denied = token(subject="synthetic-procurement-observer")
-    issuer = token(subject="synthetic-purchase-issuer")
 
     def call(command=None, *, target=path, bearer=writer, **kwargs):
         body = json.dumps(command).encode() if command is not None else None
@@ -49,7 +47,6 @@ def exercise(origin, manage):
         assert call(create, bearer=unauthorized)[0] == status
     for field in ("cost_attribution", "plan_id", "sku", "actor_id", "organization_id"):
         assert call({**create, "line": {**create["line"], field: str(uuid4())}})[0] == 400
-    assert call(target=planned)[0] == 404
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda command: save_with_retry(command, bearer=buyer), (create, create)))
@@ -114,11 +111,5 @@ def exercise(origin, manage):
         manage("start", "master-data")
     wait_until_ready()
 
-    assert call(target=planned)[0] == 404
-    issue = {"command_id": str(uuid4()), "terms_revision": 2,
-             "policy_id": str(uuid4()), "policy_revision": 1}
-    purchase = planned + "/purchase-orders"
-    assert call(issue, target=purchase, bearer=issuer)[0] == 404
-    assert call(target=purchase, bearer=issuer)[0] == 404
     assert call()[2] == updated
-    print("Manual draft scope, exact terms, concurrency, restart and disabled issuance passed")
+    print("Manual draft scope, exact terms, concurrency and restart passed")

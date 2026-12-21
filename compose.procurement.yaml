@@ -3,9 +3,6 @@ x-procurement: &procurement
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-x-procurement-scope: &procurement-scope
-  PROCUREMENT_TENANT_ID: ddcae139-c1e8-47d2-8b48-349cb6f30ce5
-  PROCUREMENT_ORGANIZATION_ID: 3e793fb5-75a7-45f6-8f66-45a58fcec674
 x-procurement-env: &procurement-env
   PROCUREMENT_MONGO_URI: mongodb://procurement_app:${DEV_PROCUREMENT_MONGO_PASSWORD:?Generate a local Procurement password}@mongo:27017/procurement?replicaSet=nabs&serverSelectionTimeoutMS=3000&w=majority
 
@@ -52,24 +49,10 @@ services:
     <<: *procurement
     command: ["provision-consumer"]
     environment:
-      <<: *procurement-scope
       NATS_URL: nats://nats:4222
       NATS_PASSWORD: ${DEV_NATS_ADMIN_PASSWORD:?Run sh scripts/init-dev.sh first}
     depends_on:
       delivery-init:
-        condition: service_completed_successfully
-  procurement-worker:
-    <<: *procurement
-    command: ["consume"]
-    restart: on-failure
-    environment:
-      <<: [*procurement-scope, *procurement-env]
-      NATS_URL: nats://nats:4222
-      NATS_PASSWORD: ${DEV_NATS_PROCUREMENT_PASSWORD:?Generate a local Procurement consumer password}
-    depends_on:
-      procurement-db-init:
-        condition: service_completed_successfully
-      procurement-consumer-init:
         condition: service_completed_successfully
   procurement-relay:
     <<: *procurement

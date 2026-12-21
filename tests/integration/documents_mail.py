@@ -83,7 +83,7 @@ def quotation_owner():
     """Stand-ins for the printable quotation and purchase order: `{path}/pdf` of one record each."""
     printable = {
         f"/v1/sales/quotations/{QUOTATION}/pdf": ("SQ-00000012.pdf", QUOTATION_PDF),
-        f"/v1/procurement/purchase-orders/{PURCHASE_ORDER}/pdf": ("PO-00000007.pdf", PURCHASE_ORDER_PDF),
+        f"/v1/procurement/order-purchase-orders/{PURCHASE_ORDER}/pdf": ("PO-00000007.pdf", PURCHASE_ORDER_PDF),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -110,7 +110,7 @@ def quotation_owner():
         port = server.server_address[1]
         yield {"sales-quotation": {"host": "127.0.0.1", "port": port, "path": "/v1/sales/quotations/{id}"},
                "order-purchase-order": {"host": "127.0.0.1", "port": port,
-                                        "path": "/v1/procurement/purchase-orders/{id}"}}
+                                        "path": "/v1/procurement/order-purchase-orders/{id}"}}
     finally:
         server.shutdown()
 

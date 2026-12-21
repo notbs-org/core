@@ -90,21 +90,6 @@ impl Needle {
         })
     }
 
-    fn accepts(&self, document: &BomDoc) -> bool {
-        let sku = document.sku.to_lowercase();
-        let revision = document.revision.to_lowercase();
-        self.sku.as_ref().is_none_or(|part| sku.contains(part))
-            && self
-                .revision
-                .as_ref()
-                .is_none_or(|part| revision.contains(part))
-            && self.any.as_ref().is_none_or(|part| {
-                sku.contains(part)
-                    || revision.contains(part)
-                    || document.name.to_lowercase().contains(part)
-            })
-    }
-
     fn clauses(&self) -> Vec<Document> {
         let contains = |field: &str, part: &str| {
             doc! { field: { "$regex": escape(part), "$options": "i" } }
@@ -482,10 +467,9 @@ mod tests {
     #[test]
     fn identifier_search_matches_both_parts() {
         let needle = Needle::parse("Mach/b").unwrap();
-        let mut document = super::super::engine::fixtures::bom("MACHINE-A", "B", &[]);
-        assert!(needle.accepts(&document));
-        document.revision = "A".into();
-        assert!(!needle.accepts(&document));
+        assert_eq!(needle.sku.as_deref(), Some("mach"));
+        assert_eq!(needle.revision.as_deref(), Some("b"));
+        assert_eq!(needle.clauses().len(), 2);
         assert!(Needle::parse("   ").is_err());
     }
 }

@@ -230,7 +230,7 @@ mod tests {
             StoredRole {
                 id: "b-custom".into(),
                 name: "buyer".into(),
-                permissions: set(&["procurement.issue"]),
+                permissions: set(&["procurement.purchase-order.issue"]),
                 known: catalog.ids().clone(),
             },
             StoredRole {

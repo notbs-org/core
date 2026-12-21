@@ -736,6 +736,18 @@ paths:
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/order-purchase-orders/{id}/document-attach-check:
+    parameters: *orderPurchaseParameters
+    get:
+      operationId: checkOrderPurchaseOrderDocumentAttachment
+      description: Requires procurement.purchase-order.read and procurement.purchase-order.issue. Documents asks this before it links a file to the purchase order. Does not change the purchase order or create a document link.
+      responses:
+        '204': { description: The caller may link a document to this purchase order. }
+        '400': { description: Invalid scope selectors or order UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Missing a required scoped grant or actor. }
+        '404': { description: No such purchase order in the verified scope. }
+        '503': { description: Storage unavailable. }
   /v1/procurement/order-purchase-orders/by-number/{number}:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }

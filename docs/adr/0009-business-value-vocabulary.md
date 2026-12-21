@@ -197,8 +197,7 @@ blanket compliance claim.
 
 For planned invoicing work, see the [roadmap](../../ROADMAP.md#next-goals).
 
-For the exact purchasing examples see the [contract proposal](../../contracts/proposals/exact-planned-purchasing.md);
-the [published APIs](../../contracts/openapi/) determine supported operations.
+The [published APIs](../../contracts/openapi/) determine supported operations.
 
 [#42]: https://github.com/notbs-org/core/issues/42
 [#56]: https://github.com/notbs-org/core/issues/56

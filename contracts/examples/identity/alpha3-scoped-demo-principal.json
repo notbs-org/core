@@ -15,9 +15,7 @@
         "sales.order.draft.create",
         "manufacturing.plan.read",
         "inventory.reservation.read",
-        "inventory.material-plan.read",
         "inventory.stock-threshold.read",
-        "procurement.proposal.read",
         "procurement.purchase-order.read",
         "procurement.manual-draft.read",
         "procurement.supplier-quote-draft.read"

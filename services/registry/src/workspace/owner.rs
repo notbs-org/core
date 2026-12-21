@@ -316,6 +316,33 @@ impl Owners {
         }
     }
 
+    /// An authorized read of an owner list that is a bare JSON array, as `{"items": [...]}`.
+    pub(super) async fn get_items(
+        &self,
+        owner: Owner,
+        path: &str,
+        scope: Scope,
+        bearer: &HeaderValue,
+    ) -> Result<Option<Value>, StatusCode> {
+        let target = self.address(owner).ok_or(UNAVAILABLE)?;
+        let request = scoped(target, Request::get(path), Bytes::new(), scope, bearer)?;
+        let (status, body) = timeout(OWNER_TIMEOUT, deliver(target, request))
+            .await
+            .map_err(|_| UNAVAILABLE)??;
+        match status {
+            StatusCode::OK => match body {
+                Value::Array(items) => Ok(Some(serde_json::json!({"items": items}))),
+                _ => Err(UNAVAILABLE),
+            },
+            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::CONFLICT
+            | StatusCode::UNPROCESSABLE_ENTITY => Err(status),
+            _ => Err(UNAVAILABLE),
+        }
+    }
+
     /// Send one confirmed command to its owner with the confirming person's own bearer and
     /// scope. Every definite answer of the owner is returned as it is; `Err` means the
     /// outcome is unknown (no connection, timeout or a server error), so the same command
