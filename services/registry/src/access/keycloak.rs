@@ -120,7 +120,22 @@ impl Keycloak {
         let bearer = self.bearer().await?;
         let path = format!("/admin/realms/{}{path}", self.realm);
         let body = body.map(|body| ("application/json", Bytes::from(body.to_string())));
-        self.send(method, &path, Some(bearer), body).await
+        let reply = self.send(method.clone(), &path, Some(bearer), body).await;
+        match &reply {
+            Ok((status, body)) if status.is_client_error() || status.is_server_error() => {
+                // The operator needs Keycloak's own reason; users only see "unavailable".
+                tracing::warn!(
+                    event = "keycloak_admin_refused",
+                    %method,
+                    path = %path.split('?').next().unwrap_or_default(),
+                    status = status.as_u16(),
+                    reason = %String::from_utf8_lossy(&body[..body.len().min(300)]),
+                );
+            }
+            Err(_) => tracing::warn!(event = "keycloak_admin_unreachable", %method),
+            Ok(_) => {}
+        }
+        reply
     }
 
     async fn send(
