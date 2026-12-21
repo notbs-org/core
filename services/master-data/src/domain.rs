@@ -59,7 +59,7 @@ pub(crate) struct Article {
     /// Absent until someone sets the Article kind, prices or preferred supplier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) commercial: Option<crate::article_commercial::Commercial>,
-    /// The highest released version; absent only until the startup migration ran.
+    /// The highest released version; every registered Article starts with v1.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) current_version: Option<CurrentVersion>,
 }

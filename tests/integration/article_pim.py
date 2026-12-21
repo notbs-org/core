@@ -27,6 +27,7 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 import zlib
 
+from article_rows import with_search_keys
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_set
 from fixture_s3 import fixture_s3
@@ -227,32 +228,27 @@ def catalog_all(call, **body):
 
 
 def seed_bulk(mongo, uri):
-    """Insert 10,000 legacy-shaped articles for company A (most without management facts)."""
+    """Insert 10,000 articles for company A directly (most without management facts)."""
+    rows = []
+    for i in range(BULK):
+        row = {"_id": f"00000000-0538-4000-8000-{i:012x}", "tenant_id": TENANT, "organization_id": COMPANY_A,
+               "created_by": identity.ACTOR, "schema_version": 1, "revision": 1,
+               "created_at": "2026-01-01T00:00:00Z", "sku": f"BULK-{i:05d}",
+               "name": "Bulk motor" if i % 10 == 0 else "Bulk fitting"}
+        if i % 2 == 0:
+            state = "obsolete" if i % 7 == 0 else "phase_out" if i % 11 == 0 else "active"
+            row["management"] = {"lifecycle": state,
+                                 "standard_kind": "standard_part" if i % 3 == 0 else "regular",
+                                 "standard_references": ["DIN 933"] if i % 3 == 0 else [],
+                                 "preferred": state == "active" and i % 20 == 0,
+                                 "image_count": 1 if i % 4 == 0 else 0, "images_revision": 0,
+                                 "replacement_count": 1 if state == "obsolete" and i % 14 == 0 else 0}
+        rows.append(with_search_keys(row))
+    batches = "\n".join(f"dbm.articles.insertMany({json.dumps(rows[start:start + 500])});"
+                         for start in range(0, BULK, 500))
     code = f"""
         const dbm = new Mongo({json.dumps(uri)}).getDB("master_data");
-        const tenant = {json.dumps(TENANT)}, organization = {json.dumps(COMPANY_A)};
-        for (let start = 0; start < {BULK}; start += 500) {{
-            const rows = [];
-            for (let i = start; i < start + 500; i++) {{
-                const id = "00000000-0538-4000-8000-" + i.toString(16).padStart(12, "0");
-                const row = {{_id: id, tenant_id: tenant, organization_id: organization,
-                    created_by: {json.dumps(identity.ACTOR)}, schema_version: 1, revision: 1,
-                    created_at: "2026-01-01T00:00:00Z",
-                    sku: "BULK-" + i.toString().padStart(5, "0"),
-                    name: i % 10 === 0 ? "Bulk motor" : "Bulk fitting"}};
-                if (i % 2 === 0) {{
-                    const state = i % 7 === 0 ? "obsolete" : i % 11 === 0 ? "phase_out" : "active";
-                    row.management = {{lifecycle: state,
-                        standard_kind: i % 3 === 0 ? "standard_part" : "regular",
-                        standard_references: i % 3 === 0 ? ["DIN 933"] : [],
-                        preferred: state === "active" && i % 20 === 0,
-                        image_count: i % 4 === 0 ? 1 : 0, images_revision: 0,
-                        replacement_count: state === "obsolete" && i % 14 === 0 ? 1 : 0}};
-                }}
-                rows.push(row);
-            }}
-            dbm.articles.insertMany(rows);
-        }}
+        {batches}
         print(dbm.articles.countDocuments({{}}));
     """
     assert mongo(code).strip() == str(BULK)
@@ -971,7 +967,6 @@ def main():
         identity.initialize()
         seed_bulk(mongo, internal)
 
-        # Startup builds indexes and backfills search keys for all legacy rows before binding.
         with master_data(uri, directory, s3, startup_timeout=60) as port:
             call = Client(port)
             started = perf_counter()

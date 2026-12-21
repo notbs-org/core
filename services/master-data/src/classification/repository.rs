@@ -201,38 +201,6 @@ pub(crate) async fn ensure_indexes(database: &Database) -> Result<()> {
             .max_time(DB_TIMEOUT)
             .await?;
     }
-    reconcile_current(database, CLASSES, CURRENT_CLASSES).await?;
-    reconcile_current(database, ASSIGNMENTS, CURRENT_ASSIGNMENTS).await
-}
-
-async fn reconcile_current(database: &Database, history: &str, current: &str) -> Result<()> {
-    // History is authoritative. Rebuild missing heads at startup, including
-    // pre-discovery data, without replacing a newer transactional publication.
-    let mut result = collection::<Attribute>(database, history)
-        .aggregate([
-            doc! { "$sort": { "tenant_id": 1, "organization_id": 1, "id": 1, "revision": -1 } },
-            doc! { "$group": {
-                "_id": { "tenant": "$tenant_id", "organization": "$organization_id", "id": "$id" },
-                "current": { "$first": "$$ROOT" },
-            }},
-            doc! { "$replaceWith": "$current" },
-            doc! { "$unset": "_id" },
-            doc! { "$merge": {
-                "into": current,
-                "on": ["tenant_id", "organization_id", "id"],
-                "whenNotMatched": "insert",
-                "whenMatched": [{ "$replaceWith": { "$cond": [
-                    { "$gt": ["$$new.revision", "$revision"] },
-                    { "$mergeObjects": ["$$new", { "_id": "$_id" }] },
-                    "$$ROOT",
-                ]}}],
-            }},
-        ])
-        .collation(Store::binary_collation())
-        .max_time(Duration::from_secs(60))
-        .await?;
-    // $merge emits no rows; exhaust the cursor to complete the startup step.
-    while result.advance().await? {}
     Ok(())
 }
 

@@ -3,7 +3,7 @@ use crate::domain::{Article, ArticleNameMatches, ArticlePage, ArticleSummary, Sc
 use crate::{object_storage::ObjectStorage, units::Unit};
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
-    bson::{Bson, Document, doc, to_document},
+    bson::{Document, doc, to_document},
     error::{Error, ErrorKind, WriteFailure},
     options::{Collation, Hint, IndexOptions, ReturnDocument},
 };
@@ -149,8 +149,6 @@ impl Store {
             images: None,
             documents: None,
         };
-        store.backfill_search_keys().await?;
-        crate::article_versions::backfill(&store).await?;
         Ok(store)
     }
 
@@ -199,42 +197,6 @@ impl Store {
             .max_time(ARTICLE_LOOKUP_MAX_TIME)
             .await?
             .is_some())
-    }
-
-    async fn backfill_search_keys(&self) -> mongodb::error::Result<()> {
-        // The leading index key finds legacy rows without a catalog scan.
-        // A concurrent upgraded writer either supplies the keys or wins a rename.
-        let missing = doc! { SEARCH_KEYS: Bson::Null };
-        loop {
-            let mut rows = self
-                .articles
-                .find(missing.clone())
-                .collation(Self::binary_collation())
-                .hint(Hint::Name(SEARCH_INDEX.to_owned()))
-                .max_time(ARTICLE_LOOKUP_MAX_TIME)
-                .limit(100)
-                .await?;
-            if !rows.advance().await? {
-                return Ok(());
-            }
-            loop {
-                let article = rows.deserialize_current()?;
-                let filter = doc! {
-                    "_id": article.id.to_string(),
-                    "tenant_id": article.tenant_id.to_string(),
-                    "organization_id": article.organization_id.to_string(),
-                    "revision": i64::from(article.revision),
-                    SEARCH_KEYS: Bson::Null,
-                };
-                let keys = article_search::index_keys(&article.sku, &article.name);
-                self.articles
-                    .update_one(filter, doc! { "$set": { SEARCH_KEYS: keys } })
-                    .await?;
-                if !rows.advance().await? {
-                    break;
-                }
-            }
-        }
     }
 
     // Readiness retains the driver's configured timing, including during HTTP drain.

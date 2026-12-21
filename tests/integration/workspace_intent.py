@@ -14,6 +14,7 @@ from threading import Event, Thread
 from time import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from article_rows import with_search_keys
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
 from inventory_stock_threshold import inventory_http
@@ -164,6 +165,7 @@ def seed_fixture_articles(mongo, uri, companies):
             rows.append(base | {"_id": fixture_article_id(identity.TENANT, company["organization"], sku),
                                 "organization_id": company["organization"], "sku": sku,
                                 "name": f"{family} — Series 001"})
+    rows = [with_search_keys(row) for row in rows]
     mongo(f'new Mongo({json.dumps(uri)}).getDB("master_data").articles.insertMany({json.dumps(rows)});')
 
 
@@ -187,7 +189,7 @@ def seed_article_search(mongo, uri):
     row("AA-EXCLUDED", "Motro 48V", organization=identity.OTHER_ORGANIZATION)
     row("AA-EXCLUDED", "Motro 48V", tenant=identity.OTHER_TENANT)
     row("AA-PRIVATE", "Geheimkatalog", organization=identity.OTHER_ORGANIZATION)
-    # Insert legacy owner records before Master Data starts; no search keys exist yet.
+    rows = [with_search_keys(row) for row in rows]
     mongo(database + f"dbm.articles.insertMany({json.dumps(rows)});")
 
 
@@ -1403,7 +1405,6 @@ def exercise(uris, mongo, internal, directory):
         return mongo(db + 'print(EJSON.stringify(dbi.balances.find().sort({_id:1}).toArray()))')
     before = snapshot()
 
-    # Keep the legacy rows for the normal owner startup backfill.
     seed_fixture_articles(mongo, internal["master_data"], companies)
     seed_article_search(mongo, internal["master_data"])
     seed_partner_search(mongo, internal["master_data"])
