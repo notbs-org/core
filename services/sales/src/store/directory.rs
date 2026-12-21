@@ -136,8 +136,9 @@ impl CombinedEntry {
         let late = order.is_late(today);
         let Entry {
             order_number,
-            order,
+            mut order,
         } = order.directory_entry();
+        order.drop_texts();
         Self::Legacy {
             order_number,
             order: Box::new(order),
@@ -178,10 +179,13 @@ impl SavedOrder {
             .confirmation
             .as_ref()
             .map(|confirmation| confirmation.order_number.clone());
-        let billed = self.billed_shipments().to_vec();
+        let (shipments, services) = (
+            self.billed_shipments().to_vec(),
+            self.billed_services().to_vec(),
+        );
         Entry {
             order_number,
-            order: self.view().with_billing(&billed, None),
+            order: self.view().with_billing((&shipments, &services), None),
         }
     }
 }

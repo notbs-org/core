@@ -1,4 +1,6 @@
-use nabs_values::{Currency, Decimal, Money, Quantity, UnitPrice, ValueContext, ValueError};
+use nabs_values::{
+    Currency, Decimal, FormattedText, Money, Quantity, UnitPrice, ValueContext, ValueError,
+};
 use serde::{Deserialize, Serialize};
 use time::{Date, Month};
 use uuid::Uuid;
@@ -27,29 +29,33 @@ pub(crate) fn letterhead_fixture() -> Letterhead {
     letterhead.logo = Some(letterhead::tests::logo());
     letterhead
 }
-pub(crate) use offer::{LineInput, MAX_LINES, Offer, OfferInput};
+pub(crate) use offer::{LineInput, MAX_LINES, Offer, OfferError, OfferInput};
 pub(crate) use shipment::{
-    DeliveryNote, Fulfillment, Serial, ServiceDone, Shipment, ShipmentStatus, ShippedLine,
-    delivery_note, fulfillment,
+    DeliveryNote, Fulfillment, Serial, ServiceDone, ServiceStatus, Shipment, ShipmentStatus,
+    ShippedLine, delivery_note, fulfillment,
 };
 
 /// Goods are sold in whole pieces.
 const EACH: &str = "EA";
 /// Services (installation, commissioning, training) are sold in hours, to the hundredth.
 const HOURS: &str = "H";
-/// Sales rule: one line has at most 1000 EA or 1000 H.
+/// Services at a fixed price are sold as whole flat rates (UN/ECE lump sum).
+const FLAT_RATE: &str = "LS";
+/// Sales rule: one line has at most 1000 EA, 1000 H or 1000 LS.
 const MAX_EACH: i128 = 1000;
 
-/// What Sales accepts on the wire: whole `EA` or hours (`H`, two decimals) priced in `EUR`.
+/// What Sales accepts on the wire: whole `EA`, hours (`H`, two decimals) or whole flat rates
+/// (`LS`) priced in `EUR`.
 fn sales_values() -> Result<ValueContext, ValueError> {
     ValueContext::new()
         .with_unit(EACH.parse()?, 0)
         .with_unit(HOURS.parse()?, 2)
+        .with_unit(FLAT_RATE.parse()?, 0)
         .with_currency(Currency::EUR)
 }
 
-/// Sales rule for an order or quotation line: 1 to 1000 whole EA, or more than 0 and up to
-/// 1000 H.
+/// Sales rule for an order or quotation line: 1 to 1000 whole EA or LS, or more than 0 and up
+/// to 1000 H.
 pub(crate) fn valid_line_quantity(quantity: &Quantity) -> bool {
     sales_values().is_ok_and(|values| values.check_positive(quantity).is_ok())
         && Decimal::new(MAX_EACH, 0).is_ok_and(|max| quantity.value <= max)
@@ -238,14 +244,16 @@ pub(crate) struct PriceBreak {
 
 /// A sellable article with its current sales price: a Manufacturing product revision, or a
 /// Master Data article sold as it is (no product revision). A Master Data service is sold per
-/// hour; everything else per EA. A Master Data article may add quantity breaks.
+/// hour or as a flat rate; everything else per EA. A Master Data article may add quantity
+/// breaks, or have no price Sales can use; its lines then name their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Product {
     pub sku: String,
     pub revision: Option<String>,
     pub article_version: Option<ArticleVersion>,
     name: String,
-    price: UnitPrice,
+    service: bool,
+    price: Option<UnitPrice>,
     breaks: Vec<PriceBreak>,
 }
 
@@ -263,41 +271,58 @@ impl Product {
             revision: Some(revision),
             article_version: None,
             name,
-            price: price_per_each(price_eur)?,
+            service: false,
+            price: Some(price_per_each(price_eur)?),
             breaks: Vec::new(),
         })
     }
 
     /// A Master Data article with its sales price, which may be per more than one EA (e.g. EUR
-    /// 4.50 per 100 EA). `None` when the price breaks the Sales price rule (EUR, not negative,
-    /// per a positive number of H for a `service`, else of whole EA).
+    /// 4.50 per 100 EA). A price that breaks the Sales price rule (EUR, not negative, per a
+    /// positive whole number of H or LS for a `service`, else of EA) counts as none.
     pub(crate) fn article(
         sku: String,
         name: String,
-        price: UnitPrice,
+        price: Option<UnitPrice>,
         service: bool,
-    ) -> Option<Self> {
-        let unit = if service { HOURS } else { EACH };
-        (offer::valid_price(&price) && price.per.unit.as_str() == unit).then_some(Self {
+    ) -> Self {
+        let mut article = Self {
             sku,
             revision: None,
             article_version: None,
             name,
-            price,
+            service,
+            price: None,
             breaks: Vec::new(),
-        })
+        };
+        article.price = price
+            .filter(|price| offer::valid_price(price) && article.sold_in(price.per.unit.as_str()));
+        article
+    }
+
+    /// Whether a line can count the article in `unit`: a service in hours or flat rates,
+    /// everything else in pieces.
+    pub(crate) fn sold_in(&self, unit: &str) -> bool {
+        if self.service {
+            unit == HOURS || unit == FLAT_RATE
+        } else {
+            unit == EACH
+        }
     }
 
     /// The article with its quantity breaks. A break Sales cannot use (another currency or
     /// unit, not above the one before) is left out, and so is every break after it.
     pub(crate) fn with_breaks(mut self, breaks: Vec<PriceBreak>) -> Self {
-        let unit = self.price.per.unit.clone();
-        let mut previous = Quantity::new(Decimal::new(1, 0).unwrap_or(self.price.per.value), unit);
+        let Some(price) = &self.price else {
+            return self;
+        };
+        let unit = price.per.unit.clone();
+        let mut previous = Quantity::new(Decimal::new(1, 0).unwrap_or(price.per.value), unit);
         self.breaks = breaks
             .into_iter()
             .take_while(|step| {
                 let usable = offer::valid_price(&step.price)
-                    && step.price.currency == self.price.currency
+                    && step.price.currency == price.currency
                     && step.price.per.unit == previous.unit
                     && step.from.unit == previous.unit
                     && step.from.value.cmp(&previous.value).is_gt();
@@ -315,17 +340,16 @@ impl Product {
     }
 
     /// The price for `quantity`: that of the highest break it reaches, with the break's start,
-    /// else the single price.
-    pub(crate) fn price_for(&self, quantity: &Quantity) -> (UnitPrice, Option<Quantity>) {
+    /// else the single price. `None` for an article without a price.
+    pub(crate) fn price_for(&self, quantity: &Quantity) -> Option<(UnitPrice, Option<Quantity>)> {
         self.breaks
             .iter()
             .rev()
             .find(|step| {
                 step.from.unit == quantity.unit && step.from.value.cmp(&quantity.value).is_le()
             })
-            .map_or((self.price.clone(), None), |step| {
-                (step.price.clone(), Some(step.from.clone()))
-            })
+            .map(|step| (step.price.clone(), Some(step.from.clone())))
+            .or_else(|| Some((self.price.clone()?, None)))
     }
 
     /// Whether this is the article a line names: same SKU and the same product revision, or no
@@ -357,6 +381,10 @@ pub(crate) struct Line {
     /// The price was entered for this line instead of taken from the catalog.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     manual_price: bool,
+    /// What the line covers, printed under the article name; a copy, never linked to the
+    /// article's sales text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<FormattedText>,
 }
 
 /// The v1 wire unit. Lines carry a [`Quantity`] instead.
@@ -434,6 +462,9 @@ pub(crate) struct OrderView {
     /// Delivery notes already billed on an invoice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     billed_shipment_ids: Vec<Uuid>,
+    /// Service lines already billed on an invoice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    billed_service_ids: Vec<Uuid>,
     /// The order's invoices, for callers who may read invoices.
     #[serde(skip_serializing_if = "Option::is_none")]
     invoices: Option<Vec<payment::Item>>,
@@ -452,6 +483,14 @@ impl OrderView {
         self
     }
 
+    /// Leaves the line texts out, as pages of orders show it.
+    pub(crate) fn drop_texts(&mut self) {
+        self.order.offer.drop_texts();
+        if let Some(line) = &mut self.line {
+            line.drop_text();
+        }
+    }
+
     pub(crate) fn set_tags(&mut self, tags: Vec<String>) {
         self.tags = Some(tags);
     }
@@ -468,10 +507,12 @@ impl OrderView {
 
     pub(crate) fn with_billing(
         mut self,
-        billed: &[String],
+        (shipments, services): (&[String], &[String]),
         invoices: Option<Vec<payment::Item>>,
     ) -> Self {
-        self.billed_shipment_ids = billed.iter().filter_map(|id| id.parse().ok()).collect();
+        let ids = |billed: &[String]| billed.iter().filter_map(|id| id.parse().ok()).collect();
+        self.billed_shipment_ids = ids(shipments);
+        self.billed_service_ids = ids(services);
         self.invoices = invoices;
         self
     }
@@ -532,11 +573,12 @@ impl Line {
             net,
             price_break_from: None,
             manual_price: false,
+            text: None,
         })
     }
 
     pub(crate) fn priced(product: Product, quantity: Quantity) -> Option<Self> {
-        let (price, from) = product.price_for(&quantity);
+        let (price, from) = product.price_for(&quantity)?;
         let mut line = Self::new(
             Uuid::new_v4(),
             product.sku,
@@ -566,10 +608,10 @@ impl Line {
                 && (product.has_breaks() || self.price_break_from.is_some())
                 && quantity != self.quantity
         });
-        let Some(product) = current else {
+        let Some((unit_price, from)) = current.and_then(|product| product.price_for(&quantity))
+        else {
             return self.with_quantity(quantity);
         };
-        let (unit_price, from) = product.price_for(&quantity);
         let net = offer::net(&quantity, &unit_price, self.discount_percent.as_ref())?;
         Ok(Self {
             quantity,
@@ -594,9 +636,19 @@ impl Line {
         &self.sku
     }
 
-    /// A service line, sold in hours: never reserved or shipped, only marked done.
+    /// A service line, sold in hours or as a flat rate: never reserved or shipped, only marked
+    /// done and then invoiced.
     pub(crate) fn is_service(&self) -> bool {
-        self.quantity.unit.as_str() == HOURS
+        self.quantity.unit.as_str() != EACH
+    }
+
+    pub(crate) fn text(&self) -> Option<&FormattedText> {
+        self.text.as_ref()
+    }
+
+    /// Leaves the text out, for pages of many documents.
+    fn drop_text(&mut self) {
+        self.text = None;
     }
 
     pub(crate) fn product_revision(&self) -> Option<&str> {
@@ -795,6 +847,7 @@ impl Draft {
             line,
             fulfillment: None,
             billed_shipment_ids: Vec::new(),
+            billed_service_ids: Vec::new(),
             invoices: None,
             tags: None,
         }
@@ -865,14 +918,11 @@ mod tests {
         let commissioning = Product::article(
             "SRV-1000".into(),
             "Commissioning".into(),
-            hourly.clone(),
+            Some(hourly.clone()),
             true,
-        )
-        .unwrap();
-        assert_eq!(
-            Product::article("SRV-1000".into(), "Commissioning".into(), hourly, false),
-            None
         );
+        let goods = Product::article("SRV-1000".into(), "Machine".into(), Some(hourly), false);
+        assert!(goods.price_for(&each("1").unwrap()).is_none());
         let machine =
             Product::revision_of("NM-1000".into(), "A".into(), "Machine".into(), "1200.00")
                 .unwrap();
@@ -965,8 +1015,12 @@ mod tests {
             json!({"amount": "23.78", "currency": "EUR", "per": {"value": "100", "unit": "EA"}}),
         )
         .unwrap();
-        let mut screws =
-            Product::article("PRT-3028".into(), "Synthetic screw".into(), price, false).unwrap();
+        let mut screws = Product::article(
+            "PRT-3028".into(),
+            "Synthetic screw".into(),
+            Some(price),
+            false,
+        );
         screws.article_version = Some(ArticleVersion {
             article_id: Uuid::from_u128(10),
             version_id: Uuid::from_u128(11),

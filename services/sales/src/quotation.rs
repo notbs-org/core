@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use nabs_identity::{NamedScope, Scope};
+use nabs_values::FormattedText;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use uuid::Uuid;
@@ -37,8 +38,8 @@ pub(crate) fn router() -> Router<Sales> {
         .route("/v1/sales/quotations/{id}/decline", post(decline))
         .route("/v1/sales/quotations/{id}/conversion", post(convert))
         .route("/v1/sales/quotations/{id}/pdf", get(pdf))
-        // Up to 50 lines with price overrides and discounts.
-        .layer(DefaultBodyLimit::max(32 * 1024))
+        .route("/v1/sales/quotation-line-texts", get(line_texts))
+        .layer(DefaultBodyLimit::max(crate::LINES_BODY_LIMIT))
 }
 
 async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<Offer, Refusal> {
@@ -60,7 +61,7 @@ async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<
         .collect();
     let (customer, products) =
         catalog::snapshots(headers, scope, input.customer_id, &wanted).await?;
-    Offer::new(input, customer, &products).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY.into())
+    Offer::new(input, customer, &products).map_err(Refusal::from)
 }
 
 #[derive(Deserialize)]
@@ -414,7 +415,51 @@ async fn list(
         .await
         .map_err(storage)?;
     with_tags(&app, scope, &mut items).await?;
+    for item in &mut items {
+        item.offer.drop_texts();
+    }
     Ok(Json(Page { items, next_after }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineTextsQuery {
+    sku: String,
+}
+
+/// A text a quotation line of the article had, with where it was used last.
+#[derive(Serialize)]
+pub(crate) struct UsedText {
+    pub text: FormattedText,
+    pub customer: String,
+    pub used_at: String,
+    pub quotation_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quotation_number: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UsedTexts {
+    items: Vec<UsedText>,
+}
+
+/// The texts quotation lines of an article had last, each once, to start a new line from.
+async fn line_texts(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    query: Result<Query<LineTextsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<UsedTexts>, StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !crate::domain::valid_sku(&query.sku) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let items = app
+        .orders
+        .used_texts(scope, &query.sku)
+        .await
+        .map_err(storage)?;
+    Ok(Json(UsedTexts { items }))
 }
 
 /// The issued quotation with this number, for a link that names the business number.

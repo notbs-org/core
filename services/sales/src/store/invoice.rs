@@ -97,22 +97,39 @@ pub(super) async fn indexes(db: &Database) -> Result<(), Error> {
                 .map(|field| IndexModel::builder().keys(doc! {(field):1}).build()),
         )
         .await?;
+    // An invoice for services only has no delivery note, so only named notes are unique.
     let indexes = [
-        "invoice.id",
-        "invoice.invoice_number",
-        "invoice.delivery_notes.shipment_id",
+        ("invoice.id", false),
+        ("invoice.invoice_number", false),
+        ("invoice.delivery_notes.shipment_id", true),
     ]
-    .map(|field| {
+    .map(|(field, partial)| {
         let mut keys = doc! {"tenant_id": 1, "organization_id": 1};
         keys.insert(field, 1);
         IndexModel::builder()
             .keys(keys)
-            .options(IndexOptions::builder().unique(true).build())
+            .options(
+                IndexOptions::builder()
+                    .unique(true)
+                    .name(partial.then(|| "one_invoice_per_delivery_note".to_owned()))
+                    .partial_filter_expression(partial.then(|| doc! {(field): {"$exists": true}}))
+                    .build(),
+            )
             .build()
     });
-    db.collection::<SavedInvoice>("invoices")
-        .create_indexes(indexes)
-        .await?;
+    let invoices = db.collection::<SavedInvoice>("invoices");
+    // Databases from before services were invoiced have this index over every invoice, which
+    // allows only one without a delivery note.
+    let every = "tenant_id_1_organization_id_1_invoice.delivery_notes.shipment_id_1";
+    if invoices
+        .list_index_names()
+        .await?
+        .iter()
+        .any(|name| name == every)
+    {
+        invoices.drop_index(every).await?;
+    }
+    invoices.create_indexes(indexes).await?;
     db.collection::<SavedInvoice>("invoices")
         .create_index(
             IndexModel::builder()
@@ -508,9 +525,15 @@ impl Store {
         };
         let billable = order.billable(input);
         let notes: Vec<_> = billable.shipment_ids.iter().map(Uuid::to_string).collect();
+        let services: Vec<_> = billable
+            .service_line_ids
+            .iter()
+            .map(Uuid::to_string)
+            .collect();
         if draft.status() != Status::Confirmed
             || draft.revision() != input.expected_revision
             || notes.iter().any(|id| order.billed_shipments.contains(id))
+            || services.iter().any(|id| order.billed_services.contains(id))
         {
             return Ok(ResultOfIssue::Conflict);
         }
@@ -521,6 +544,8 @@ impl Store {
             offer: draft.offer(),
             shipments: &order.shipments,
             billed: &order.billed_shipments,
+            services_done: &order.services_done,
+            billed_services: &order.billed_services,
             article_vat,
         };
         let Some(mut invoice) = billing.issue(
@@ -535,7 +560,13 @@ impl Store {
         // Concurrent issues and reductions contend on the same order. A transaction retry
         // re-reads both the billed set and the current order before allocating a number.
         self.orders
-            .update_one(key, doc! {"$push":{"billed_shipments":{"$each":notes}}})
+            .update_one(
+                key,
+                doc! {"$push":{
+                    "billed_shipments":{"$each":notes},
+                    "billed_services":{"$each":services},
+                }},
+            )
             .session(&mut *session)
             .await?;
         let number = numbers

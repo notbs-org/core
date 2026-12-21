@@ -1,7 +1,7 @@
 //! Why a command of the order flow was refused, in words a screen can show. A refusal the
 //! handler answered with a bare status gets a problem whose `type` ends in a stable code and
 //! whose `detail` says what to change; every other response passes unchanged.
-use crate::domain::NotQuotable;
+use crate::domain::{NotQuotable, OfferError};
 use axum::{
     Json,
     body::HttpBody,
@@ -85,6 +85,52 @@ impl From<NotQuotable> for Refusal {
     }
 }
 
+/// A line cannot be quoted; `sku` names its article for a client that words the refusal itself.
+impl From<OfferError> for Refusal {
+    fn from(error: OfferError) -> Self {
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        let (code, title, detail, sku) = match error {
+            OfferError::NoPrice { sku } => (
+                LINE_PRICE_MISSING,
+                "Article without a sales price",
+                format!("{sku} has no sales price in EUR. Enter a price on the line."),
+                sku,
+            ),
+            OfferError::Unit { sku } => (
+                LINE_UNIT,
+                "Unit does not fit the article",
+                format!(
+                    "{sku} is sold in another unit. Goods are sold per EA, services per H or LS, \
+                     and the price uses the unit of the quantity."
+                ),
+                sku,
+            ),
+            OfferError::UnknownArticle { sku } => (
+                LINE_ARTICLE_UNKNOWN,
+                "Article not for sale",
+                format!("{sku} is not an article of this company or is discontinued."),
+                sku,
+            ),
+            OfferError::Line | OfferError::Value(_) => return status.into(),
+        };
+        let body = serde_json::json!({
+            "type": format!("{PROBLEMS}{code}"),
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
+            "sku": sku,
+        });
+        Self(Box::new(
+            (
+                status,
+                [(header::CONTENT_TYPE, "application/problem+json")],
+                Json(body),
+            )
+                .into_response(),
+        ))
+    }
+}
+
 /// The customer bills in a currency Sales does not sell in; `customer` and `currency` name it
 /// for a client that words the refusal itself.
 fn customer_currency(customer: &str, currency: &str) -> Refusal {
@@ -110,6 +156,9 @@ fn customer_currency(customer: &str, currency: &str) -> Refusal {
 
 /// The code of a refusal for a customer whose profile currency is not EUR.
 const CUSTOMER_CURRENCY: &str = "sales-customer-currency-unsupported";
+const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
+const LINE_UNIT: &str = "sales-line-unit";
+const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
 
 #[cfg(test)]
 const CONTRACT: &str = include_str!("../../../contracts/openapi/sales-v1.yaml");
@@ -118,8 +167,8 @@ const CONFLICT: StatusCode = StatusCode::CONFLICT;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 
 const QUOTATION_LINES: &str = "The customer, an article, a quantity or the requested delivery \
-    date cannot be quoted. The customer must be an active customer, every article sellable with \
-    a sales price in EUR, every quantity between 1 and 1000, and the delivery date today or later.";
+    date cannot be quoted. The customer must be an active customer, every quantity more than 0 \
+    and at most 1000 (whole EA or LS, hours to the hundredth), and the delivery date today or later.";
 const DECISION: &str = "Only an issued quotation that is still valid can be accepted or \
     declined, at its current revision. Reload the quotation to see its status.";
 
@@ -150,19 +199,19 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/orders/{id}/change", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and change its current revision."),
     ("POST", "/v1/sales/orders/{id}/change", INVALID, "sales-order-not-changeable", "Order cannot change",
-     "The change cannot be applied: goods have shipped, the order is cancelled, the delivery date lies in the past, or a line or quantity is not valid. After shipping, cancel the open rest instead."),
+     "The change cannot be applied: goods have shipped, a service is invoiced, a line of a service already done would change, the order is cancelled, the delivery date lies in the past, or a line or quantity is not valid. After shipping, cancel the open rest instead."),
     ("POST", "/v1/sales/orders/{id}/cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and cancel its current revision."),
     ("POST", "/v1/sales/orders/{id}/cancellation", INVALID, "sales-order-not-cancellable", "Order cannot be cancelled",
-     "Goods of this order have shipped or it is already cancelled. Cancel the open rest instead."),
+     "Goods of this order have shipped, a service is invoiced or it is already cancelled. Cancel the open rest instead."),
     ("POST", "/v1/sales/orders/{id}/remainder-cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and try again."),
     ("POST", "/v1/sales/orders/{id}/remainder-cancellation", INVALID, "sales-order-no-open-rest", "No open rest to cancel",
      "Only a confirmed order with an open rest can shrink, each line to at least what shipped. If nothing shipped yet, cancel the order."),
     ("POST", "/v1/sales/orders/{id}/invoices", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
-     "The order is not confirmed, was changed meanwhile, or a delivery note is already billed. Reload the order and bill its delivery notes not yet invoiced."),
+     "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
     ("POST", "/v1/sales/invoices/{id}/payments", CONFLICT, "sales-payment-exceeds-balance", "Payment not recorded",
      "The payment is more than the open balance of the invoice, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
@@ -225,6 +274,14 @@ mod tests {
                 .starts_with("K-10002 bills in CHF.")
         );
         assert!(CONTRACT.contains(CUSTOMER_CURRENCY));
+        for code in [LINE_PRICE_MISSING, LINE_UNIT, LINE_ARTICLE_UNKNOWN] {
+            assert!(CONTRACT.contains(code), "{code}");
+        }
+        let sku = "LE-B-001".to_owned();
+        let unpriced = Refusal::from(OfferError::NoPrice { sku }).into_response();
+        let problem: serde_json::Value = serde_json::from_slice(&body(unpriced).await).unwrap();
+        assert_eq!(problem["sku"], "LE-B-001");
+        assert_eq!(problem["type"], format!("{PROBLEMS}{LINE_PRICE_MISSING}"));
         let other = Refusal::from(NotQuotable::Customer).into_response();
         assert!(body(other).await.is_empty());
     }

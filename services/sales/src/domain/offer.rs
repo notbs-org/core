@@ -10,7 +10,8 @@ use super::{
     Customer, Line, Product, sales_values, valid_line_quantity, valid_product_revision, valid_sku,
 };
 use nabs_values::{
-    Currency, Decimal, Money, Quantity, Rounding, UnitPrice, ValueError, line_net, percent_of,
+    Currency, Decimal, FormattedText, Money, Quantity, Rounding, UnitPrice, ValueError, line_net,
+    percent_of,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -47,6 +48,9 @@ pub(crate) struct LineInput {
     pub unit_price: Option<UnitPrice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discount_percent: Option<Decimal>,
+    /// What the line covers, printed under the article name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<FormattedText>,
 }
 
 pub(super) fn valid_percent(percent: Option<&Decimal>) -> bool {
@@ -57,7 +61,7 @@ pub(super) fn valid_percent(percent: Option<&Decimal>) -> bool {
     })
 }
 
-/// Sales prices are EUR per a positive whole number of EA or H (the price basis, e.g. per
+/// Sales prices are EUR per a positive whole number of EA, H or LS (the price basis, e.g. per
 /// 100 EA) and never negative.
 pub(super) fn valid_price(price: &UnitPrice) -> bool {
     !price.amount.is_negative()
@@ -188,7 +192,13 @@ impl TryFrom<StoredOffer> for Offer {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OfferError {
     /// A line names an article that the catalog does not offer.
-    UnknownArticle,
+    UnknownArticle { sku: String },
+    /// The article has no sales price and the line names none.
+    NoPrice { sku: String },
+    /// The line counts the article in a unit it is not sold in, or prices it in another one.
+    Unit { sku: String },
+    /// A new line of an order breaks a Sales line rule.
+    Line,
     /// A value is outside what Sales can represent.
     Value(ValueError),
 }
@@ -275,6 +285,11 @@ impl Offer {
         copy
     }
 
+    /// Leaves the line texts out: pages of many documents stay small, a single read has them.
+    pub(crate) fn drop_texts(&mut self) {
+        self.lines.iter_mut().for_each(Line::drop_text);
+    }
+
     pub(crate) fn customer(&self) -> &Customer {
         &self.customer
     }
@@ -318,11 +333,22 @@ impl Line {
         let product = products
             .iter()
             .find(|product| product.is(&input.sku, input.product_revision.as_deref()))
-            .ok_or(OfferError::UnknownArticle)?;
+            .ok_or_else(|| OfferError::UnknownArticle {
+                sku: input.sku.clone(),
+            })?;
         let (price, from) = match &input.unit_price {
             Some(price) => (price.clone(), None),
-            None => product.price_for(&input.quantity),
+            None => product
+                .price_for(&input.quantity)
+                .ok_or_else(|| OfferError::NoPrice {
+                    sku: input.sku.clone(),
+                })?,
         };
+        if !product.sold_in(input.quantity.unit.as_str()) || price.per.unit != input.quantity.unit {
+            return Err(OfferError::Unit {
+                sku: input.sku.clone(),
+            });
+        }
         let mut line = Self::new(
             id,
             input.sku.clone(),
@@ -335,6 +361,7 @@ impl Line {
         line.article_version.clone_from(&product.article_version);
         line.price_break_from = from;
         line.manual_price = input.unit_price.is_some();
+        line.text.clone_from(&input.text);
         Ok(line)
     }
 }
@@ -437,10 +464,9 @@ mod tests {
             Product::article(
                 sku.into(),
                 format!("Synthetic {sku}"),
-                price(amount, "1"),
+                Some(price(amount, "1")),
                 false,
             )
-            .unwrap()
         };
         let offer = input(json!({
             "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
@@ -485,21 +511,25 @@ mod tests {
         let screws = Product::article(
             "PRT-3028".into(),
             "Socket head screw M5 x30 12.9".into(),
-            price("23.78", "100"),
+            Some(price("23.78", "100")),
             false,
-        )
-        .unwrap();
+        );
         let washers = Product::article(
             "PRT-3101".into(),
             "Washer".into(),
-            price("4.5", "100"),
+            Some(price("4.5", "100")),
             false,
-        )
-        .unwrap();
+        );
         for (amount, per) in [("1", "1.5"), ("-1", "100")] {
             assert!(
-                Product::article("PRT-3102".into(), "X".into(), price(amount, per), false)
-                    .is_none()
+                Product::article(
+                    "PRT-3102".into(),
+                    "X".into(),
+                    Some(price(amount, per)),
+                    false
+                )
+                .price_for(&each("1").unwrap())
+                .is_none()
             );
         }
         let offer = input(json!({
@@ -557,14 +587,18 @@ mod tests {
         // A break in another currency, and every break after it, is not used.
         let mut dollars = step("500", "8");
         dollars.price.currency = "USD".parse().unwrap();
-        let sensor = Product::article("NM-SENSOR".into(), "Sensor".into(), price("11.2"), false)
-            .unwrap()
-            .with_breaks(vec![
-                step("10", "10.5"),
-                step("50", "9.8"),
-                dollars,
-                step("1000", "7"),
-            ]);
+        let sensor = Product::article(
+            "NM-SENSOR".into(),
+            "Sensor".into(),
+            Some(price("11.2")),
+            false,
+        )
+        .with_breaks(vec![
+            step("10", "10.5"),
+            step("50", "9.8"),
+            dollars,
+            step("1000", "7"),
+        ]);
         let line = |quantity: &str, manual: Option<&str>| {
             let mut input =
                 json!({"sku": "NM-SENSOR", "quantity": {"value": quantity, "unit": "EA"}});
@@ -686,8 +720,62 @@ mod tests {
         let missing = offer(vec![line], json!({}));
         assert_eq!(
             Offer::new(&missing, customer(), &[product("NM-2000", "1.00")]).err(),
-            Some(OfferError::UnknownArticle)
+            Some(OfferError::UnknownArticle {
+                sku: "NM-1000".into()
+            })
         );
+    }
+
+    #[test]
+    fn a_line_with_its_own_price_and_text_needs_no_catalog_price() {
+        let cabinet = Product::article("LE-B-001".into(), "Cabinet".into(), None, false);
+        let project = Product::article("LE-D-003".into(), "Assembly".into(), None, true);
+        let quote = |sku: &str, quantity: &str, unit: &str, price: Option<&str>| {
+            let mut line = json!({"sku": sku, "quantity": {"value": quantity, "unit": unit},
+                                  "text": "Mit **Industrie-PC**\r\n\r\n\r\n- Aufbau "});
+            if let Some(amount) = price {
+                line["unit_price"] = json!({"amount": amount, "currency": "EUR",
+                                            "per": {"value": "1", "unit": unit}});
+            }
+            let offer = input(json!({
+                "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10", "lines": [line]}));
+            assert!(offer.is_valid(), "{sku} {quantity} {unit}");
+            Offer::new(&offer, customer(), &[cabinet.clone(), project.clone()])
+                .map(|offer| offer.lines()[0].clone())
+        };
+        let line = quote("LE-B-001", "1", "EA", Some("8900")).unwrap();
+        assert!(line.manual_price() && !line.is_service());
+        assert_eq!(line.net().amount(), "8900.00");
+        let text = line.text().unwrap();
+        assert_eq!(text.as_str(), "Mit **Industrie-PC**\n\n- Aufbau");
+        let hours = quote("LE-D-003", "1.5", "H", Some("110")).unwrap();
+        assert_eq!(hours.net().amount(), "165.00");
+        let flat = quote("LE-D-003", "1", "LS", Some("55200")).unwrap();
+        assert_eq!(flat.net().amount(), "55200.00");
+        assert!(hours.is_service() && flat.is_service());
+        let sku = |sku: &str| sku.to_owned();
+        assert_eq!(
+            quote("LE-B-001", "1", "EA", None).err(),
+            Some(OfferError::NoPrice {
+                sku: sku("LE-B-001")
+            })
+        );
+        for (article, unit) in [("LE-B-001", "LS"), ("LE-D-003", "EA")] {
+            assert_eq!(
+                quote(article, "1", unit, Some("1")).err(),
+                Some(OfferError::Unit { sku: sku(article) })
+            );
+        }
+        // Half a flat rate is no quantity, and HTML is no text.
+        let line = json!({"sku": "LE-D-003", "quantity": {"value": "0.5", "unit": "LS"}});
+        assert!(
+            !serde_json::from_value::<LineInput>(line)
+                .unwrap()
+                .is_valid()
+        );
+        let line = json!({"sku": "LE-D-003", "quantity": {"value": "1", "unit": "LS"},
+                          "text": "<b>x</b>"});
+        assert!(serde_json::from_value::<LineInput>(line).is_err());
     }
 
     #[test]

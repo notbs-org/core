@@ -56,8 +56,8 @@ struct OrderLine {
     shipment_terms: Option<String>,
 }
 
-/// An order of up to 50 lines.
-const ORDER_READ_MAX_BYTES: usize = 64 * 1024;
+/// An order of up to 50 lines with their texts.
+const ORDER_READ_MAX_BYTES: usize = 256 * 1024;
 
 fn eligible(
     snapshot: OrderSnapshot,

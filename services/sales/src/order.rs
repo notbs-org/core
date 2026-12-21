@@ -7,7 +7,9 @@ use crate::{
         CancelOrder, ChangeOrder, Heading, OrderView, ReduceOrder, Status, price_new_lines,
         render_document,
     },
-    named_scope, scope, storage,
+    named_scope,
+    refusal::Refusal,
+    scope, storage,
     store::{MarkedDone, Mutation, OrderMutation},
     traceparent,
 };
@@ -38,7 +40,7 @@ pub(crate) fn router() -> Router<Sales> {
         )
         .route("/v1/sales/orders/{id}/pdf", get(pdf))
         // A change can name up to 50 lines.
-        .layer(DefaultBodyLimit::max(32 * 1024))
+        .layer(DefaultBodyLimit::max(crate::LINES_BODY_LIMIT))
 }
 
 fn reply(mutation: Mutation) -> Result<Json<OrderView>, StatusCode> {
@@ -55,11 +57,11 @@ async fn change(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     input: Result<Json<ChangeOrder>, JsonRejection>,
-) -> Result<Json<OrderView>, StatusCode> {
+) -> Result<Json<OrderView>, Refusal> {
     let NamedScope { scope, actor_name } = named_scope(&app.auth, &headers, CHANGE)?;
     let Json(input) = input.map_err(command_rejection)?;
     if id.is_nil() || !input.well_formed() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     // New lines are priced from the catalog before the transaction, and so are the Master
     // Data articles of kept catalog-priced lines whose quantity changes (quantity breaks); the
@@ -74,7 +76,7 @@ async fn change(
         (Vec::new(), Vec::new())
     } else {
         let Some(saved) = app.orders.get(scope, id).await.map_err(storage)? else {
-            return Err(StatusCode::NOT_FOUND);
+            return Err(StatusCode::NOT_FOUND.into());
         };
         let requantified: Vec<String> = kept
             .filter_map(|(id, quantity)| {
@@ -99,8 +101,7 @@ async fn change(
             (Vec::new(), Vec::new())
         } else {
             let products = catalog::products(&headers, scope, &wanted).await?;
-            let priced = price_new_lines(&new_lines, &products)
-                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            let priced = price_new_lines(&new_lines, &products)?;
             (priced, products)
         }
     };
@@ -110,12 +111,12 @@ async fn change(
         current: &current,
     };
     let trace = traceparent(&headers).map(str::to_owned);
-    reply(
+    Ok(reply(
         app.orders
             .mutate((scope, actor_name.as_deref()), id, command, trace)
             .await
             .map_err(storage)?,
-    )
+    )?)
 }
 
 async fn cancel(

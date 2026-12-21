@@ -143,7 +143,7 @@ async fn order_part(
                 timeline.entries.extend(saved.timeline().entries);
             }
         }
-    } else if !order.billed_shipments().is_empty() {
+    } else if !order.billed_shipments().is_empty() || !order.billed_services().is_empty() {
         timeline.missing(INVOICE);
     }
     Ok(timeline)

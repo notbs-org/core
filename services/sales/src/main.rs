@@ -67,6 +67,10 @@ impl PageQuery {
     }
 }
 
+/// Bodies with up to 50 lines, each with a text of up to 2000 characters. The largest order stays
+/// below what Inventory and the registry read of it (256 KiB).
+const LINES_BODY_LIMIT: usize = 128 * 1024;
+
 const READ: &str = "sales.order.read";
 const CREATE: &str = "sales.order.draft.create";
 const CONFIRM: &str = "sales.order.confirm";
@@ -239,7 +243,10 @@ async fn order_read(
     } else {
         None
     };
-    let billed = order.billed_shipments().to_vec();
+    let billed = (
+        order.billed_shipments().to_vec(),
+        order.billed_services().to_vec(),
+    );
     let tags = app
         .orders
         .order_tags()
@@ -251,7 +258,10 @@ async fn order_read(
         .await
         .map_err(storage)?;
     Ok(Json(
-        order.view().with_billing(&billed, invoices).with_tags(tags),
+        order
+            .view()
+            .with_billing((&billed.0, &billed.1), invoices)
+            .with_tags(tags),
     ))
 }
 
@@ -280,11 +290,12 @@ async fn list(
 ) -> Result<Json<Page>, StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
     let (after, limit) = query.bounds()?;
-    let (items, next_after) = app
+    let (mut items, next_after) = app
         .orders
         .page(scope, after, limit)
         .await
         .map_err(storage)?;
+    items.iter_mut().for_each(OrderView::drop_texts);
     Ok(Json(Page { items, next_after }))
 }
 

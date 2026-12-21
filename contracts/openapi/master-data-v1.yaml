@@ -1332,6 +1332,49 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '500': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles/{id}/sales-text:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ArticleId'
+    get:
+      operationId: getArticleSalesText
+      description: Requires master-data.article.read. The Article's sales text, a template for the text of quotation lines. It is read here only; the Article, its lists and searches leave it out.
+      responses:
+        '200': { $ref: '#/components/responses/ArticleSalesText' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+    put:
+      operationId: setArticleSalesText
+      description: Requires master-data.article-commercial.write. Replaces the sales text if expected_revision matches the Article revision, and increments it; null removes the text. A line that started from the text keeps its own copy, so quotations, orders and invoices never change with it. Request bodies are limited to 16 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, text]
+              properties:
+                expected_revision: { type: integer, minimum: 1, maximum: 4294967294 }
+                text:
+                  oneOf:
+                    - $ref: '#/components/schemas/FormattedText'
+                    - type: 'null'
+      responses:
+        '200': { $ref: '#/components/responses/ArticleSalesText' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '415': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/articles:catalog:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2939,6 +2982,25 @@ components:
       required: true
       schema: { type: string, format: uuid }
   responses:
+    ArticleSalesText:
+      description: The Article's revision and its sales text; without one, text, updated_at and updated_by are absent.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [article_id, revision]
+            properties:
+              article_id: { type: string, format: uuid }
+              revision: { type: integer, minimum: 1 }
+              text: { $ref: '#/components/schemas/FormattedText' }
+              updated_at: { type: string, format: date-time }
+              updated_by: { type: string, format: uuid }
+          example:
+            article_id: 7d0c7a3e-63a1-4d61-9a43-5f1f6c2b9e10
+            revision: 4
+            text: "**Enthält den Industrie-PC.** Aufbau und Verdrahtung:\n\n- Schaltschrank\n- Bedienpanel"
+            updated_at: '2026-12-21T10:00:00Z'
+            updated_by: 7d0c7a3e-63a1-4d61-9a43-5f1f6c2b9e11
     ClassificationDefinitionNotAccepted:
       description: The scoped definition requires the corresponding boolean, numeric-range or multi-select opt-in.
       content:
@@ -2969,6 +3031,15 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
   schemas:
+    FormattedText:
+      description: >-
+        A small Markdown subset: paragraphs separated by an empty line, single line breaks,
+        **bold**, *italic*, "- " bullets and "1. " numbered lines; a backslash before a star prints
+        it. HTML, links, images and control characters are rejected. Stored in one canonical form
+        (LF, no space around lines, at most one empty line in a row).
+      type: string
+      minLength: 1
+      maxLength: 2000
     DuplicateCandidates:
       type: object
       additionalProperties: false

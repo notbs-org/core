@@ -7,7 +7,7 @@ The partners and articles come from the synthetic machine-builder data set (tool
 customer buys a seeded machine, spare parts and screws at their Master Data sales prices; the screws
 are priced per 100 EA. No article has a Manufacturing product revision; Inventory keeps their stock
 without one. Commissioning is a service sold in hours: never reserved, bought or shipped, it is
-marked done on the order."""
+marked done on the order and then invoiced. A project offer at own prices needs no catalog price."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -60,8 +60,8 @@ def command(**fields):
     return {"command_id": str(uuid4()), **fields}
 
 
-def master(path, body=None, subject=STEWARD):
-    return call(path, body, origin=MASTER_DATA, subject=subject)
+def master(path, body=None, subject=STEWARD, **options):
+    return call(path, body, origin=MASTER_DATA, subject=subject, **options)
 
 
 def sales(path, body=None, subject=SELLER):
@@ -265,6 +265,64 @@ def service_history(record, component, replacement):
     status, _, found = inventory(f"/v1/inventory/instances?{query}", subject=technician)
     assert status == 200 and [unit["instance_id"] for unit in found["items"]] == [record["instance_id"]], found
     assert found["total"] == 1, found
+
+
+def project_offer(customer):
+    """A project sold at own prices: goods without a catalog price and a service as a flat rate,
+    each with a text that starts from the article's template and stays as it was offered."""
+    sku = f"LE-{uuid4().hex[:12].upper()}"
+    seeder = "synthetic-seed-machine-builder"
+    status, _, cabinet = master("/v1/articles:register", {"sku": sku, "name": "Control cabinet"},
+                                subject=seeder)
+    assert status == 201, (status, cabinet)
+    template = f"/v1/articles/{cabinet['id']}/sales-text"
+    text = "**Enthält den Industrie-PC.** Aufbau:\n\n- Schaltschrank\n- Bedienpanel"
+    status, _, saved = master(template, {"expected_revision": 1, "text": text}, method="PUT", subject=seeder)
+    assert status == 200 and saved["text"] == text and saved["revision"] == 2, (status, saved)
+
+    def own(amount, unit):
+        return {"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": unit}}
+
+    flat = {"value": "1", "unit": "LS"}
+    lines = [{"sku": sku, "quantity": each(1), "text": saved["text"]},
+             {"sku": SERVICE, "quantity": flat, "unit_price": own("55200", "LS"),
+              "text": "Montage und *Inbetriebnahme* vor Ort"}]
+    offer = {"customer_id": customer["id"], "lines": lines}
+    status, _, problem = sales("/v1/sales/quotations", {"id": str(uuid4()), "offer": offer})
+    assert status == 422 and problem["type"].endswith("/sales-line-price-missing"), (status, problem)
+    assert problem["sku"] == sku, problem
+    lines[0]["unit_price"] = own("8900", "EA")
+    full = {"id": str(uuid4()), "offer": {**offer, "lines": [{**lines[1], "text": "x" * 2000}] * 50}}
+    assert sales("/v1/sales/quotations", full)[0] == 201
+    status, _, quote = sales("/v1/sales/quotations", {"id": str(uuid4()), "offer": offer})
+    assert status == 201 and quote["offer"]["total"] == eur("64100.00"), (status, quote)
+    path = f"/v1/sales/quotations/{quote['id']}"
+    valid_until = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
+    assert sales(path + "/issue", {"expected_revision": 1, "valid_until": valid_until})[0] == 200
+    pdf = document(path)
+    for expected in ("Bedienpanel", "1 pauschal", "Control cabinet"):
+        assert printed(expected) in pdf, expected
+    # A new template changes neither the issued quotation nor what comes from it.
+    assert master(template, {"expected_revision": 2, "text": "Neu"}, method="PUT", subject=seeder)[0] == 200
+    assert document(path) == pdf
+    status, _, used = sales(f"/v1/sales/quotation-line-texts?sku={sku}")
+    assert status == 200 and [item["text"] for item in used["items"]] == [text], used
+    assert sales(f"/v1/sales/quotation-line-texts?sku={sku}", subject=SHIPPER)[0] == 403
+    assert sales(path + "/accept", {"expected_revision": 2})[0] == 200
+    status, _, order = sales(path + "/conversion", command(expected_revision=3))
+    assert status == 201 and [line["text"] for line in order["lines"]] == [
+        line["text"] for line in lines], (status, order)
+    # The service can be billed before the goods ship; then the order no longer changes.
+    bill = f"{ORDERS}/{order['id']}/invoices"
+    service = order["lines"][1]["id"]
+    assert sales(bill, command(expected_revision=2, service_line_ids=[service]))[0] == 422
+    assert sales(f"{ORDERS}/{order['id']}/service-lines/{service}/done", {})[0] == 200
+    status, _, invoice = sales(bill, command(expected_revision=2, service_line_ids=[service]))
+    assert status == 201 and invoice["net"] == eur("55200.00") and not invoice["final_invoice"], (status, invoice)
+    assert invoice["lines"][0]["text"] == lines[1]["text"], invoice
+    assert printed("Montage und ") in document(f"/v1/sales/invoices/{invoice['id']}")
+    assert sales(f"{ORDERS}/{order['id']}/cancellation", command(expected_revision=2, reason="Zu spät"))[0] == 422
+    assert sales(bill, command(expected_revision=2, service_line_ids=[service]))[0] == 409
 
 
 def main():
@@ -530,12 +588,19 @@ def main():
     issue = command(expected_revision=shipped["revision"], shipment_ids=[first_id, second_id],
                     vat_rates=[{"line_id": line, "percent": "19"} for line in (machine_line, spare_line, screw_line)])
     status, _, invoice = sales(f"{ORDERS}/{order['id']}/invoices", issue)
-    assert status == 201 and invoice["final_invoice"], (status, invoice)
+    assert status == 201 and not invoice["final_invoice"], (status, invoice)
     goods = sum(Decimal(net) for net in nets[:3])
     assert invoice["net"] == eur(cents(goods)) and invoice["total"] == eur(cents(goods * Decimal("1.19")))
     status, _, receivable = sales("/v1/sales/invoices/open-items")
     assert status == 200 and [(i["status"], i["open_amount"]) for i in receivable["items"]
                               if i["invoice_id"] == invoice["id"]] == [("open", invoice["total"])], receivable
+    # The service done is still open: naming nothing bills it, and completes the order.
+    status, _, rest = sales(f"{ORDERS}/{order['id']}/invoices", command(expected_revision=shipped["revision"]))
+    assert status == 201 and rest["final_invoice"] and rest["delivery_notes"] == [], (status, rest)
+    [billed] = rest["lines"]
+    assert (billed["line_id"], billed["quantity"], billed["net"]) == (service_line, hours("2.5"), eur(nets[3])), rest
+    assert billed["performed_at"] == service_state["done_at"], rest
+    assert sales(f"{ORDERS}/{order['id']}/invoices", command(expected_revision=shipped["revision"]))[0] == 422
     payments = f"/v1/sales/invoices/{invoice['id']}/payments"
     payment = command(amount=invoice["total"], payment_date=datetime.now(timezone.utc).date().isoformat(),
                       reference="Synthetic transfer 01")
@@ -548,7 +613,9 @@ def main():
     assert ledger["item"]["order_id"] == order["id"], ledger
     status, _, read = sales(f"{ORDERS}/{order['id']}")
     assert status == 200 and read["billed_shipment_ids"] == [first_id, second_id], read
-    assert [(i["invoice_id"], i["status"]) for i in read["invoices"]] == [(invoice["id"], "paid")], read
+    assert read["billed_service_ids"] == [service_line], read
+    assert [(i["invoice_id"], i["status"]) for i in read["invoices"]] == [
+        (invoice["id"], "paid"), (rest["id"], "open")], read
     status, _, counted = sales("/v1/sales/invoices?paid=true&count_only=true")
     assert status == 200 and counted["items"] == [] and counted["count"] >= 1, counted
     assert sales("/v1/sales/invoices?paid=true&unpaid=true")[0] == 400
@@ -560,6 +627,7 @@ def main():
     assert status == 200 and other["items"] == [], other
     status, _, offers = sales(f"/v1/sales/quotations?customer_id={customer['id']}")
     assert status == 200 and quote_id in [q["id"] for q in offers["items"]], offers
+    project_offer(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(timezone.utc).date().isoformat()
     period = {"from": today, "to": today}

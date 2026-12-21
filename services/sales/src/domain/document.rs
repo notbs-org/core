@@ -7,14 +7,19 @@
 //! A document speaks the customer's document language: German for `de`, English otherwise.
 use super::{Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Status, invoice::Invoice};
 use nabs_letter::{
-    BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, date, fit, width, win_ansi,
+    BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, date, fit, text_lines, width,
+    win_ansi,
 };
-use nabs_values::{Decimal, Money, UnitPrice};
+use nabs_values::{Decimal, Money, Quantity, UnitPrice};
 use pdf_writer::Name;
 
 const ROW: f32 = 26.0;
 /// Line spacing of an article name that wraps onto further lines.
 const NAME_LEADING: f32 = 11.0;
+/// The text of a line: font size, line spacing and the gap above each paragraph or list.
+const TEXT_SIZE: f32 = 8.5;
+const TEXT_LEADING: f32 = 11.0;
+const TEXT_GAP: f32 = 4.0;
 
 /// Column right edges (and the article column's left edge).
 const POSITION: f32 = LEFT;
@@ -63,7 +68,17 @@ impl Language {
         }
     }
 
-    /// A decimal number or quantity: `2.5 H` in English, `2,5 H` in German.
+    /// A quantity as a customer reads it: `16.5 h`, `16,5 Std.`, `1 pauschal`, `3 EA`.
+    fn quantity(self, value: &Quantity) -> String {
+        let unit = match value.unit.as_str() {
+            "H" => self.say("h", "Std."),
+            "LS" => self.say("flat rate", "pauschal"),
+            other => other,
+        };
+        format!("{} {unit}", self.number(value.value.to_string()))
+    }
+
+    /// A decimal number: `2.5` in English, `2,5` in German.
     fn number(self, text: String) -> String {
         match self {
             Self::English => text,
@@ -94,13 +109,7 @@ impl Language {
     /// `per 100 EA` for a price per more than one unit; nothing for a price per one.
     fn basis(self, value: &UnitPrice) -> Option<String> {
         let one = value.per.value.units() == 10i128.pow(u32::from(value.per.value.scale()));
-        (!one).then(|| {
-            format!(
-                "{} {}",
-                self.say("per", "je"),
-                self.number(value.per.to_string())
-            )
-        })
+        (!one).then(|| format!("{} {}", self.say("per", "je"), self.quantity(&value.per)))
     }
 
     fn percent(self, value: &Decimal) -> String {
@@ -410,7 +419,12 @@ fn row(
 ) {
     let name = wrap(line.name(), REGULAR, 9.0, QUANTITY - ARTICLE - 60.0);
     let height = ROW + if detail.is_some() { NAME_LEADING } else { 0.0 };
-    if pages.reserve(height + NAME_LEADING * (name.len() - 1) as f32) {
+    let text = line.text().map_or_else(Vec::new, |text| {
+        text_lines(text, TEXT_SIZE, RIGHT - ARTICLE - 60.0)
+    });
+    // The name keeps the first two lines of its text on its page.
+    let started = TEXT_LEADING * text.len().min(2) as f32;
+    if pages.reserve(height + started + NAME_LEADING * (name.len() - 1) as f32) {
         table_head(pages, language);
     }
     let y = pages.y;
@@ -432,7 +446,7 @@ fn row(
         pages.right(REGULAR, 7.5, UNIT_PRICE, y - 10.0, &basis);
     }
     pages.grey(false);
-    let quantity = language.number(line.quantity().to_string());
+    let quantity = language.quantity(line.quantity());
     pages.right(REGULAR, 9.0, QUANTITY, y, &quantity);
     pages.right(
         REGULAR,
@@ -446,6 +460,23 @@ fn row(
     }
     pages.right(REGULAR, 9.0, RIGHT, y, &language.money(line.net()));
     pages.y = y - height - grown;
+    if !text.is_empty() {
+        // The text starts where the next row would and ends with the usual gap below it.
+        let mut below = pages.y + ROW - 12.0 - TEXT_LEADING;
+        for part in &text {
+            if part.starts_block {
+                below -= TEXT_GAP;
+            }
+            pages.y = below;
+            if pages.reserve(0.0) {
+                table_head(pages, language);
+                below = pages.y;
+            }
+            pages.text_line(TEXT_SIZE, ARTICLE, below, part);
+            below -= TEXT_LEADING;
+        }
+        pages.y = below + TEXT_LEADING - ROW + 6.0;
+    }
 }
 
 /// `rev.` before a Manufacturing product revision.
@@ -568,9 +599,17 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             net: item.net,
             price_break_from: None,
             manual_price: false,
+            text: item.text.clone(),
         };
         let vat = say("VAT", "USt.");
         let mut detail = format!("{vat} {}", language.percent(&item.vat_percent));
+        if let Some(day) = &item.performed_at {
+            detail.push_str(&format!(
+                "   {} {}",
+                say("Performed on", "Erbracht am"),
+                language.date(day, false)
+            ));
+        }
         if item.order_discount.minor_units() > 0 {
             detail.push_str(&format!(
                 "   {}: {}",
@@ -708,10 +747,9 @@ pub(crate) fn render_delivery_note(
             pages.text(REGULAR, 7.5, ARTICLE, below, bytes);
         }
         pages.grey(false);
-        let quantity = |quantity: &nabs_values::Quantity| language.number(quantity.to_string());
-        let or_dash = |value: &Option<nabs_values::Quantity>| {
-            value.as_ref().map_or_else(|| "-".to_owned(), quantity)
-        };
+        let quantity = |quantity: &Quantity| language.quantity(quantity);
+        let or_dash =
+            |value: &Option<Quantity>| value.as_ref().map_or_else(|| "-".to_owned(), quantity);
         pages.right(REGULAR, 9.0, ORDERED, y, &or_dash(&line.ordered));
         pages.right(BOLD, 9.0, DELIVERED, y, &quantity(&line.delivered));
         pages.right(
@@ -845,8 +883,12 @@ mod tests {
             json!({"amount": "23.78", "currency": "EUR", "per": {"value": "100", "unit": "EA"}}),
         )
         .unwrap();
-        let mut screws =
-            Product::article("PRT-3028".into(), "Synthetic screw".into(), price, false).unwrap();
+        let mut screws = Product::article(
+            "PRT-3028".into(),
+            "Synthetic screw".into(),
+            Some(price),
+            false,
+        );
         let version = crate::domain::ArticleVersion {
             article_id: uuid::Uuid::from_u128(10),
             version_id: uuid::Uuid::from_u128(11),
@@ -877,6 +919,42 @@ mod tests {
         assert_eq!(changed.article_version, Some(version));
         let text = String::from_utf8_lossy(&render(&heading(), &one, None)).into_owned();
         assert!(!text.contains("(per "), "no basis for a price per one EA");
+    }
+
+    #[test]
+    fn a_line_text_prints_under_the_article_and_continues_on_the_next_page() {
+        let mut offer = offer_in(3, "de", None);
+        let words: Vec<String> = (0..40).map(|n| format!("- Leistung-{n:02}")).collect();
+        let text = format!(
+            "Enthalten sind **folgende** Leistungen:\n{}",
+            words.join("\n")
+        );
+        offer.lines_mut()[1].text = Some(text.parse().unwrap());
+        let bytes = render(&quotation(&offer), &offer, None);
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.contains("/Count 2"));
+        let at = |text: &str| {
+            let at = pdf
+                .find(&format!("({text})"))
+                .unwrap_or_else(|| panic!("{text}"));
+            // `x y Td` before the shown text.
+            let before = pdf[..at].trim_end();
+            let y = before.trim_end_matches("Td").split_whitespace().next_back();
+            y.unwrap().parse::<f32>().unwrap()
+        };
+        let mut heights = Vec::new();
+        for n in 0..40 {
+            heights.push(at(&format!("Leistung-{n:02}")));
+        }
+        assert!(heights.iter().all(|y| *y >= nabs_letter::BOTTOM));
+        // Top to bottom, with one jump to the next page, where the table head repeats.
+        assert_eq!(
+            heights.windows(2).filter(|pair| pair[0] < pair[1]).count(),
+            1
+        );
+        assert_eq!(pdf.matches("(Pos.)").count(), 2);
+        assert!(pdf.contains("(folgende )"));
+        assert_eq!(render(&quotation(&offer), &offer, None), bytes);
     }
 
     /// Whether the PDF shows these bytes as one text string, literal or hex.
@@ -1178,7 +1256,10 @@ mod tests {
             "13.01.2027 23:00 UTC"
         );
         assert_eq!(german.date("2027-02-15", false), "15.02.2027");
-        assert_eq!(german.number("2.5 H".into()), "2,5 H");
+        assert_eq!(
+            german.quantity(&Quantity::parse("2.5", "H").unwrap()),
+            "2,5 Std."
+        );
         assert_eq!(amount("0.5"), "0.50");
         assert_eq!(amount("1234567.125"), "1,234,567.125");
         assert_eq!(amount("100"), "100.00");

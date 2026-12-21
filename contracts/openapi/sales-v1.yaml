@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
   version: 4.22.0
-  description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
+  description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
 paths:
@@ -282,10 +282,11 @@ paths:
     post:
       operationId: issueSalesInvoice
       description: >-
-        Confirm issuance for whole delivery notes of this order. Requires sales.invoice.issue,
+        Confirm issuance for whole delivery notes and services done of this order. A service line is
+        billed whole, once it is marked done. Requires sales.invoice.issue,
         sales.order.read and master-data.company-profile.read. Uses the order's prices, discounts
         and customer payment days unless payment_days is supplied. Include one VAT rate for
-        each distinct delivered line. A new invoice takes its ID from command_id.
+        each distinct billed line. A new invoice takes its ID from command_id.
       requestBody:
         required: true
         content:
@@ -376,6 +377,40 @@ paths:
                     oneOf:
                       - $ref: '#/components/schemas/DirectoryUuid'
                       - type: 'null'
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotation-line-texts:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listSalesQuotationLineTexts
+      description: Requires sales.quotation.read. The texts lines of this article had in the last quotations of the verified organization, newest first, each text once, at most 10. To start the text of a new line from; the article's own template is its Master Data sales text.
+      parameters:
+        - { in: query, name: sku, required: true, schema: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' } }
+      responses:
+        '200':
+          description: The texts used last
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [text, customer, used_at, quotation_id]
+                      properties:
+                        text: { $ref: '#/components/schemas/FormattedText' }
+                        customer: { type: string, description: Name of the quotation's customer }
+                        used_at: { type: string, format: date-time }
+                        quotation_id: { $ref: '#/components/schemas/DirectoryUuid' }
+                        quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
+              example:
+                items:
+                  - { text: Aufbau und Verdrahtung vor Ort, customer: Synthetische Kundin GmbH, used_at: '2026-12-18T10:00:00Z', quotation_id: 1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10, quotation_number: SQ-00000012 }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/by-number/{number}:
     parameters:
@@ -772,7 +807,7 @@ paths:
         '403': { description: Missing exact permission in this scope }
         '404': { description: No matching order in this organization }
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
-        '413': { description: 'Command body over 32 KiB' }
+        '413': { description: 'Command body over 128 KiB' }
         '415': { description: Unsupported command media type }
         '422': { description: 'The order is cancelled or something has shipped, the delivery date is in the past, a kept line ID is unknown or repeated, a quantity is outside 1–1000 EA, more than 50 lines, or an unknown article' }
         '503': { description: 'Storage or catalog unavailable' }
@@ -800,7 +835,7 @@ paths:
         '403': { description: Missing exact permission in this scope }
         '404': { description: No matching order in this organization }
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
-        '413': { description: 'Command body over 32 KiB' }
+        '413': { description: 'Command body over 128 KiB' }
         '415': { description: Unsupported command media type }
         '422': { description: 'The order is already cancelled or something has shipped' }
         '503': { description: Storage unavailable }
@@ -833,7 +868,7 @@ paths:
         '403': { description: Missing exact permission in this scope }
         '404': { description: No matching order in this organization }
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
-        '413': { description: 'Command body over 32 KiB' }
+        '413': { description: 'Command body over 128 KiB' }
         '415': { description: Unsupported command media type }
         '422': { description: 'The order is a draft or cancelled, a line is unknown, below what shipped or not reduced, nothing is open, or every line would go (cancel the order instead)' }
         '503': { description: Storage unavailable }
@@ -847,8 +882,8 @@ paths:
       operationId: markSalesOrderServiceDone
       description: >-
         Requires sales.order.service-done. Marks a service line (a Master Data service sold in
-        hours) of a confirmed order done, with who and when, without a body. Service lines are
-        never reserved or shipped and get no delivery note. The order revision and the order
+        hours or as a flat rate) of a confirmed order done, with who and when, without a body. Service lines are
+        never reserved or shipped and get no delivery note; once done, an invoice can bill them. The order revision and the order
         events are unchanged. Marking a done line again returns the order as it is.
       responses:
         '200': { $ref: '#/components/responses/Order' }
@@ -1323,14 +1358,19 @@ components:
     QuotationExpired: { description: The issued quotation is past valid_until and can no longer be accepted or declined }
     QuotationRefused:
       description: >
-        Invalid customer, article, quantity or requested delivery date (sales-quotation-lines),
-        or the customer bills in a currency other than EUR: then the problem type ends in
-        sales-customer-currency-unsupported and the problem names the customer's code in
-        `customer` and its currency in `currency`.
+        Invalid customer, quantity or requested delivery date (sales-quotation-lines), or a line
+        that cannot be quoted: the problem type ends in sales-line-price-missing (the article has
+        no sales price and the line names none), sales-line-unit (the article is sold in another
+        unit) or sales-line-article-unknown, and names the article in `sku`. When the customer
+        bills in a currency other than EUR, the type ends in sales-customer-currency-unsupported
+        and the problem names the customer's code in `customer` and its currency in `currency`.
       content:
         application/problem+json:
-          schema: { $ref: '#/components/schemas/CustomerCurrencyProblem' }
-    QuotationFailure: { description: 'Invalid request (400), identity or permission denied (401 or 403), body over 32 KiB (413), wrong media type (415), invalid offer or unknown customer or article (422), or storage or owner unavailable (503)' }
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/LineProblem'
+              - $ref: '#/components/schemas/CustomerCurrencyProblem'
+    QuotationFailure: { description: 'Invalid request (400), identity or permission denied (401 or 403), body over 128 KiB (413), wrong media type (415), invalid offer or unknown customer or article (422), or storage or owner unavailable (503)' }
     Draft:
       description: Saved draft with captured references
       content:
@@ -1476,14 +1516,20 @@ components:
         expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
         shipment_ids:
-          description: The delivery notes to bill. Omitted or empty, the invoice bills every delivery note of the order not billed yet (at most 50, oldest first); with none left the command is refused (422).
+          description: The delivery notes to bill. With neither shipment_ids nor service_line_ids, the invoice bills every delivery note (at most 50, oldest first) and every service done that is not billed yet; with nothing left the command is refused (422).
           type: array
           minItems: 0
           maxItems: 50
           uniqueItems: true
           items: { $ref: '#/components/schemas/DirectoryUuid' }
+        service_line_ids:
+          description: The service lines of the order to bill, each marked done and not billed yet.
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/DirectoryUuid' }
         vat_rates:
-          description: Rates for some or all billed goods lines, each for a line the invoice bills. A Master Data article line without one takes the article's VAT rate (19 when the article names none); a Manufacturing product line takes 19.
+          description: Rates for some or all billed lines, each for a line the invoice bills. A Master Data article line without one takes the article's VAT rate (19 when the article names none); a Manufacturing product line takes 19.
           type: array
           minItems: 0
           maxItems: 50
@@ -1509,10 +1555,10 @@ components:
         customer: { $ref: '#/components/schemas/CommercialSnapshot/properties/customer' }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
         due_date: { type: string, format: date, description: UTC issue date plus payment days. }
-        final_invoice: { type: boolean, description: All goods on the order have now been billed. }
+        final_invoice: { type: boolean, description: All goods and services on the order have now been billed. }
         delivery_notes:
+          description: Empty for an invoice that bills services only.
           type: array
-          minItems: 1
           items:
             type: object
             required: [shipment_id, delivery_note_number, shipped_at]
@@ -1531,7 +1577,7 @@ components:
               line_id: { $ref: '#/components/schemas/DirectoryUuid' }
               sku: { type: string }
               name: { type: string }
-              quantity: { $ref: '#/components/schemas/LineQuantity', properties: { unit: { const: EA } } }
+              quantity: { $ref: '#/components/schemas/LineQuantity' }
               unit_price: { $ref: '#/components/schemas/QuotationUnitPrice' }
               discount_percent:
                 oneOf:
@@ -1540,6 +1586,8 @@ components:
               order_discount: { $ref: '#/components/schemas/Money' }
               net: { $ref: '#/components/schemas/Money' }
               vat_percent: { $ref: '#/components/schemas/Percent' }
+              performed_at: { type: string, format: date-time, description: When the service was marked done; absent for goods. }
+              text: { $ref: '#/components/schemas/FormattedText' }
         taxes:
           description: VAT rounded once per rate per invoice, half-up.
           type: array
@@ -1638,7 +1686,7 @@ components:
       type: string
       pattern: '^(?:100|[1-9]?[0-9](?:\.[0-9]?[1-9])?)(?![\s\S])'
     QuotationUnitPrice:
-      description: Price in EUR per `per` (a whole number of EA, e.g. per 1 or per 100 EA), not negative, up to six fractional digits.
+      description: Price in EUR per `per` (a whole number of EA, H or LS, e.g. per 1 or per 100 EA), not negative, up to six fractional digits.
       allOf:
         - $ref: '#/components/schemas/UnitPrice'
         - properties:
@@ -1653,14 +1701,36 @@ components:
           description: >-
             The Manufacturing product revision of the article. Omitted, the line names a Master
             Data article and uses its Master Data sales price (EUR per a whole number of EA, e.g.
-            per 100 EA); an article without one is not sellable.
+            per 100 EA). For an article without one the line needs its own unit_price, otherwise
+            422 sales-line-price-missing.
           type: string
           pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])'
         quantity: { $ref: '#/components/schemas/LineQuantity' }
         unit_price:
-          description: Overrides the catalog sales price for this line (the line is marked manual_price). Omitted, the line uses the sales price of the product revision or Master Data article when the draft is saved, or the Master Data quantity break the line quantity reaches.
+          description: Overrides the catalog sales price for this line (the line is marked manual_price). Omitted, the line uses the sales price of the product revision or Master Data article when the draft is saved, or the Master Data quantity break the line quantity reaches. Per the unit of the quantity.
           $ref: '#/components/schemas/QuotationUnitPrice'
         discount_percent: { $ref: '#/components/schemas/DiscountPercent' }
+        text: { $ref: '#/components/schemas/FormattedText' }
+    FormattedText:
+      description: >-
+        What the line covers, for the customer. A small Markdown subset: paragraphs separated by an
+        empty line, single line breaks, **bold**, *italic*, "- " bullets and "1. " numbered lines;
+        a backslash before a star prints it. HTML, links, images and control characters are
+        rejected (400). Stored in one canonical form (LF, no space around lines, at most one empty
+        line in a row). Saved with the line and frozen with the document.
+      type: string
+      minLength: 1
+      maxLength: 2000
+      example: "**Enthält den Industrie-PC.** Aufbau und Verdrahtung:\n\n- Schaltschrank\n- Bedienpanel"
+    LineProblem:
+      type: object
+      required: [type, title, status, detail, sku]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        sku: { type: string, description: 'The article of the line, for example LE-B-001' }
     CustomerCurrencyProblem:
       type: object
       required: [type, title, status, detail]
@@ -1719,6 +1789,7 @@ components:
         manual_price:
           description: The price was entered for this line instead of taken from the catalog. Absent means false.
           type: boolean
+        text: { $ref: '#/components/schemas/FormattedText' }
     QuotationOffer:
       description: 'One customer, one currency and 1 to 50 priced lines. Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. Quotations stored with a single line read in this shape with subtotal = total.'
       type: object
@@ -1889,9 +1960,10 @@ components:
         quantity: { $ref: '#/components/schemas/LineQuantity' }
     LineQuantity:
       description: >-
-        Sales rule for one line: whole EA from 1 through 1000 for goods, or hours (H) above 0
-        through 1000 with at most two decimals for a Master Data service, e.g. 2.5 H. The unit
-        follows the price basis of the article.
+        Sales rule for one line: whole EA from 1 through 1000 for goods; for a Master Data service
+        hours (H) above 0 through 1000 with at most two decimals, e.g. 2.5 H, or whole flat rates
+        (LS) from 1 through 1000. Without an own price on the line, the unit is the one of the
+        article's sales price.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       oneOf:
         - properties:
@@ -1900,8 +1972,11 @@ components:
         - properties:
             value: { pattern: '^(?:1000|[1-9][0-9]{0,2}(?:\.[0-9]{1,2})?|0\.(?:[1-9][0-9]?|0[1-9]))(?![\s\S])' }
             unit: { const: H }
+        - properties:
+            value: { pattern: '^(?:[1-9][0-9]{0,2}|1000)(?![\s\S])' }
+            unit: { const: LS }
     UnitPrice:
-      description: Catalog price in EUR per `per`, frozen when the line is priced. `per` is the price basis, a whole number of EA (e.g. EUR 23.78 per 100 EA) or hours for a service (e.g. EUR 95 per 1 H); prices stored before price bases have `per` 1 EA.
+      description: Catalog price in EUR per `per`, frozen when the line is priced. `per` is the price basis, a whole number of EA (e.g. EUR 23.78 per 100 EA) or hours or flat rates for a service (e.g. EUR 95 per 1 H); prices stored before price bases have `per` 1 EA.
       $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice'
       properties:
         currency: { const: EUR }
@@ -1971,6 +2046,10 @@ components:
           description: Delivery notes already billed on an invoice, on the order read and the directories; absent when none.
           type: array
           items: { type: string, format: uuid }
+        billed_service_ids:
+          description: Service lines already billed on an invoice, on the order read and the directories; absent when none.
+          type: array
+          items: { type: string, format: uuid }
         tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On the order read and the directories. }
         invoices:
           description: The order's invoices, oldest first. Only on the order read, and only for callers who also hold sales.invoice.read.
@@ -2018,9 +2097,10 @@ components:
       description: >-
         Shipped and open quantities of a confirmed or cancelled order, from the shipments
         Inventory reported; drafts have none. not_shipped until something ships, shipped once
-        nothing is open on any line, partly_shipped in between. An order with a shipment takes
-        no further change or cancellation. `lines` are the goods lines; service lines are listed
-        in `services` as open until someone marks them done, and do not count for the status.
+        nothing is open on any line, partly_shipped in between. An order with a shipment or an
+        invoiced service takes no further change or cancellation. `lines` are the goods lines;
+        service lines are listed in `services` as open until someone marks them done, and do not
+        count for the status, except that an order of services only is shipped once all are done.
       type: object
       additionalProperties: false
       required: [status, lines, shipments]
@@ -2111,6 +2191,7 @@ components:
         manual_price:
           description: The price was entered for this line instead of taken from the catalog. Absent means false.
           type: boolean
+        text: { $ref: '#/components/schemas/FormattedText' }
     CommercialSnapshot:
       description: 'One customer, one currency and 1 to 50 priced lines, computed like a quotation offer. Orders stored with one line read in this shape with subtotal = total.'
       type: object

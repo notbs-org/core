@@ -3,6 +3,7 @@ mod article_commercial;
 mod article_images;
 mod article_management;
 mod article_pack_rules;
+mod article_sales_text;
 mod article_search;
 mod article_substitution;
 mod article_unit_roles;

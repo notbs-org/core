@@ -11,7 +11,7 @@ use super::{
     shipment::{ServiceDone, shipped},
     valid_delivery_date, valid_line_quantity,
 };
-use nabs_values::{Decimal, Quantity, UnitPrice};
+use nabs_values::{Decimal, FormattedText, Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
@@ -45,6 +45,8 @@ pub(crate) struct ChangeLine {
     pub unit_price: Option<UnitPrice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discount_percent: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<FormattedText>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -127,6 +129,7 @@ impl ChangeLine {
                     && self.product_revision.is_none()
                     && self.unit_price.is_none()
                     && self.discount_percent.is_none()
+                    && self.text.is_none()
             }
             None => self.sku.is_some(),
         }
@@ -142,6 +145,7 @@ impl ChangeLine {
             quantity: self.quantity.clone(),
             unit_price: self.unit_price.clone(),
             discount_percent: self.discount_percent,
+            text: self.text.clone(),
         })
     }
 }
@@ -181,7 +185,7 @@ pub(crate) fn price_new_lines(
         .iter()
         .map(|input| {
             if !input.is_valid() {
-                return Err(OfferError::UnknownArticle);
+                return Err(OfferError::Line);
             }
             Line::quoted(Uuid::new_v4(), input, products)
         })
@@ -592,8 +596,12 @@ mod tests {
             json!({"amount": "95", "currency": "EUR", "per": {"value": "1", "unit": "H"}}),
         )
         .unwrap();
-        let service =
-            Product::article("SRV-1000".into(), "Commissioning".into(), hourly, true).unwrap();
+        let service = Product::article(
+            "SRV-1000".into(),
+            "Commissioning".into(),
+            Some(hourly),
+            true,
+        );
         let hours = |value: &str| {
             Line::priced(service.clone(), Quantity::parse(value, "H").unwrap()).unwrap()
         };

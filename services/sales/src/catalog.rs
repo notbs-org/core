@@ -4,6 +4,7 @@
 //! A line that names a product revision is priced from the Manufacturing catalog. A line without
 //! one names a Master Data article and is priced from its Master Data sales price and its
 //! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
+//! A line with its own price can name an article without a sales price.
 use crate::domain::{ArticleVersion, CreateDraft, Customer, PriceBreak, Product};
 use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -126,7 +127,7 @@ struct Release {
 
 #[derive(Deserialize)]
 struct Commercial {
-    /// `service` (sold per hour, never stocked) or a kind of goods.
+    /// `service` (sold per hour or as a flat rate, never stocked) or a kind of goods.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -136,7 +137,8 @@ struct Commercial {
     sales_price_breaks: Vec<PriceBreak>,
 }
 
-/// An article is sellable when Master Data keeps a sales price for it that Sales can use.
+/// The article as Sales can sell it, unless it is discontinued. Without a sales price Sales can
+/// use, a line needs its own price.
 fn sellable_article(
     article: Article,
     scope: OwnerScope,
@@ -157,17 +159,18 @@ fn sellable_article(
         Some("discontinued") => return Ok(None),
         Some(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
     }
-    let Some(commercial) = article.commercial else {
-        return Ok(None);
-    };
-    let service = commercial.kind.as_deref() == Some("service");
-    let Some(mut product) = commercial
-        .sales_price
-        .and_then(|price| Product::article(article.sku, article.name, price, service))
-    else {
-        return Ok(None);
-    };
-    product = product.with_breaks(commercial.sales_price_breaks);
+    let (service, price, breaks) = article.commercial.map_or_else(
+        || (false, None, Vec::new()),
+        |facts| {
+            (
+                facts.kind.as_deref() == Some("service"),
+                facts.sales_price,
+                facts.sales_price_breaks,
+            )
+        },
+    );
+    let mut product =
+        Product::article(article.sku, article.name, price, service).with_breaks(breaks);
     if !service {
         let release = article
             .current_version
@@ -378,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn master_data_articles_with_a_sales_price_are_sellable() {
+    fn master_data_articles_are_sellable_with_or_without_a_sales_price() {
         let scope = OwnerScope {
             tenant_id: Uuid::from_u128(1),
             organization_id: Uuid::from_u128(2),
@@ -437,10 +440,16 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("sales_price");
-        assert_eq!(decode(&unpriced, "MCH-1001"), Ok(None));
+        let one = |unit: &str| nabs_values::Quantity::parse("1", unit).unwrap();
+        let price = |article: &serde_json::Value, unit: &str| {
+            let product = decode(article, "MCH-1001").unwrap().unwrap();
+            assert!(product.sold_in(unit), "{unit}");
+            product.price_for(&one(unit))
+        };
+        assert_eq!(price(&unpriced, "EA"), None);
         let mut bare = article.clone();
         bare.as_object_mut().unwrap().remove("commercial");
-        assert_eq!(decode(&bare, "MCH-1001"), Ok(None));
+        assert_eq!(price(&bare, "EA"), None);
         let mut per_hundred = article.clone();
         per_hundred["commercial"]["sales_price"]["per"]["value"] = "100".into();
         let priced = decode(&per_hundred, "MCH-1001").unwrap().unwrap();
@@ -449,26 +458,25 @@ mod tests {
             crate::domain::Line::priced(priced, nabs_values::Quantity::parse("250", "EA").unwrap())
                 .unwrap();
         assert_eq!(line.unit_price().per.value.to_string(), "100");
-        // A service sells per hour; an hourly price on goods, or a service per EA, does not.
+        // A service sells per hour or as a flat rate. A price in a unit the article is not sold
+        // in, per part of a unit or in another currency counts as none.
         let mut service = article.clone();
         service["commercial"]["kind"] = "service".into();
-        assert_eq!(decode(&service, "MCH-1001"), Ok(None));
-        service["commercial"]["sales_price"]["per"]["unit"] = "H".into();
-        assert!(
-            decode(&service, "MCH-1001")
-                .unwrap()
-                .unwrap()
-                .article_version
-                .is_none()
-        );
+        assert_eq!(price(&service, "H"), None);
+        for unit in ["H", "LS"] {
+            service["commercial"]["sales_price"]["per"]["unit"] = unit.into();
+            assert!(price(&service, unit).is_some());
+            let product = decode(&service, "MCH-1001").unwrap().unwrap();
+            assert!(product.article_version.is_none() && !product.sold_in("EA"));
+        }
         service["commercial"]["kind"] = "machine".into();
-        assert_eq!(decode(&service, "MCH-1001"), Ok(None));
+        assert_eq!(price(&service, "EA"), None);
         let mut fractional = article.clone();
         fractional["commercial"]["sales_price"]["per"]["value"] = "0.5".into();
-        assert_eq!(decode(&fractional, "MCH-1001"), Ok(None));
+        assert_eq!(price(&fractional, "EA"), None);
         let mut dollars = article.clone();
         dollars["commercial"]["sales_price"]["currency"] = "USD".into();
-        assert_eq!(decode(&dollars, "MCH-1001"), Ok(None));
+        assert_eq!(price(&dollars, "EA"), None);
 
         let mut foreign = article.clone();
         foreign["organization_id"] = serde_json::json!(Uuid::from_u128(5));

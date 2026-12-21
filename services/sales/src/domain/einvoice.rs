@@ -27,6 +27,15 @@ fn date(value: &str) -> Option<String> {
     ))
 }
 
+/// The UN/ECE Recommendation 20 code of a line's unit.
+fn unit_code(unit: &str) -> &'static str {
+    match unit {
+        "H" => "HUR",
+        "LS" => "LS",
+        _ => "C62",
+    }
+}
+
 fn category(rate: Decimal) -> &'static str {
     if rate == Decimal::ZERO { "Z" } else { "S" }
 }
@@ -76,11 +85,11 @@ pub(crate) fn render(invoice: &Invoice, seller: &Letterhead) -> Option<String> {
       <ram:SpecifiedLineTradeAgreement>
         <ram:NetPriceProductTradePrice>
           <ram:ChargeAmount>{net}</ram:ChargeAmount>
-          <ram:BasisQuantity unitCode="C62">{quantity}</ram:BasisQuantity>
+          <ram:BasisQuantity unitCode="{unit}">{quantity}</ram:BasisQuantity>
         </ram:NetPriceProductTradePrice>
       </ram:SpecifiedLineTradeAgreement>
       <ram:SpecifiedLineTradeDelivery>
-        <ram:BilledQuantity unitCode="C62">{quantity}</ram:BilledQuantity>
+        <ram:BilledQuantity unitCode="{unit}">{quantity}</ram:BilledQuantity>
       </ram:SpecifiedLineTradeDelivery>
       <ram:SpecifiedLineTradeSettlement>
         <ram:ApplicableTradeTax>
@@ -94,12 +103,18 @@ pub(crate) fn render(invoice: &Invoice, seller: &Letterhead) -> Option<String> {
       </ram:SpecifiedLineTradeSettlement>
     </ram:IncludedSupplyChainTradeLineItem>
 "#,position=index+1,name=text(&line.name)?,net=line.net.amount(),quantity=line.quantity.value,
-            code=category(line.vat_percent),rate=line.vat_percent));
+            unit=unit_code(line.quantity.unit.as_str()),code=category(line.vat_percent),rate=line.vat_percent));
     }
     let days = invoice
         .delivery_notes
         .iter()
-        .map(|note| note.shipped_at.as_str());
+        .map(|note| note.shipped_at.as_str())
+        .chain(
+            invoice
+                .lines
+                .iter()
+                .filter_map(|line| line.performed_at.as_deref()),
+        );
     let end = date(days.clone().max()?)?;
     let from = &seller.address;
     let to = &invoice.customer.profile.address;

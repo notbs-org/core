@@ -6,7 +6,7 @@ use crate::{
     },
     quotation::{
         Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision, Issuance,
-        Quotation, Status,
+        Quotation, Status, UsedText,
     },
 };
 use mongodb::{
@@ -317,6 +317,16 @@ pub(super) async fn open(
                 .build(),
         )
         .await?;
+    // The last texts of an article's lines.
+    quotations
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {
+                    "tenant_id": 1, "organization_id": 1, "offer.lines.sku": 1, "updated_at": -1,
+                })
+                .build(),
+        )
+        .await?;
     Ok((
         quotations,
         db.collection_with_options("quotation_sequences", options),
@@ -481,6 +491,40 @@ impl Store {
             items.push(cursor.deserialize_current()?.view(now)?);
         }
         Ok((items, None))
+    }
+
+    /// The texts lines of this article had in the last 100 quotations with one, newest first and
+    /// each once, at most 10.
+    pub(crate) async fn used_texts(&self, scope: Scope, sku: &str) -> Result<Vec<UsedText>, Error> {
+        let mut filter = scoped(scope);
+        filter.insert(
+            "offer.lines",
+            doc! { "$elemMatch": { "sku": sku, "text": { "$exists": true } } },
+        );
+        let mut cursor = self
+            .quotations
+            .find(filter)
+            .sort(doc! { "updated_at": -1 })
+            .limit(100)
+            .await?;
+        let mut used: Vec<UsedText> = Vec::new();
+        while used.len() < 10 && cursor.advance().await? {
+            let saved = cursor.deserialize_current()?;
+            for line in saved.offer.lines().iter().filter(|line| line.sku() == sku) {
+                let Some(text) = line.text() else { continue };
+                if used.len() == 10 || used.iter().any(|known| known.text == *text) {
+                    continue;
+                }
+                used.push(UsedText {
+                    text: text.clone(),
+                    customer: saved.offer.customer().name().to_owned(),
+                    used_at: saved.updated_at.clone(),
+                    quotation_id: saved.id,
+                    quotation_number: saved.issuance.as_ref().map(|i| i.quotation_number.clone()),
+                });
+            }
+        }
+        Ok(used)
     }
 
     pub(crate) async fn update_quotation(

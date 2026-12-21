@@ -140,6 +140,7 @@ pub(crate) async fn list(
     for item in &mut items {
         let id = item.order.id().to_string();
         item.order.set_tags(tags.remove(&id).unwrap_or_default());
+        item.order.drop_texts();
     }
     Ok(Json(Page { items, next_after }))
 }

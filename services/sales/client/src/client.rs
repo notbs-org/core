@@ -23,7 +23,7 @@ pub struct SalesResponse {
 
 /// Inventory's collected-body ceiling for a v1 order read. The adapter applies
 /// the same limit while reading from the network.
-pub const ORDER_READ_MAX_BYTES: usize = 32 * 1024;
+pub const ORDER_READ_MAX_BYTES: usize = 256 * 1024;
 
 #[non_exhaustive]
 pub enum Error<E> {

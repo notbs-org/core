@@ -4,7 +4,12 @@
     "offer": {
       "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
       "lines": [
-        { "sku": "NM-1000", "product_revision": "A", "quantity": { "value": "3", "unit": "EA" } },
+        {
+          "sku": "NM-1000",
+          "product_revision": "A",
+          "quantity": { "value": "3", "unit": "EA" },
+          "text": "Mit **Schaltschrank**:\n\n- Aufbau\n- Verdrahtung"
+        },
         {
           "sku": "NM-2000",
           "product_revision": "A",
@@ -50,7 +55,8 @@
           "name": "Synthetic module",
           "quantity": { "value": "3", "unit": "EA" },
           "unit_price": { "amount": "2490.5", "currency": "EUR", "per": { "value": "1", "unit": "EA" } },
-          "net": { "amount": "7471.50", "currency": "EUR" }
+          "net": { "amount": "7471.50", "currency": "EUR" },
+          "text": "Mit **Schaltschrank**:\n\n- Aufbau\n- Verdrahtung"
         },
         {
           "id": "4e7a1c2b-3d5f-4a6b-8c9d-0e1f2a3b4c5d",

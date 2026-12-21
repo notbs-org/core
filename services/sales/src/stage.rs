@@ -40,7 +40,7 @@ use std::{collections::BTreeMap, time::Duration};
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use crate::domain::{ShipmentStatus, Status, fulfillment, parse_date};
+use crate::domain::{ServiceStatus, ShipmentStatus, Status, fulfillment, parse_date};
 
 const OWNER_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -160,8 +160,30 @@ pub(crate) fn derive(
     today: Date,
 ) -> Option<RecordStage> {
     let mut card = stage_of(order, invoices, supply, today)?;
-    card.next_step = next_step(&card, supply);
+    card.next_step = service_step(order, &card).or_else(|| next_step(&card, supply));
     Some(card)
+}
+
+/// Once everything else is shipped and billed, the first service still to be done.
+fn service_step(order: &SavedOrder, card: &RecordStage) -> Option<NextStep> {
+    let current = order.current();
+    let state = fulfillment(&current, &order.shipments, &order.services_done)?;
+    let goods_open = state.lines.iter().any(|line| !line.open.value.is_zero());
+    if card.stage != SHIPMENT || goods_open {
+        return None;
+    }
+    let open = state
+        .services
+        .iter()
+        .find(|service| service.status == ServiceStatus::Open)?;
+    let lines = current.offer().lines();
+    let name = lines.iter().find(|line| line.id == open.line_id)?.name();
+    Some(step(
+        "sales-order.next.do-service",
+        format!("Do the service {name} and mark it done"),
+        &[("service", name)],
+        None,
+    ))
 }
 
 fn step(key: &str, text: String, params: &[(&str, &str)], record: Option<RecordRef>) -> NextStep {
@@ -343,7 +365,7 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
         )),
         INVOICING => Some(step(
             "sales-order.next.invoice",
-            "Invoice the shipped goods".to_owned(),
+            "Invoice what was delivered or done".to_owned(),
             &[],
             None,
         )),
@@ -399,7 +421,12 @@ fn stage_of(
     let mut starts: Vec<(Health, Option<String>)> = Vec::new();
     match status {
         ShipmentStatus::Shipped => {
-            let billed = order.billed_shipments().len() >= order.shipments.len();
+            let billed = order.billed_shipments().len() >= order.shipments.len()
+                && order.billed_services().len() >= order.services_done.len();
+            let services_open = shipped.as_ref().is_some_and(|state| {
+                let mut services = state.services.iter();
+                services.any(|service| service.status == ServiceStatus::Open)
+            });
             let open: Vec<&&SavedInvoice> = invoices
                 .iter()
                 .filter(|saved| saved.item(today).remaining.minor_units() != 0)
@@ -408,6 +435,8 @@ fn stage_of(
                 INVOICING
             } else if !open.is_empty() {
                 PAYMENT
+            } else if services_open {
+                SHIPMENT
             } else {
                 DONE
             }
@@ -437,7 +466,12 @@ fn stage_of(
         }
         ShipmentStatus::PartlyShipped => card.stage = SHIPMENT.to_owned(),
         ShipmentStatus::NotShipped => {
+            // Services need no parts: an order of services only waits for them to be done.
+            let goods = shipped
+                .as_ref()
+                .is_some_and(|state| !state.lines.is_empty());
             card.stage = match supply.and_then(|supply| supply.parts) {
+                _ if !goods => SHIPMENT,
                 Some((ready, total)) if ready == total => SHIPMENT,
                 _ => PROCUREMENT_STAGE,
             }
@@ -1016,7 +1050,12 @@ fn owner(scope: Scope) -> OwnerScope {
 /// Whether Procurement is needed to place the order: confirmed and nothing shipped yet.
 fn needs_supply(order: &SavedOrder) -> bool {
     let current = order.current();
-    current.status() == Status::Confirmed && order.shipments.is_empty()
+    let goods = current
+        .offer()
+        .lines()
+        .iter()
+        .any(|line| !line.is_service());
+    current.status() == Status::Confirmed && order.shipments.is_empty() && goods
 }
 
 /// The cards of these orders, reading Procurement for those not shipped yet.
@@ -1200,6 +1239,7 @@ async fn one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ServiceDone;
     use crate::store::timeline::tests::{confirmed, order};
 
     fn today() -> Date {
@@ -1259,6 +1299,40 @@ mod tests {
         );
         assert_eq!(card.due.as_deref(), Some("2027-01-05"));
         assert_eq!(card.title, "Synthetic");
+    }
+
+    #[test]
+    fn an_order_of_services_waits_for_them_and_then_for_its_invoice() {
+        let mut order = services_only(confirmed("2027-01-05"));
+        let step = |order: &SavedOrder| {
+            let card = derive(order, &[], None, today()).unwrap();
+            let next = card
+                .next_step
+                .map(|step| step.title.key)
+                .unwrap_or_default();
+            (card.stage, next)
+        };
+        assert!(!needs_supply(&order));
+        let waiting = (SHIPMENT.into(), "sales-order.next.do-service".into());
+        assert_eq!(step(&order), waiting);
+        order.services_done.push(ServiceDone {
+            line_id: order.current().offer().lines()[0].id,
+            done_at: "2026-12-18T10:00:00Z".into(),
+            done_by: Uuid::from_u128(9),
+            done_by_name: None,
+        });
+        let billing = (INVOICING.into(), "sales-order.next.invoice".into());
+        assert_eq!(step(&order), billing);
+    }
+
+    /// The order with its line sold in hours instead.
+    fn services_only(order: SavedOrder) -> SavedOrder {
+        let mut saved = serde_json::to_value(&order).unwrap();
+        for line in saved["draft"]["lines"].as_array_mut().unwrap() {
+            line["quantity"] = serde_json::json!({"value": "1.5", "unit": "H"});
+            line["unit_price"]["per"]["unit"] = "H".into();
+        }
+        serde_json::from_value(saved).unwrap()
     }
 
     #[test]

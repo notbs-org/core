@@ -57,6 +57,9 @@ pub(crate) struct SavedOrder {
     pub shipments: Vec<Shipment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     billed_shipments: Vec<String>,
+    /// Service lines already billed on an invoice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    billed_services: Vec<String>,
     /// Service lines someone marked done, in the order it happened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services_done: Vec<ServiceDone>,
@@ -251,6 +254,7 @@ impl SavedOrder {
             events: Vec::new(),
             shipments: Vec::new(),
             billed_shipments: Vec::new(),
+            billed_services: Vec::new(),
             services_done: Vec::new(),
         }
     }
@@ -332,15 +336,31 @@ impl SavedOrder {
         &self.billed_shipments
     }
 
-    /// The Master Data articles on the named delivery notes that the command leaves unrated.
-    /// The command with the delivery notes it bills: those it names, or else every delivery
-    /// note of the order not billed yet (at most 50, oldest first).
+    /// The service lines already billed on an invoice.
+    pub(crate) fn billed_services(&self) -> &[String] {
+        &self.billed_services
+    }
+
+    /// The command with the delivery notes and services it bills: those it names, or else
+    /// every delivery note (at most 50, oldest first) and every service done of the order that
+    /// is not billed yet.
     pub(crate) fn billable(
         &self,
         input: &crate::domain::invoice::Issue,
     ) -> crate::domain::invoice::Issue {
         let mut billable = input.clone();
-        if billable.shipment_ids.is_empty() {
+        if billable.shipment_ids.is_empty() && billable.service_line_ids.is_empty() {
+            let current = self.current();
+            billable.service_line_ids = current
+                .offer()
+                .lines()
+                .iter()
+                .map(|line| line.id)
+                .filter(|id| {
+                    self.services_done.iter().any(|done| done.line_id == *id)
+                        && !self.billed_services.contains(&id.to_string())
+                })
+                .collect();
             billable.shipment_ids = self
                 .shipments
                 .iter()
@@ -352,6 +372,7 @@ impl SavedOrder {
         billable
     }
 
+    /// The Master Data articles the command bills and leaves unrated.
     pub(crate) fn unrated_articles(&self, input: &crate::domain::invoice::Issue) -> Vec<String> {
         let mut skus: Vec<String> = self
             .shipments
@@ -361,9 +382,34 @@ impl SavedOrder {
             .filter(|line| line.product_revision.is_none() && input.rate(line.line_id).is_none())
             .map(|line| line.sku.clone())
             .collect();
+        let current = self.current();
+        skus.extend(
+            current
+                .offer()
+                .lines()
+                .iter()
+                .filter(|line| {
+                    input.service_line_ids.contains(&line.id) && input.rate(line.id).is_none()
+                })
+                .map(|line| line.sku().to_owned()),
+        );
         skus.sort_unstable();
         skus.dedup();
         skus
+    }
+
+    /// Whether `after` changes or drops a line of a service already done.
+    fn touches_done_service(&self, before: &Draft, after: &Draft) -> bool {
+        let line = |order: &Draft, id| {
+            let lines = order.offer().lines();
+            lines
+                .iter()
+                .find(|line| line.id == id)
+                .map(|line| line.quantity().clone())
+        };
+        self.services_done
+            .iter()
+            .any(|done| line(before, done.line_id) != line(after, done.line_id))
     }
 
     /// The order number once the order is confirmed.
@@ -1156,7 +1202,8 @@ impl Store {
         if before.revision() != command.expected_revision() {
             return Ok(Mutation::Conflict);
         }
-        if !order.shipments.is_empty() && !command.after_shipment() {
+        let started = !order.shipments.is_empty() || !order.billed_services.is_empty();
+        if started && !command.after_shipment() {
             return Ok(Mutation::Rejected);
         }
         let now = OffsetDateTime::now_utc();
@@ -1168,6 +1215,10 @@ impl Store {
         ) else {
             return Ok(Mutation::Rejected);
         };
+        // What was done is billed as it was ordered.
+        if order.touches_done_service(&before, &after) {
+            return Ok(Mutation::Rejected);
+        }
         let record = OrderCommand {
             command_id: command.command_id(),
             kind: command.kind(),

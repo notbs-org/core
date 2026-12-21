@@ -121,6 +121,24 @@ def main():
     # A service is sold per hour and never bought.
     service = register_article("Synthetic commissioning")
     service_path = f"/v1/articles/{service['id']}/set-commercial"
+    # The sales text is a template read on its own; the Article does not carry it.
+    text_path = f"{location}/sales-text"
+    current = call(location)[2]
+    status, _, empty = call(text_path)
+    assert status == 200 and empty == {"article_id": part["id"], "revision": current["revision"]}, empty
+    change = {"expected_revision": current["revision"], "text": " **Führung** \r\n\r\n\r\n- *geschliffen*"}
+    assert call(text_path, change, method="PUT", bearer=token(subject="synthetic-reader"))[0] == 403
+    assert call(text_path, change, method="PUT", **foreign)[0] == 404
+    for wrong in ("<b>x</b>", "[x](https://example.org)", "x" * 2001, " "):
+        assert call(text_path, {**change, "text": wrong}, method="PUT")[0] == 422, wrong
+    status, _, saved = call(text_path, change, method="PUT")
+    assert status == 200 and saved["text"] == "**Führung**\n\n- *geschliffen*", saved
+    assert saved["revision"] == current["revision"] + 1 and saved["updated_by"], saved
+    assert call(text_path)[2] == saved and call(text_path, change, method="PUT")[0] == 409
+    assert "sales_text" not in call(location)[2]
+    cleared = {"expected_revision": saved["revision"], "text": None}
+    assert "text" not in call(text_path, cleared, method="PUT")[2]
+
     hourly = price("95", unit="H")
     for invalid in ({"sales_price": price("95")},
                     {"sales_price": hourly,

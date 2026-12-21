@@ -95,7 +95,7 @@
           "items": {
             "$ref": "#/$defs/orderLine"
           },
-          "description": "Every line of the order at this revision; line IDs are unique. Only goods lines: service lines (sold in hours) are never reserved or shipped, so an order of services only has none."
+          "description": "Every line of the order at this revision; line IDs are unique. Only goods lines: service lines (sold in hours or as a flat rate) are never reserved or shipped, so an order of services only has none."
         }
       }
     }

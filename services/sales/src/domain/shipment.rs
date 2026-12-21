@@ -186,8 +186,18 @@ fn services(order: &Draft, done: &[ServiceDone]) -> Vec<ServiceFulfillment> {
         .collect()
 }
 
-fn status(lines: &[LineFulfillment]) -> ShipmentStatus {
-    if lines.iter().all(|line| line.shipped.value.is_zero()) {
+/// An order of services only has nothing to ship: it counts as shipped once all are done.
+fn status(lines: &[LineFulfillment], services: &[ServiceFulfillment]) -> ShipmentStatus {
+    if lines.is_empty() {
+        let done = services
+            .iter()
+            .all(|service| service.status == ServiceStatus::Done);
+        if done {
+            ShipmentStatus::Shipped
+        } else {
+            ShipmentStatus::NotShipped
+        }
+    } else if lines.iter().all(|line| line.shipped.value.is_zero()) {
         ShipmentStatus::NotShipped
     } else if lines.iter().all(|line| line.open.value.is_zero()) {
         ShipmentStatus::Shipped
@@ -206,11 +216,12 @@ pub(crate) fn fulfillment(
         return None;
     }
     let lines = lines(order, shipments)?;
+    let services = services(order, done);
     Some(Fulfillment {
-        status: status(&lines),
+        status: status(&lines, &services),
         lines,
         shipments: shipments.to_vec(),
-        services: services(order, done),
+        services,
     })
 }
 
@@ -276,7 +287,7 @@ pub(crate) fn delivery_note<'a>(
         order,
         shipment,
         lines,
-        complete: status(&after) == ShipmentStatus::Shipped,
+        complete: status(&after, &[]) == ShipmentStatus::Shipped,
     })
 }
 
