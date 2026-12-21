@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.19.0
+  version: 0.20.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
