@@ -509,7 +509,7 @@ def exercise_assistant(call, ports):
     }
     call.fails(422, "POST", path, box, scope=NO_MAILBOX)  # a separate account
     created = call.ok(201, "POST", path, {**box, "purposes": ["assistant"]}, scope=NO_MAILBOX)
-    person = str(uuid4())
+    person = "7a1c2b3d-4e5f-4a60-8b71-92a3b4c5d601"  # the author: requests become theirs
     senders = call.ok(200, "PUT", "/v1/documents/assistant/senders", {"items": [
         {"address": "Boss@Example.test", "user_id": person, "name": "Synthetic Boss"}]}, scope=NO_MAILBOX)
     assert senders["items"] == [{"address": "boss@example.test", "user_id": person, "name": "Synthetic Boss"}]
@@ -555,8 +555,8 @@ def exercise_assistant(call, ports):
     eventually(answered, "the assistant's answer to the listed sender")
     assert not any(b"Angebot wie SQ-12" in raw for raw in inbox(ports)[1])
 
-    done = call.ok(200, "POST", f"{listing}/{accepted['id']}/done", scope=NO_MAILBOX)
-    assert done["done_at"], done
+    call.ok(204, "POST", f"{listing}/{accepted['id']}/done", scope=NO_MAILBOX)
+    assert call.ok(200, "GET", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)["done_at"]
     open_items = call.ok(200, "GET", f"{listing}?open=true", scope=NO_MAILBOX)["items"]
     assert accepted["id"] not in {item["id"] for item in open_items}
     call.ok(204, "DELETE", f"{path}/{created['id']}", scope=NO_MAILBOX)
