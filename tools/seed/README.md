@@ -102,3 +102,11 @@ past or future. Customer invoices and delivery dates cannot be back-dated, so no
 overdue and no order's delivery date has passed: the board's "remind of the invoice", "agree a new date"
 and "ship late" steps and overdue customer items need real time to pass. Received mail comes only through
 a mailbox (IMAP), so the seed has none.
+
+## Tags
+
+Last, [`demo_tags.py`](demo_tags.py) gives each company a small tag vocabulary with colors and tags a few
+records with it: the machine builders' spare parts ("Ersatzteil", "Sicherheitsteil", "Schnelldreher"),
+key customers and framework suppliers, a quotation from a trade fair, urgent orders and purchase orders,
+the series machines' bills of materials and a document; the bookstore's new releases, bestsellers, gift
+ideas and its reading-club customers.

@@ -56,7 +56,8 @@ SCOPED_DEMO_SUBJECT = "synthetic-alpha3-demo"
 SEED_PERMISSIONS = [f"master-data.{resource}.{action}" for resource in ("unit", "partner", "article")
                     for action in ("read", "register")] + [
     "master-data.partner.roles.assign", "master-data.article-commercial.write",
-    "master-data.company-profile.read", "master-data.company-profile.write"]
+    "master-data.company-profile.read", "master-data.company-profile.write",
+    "master-data.tag.read", "master-data.tag.define", "master-data.tag.assign"]
 SEED_PRINCIPALS = {"synthetic-seed-machine-builder": ("5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b701", TENANT, ORGANIZATION),
                    "synthetic-seed-small-shop": ("5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b702", OTHER_TENANT, ORGANIZATION),
                    "synthetic-seed-second-builder": ("5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b703", SECOND_TENANT,
@@ -83,6 +84,7 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
         "article-substitution.read", "article-substitution.write")),
     *(f"manufacturing.bom-revision.{grant}" for grant in ("create", "draft", "release")),
     "manufacturing.settings.write", "manufacturing.plan.read",
+    "sales.tag.assign", "procurement.tag.assign", "manufacturing.tag.assign", "documents.tag.assign",
 ]
 # The bookstore (tools/seed/bookstore.py, tests/integration/bookstore.py): its own tenant, loaded by
 # the demo seed principal, and its two people: the sales floor and the back room.

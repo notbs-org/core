@@ -16,6 +16,8 @@
 !crates/nabs-record-file/src/**
 !crates/nabs-model-adapter/Cargo.toml
 !crates/nabs-model-adapter/src/**
+!crates/nabs-record-tags/Cargo.toml
+!crates/nabs-record-tags/src/**
 !services/master-data/Cargo.toml
 !services/master-data/src/**
 # The synthetic seed ships in the Master Data image for `nabsctl demo-data`.
@@ -25,6 +27,7 @@
 !tools/seed/master_data_words_de.json
 !tools/seed/demo_structure.py
 !tools/seed/bookstore.py
+!tools/seed/demo_tags.py
 !services/master-data/client/partner/Cargo.toml
 !services/master-data/client/partner/src/**
 !services/master-data/client/article/Cargo.toml

@@ -112,6 +112,9 @@ pub(crate) struct View {
     pub(super) order_number: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     confirmed_at: Option<String>,
+    /// The order's tags, on reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tags: Option<Vec<String>>,
 }
 
 impl Order {
@@ -137,6 +140,7 @@ impl Order {
             total: self.total,
             order_number: confirmation.as_ref().map(|saved| saved.number.clone()),
             confirmed_at: confirmation.map(|saved| saved.confirmed_at),
+            tags: None,
         }
     }
 
@@ -288,7 +292,15 @@ fn replayable(recorded_at: &str) -> bool {
 async fn detail(State(app): State<Sales>, headers: HeaderMap, Path(id): Path<Uuid>) -> Reply {
     let scope = scope(&app.auth, &headers, READ)?;
     let order = load(&app.orders, scope, id).await?;
-    Ok(order.response(StatusCode::OK, true))
+    let (status, Json(mut view)) = order.response(StatusCode::OK, true);
+    view.tags = Some(
+        app.orders
+            .order_tags()
+            .one(scope.tenant, scope.organization, &id.to_string())
+            .await
+            .map_err(storage)?,
+    );
+    Ok((status, Json(view)))
 }
 
 /// The confirmed partial-delivery order with this business number, read like the read by ID.

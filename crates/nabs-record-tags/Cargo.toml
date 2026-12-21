@@ -1,0 +1,20 @@
+[package]
+name = "nabs-record-tags"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+axum = "=0.8.9"
+mongodb = "=3.10.2"
+nabs-owner-http = { workspace = true, features = ["problem"] }
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

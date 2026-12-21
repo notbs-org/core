@@ -12,6 +12,7 @@ nabs-assistant-tools.workspace = true
 axum = "=0.8.9"
 nabs-article-catalog = { workspace = true, features = ["hyper-transport"] }
 nabs-identity.workspace = true
+nabs-record-tags.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }
 nabs-service-runtime.workspace = true
 nabs-values.workspace = true

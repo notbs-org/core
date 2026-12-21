@@ -4,6 +4,7 @@ members = [
     "crates/nabs-assistant-tools",
     "crates/nabs-booking-batch",
     "crates/nabs-record-file",
+    "crates/nabs-record-tags",
     "crates/nabs-model-adapter",
     "crates/nabs-spreadsheet",
     "services/master-data",
@@ -33,6 +34,7 @@ nabs-article-code = { path = "crates/nabs-article-code", version = "0.1.0" }
 nabs-assistant-tools = { path = "crates/nabs-assistant-tools", version = "0.1.0" }
 nabs-booking-batch = { path = "crates/nabs-booking-batch", version = "0.1.0" }
 nabs-record-file = { path = "crates/nabs-record-file", version = "0.1.0" }
+nabs-record-tags = { path = "crates/nabs-record-tags", version = "0.1.0" }
 nabs-spreadsheet = { path = "crates/nabs-spreadsheet", version = "0.1.0" }
 nabs-article-catalog = { path = "services/master-data/client/article", version = "0.1.0" }
 nabs-identity = { git = "https://github.com/notbs-org/sdk", rev = "ccf0fee028d8263c3cf154a2e6d43eedf1eb99d6", version = "0.1.0" }

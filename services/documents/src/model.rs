@@ -386,6 +386,9 @@ pub(crate) struct DocumentView {
     pub(crate) references: Vec<EntityView>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
+    /// The document's tags, on reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tags: Option<Vec<String>>,
 }
 
 impl From<&DocumentRecord> for DocumentView {
@@ -416,6 +419,7 @@ impl From<&DocumentRecord> for DocumentView {
                 .collect(),
             created_at: rfc3339(record.created_at),
             updated_at: rfc3339(record.updated_at),
+            tags: None,
         }
     }
 }

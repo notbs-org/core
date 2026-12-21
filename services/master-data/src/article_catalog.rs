@@ -91,6 +91,8 @@ struct Filters {
     standard_reference: Option<String>,
     has_image: Option<bool>,
     has_replacement: Option<bool>,
+    /// Only Articles carrying this tag (any case).
+    tag: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +198,7 @@ struct Item {
     revision: u32,
     management: crate::article_management::Summary,
     primary_image: Option<crate::article_images::PrimaryImage>,
+    tags: Vec<String>,
 }
 
 fn invalid(detail: &'static str) -> Response {
@@ -221,10 +224,20 @@ async fn catalog(
             return problem(status, "Invalid Article catalog request");
         }
     };
-    let filter = match filter_document(&request.filters) {
+    let mut filter = match filter_document(&request.filters) {
         Ok(filter) => filter,
         Err(detail) => return invalid(detail),
     };
+    if let Some(tag) = &request.filters.tag {
+        match store
+            .article_tags()
+            .tagged(scope.tenant, scope.organization, tag)
+            .await
+        {
+            Ok(ids) => filter.insert("_id", doc! { "$in": ids }),
+            Err(error) => return unavailable("article_catalog", error),
+        };
+    }
     let Request {
         query,
         classification,
@@ -300,11 +313,20 @@ async fn with_primary_images(
         .filter_map(|hit| hit.management.as_ref()?.primary_image_id.clone())
         .collect();
     let mut images = primary_images(store, scope, &wanted).await?;
+    let mut tags = store
+        .article_tags()
+        .of(
+            scope.tenant,
+            scope.organization,
+            page.items.iter().map(|hit| hit.article.id.to_string()),
+        )
+        .await?;
     let items = page
         .items
         .into_iter()
         .map(|hit| Item {
             primary_image: images.remove(&hit.article.id),
+            tags: tags.remove(&hit.article.id.to_string()).unwrap_or_default(),
             id: hit.article.id,
             sku: hit.article.sku,
             name: hit.article.name,

@@ -37,6 +37,7 @@ pub(crate) struct Store {
     directory_cursors: Collection<Document>,
     pub(crate) index_jobs: Collection<IndexJob>,
     pub(crate) chunks: Collection<ChunkRecord>,
+    pub(crate) tags: nabs_record_tags::RecordTags,
     ping: Arc<mongo::Ping>,
 }
 
@@ -88,7 +89,9 @@ impl Store {
         let mut options = ClientOptions::parse(uri).await?;
         options.server_selection_timeout = Some(Duration::from_secs(5));
         let database = Client::with_options(options)?.database("documents");
+        let tags = nabs_record_tags::RecordTags::open(&database, "document").await?;
         let store = Self {
+            tags,
             documents: database.collection("documents"),
             versions: database.collection("document_versions"),
             uploads: database.collection("document_uploads"),

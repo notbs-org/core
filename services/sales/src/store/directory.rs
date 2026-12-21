@@ -43,6 +43,8 @@ const PARTIAL: Fields = Fields {
 };
 
 pub(crate) enum Filter {
+    /// Orders with one of these IDs, such as the orders carrying a tag.
+    Ids(Vec<String>),
     Number(String),
     OrderId(Uuid),
     CustomerId(Uuid),
@@ -143,6 +145,17 @@ impl CombinedEntry {
         }
     }
 
+    pub(crate) fn id(&self) -> Uuid {
+        self.rest_position().0
+    }
+
+    pub(crate) fn set_tags(&mut self, tags: Vec<String>) {
+        match self {
+            Self::Legacy { order, .. } => order.set_tags(tags),
+            Self::PartialDelivery { order, .. } => order.tags = Some(tags),
+        }
+    }
+
     fn rest_position(&self) -> (Uuid, Kind) {
         match self {
             Self::Legacy { order, .. } => (order.id(), Kind::Legacy),
@@ -199,6 +212,7 @@ impl Fields {
                 query.insert(self.number, doc! { "$eq": value, "$type": "string" })
             }
             Some(Filter::OrderId(value)) => query.insert(self.id, value.to_string()),
+            Some(Filter::Ids(ids)) => query.insert(self.id, doc! { "$in": ids }),
             Some(Filter::CustomerId(value)) => query.insert(self.customer_id, value.to_string()),
             Some(Filter::CustomerCode(value)) => query.insert(self.customer_code, value),
             Some(Filter::Sku(value)) => match self.sku {

@@ -41,6 +41,7 @@ pub(crate) fn router(
         .merge(crate::assistant_tools::routes(&auth))
         .merge(crate::company_profile::routes(&auth))
         .merge(crate::imports::routes(&auth))
+        .merge(crate::tags::routes(&auth))
         .merge(article_catalog::routes(&auth))
         .merge(identity_directory::routes(&auth, session.clone(), users))
         .merge(crate::article_substitution::routes(&auth))
@@ -318,6 +319,9 @@ pub(crate) struct ArticleView {
     commercial: Option<crate::article_commercial::Commercial>,
     #[serde(skip_serializing_if = "Option::is_none")]
     current_version: Option<crate::domain::CurrentVersion>,
+    /// Present on reads; command responses leave it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
 }
 
 impl From<Article> for ArticleView {
@@ -334,6 +338,7 @@ impl From<Article> for ArticleView {
             name: article.name,
             commercial: article.commercial,
             current_version: article.current_version,
+            tags: None,
         }
     }
 }
@@ -399,7 +404,21 @@ async fn find(
     let Ok(id) = Uuid::parse_str(&id) else {
         return problem(StatusCode::BAD_REQUEST, "Invalid article ID");
     };
-    article_response(store.get(scope, id).await, "find_article")
+    let article = match store.get(scope, id).await {
+        Ok(Some(article)) => article,
+        Ok(None) => return problem(StatusCode::NOT_FOUND, "Article not found"),
+        Err(error) => return unavailable("find_article", error),
+    };
+    let mut view = ArticleView::from(article);
+    match store
+        .article_tags()
+        .one(scope.tenant, scope.organization, &id.to_string())
+        .await
+    {
+        Ok(tags) => view.tags = Some(tags),
+        Err(error) => return unavailable("find_article", error),
+    }
+    Json(view).into_response()
 }
 
 async fn check_document_attachment(

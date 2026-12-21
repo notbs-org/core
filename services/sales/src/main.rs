@@ -12,6 +12,7 @@ mod refusal;
 mod shipment;
 mod stage;
 mod store;
+mod tags;
 mod timeline;
 
 use axum::{
@@ -239,7 +240,19 @@ async fn order_read(
         None
     };
     let billed = order.billed_shipments().to_vec();
-    Ok(Json(order.view().with_billing(&billed, invoices)))
+    let tags = app
+        .orders
+        .order_tags()
+        .one(
+            scope.tenant,
+            scope.organization,
+            &order.draft.id.to_string(),
+        )
+        .await
+        .map_err(storage)?;
+    Ok(Json(
+        order.view().with_billing(&billed, invoices).with_tags(tags),
+    ))
 }
 
 async fn check_order_document_attachment(
@@ -358,6 +371,7 @@ async fn serve() -> io::Result<()> {
             get(directory::combined),
         )
         .merge(quotation::router())
+        .merge(tags::router())
         .merge(store::partial::router())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(refusal::explain))

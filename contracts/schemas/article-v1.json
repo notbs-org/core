@@ -14,6 +14,7 @@
     "sku": { "$ref": "register-article-v1.json#/properties/sku" },
     "name": { "$ref": "register-article-v1.json#/properties/name" },
     "commercial": { "$ref": "article-commercial-v1.json" },
+    "tags": { "$ref": "record-tags-v1.json#/$defs/Tags", "description": "Present on reads, absent in command responses." },
     "current_version": {
       "description": "The highest numbered release and its current use.",
       "type": "object",

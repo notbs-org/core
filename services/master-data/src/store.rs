@@ -28,6 +28,8 @@ pub(crate) struct Store {
     outbox: Collection<Document>,
     images: Option<Arc<ObjectStorage>>,
     documents: Option<Arc<crate::company_profile::Documents>>,
+    article_tags: nabs_record_tags::RecordTags,
+    partner_tags: nabs_record_tags::RecordTags,
 }
 
 pub(crate) enum InsertError {
@@ -47,6 +49,38 @@ impl Store {
 
     pub(crate) fn articles(&self) -> &Collection<Article> {
         &self.articles
+    }
+
+    pub(crate) fn article_tags(&self) -> &nabs_record_tags::RecordTags {
+        &self.article_tags
+    }
+
+    pub(crate) fn partner_tags(&self) -> &nabs_record_tags::RecordTags {
+        &self.partner_tags
+    }
+
+    /// The ids among `ids` of Articles in the scope.
+    pub(crate) async fn existing_articles(
+        &self,
+        scope: Scope,
+        ids: Vec<String>,
+    ) -> mongodb::error::Result<Vec<String>> {
+        let mut selector = Self::scope_selector(scope);
+        selector.insert("_id", doc! { "$in": ids });
+        let mut cursor = self
+            .articles
+            .clone_with_type::<Document>()
+            .find(selector)
+            .projection(doc! { "_id": 1 })
+            .max_time(ARTICLE_LOOKUP_MAX_TIME)
+            .await?;
+        let mut found = Vec::new();
+        while cursor.advance().await? {
+            if let Ok(id) = cursor.deserialize_current()?.get_str("_id") {
+                found.push(id.to_owned());
+            }
+        }
+        Ok(found)
     }
 
     pub(crate) fn outbox(&self) -> &Collection<Document> {
@@ -142,12 +176,17 @@ impl Store {
             )
             .await?;
         crate::article_catalog::ensure_indexes(&articles).await?;
+        crate::tags::ensure_index(&database).await?;
+        let article_tags = nabs_record_tags::RecordTags::open(&database, "article").await?;
+        let partner_tags = nabs_record_tags::RecordTags::open(&database, "partner").await?;
         let store = Self {
             database,
             articles,
             outbox,
             images: None,
             documents: None,
+            article_tags,
+            partner_tags,
         };
         Ok(store)
     }

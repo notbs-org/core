@@ -13,6 +13,7 @@ nabs-booking-batch.workspace = true
 axum = "=0.8.9"
 base64 = "=0.22.1"
 nabs-identity.workspace = true
+nabs-record-tags.workspace = true
 nabs-letter.workspace = true
 nabs-messaging.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }

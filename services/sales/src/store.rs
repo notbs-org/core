@@ -626,6 +626,8 @@ pub(crate) struct Store {
     quotations: Collection<quotation::SavedQuotation>,
     quotation_sequences: Collection<Sequence>,
     letterheads: Collection<letterhead::SavedLetterhead>,
+    order_tags: nabs_record_tags::RecordTags,
+    quotation_tags: nabs_record_tags::RecordTags,
 }
 
 #[derive(Deserialize)]
@@ -701,6 +703,8 @@ impl Store {
         );
         let (quotations, quotation_sequences) = quotation::open(&db).await?;
         let letterheads = letterhead::open(&db).await?;
+        let order_tags = nabs_record_tags::RecordTags::open(&db, "order").await?;
+        let quotation_tags = nabs_record_tags::RecordTags::open(&db, "quotation").await?;
         Ok(Self {
             db,
             orders,
@@ -708,7 +712,86 @@ impl Store {
             quotations,
             quotation_sequences,
             letterheads,
+            order_tags,
+            quotation_tags,
         })
+    }
+
+    /// Tags of orders, with and without partial delivery.
+    pub(crate) fn order_tags(&self) -> &nabs_record_tags::RecordTags {
+        &self.order_tags
+    }
+
+    pub(crate) fn quotation_tags(&self) -> &nabs_record_tags::RecordTags {
+        &self.quotation_tags
+    }
+
+    /// The ids among `ids` of orders in the scope, with or without partial delivery.
+    pub(crate) async fn existing_orders(
+        &self,
+        scope: Scope,
+        ids: Vec<String>,
+    ) -> Result<Vec<String>, Error> {
+        let mut found = Vec::new();
+        let mut filter = scoped(scope);
+        filter.insert("draft.id", doc! { "$in": &ids });
+        let mut cursor = self
+            .orders
+            .clone_with_type::<Document>()
+            .find(filter)
+            .projection(doc! { "_id": 0, "draft.id": 1 })
+            .await?;
+        while cursor.advance().await? {
+            if let Ok(id) = cursor
+                .deserialize_current()?
+                .get_document("draft")
+                .and_then(|draft| draft.get_str("id"))
+            {
+                found.push(id.to_owned());
+            }
+        }
+        let mut cursor = partial::collection(&self.db)
+            .clone_with_type::<Document>()
+            .find(doc! {
+                "_id.tenant_id": scope.tenant.to_string(),
+                "_id.organization_id": scope.organization.to_string(),
+                "_id.id": { "$in": &ids },
+            })
+            .projection(doc! { "_id.id": 1 })
+            .await?;
+        while cursor.advance().await? {
+            if let Ok(id) = cursor
+                .deserialize_current()?
+                .get_document("_id")
+                .and_then(|key| key.get_str("id"))
+            {
+                found.push(id.to_owned());
+            }
+        }
+        Ok(found)
+    }
+
+    /// The ids among `ids` of quotations in the scope.
+    pub(crate) async fn existing_quotations(
+        &self,
+        scope: Scope,
+        ids: Vec<String>,
+    ) -> Result<Vec<String>, Error> {
+        let mut filter = scoped(scope);
+        filter.insert("id", doc! { "$in": ids });
+        let mut cursor = self
+            .quotations
+            .clone_with_type::<Document>()
+            .find(filter)
+            .projection(doc! { "_id": 0, "id": 1 })
+            .await?;
+        let mut found = Vec::new();
+        while cursor.advance().await? {
+            if let Ok(id) = cursor.deserialize_current()?.get_str("id") {
+                found.push(id.to_owned());
+            }
+        }
+        Ok(found)
     }
 
     pub(crate) fn database(&self) -> &Database {

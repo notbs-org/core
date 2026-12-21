@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.32.0
+  version: 1.33.0
   description: Save non-binding manual drafts, read shortage proposals, save non-binding terms, record configured budget approval stages and explicitly issue local purchase records. This API does not contact suppliers, reserve budget balances or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -1190,6 +1190,7 @@ paths:
         - { in: query, name: overdue, schema: { type: boolean, default: false } }
         - { in: query, name: unconfirmed, schema: { type: boolean, default: false } }
         - { in: query, name: purchase_order_number, schema: { $ref: '#/components/schemas/PurchaseOrderNumber' } }
+        - { in: query, name: tag, schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' } }
         - { in: query, name: after, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
       responses:
@@ -1561,6 +1562,30 @@ paths:
         '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '409': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/order-purchase-orders:tag:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    post:
+      operationId: tagOrderPurchaseOrders
+      description: Requires procurement.purchase-order.read and procurement.tag.assign. Adds and removes tags on purchase orders raised for Sales orders and for stock, by purchase order ID; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { description: Invalid JSON or scope }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing permission in this scope }
+        '404': { description: A named record does not exist in this scope or is not readable }
+        '422': { description: Invalid tag or too many tags }
+        '503': { description: Storage unavailable }
   /v1/assistant/tools:
     get:
       operationId: listAssistantToolsProcurement
@@ -3643,6 +3668,7 @@ components:
                  cancellation]
       properties:
         purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On the reads of orders, absent in command responses. }
         letterhead_revision:
           type: integer
           minimum: 1

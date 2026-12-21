@@ -674,6 +674,7 @@ mod tests {
             .collect();
         PurchaseOrder {
             purchase_order_id: Uuid::from_u128(42),
+            tags: None,
             purchase_order_number: Some("PO-00000042".into()),
             sales_order_id: None,
             revision: 3,

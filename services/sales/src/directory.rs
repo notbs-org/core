@@ -10,6 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -21,6 +22,8 @@ pub(crate) struct Search<C> {
     customer_id: Option<Uuid>,
     customer_code: Option<String>,
     sku: Option<String>,
+    /// Orders carrying this tag (any case); like the other filters, alone.
+    tag: Option<String>,
     after: Option<C>,
     limit: Option<u8>,
 }
@@ -44,6 +47,25 @@ impl<C> Search<C> {
             return Err(StatusCode::BAD_REQUEST);
         }
         Ok(usize::from(limit))
+    }
+
+    /// The filter, with a tag read as the IDs of the orders carrying it.
+    async fn resolve(mut self, app: &Sales, scope: Scope) -> Result<Option<Filter>, StatusCode> {
+        let tag = self.tag.take();
+        let filter = self.filter()?;
+        let Some(tag) = tag else {
+            return Ok(filter);
+        };
+        if filter.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let ids = app
+            .orders
+            .order_tags()
+            .tagged(scope.tenant, scope.organization, &tag)
+            .await
+            .map_err(storage)?;
+        Ok(Some(Filter::Ids(ids)))
     }
 
     fn filter(self) -> Result<Option<Filter>, StatusCode> {
@@ -99,11 +121,26 @@ pub(crate) async fn list(
     if after.is_some_and(|id| id.is_nil()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let (items, next_after) = app
+    let filter = query.resolve(&app, scope).await?;
+    let (mut items, next_after) = app
         .orders
-        .directory(scope, query.filter()?, after, limit)
+        .directory(scope, filter, after, limit)
         .await
         .map_err(storage)?;
+    let mut tags = app
+        .orders
+        .order_tags()
+        .of(
+            scope.tenant,
+            scope.organization,
+            items.iter().map(|item| item.order.id().to_string()),
+        )
+        .await
+        .map_err(storage)?;
+    for item in &mut items {
+        let id = item.order.id().to_string();
+        item.order.set_tags(tags.remove(&id).unwrap_or_default());
+    }
     Ok(Json(Page { items, next_after }))
 }
 
@@ -120,7 +157,7 @@ pub(crate) async fn combined(
         .as_deref()
         .map(|value| Cursor::parse(value).ok_or(StatusCode::BAD_REQUEST))
         .transpose()?;
-    let filter = query.filter()?;
+    let filter = query.resolve(&app, scope).await?;
     if after.is_some() && matches!(filter, Some(Filter::Number(_))) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -131,11 +168,27 @@ pub(crate) async fn combined(
         .await
         .map_err(storage)?;
     match read {
-        CombinedRead::Page { items, next } => Ok(Json(CombinedPage {
-            items,
-            next_after: next.map(|cursor| cursor.to_string()),
-        })
-        .into_response()),
+        CombinedRead::Page { mut items, next } => {
+            let mut tags = app
+                .orders
+                .order_tags()
+                .of(
+                    scope.tenant,
+                    scope.organization,
+                    items.iter().map(|item| item.id().to_string()),
+                )
+                .await
+                .map_err(storage)?;
+            for item in &mut items {
+                let id = item.id().to_string();
+                item.set_tags(tags.remove(&id).unwrap_or_default());
+            }
+            Ok(Json(CombinedPage {
+                items,
+                next_after: next.map(|cursor| cursor.to_string()),
+            })
+            .into_response())
+        }
         CombinedRead::AmbiguousNumber => Ok((
             StatusCode::CONFLICT,
             Json(serde_json::json!({"code": "ambiguous_order_number"})),

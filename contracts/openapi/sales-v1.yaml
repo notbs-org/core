@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.20.0
+  version: 4.21.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA) or per hour, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped and are marked done in Sales instead. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -356,6 +356,9 @@ paths:
           name: pending
           description: 'Quotations waiting for a step: issue (drafts) or convert (accepted, no order yet). Not together with a number filter.'
           schema: { type: string, enum: [issue, convert] }
+        - in: query
+          name: tag
+          schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
         - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 50, default: 25 }
@@ -1075,6 +1078,9 @@ paths:
           name: sku
           schema: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
         - in: query
+          name: tag
+          schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
+        - in: query
           name: after
           schema: { $ref: '#/components/schemas/DirectoryUuid' }
         - in: query
@@ -1133,6 +1139,9 @@ paths:
           name: sku
           schema: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
         - in: query
+          name: tag
+          schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
+        - in: query
           name: after
           description: The previous page's next_after. Omit for order_number lookups.
           schema: { $ref: '#/components/schemas/CombinedDirectoryCursor' }
@@ -1170,6 +1179,54 @@ paths:
                 required: [code]
                 properties:
                   code: { const: ambiguous_order_number }
+        '503': { description: Storage unavailable }
+  /v1/sales/quotations:tag:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: tagSalesQuotations
+      description: Requires sales.tag.assign. Adds and removes tags on quotations by ID; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { description: Invalid JSON or scope }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: A named record does not exist in this scope }
+        '422': { description: Invalid tag or too many tags }
+        '503': { description: Storage unavailable }
+  /v1/sales/orders:tag:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: tagSalesOrders
+      description: Requires sales.tag.assign. Adds and removes tags on orders, with or without partial delivery by ID; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { description: Invalid JSON or scope }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: A named record does not exist in this scope }
+        '422': { description: Invalid tag or too many tags }
         '503': { description: Storage unavailable }
   /v1/assistant/tools:
     get:
@@ -1541,6 +1598,7 @@ components:
           $ref: '#/components/schemas/Money'
         order_number: { $ref: '#/components/schemas/OrderNumber' }
         confirmed_at: { type: string, format: date-time }
+        tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On the order read and the combined directory. }
       if:
         properties:
           status: { const: confirmed }
@@ -1741,6 +1799,7 @@ components:
         updated_at: { type: string, format: date-time }
         offer: { $ref: '#/components/schemas/QuotationOffer' }
         quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
+        tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On reads, absent in command responses. }
         issued_at: { type: string, format: date-time }
         issued_by: { $ref: '#/components/schemas/DirectoryUuid' }
         issued_by_name: { $ref: '#/components/schemas/ActorName' }
@@ -1911,6 +1970,7 @@ components:
           description: Delivery notes already billed on an invoice, on the order read and the directories; absent when none.
           type: array
           items: { type: string, format: uuid }
+        tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On the order read and the directories. }
         invoices:
           description: The order's invoices, oldest first. Only on the order read, and only for callers who also hold sales.invoice.read.
           type: array

@@ -41,6 +41,8 @@ pub(crate) struct DirectoryQuery {
     sort: Option<String>,
     limit: Option<i64>,
     cursor: Option<String>,
+    /// Only documents carrying this tag (any case).
+    tag: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,6 +153,15 @@ pub(crate) async fn directory(
     if let Some(media_type) = &query.media_type {
         filter.insert("current.media_type", media_type);
     }
+    if let Some(tag) = &query.tag {
+        let ids = app
+            .store
+            .tags
+            .tagged(scope.tenant, scope.organization, tag)
+            .await
+            .map_err(db_error)?;
+        filter.insert("_id", doc! { "$in": ids });
+    }
     if !all.is_empty() {
         filter.insert("$and", all);
     }
@@ -228,6 +239,20 @@ pub(crate) async fn directory(
     })
     .await
     .map_err(|_| unavailable())??;
+    let mut visible = visible;
+    let mut tags = app
+        .store
+        .tags
+        .of(
+            scope.tenant,
+            scope.organization,
+            visible.iter().map(|view| view.document_id.clone()),
+        )
+        .await
+        .map_err(db_error)?;
+    for view in &mut visible {
+        view.tags = Some(tags.remove(&view.document_id).unwrap_or_default());
+    }
     let next_cursor = match position {
         Some(position) => Some(
             app.store
@@ -265,7 +290,40 @@ pub(crate) async fn get_document(
     headers: HeaderMap,
 ) -> Reply {
     let record = load(&app, &headers, scope, &id).await?;
-    Ok(json(StatusCode::OK, &DocumentView::from(&record)))
+    let mut view = DocumentView::from(&record);
+    view.tags = Some(
+        app.store
+            .tags
+            .one(scope.tenant, scope.organization, &record.id)
+            .await
+            .map_err(db_error)?,
+    );
+    Ok(json(StatusCode::OK, &view))
+}
+
+/// Adds and removes tags on documents the caller may read.
+pub(crate) async fn tag(
+    State(app): State<App>,
+    Extension(scope): Extension<Scope>,
+    headers: HeaderMap,
+    body: Result<axum::Json<nabs_record_tags::TagChange>, axum::extract::rejection::JsonRejection>,
+) -> axum::response::Response {
+    nabs_record_tags::tag(
+        &app.store.tags,
+        scope.tenant,
+        scope.organization,
+        body,
+        |ids| async {
+            let mut found = Vec::new();
+            for id in ids {
+                if let Ok(record) = load(&app, &headers, scope, &id).await {
+                    found.push(record.id);
+                }
+            }
+            Ok(found)
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize)]

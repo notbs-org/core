@@ -117,6 +117,7 @@ impl SavedQuotation {
                 converted_by: saved.converted_by,
                 converted_by_name: saved.converted_by_name,
             }),
+            tags: None,
         })
     }
 
@@ -277,6 +278,7 @@ impl SavedQuotation {
                 issuance: None,
                 decision: None,
                 conversion: None,
+                tags: None,
             }
         })
     }
@@ -421,8 +423,13 @@ impl Store {
         limit: usize,
         number: Option<NumberFilter>,
         customer: Option<Uuid>,
+        ids: Option<Vec<String>>,
     ) -> Result<(Vec<Quotation>, Option<Uuid>), Error> {
         let mut filter = scoped(scope);
+        let mut by_id = Document::new();
+        if let Some(ids) = ids {
+            by_id.insert("$in", ids);
+        }
         if let Some(customer) = customer {
             filter.insert("offer.customer.id", customer.to_string());
         }
@@ -447,7 +454,10 @@ impl Store {
             None => {}
         }
         if let Some(after) = after {
-            filter.insert("id", doc! { "$gt": after.to_string() });
+            by_id.insert("$gt", after.to_string());
+        }
+        if !by_id.is_empty() {
+            filter.insert("id", by_id);
         }
         let mut cursor = self
             .quotations

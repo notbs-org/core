@@ -59,6 +59,11 @@ fn article_search() -> Spec {
             Param::new("skus", ParamType::Texts, "Only these SKUs"),
             Param::new("kind", ParamType::Choice, "Only articles of this kind").choices(&KINDS),
             Param::new(
+                "tag",
+                ParamType::Text,
+                "Only articles carrying this tag (Schlagwort), such as Ersatzteil",
+            ),
+            Param::new(
                 "sort",
                 ParamType::Choice,
                 "Sort key (default sku); prices by currency, missing prices last",
@@ -83,6 +88,7 @@ fn article_search() -> Spec {
             Column::new("kind", "Kind", ColumnType::Text),
             Column::new("sales_price", "Sales price", ColumnType::Money),
             Column::new("purchase_price", "Purchase price", ColumnType::Money),
+            Column::new("tags", "Tags", ColumnType::Text),
             Column::new("article_id", "Article ID", ColumnType::Id),
         ],
     }
@@ -367,6 +373,13 @@ async fn search(
     if let Some(kind) = arguments.get("kind").and_then(Value::as_str) {
         filter.insert("commercial.kind", kind);
     }
+    if let Some(tag) = arguments.get("tag").and_then(Value::as_str) {
+        let ids = store
+            .article_tags()
+            .tagged(scope.tenant, scope.organization, tag)
+            .await?;
+        filter.insert("_id", doc! { "$in": ids });
+    }
     let name = arguments
         .get("name_contains")
         .and_then(Value::as_str)
@@ -408,12 +421,25 @@ async fn search(
         }
     }
     articles.sort_unstable_by(compare);
+    articles.truncate(limit);
+    let tags = store
+        .article_tags()
+        .of(
+            scope.tenant,
+            scope.organization,
+            articles.iter().map(|article| article.id.to_string()),
+        )
+        .await?;
     let rows = articles
         .iter()
-        .take(limit)
         .map(|article| {
             let facts = article.commercial.as_ref().map(|c| &c.facts);
+            let tags = tags
+                .get(&article.id.to_string())
+                .filter(|tags| !tags.is_empty())
+                .map(|tags| tags.join(", "));
             row(json!({
+                "tags": tags,
                 "article_id": article.id,
                 "sku": article.sku,
                 "name": article.name,

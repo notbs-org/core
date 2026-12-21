@@ -313,6 +313,12 @@ pub(crate) fn router(app: App) -> Router {
             get(d::directory).route_layer(guard("documents.document.read")),
         )
         .route(
+            "/v1/documents:tag",
+            post(d::tag)
+                .route_layer(guard("documents.tag.assign"))
+                .route_layer(guard("documents.document.read")),
+        )
+        .route(
             "/v1/documents/{id}",
             get(d::get_document)
                 .route_layer(guard("documents.document.read"))

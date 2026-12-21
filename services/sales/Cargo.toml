@@ -12,6 +12,7 @@ nabs-assistant-tools.workspace = true
 nabs-booking-batch.workspace = true
 axum = "=0.8.9"
 nabs-identity.workspace = true
+nabs-record-tags.workspace = true
 nabs-messaging.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }
 nabs-partner-catalog.workspace = true

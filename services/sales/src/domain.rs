@@ -437,11 +437,23 @@ pub(crate) struct OrderView {
     /// The order's invoices, for callers who may read invoices.
     #[serde(skip_serializing_if = "Option::is_none")]
     invoices: Option<Vec<payment::Item>>,
+    /// The order's tags, on reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
 }
 
 impl OrderView {
     pub(crate) fn id(&self) -> Uuid {
         self.order.id
+    }
+
+    pub(crate) fn with_tags(mut self, tags: Vec<String>) -> Self {
+        self.tags = Some(tags);
+        self
+    }
+
+    pub(crate) fn set_tags(&mut self, tags: Vec<String>) {
+        self.tags = Some(tags);
     }
 
     pub(crate) fn with_number(mut self, number: Option<String>) -> Self {
@@ -784,6 +796,7 @@ impl Draft {
             fulfillment: None,
             billed_shipment_ids: Vec::new(),
             invoices: None,
+            tags: None,
         }
     }
 }

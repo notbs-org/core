@@ -282,6 +282,9 @@ pub(crate) struct PurchaseOrder {
     pub letterhead_revision: Option<u32>,
     #[serde(skip)]
     pub supplier_address: Option<PostalAddress>,
+    /// The order's tags, on reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// Where an order's due date comes from.
@@ -392,6 +395,7 @@ impl Record {
             })
             .collect();
         Ok(PurchaseOrder {
+            tags: None,
             purchase_order_id: self.purchase_order_id,
             purchase_order_number: self.issued.as_ref().map(|issued| issued.number.clone()),
             letterhead_revision: self
@@ -583,6 +587,8 @@ pub(crate) struct Selection {
     pub overdue: bool,
     pub unconfirmed: bool,
     pub purchase_order_number: Option<String>,
+    /// Only these orders, such as the ones carrying a tag.
+    pub ids: Option<Vec<String>>,
     pub after: Option<Uuid>,
     pub limit: usize,
 }
@@ -695,6 +701,7 @@ impl Pending {
 pub(crate) struct Store {
     orders: Collection<Record>,
     commands: Collection<Receipt>,
+    tags: nabs_record_tags::RecordTags,
 }
 
 type Tx<T> = Result<T, TransactionError<Failure>>;
@@ -730,10 +737,68 @@ impl Store {
             .map_err(|_| {
                 io::Error::other("Cannot initialize Procurement order purchase commands")
             })?;
+        let tags = nabs_record_tags::RecordTags::open(db, "purchase_order")
+            .await
+            .map_err(|_| io::Error::other("Cannot initialize Procurement purchase order tags"))?;
         Ok(Self {
             orders,
             commands: db.collection_with_options(COMMANDS, majority_collection()),
+            tags,
         })
+    }
+
+    pub(crate) fn tags(&self) -> &nabs_record_tags::RecordTags {
+        &self.tags
+    }
+
+    /// Adds each order's tags with one read.
+    pub(crate) async fn with_tags(
+        &self,
+        scope: Scope,
+        orders: &mut [PurchaseOrder],
+    ) -> Result<(), Failure> {
+        let mut tags = self
+            .tags
+            .of(
+                scope.tenant_id,
+                scope.organization_id,
+                orders
+                    .iter()
+                    .map(|order| order.purchase_order_id.to_string()),
+            )
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        for order in orders {
+            order.tags = Some(
+                tags.remove(&order.purchase_order_id.to_string())
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The ids among `ids` of purchase orders in the scope.
+    pub(crate) async fn existing(
+        &self,
+        scope: Scope,
+        ids: Vec<String>,
+    ) -> mongodb::error::Result<Vec<String>> {
+        let mut filter = scoped(scope);
+        filter.insert("_id", doc! {"$in": ids});
+        let mut cursor = self
+            .orders
+            .clone_with_type::<Document>()
+            .find(filter)
+            .projection(doc! {"_id": 1})
+            .max_time(DB_TIMEOUT)
+            .await?;
+        let mut found = Vec::new();
+        while cursor.advance().await? {
+            if let Ok(id) = cursor.deserialize_current()?.get_str("_id") {
+                found.push(id.to_owned());
+            }
+        }
+        Ok(found)
     }
 
     fn open_filter(scope: Scope, sales_order_id: Uuid) -> Document {
@@ -1156,8 +1221,15 @@ impl Store {
                 bson::to_bson(&state).map_err(|_| Failure::Unavailable)?,
             );
         }
+        let mut by_id = Document::new();
+        if let Some(ids) = &selection.ids {
+            by_id.insert("$in", ids);
+        }
         if let Some(after) = selection.after {
-            filter.insert("_id", doc! {"$gt": after.to_string()});
+            by_id.insert("$gt", after.to_string());
+        }
+        if !by_id.is_empty() {
+            filter.insert("_id", by_id);
         }
         let records: Vec<Record> = self
             .orders

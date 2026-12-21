@@ -21,6 +21,7 @@ mod session;
 mod store;
 mod supplier_catalog;
 mod supplier_price_preview;
+mod tags;
 mod units;
 
 use nabs_service_runtime::{config, lifecycle::ShutdownSignal, mongo};

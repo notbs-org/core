@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.14.0
+  version: 1.15.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -189,6 +189,7 @@ paths:
         - { in: query, name: after_key, schema: { type: string } }
         - { in: query, name: after_sku, schema: { type: string } }
         - { in: query, name: after_revision, schema: { type: string } }
+        - { in: query, name: tag, description: Only products carrying this tag, schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' } }
       responses:
         '200':
           description: One page; next_after is null on the last page.
@@ -861,6 +862,30 @@ paths:
         '415': { description: Expected application/json }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Inventory or assembly orders unavailable; retry with the same command_id }
+  /v1/manufacturing/boms:tag:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: tagBoms
+      description: Requires manufacturing.plan.read and manufacturing.tag.assign. Adds and removes tags on products with a BOM; ids are SKUs and the tags hold for all their revisions; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { description: Invalid JSON or scope }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing permission in this scope }
+        '404': { description: A named record does not exist in this scope or is not readable }
+        '422': { description: Invalid tag or too many tags }
+        '503': { description: Storage unavailable }
   /v1/assistant/tools:
     get:
       operationId: listAssistantToolsManufacturing
@@ -1409,6 +1434,7 @@ components:
                 required: [usage]
                 properties:
                   usage: { type: string, enum: [subassembly, top_level] }
+                  tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: The product's tags, shared by its revisions. }
         next_after:
           oneOf:
             - { type: 'null' }
@@ -1465,6 +1491,7 @@ components:
             article_status: { type: string, const: unavailable }
             warnings: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
             origin: { $ref: '#/components/schemas/BomOrigin' }
+            tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: The product's tags on the detail read. }
     BomImportPart:
       type: object
       additionalProperties: false

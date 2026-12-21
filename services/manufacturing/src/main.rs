@@ -53,6 +53,7 @@ struct App {
     measured_runs: measured_run::Records,
     assembly: assembly::Records,
     settings: Collection<settings::Saved>,
+    bom_tags: nabs_record_tags::RecordTags,
 }
 
 #[tokio::main]
@@ -99,6 +100,9 @@ async fn serve(database: Database) -> io::Result<()> {
     structure::import::ensure_index(&imports)
         .await
         .map_err(storage_failure)?;
+    let bom_tags = nabs_record_tags::RecordTags::open(&database, "bom")
+        .await
+        .map_err(storage_failure)?;
     let lifecycle = Lifecycle::default();
     let probe_lifecycle = lifecycle.clone();
     let ping = Arc::new(Ping::new(database));
@@ -135,6 +139,7 @@ async fn serve(database: Database) -> io::Result<()> {
             measured_runs,
             assembly,
             settings,
+            bom_tags,
         });
 
     // Keep hostname resolution and the existing fallback for non-Unicode values.

@@ -180,6 +180,9 @@ pub(crate) struct Quotation {
     pub decision: Option<CustomerDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversion: Option<ConversionView>,
+    /// The quotation's tags, on reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -280,9 +283,33 @@ async fn detail(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(
-        saved.view(OffsetDateTime::now_utc()).map_err(storage)?,
-    ))
+    let mut quotation = saved.view(OffsetDateTime::now_utc()).map_err(storage)?;
+    quotation.tags = Some(
+        app.orders
+            .quotation_tags()
+            .one(scope.tenant, scope.organization, &id.to_string())
+            .await
+            .map_err(storage)?,
+    );
+    Ok(Json(quotation))
+}
+
+/// Adds each quotation's tags with one read for the page.
+async fn with_tags(app: &Sales, scope: Scope, items: &mut [Quotation]) -> Result<(), StatusCode> {
+    let mut tags = app
+        .orders
+        .quotation_tags()
+        .of(
+            scope.tenant,
+            scope.organization,
+            items.iter().map(|item| item.id.to_string()),
+        )
+        .await
+        .map_err(storage)?;
+    for item in items {
+        item.tags = Some(tags.remove(&item.id.to_string()).unwrap_or_default());
+    }
+    Ok(())
 }
 
 async fn check_document_attachment(
@@ -314,6 +341,8 @@ struct ListQuery {
     pending: Option<Pending>,
     /// Only the quotations of this customer; combines with the other filters.
     customer_id: Option<Uuid>,
+    /// Only quotations carrying this tag (any case); combines with the other filters.
+    tag: Option<String>,
 }
 
 /// A beginning of a quotation number, `S` up to a whole `SQ-` number, case ignored; in
@@ -369,11 +398,22 @@ async fn list(
         )),
         _ => return Err(StatusCode::BAD_REQUEST),
     };
-    let (items, next_after) = app
+    let ids = match &query.tag {
+        Some(tag) => Some(
+            app.orders
+                .quotation_tags()
+                .tagged(scope.tenant, scope.organization, tag)
+                .await
+                .map_err(storage)?,
+        ),
+        None => None,
+    };
+    let (mut items, next_after) = app
         .orders
-        .quotation_page(scope, after, limit, filter, query.customer_id)
+        .quotation_page(scope, after, limit, filter, query.customer_id, ids)
         .await
         .map_err(storage)?;
+    with_tags(&app, scope, &mut items).await?;
     Ok(Json(Page { items, next_after }))
 }
 
@@ -389,9 +429,18 @@ async fn by_number(
     }
     let (items, _) = app
         .orders
-        .quotation_page(scope, None, 1, Some(NumberFilter::Exact(number)), None)
+        .quotation_page(
+            scope,
+            None,
+            1,
+            Some(NumberFilter::Exact(number)),
+            None,
+            None,
+        )
         .await
         .map_err(storage)?;
+    let mut items = items;
+    with_tags(&app, scope, &mut items).await?;
     items
         .into_iter()
         .next()

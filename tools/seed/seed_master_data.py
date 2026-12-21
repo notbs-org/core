@@ -614,6 +614,8 @@ def main(argv=None):
                         placed = [(sku, quantity // 2) for sku, quantity in sorted(plan["stock"].items())
                                   if sku in history_roles["minimum_above"]]
                         summary["history"] = history.run(history_roles, placed)
+                import demo_tags
+                summary["tagged"] = demo_tags.tag(clients, data, ids, args.profile)
     except SeedError as error:
         sys.exit(f"seed failed: {error}")
     except Exception as error:  # noqa: BLE001 - the history's own errors, reported like the seed's

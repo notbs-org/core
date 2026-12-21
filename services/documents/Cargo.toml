@@ -12,6 +12,7 @@ axum = "=0.8.9"
 base64 = "=0.22.1"
 cfb = "=0.17.0"
 nabs-identity.workspace = true
+nabs-record-tags.workspace = true
 nabs-messaging.workspace = true
 nabs-model-adapter = { version = "=0.1.0", path = "../../crates/nabs-model-adapter" }
 nabs-owner-http = { workspace = true, features = ["response-headers", "problem"] }

@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from identity_fixture import DEMO_SEED_SUBJECT, DEMO_TENANT, ORGANIZATION, OTHER_ORGANIZATION, token
 from machine_builder import SEED
@@ -95,6 +95,19 @@ def check(profile, summary):
     assert (origin["kind"], origin["cad_revision"], origin["drawing_number"]) == ("import", "C.1", "ZN-1902-000"), origin
     used = read(MANUFACTURING, "/v1/manufacturing/where-used/BG-4003?mode=direct")["items"]
     assert len(used) >= 3, used
+    # Tags: the vocabulary and a few tagged records of each kind, found by tag in any case.
+    german = profile.endswith("-de")
+    key, series, urgent = ("Stammkunde", "Serienmaschine", "Eilig") if german else (
+        "Key account", "Series machine", "Urgent")
+    assert {key, series, urgent} <= {tag["name"] for tag in read(MASTER_DATA, "/v1/tags")["items"]}
+    for origin, path, field, least in (
+            (MASTER_DATA, f"/v1/partners?{urlencode({'tag': key.upper()})}", None, 4),
+            (MANUFACTURING, f"/v1/manufacturing/boms?{urlencode({'tag': series, 'status': 'all'})}", None, 1),
+            (SALES, f"/v1/sales/order-directory/combined?{urlencode({'tag': urgent})}", "order", 1)):
+        items = read(origin, path)["items"]
+        tags = [(item[field] if field else item)["tags"] for item in items]
+        assert len(items) >= least and all(any(t.lower() in (key.lower(), series.lower(), urgent.lower())
+                                                for t in found) for found in tags), (path, items)
     return read(MASTER_DATA, "/v1/company-profile")["legal_name"]
 
 

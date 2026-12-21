@@ -18,6 +18,7 @@
       "description": "Absent if no addresses have been set. When a profile is present, billing maps to profile.address and delivery to profile.delivery_address.",
       "$ref": "partner-addresses-v1.json"
     },
-    "updated_by": { "type": "string", "format": "uuid" }
+    "updated_by": { "type": "string", "format": "uuid" },
+    "tags": { "$ref": "record-tags-v1.json#/$defs/Tags", "description": "Present on reads, absent in command responses." }
   }
 }

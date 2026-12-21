@@ -34,6 +34,8 @@ pub(super) struct ListQuery {
     after_key: Option<String>,
     after_sku: Option<String>,
     after_revision: Option<String>,
+    /// Only products carrying this tag (any case).
+    tag: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +43,7 @@ struct Item {
     #[serde(flatten)]
     summary: Summary,
     usage: &'static str,
+    tags: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -207,6 +210,10 @@ pub(super) async fn list(
         _ => return Err(invalid("after_sku and after_revision go together")),
     };
     within(async {
+        let tagged = match &params.tag {
+            Some(tag) => Some(super::tags::tagged(&app, scope, tag).await?),
+            None => None,
+        };
         let legacy_documents = recipes(&app, scope, Vec::new()).await?;
         let beyond = |document: &BomDoc| {
             after.as_ref().is_none_or(|cursor| {
@@ -227,6 +234,11 @@ pub(super) async fn list(
             legacy_documents
                 .values()
                 .filter(|document| params.sku.as_ref().is_none_or(|sku| *sku == document.sku))
+                .filter(|document| {
+                    tagged
+                        .as_ref()
+                        .is_none_or(|skus| skus.contains(&document.sku))
+                })
                 .filter(|document| {
                     params
                         .revision
@@ -256,6 +268,7 @@ pub(super) async fn list(
             order: &order,
             after: after.as_ref(),
             limit: limit + 1,
+            tagged: tagged.as_deref(),
         };
         let stored = directory_page(&app, scope, &search).await?;
         merged.extend(stored);
@@ -280,9 +293,11 @@ pub(super) async fn list(
                 .map(|(sku, _)| sku)
                 .filter(|sku| skus.contains(sku)),
         );
+        let tags = super::tags::of(&app, scope, skus.iter().cloned()).await?;
         let items = merged
             .iter()
             .map(|document| Item {
+                tags: tags.get(&document.sku).cloned().unwrap_or_default(),
                 summary: Summary::new(document, as_of),
                 usage: if pinned.contains(&document.sku) {
                     "subassembly"
@@ -305,6 +320,7 @@ struct Search<'a> {
     order: &'a Order,
     after: Option<&'a Cursor>,
     limit: usize,
+    tagged: Option<&'a [String]>,
 }
 
 async fn directory_page(
@@ -321,6 +337,7 @@ async fn directory_page(
         order,
         after,
         limit,
+        tagged,
     } = *search;
     let statuses: Vec<&str> = [(released, Status::Released), (draft, Status::Draft)]
         .into_iter()
@@ -337,6 +354,9 @@ async fn directory_page(
     }
     if let Some(needle) = needle {
         clauses.extend(needle.clauses());
+    }
+    if let Some(skus) = tagged {
+        clauses.push(doc! { "sku": { "$in": skus } });
     }
     if let Some(date) = as_of {
         clauses.push(
@@ -502,7 +522,11 @@ pub(super) async fn detail(
     } else {
         "top_level"
     };
-    let mut detail = Detail::new(&document, Some(usage), lines, Some(history));
+    let tags = super::tags::of(&app, scope, [document.sku.clone()])
+        .await?
+        .remove(&document.sku)
+        .unwrap_or_default();
+    let mut detail = Detail::new(&document, Some(usage), lines, Some(history)).with_tags(tags);
     if with_status {
         detail = detail.article_status(article_status.unwrap_or("included"));
     }

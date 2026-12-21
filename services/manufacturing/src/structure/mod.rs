@@ -15,6 +15,7 @@ pub(crate) mod model;
 pub(crate) mod plausibility;
 mod reference;
 pub(crate) mod store;
+mod tags;
 mod where_used;
 
 use crate::{App, authorize, load_record};
@@ -45,6 +46,7 @@ pub(crate) fn routes() -> Router<App> {
             "/v1/manufacturing/boms",
             get(directory::list).post(drafts::create),
         )
+        .route("/v1/manufacturing/boms:tag", post(tags::tag))
         .route(
             "/v1/manufacturing/boms:import",
             post(import::import).layer(DefaultBodyLimit::max(import::BODY)),
@@ -495,6 +497,9 @@ pub(crate) struct Detail {
     warnings: Vec<Issue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<OriginView>,
+    /// The product's tags, on reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
 }
 
 /// Where an imported draft comes from, with the import's report on the detail.
@@ -540,7 +545,13 @@ impl Detail {
                 imported_at: iso(Some(origin.imported_at)),
                 report: None,
             }),
+            tags: None,
         }
+    }
+
+    pub(crate) fn with_tags(mut self, tags: Vec<String>) -> Self {
+        self.tags = Some(tags);
+        self
     }
 
     /// Adds the report of the import that created this draft.

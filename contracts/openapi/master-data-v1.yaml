@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.18.0
+  version: 0.19.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
@@ -2034,6 +2034,9 @@ paths:
         - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 50, default: 25 }
+        - in: query
+          name: tag
+          schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
       responses:
         '200':
           description: Scoped page. Null cursor indicates the final page.
@@ -2502,6 +2505,119 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/tags:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listTags
+      description: >
+        Requires master-data.tag.read. The company's tag vocabulary (at most 500 names) in case-insensitive
+        name order, offered while tagging. Owners keep the tags of their records and accept any well-formed
+        tag; this list holds the names and colors.
+      responses:
+        '200':
+          description: The vocabulary.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/TagDefinition' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/tags/{name}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - in: path
+        name: name
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 41 }
+    put:
+      operationId: defineTag
+      description: >
+        Requires master-data.tag.define. Adds the tag to the vocabulary or sets its color; the name matches
+        regardless of case and keeps the given spelling.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                color: { oneOf: [{ $ref: '#/components/schemas/TagColor' }, { type: 'null' }] }
+      responses:
+        '200':
+          description: The saved tag.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TagDefinition' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: removeTag
+      description: Requires master-data.tag.define. Removes the tag from the vocabulary; tagged records keep it.
+      responses:
+        '204': { description: Removed or not present. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:tag:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: tagArticles
+      description: Requires master-data.tag.assign. Adds and removes tags on Articles by ID; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The Articles' tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners:tag:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: tagPartners
+      description: Requires master-data.tag.assign. Adds and removes tags on customers and suppliers by ID; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The partners' tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
   /v1/assistant/tools:
     get:
@@ -3552,6 +3668,16 @@ components:
           description: Required for standard_part; must be empty for regular.
         preferred: { type: boolean, default: false }
         reason: { type: string, minLength: 1, maxLength: 500 }
+    TagColor:
+      type: string
+      enum: [gray, red, orange, amber, green, teal, blue, violet, pink]
+    TagDefinition:
+      type: object
+      additionalProperties: false
+      required: [name, color]
+      properties:
+        name: { $ref: '../schemas/record-tags-v1.json#/$defs/Tag' }
+        color: { oneOf: [{ $ref: '#/components/schemas/TagColor' }, { type: 'null' }] }
     ArticleCatalogQuery:
       type: object
       additionalProperties: false
@@ -3579,6 +3705,7 @@ components:
             standard_reference: { type: string, maxLength: 48, description: Matches one normalized reference such as DIN 933. }
             has_image: { type: boolean }
             has_replacement: { type: boolean, description: At least one approved replacement exists. }
+            tag: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
         classification:
           type: object
           additionalProperties: false
@@ -3620,6 +3747,7 @@ components:
               sku: { type: string }
               name: { type: string }
               revision: { type: integer, minimum: 1 }
+              tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags' }
               primary_image:
                 oneOf:
                   - $ref: '#/components/schemas/ArticleCatalogPrimaryImage'

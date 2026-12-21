@@ -1248,6 +1248,7 @@ dependencies = [
  "nabs-model-adapter",
  "nabs-owner-http",
  "nabs-record-file",
+ "nabs-record-tags",
  "nabs-s3",
  "nabs-service-runtime",
  "ring",
@@ -2329,6 +2330,7 @@ dependencies = [
  "nabs-identity",
  "nabs-manufacturing",
  "nabs-owner-http",
+ "nabs-record-tags",
  "nabs-service-runtime",
  "nabs-values",
  "serde",
@@ -2355,6 +2357,7 @@ dependencies = [
  "nabs-identity",
  "nabs-messaging",
  "nabs-owner-http",
+ "nabs-record-tags",
  "nabs-s3",
  "nabs-service-runtime",
  "nabs-spreadsheet",
@@ -2682,6 +2685,18 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "uuid",
+]
+
+[[package]]
+name = "nabs-record-tags"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "mongodb",
+ "nabs-owner-http",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 
@@ -3048,6 +3063,7 @@ dependencies = [
  "nabs-owner-http",
  "nabs-partner-catalog",
  "nabs-record-file",
+ "nabs-record-tags",
  "nabs-service-runtime",
  "nabs-values",
  "num-bigint",
@@ -3382,6 +3398,7 @@ dependencies = [
  "nabs-owner-http",
  "nabs-partner-catalog",
  "nabs-record-file",
+ "nabs-record-tags",
  "nabs-service-runtime",
  "nabs-values",
  "pdf-writer",

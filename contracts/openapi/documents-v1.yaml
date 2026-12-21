@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.16.0
+  version: 1.17.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
 security:
   - AccessToken: []
@@ -112,6 +112,9 @@ paths:
         - in: query
           name: cursor
           schema: { type: string }
+        - in: query
+          name: tag
+          schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
       responses:
         '200':
           description: A scoped page of documents
@@ -127,6 +130,30 @@ paths:
                       - { type: string }
                       - { type: 'null' }
         default: { $ref: '#/components/responses/Failure' }
+  /v1/documents:tag:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: tagDocuments
+      description: Requires documents.document.read and documents.tag.assign. Adds and removes tags on documents the caller may read; all or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChange' }
+      responses:
+        '200':
+          description: The tags after the change.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagChangeResult' }
+        '400': { description: Invalid JSON or scope }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing permission in this scope }
+        '404': { description: A named record does not exist in this scope or is not readable }
+        '422': { description: Invalid tag or too many tags }
+        '503': { description: Storage unavailable }
   /v1/documents/search:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1385,6 +1412,7 @@ components:
       additionalProperties: false
       properties:
         document_id: { type: string, format: uuid }
+        tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On the reads of documents, absent in command responses. }
         title: { type: string }
         description:
           oneOf:

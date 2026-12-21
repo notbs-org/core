@@ -31,6 +31,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) const DRAFT_PERMISSION: &str = "procurement.purchase-order.draft.write";
+const TAG_PERMISSION: &str = "procurement.tag.assign";
 const CONFIRMATION_PERMISSION: &str = "procurement.purchase-order.confirmation.write";
 const MAX_REFERENCE: usize = 64;
 const MAX_LINES: usize = 50;
@@ -60,6 +61,10 @@ pub(super) fn routes() -> Router<Api> {
                 .layer(DefaultBodyLimit::max(
                     super::stock_purchasing_http::STATED_BODY_LIMIT,
                 )),
+        )
+        .route(
+            "/v1/procurement/order-purchase-orders:tag",
+            post(tag).layer(DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
             "/v1/procurement/order-purchase-orders/attention-today",
@@ -313,6 +318,8 @@ struct ListQuery {
     overdue: Option<bool>,
     unconfirmed: Option<bool>,
     purchase_order_number: Option<String>,
+    /// Only orders carrying this tag (any case).
+    tag: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
@@ -328,6 +335,29 @@ fn purchase_order_number(number: &str) -> bool {
 struct Page {
     items: Vec<PurchaseOrder>,
     next_cursor: Option<Uuid>,
+}
+
+/// Adds and removes tags on purchase orders.
+async fn tag(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    body: Result<Json<nabs_record_tags::TagChange>, axum::extract::rejection::JsonRejection>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let scope: Scope = match purchase_identity(&api.auth, &headers, false)
+        .and_then(|identity| authorize(&api.auth, &headers, TAG_PERMISSION).map(|_| identity))
+    {
+        Ok(identity) => identity.into(),
+        Err(status) => return status.into_response(),
+    };
+    nabs_record_tags::tag(
+        api.order_purchases.tags(),
+        scope.tenant_id,
+        scope.organization_id,
+        body,
+        |ids| api.order_purchases.existing(scope, ids),
+    )
+    .await
 }
 
 async fn attention_today(
@@ -363,8 +393,19 @@ async fn list(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let ids = match &query.tag {
+        Some(tag) => Some(
+            api.order_purchases
+                .tags()
+                .tagged(scope.tenant_id, scope.organization_id, tag)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+        ),
+        None => None,
+    };
     let selection = Selection {
         purchase_order_number: query.purchase_order_number,
+        ids,
         sales_order_id: query.sales_order_id.as_deref().map(id).transpose()?,
         supplier_id: query.supplier_id.as_deref().map(id).transpose()?,
         state: query.state,
@@ -380,6 +421,7 @@ async fn list(
             let mut items = api.order_purchases.list(scope, &selection, today()).await?;
             let more = items.len() > limit;
             items.truncate(limit);
+            api.order_purchases.with_tags(scope, &mut items).await?;
             let next_cursor = items
                 .last()
                 .filter(|_| more)
@@ -441,7 +483,12 @@ async fn read_order(
     bounded(
         &api.operations.clone(),
         Instant::now() + LOOKUP_TIMEOUT,
-        async move { Ok(Json(api.order_purchases.get(scope, order, today()).await?)) },
+        async move {
+            let mut order = [api.order_purchases.get(scope, order, today()).await?];
+            api.order_purchases.with_tags(scope, &mut order).await?;
+            let [order] = order;
+            Ok(Json(order))
+        },
     )
     .await
 }
@@ -465,13 +512,17 @@ async fn read_order_by_number(
         &api.operations.clone(),
         Instant::now() + LOOKUP_TIMEOUT,
         async move {
-            api.order_purchases
+            let mut order = api
+                .order_purchases
                 .list(scope, &selection, today())
                 .await?
                 .into_iter()
                 .next()
-                .map(Json)
-                .ok_or(StatusCode::NOT_FOUND)
+                .map(|order| [order])
+                .ok_or(StatusCode::NOT_FOUND)?;
+            api.order_purchases.with_tags(scope, &mut order).await?;
+            let [order] = order;
+            Ok(Json(order))
         },
     )
     .await

@@ -198,6 +198,9 @@ struct PartnerView {
     addresses: Option<Addresses>,
     #[serde(skip_serializing_if = "Option::is_none")]
     updated_by: Option<String>,
+    /// Present on reads; command responses leave it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
     #[serde(flatten)]
     details: RegisterPartner,
 }
@@ -260,6 +263,7 @@ impl Partner {
             revision: self.revision,
             addresses,
             updated_by: self.updated_by,
+            tags: None,
             details: self.details,
         }
     }
@@ -279,6 +283,8 @@ pub(crate) struct PartnersQuery {
     after: Option<String>,
     after_name: Option<String>,
     limit: Option<u8>,
+    /// Only partners carrying this tag (any case).
+    tag: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -310,6 +316,16 @@ pub(crate) async fn list(
     };
     if let Some(role) = query.role {
         filter.insert("roles", role.as_str());
+    }
+    if let Some(tag) = &query.tag {
+        match store
+            .partner_tags()
+            .tagged(scope.tenant, scope.organization, tag)
+            .await
+        {
+            Ok(ids) => filter.insert("_id", doc! { "$in": ids }),
+            Err(error) => return unavailable("list_partners", error),
+        };
     }
     if let Some(term) = query.query {
         if !text(&term) {
@@ -360,6 +376,17 @@ pub(crate) async fn list(
             }
             items.push(cursor.deserialize_current()?.view());
         }
+        let mut tags = store
+            .partner_tags()
+            .of(
+                scope.tenant,
+                scope.organization,
+                items.iter().map(|item| item.id.to_string()),
+            )
+            .await?;
+        for item in &mut items {
+            item.tags = Some(tags.remove(&item.id.to_string()).unwrap_or_default());
+        }
         Ok::<_, mongodb::error::Error>(PartnersPage { items, next_after })
     })
     .await
@@ -369,6 +396,29 @@ pub(crate) async fn list(
         Ok(page) => Json(page).into_response(),
         Err(error) => unavailable("list_partners", error),
     }
+}
+
+/// The ids among `ids` of partners in the scope.
+pub(crate) async fn existing(
+    database: &Database,
+    scope: Scope,
+    ids: Vec<String>,
+) -> mongodb::error::Result<Vec<String>> {
+    let mut filter = Store::scope_selector(scope);
+    filter.insert("_id", doc! { "$in": ids });
+    let mut cursor = collection(database)
+        .clone_with_type::<Document>()
+        .find(filter)
+        .projection(doc! { "_id": 1 })
+        .max_time(Duration::from_secs(2))
+        .await?;
+    let mut found = Vec::new();
+    while cursor.advance().await? {
+        if let Ok(id) = cursor.deserialize_current()?.get_str("_id") {
+            found.push(id.to_owned());
+        }
+    }
+    Ok(found)
 }
 
 pub(crate) async fn supplier_exists(
@@ -474,7 +524,18 @@ pub(crate) async fn find(
         .find_one(Store::scoped_id(scope, id))
         .await
     {
-        Ok(Some(partner)) => Json(partner.view()).into_response(),
+        Ok(Some(partner)) => {
+            let mut view = partner.view();
+            match store
+                .partner_tags()
+                .one(scope.tenant, scope.organization, &id.to_string())
+                .await
+            {
+                Ok(tags) => view.tags = Some(tags),
+                Err(error) => return unavailable("find_partner", error),
+            }
+            Json(view).into_response()
+        }
         Ok(None) => problem(StatusCode::NOT_FOUND, "Partner not found"),
         Err(error) => unavailable("find_partner", error),
     }
