@@ -315,7 +315,7 @@ fn describe(t: &Terms) -> String {
     )
 }
 
-fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) -> bool {
+fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) -> bool {
     let Some(latest) = lines.iter().map(|line| &line.confirmed.delivery_date).max() else {
         return false;
     };
@@ -364,7 +364,8 @@ fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) -> bool {
         );
         return false;
     }
-    let mut body = json!({"command_id":Uuid::new_v4(),"expected_revision":order.revision,"delivery_date":latest,"lines":dates});
+    // The mail it came with, so every reader can say the date was confirmed by mail.
+    let mut body = json!({"command_id":Uuid::new_v4(),"expected_revision":order.revision,"delivery_date":latest,"lines":dates,"mail_id":mail});
     if let Some(reference) = order
         .confirmation
         .as_ref()
@@ -431,7 +432,7 @@ async fn get(
 async fn lookup(
     run: &mut Run<'_>,
     number: &str,
-) -> Result<Option<(Order, Vec<Comparison>)>, StatusCode> {
+) -> Result<Option<(Order, Vec<Comparison>, String)>, StatusCode> {
     let inbox = get(
         run,
         Owner::Documents,
@@ -475,7 +476,10 @@ async fn lookup(
     {
         return Ok(None);
     }
-    order_for(run, number, &mail).await
+    let id = mail_id(&mail).to_owned();
+    Ok(order_for(run, number, &mail)
+        .await?
+        .map(|(order, lines)| (order, lines, id)))
 }
 
 /// The purchase order `number` and the lines the mail confirms, when they match exactly.
@@ -509,6 +513,11 @@ async fn order_for(
         .map(|lines| (order, lines)))
 }
 
+/// The ID of a mail read from Documents.
+fn mail_id(mail: &Value) -> &str {
+    mail["id"].as_str().unwrap_or_default()
+}
+
 pub(in crate::workspace) async fn review(
     review: Review,
     owners: &Owners,
@@ -523,12 +532,12 @@ pub(in crate::workspace) async fn review(
         bearer,
         review.language,
     );
-    let Some((order, lines)) = lookup(&mut run, &review.number).await? else {
+    let Some((order, lines, mail)) = lookup(&mut run, &review.number).await? else {
         run.say(format!("I could not match one of the last 50 incoming messages to {}. Which confirmation is correct? Please check the subject, supplier and each item’s date, quantity and unit price.",review.number),
         format!("Ich konnte keine eindeutige der letzten 50 E-Mails zuordnen. Welche Bestätigung gehört zu {}? Bitte prüfe Betreff, Lieferant und je Artikel Termin, Menge und Einzelpreis.",review.number));
         return Ok(run.finish());
     };
-    present(&mut run, &order, &lines);
+    present(&mut run, &order, &lines, &mail);
     Ok(run.finish())
 }
 
@@ -540,7 +549,7 @@ pub(super) async fn from_mail(
     mail: &Value,
 ) -> Result<(), StatusCode> {
     match order_for(run, number, mail).await? {
-        Some((order, lines)) => present(run, &order, &lines),
+        Some((order, lines)) => present(run, &order, &lines, mail_id(mail)),
         None => run.say(
             format!("The mail does not list every item of {number} as supplier item | date | quantity | price with the supplier, so I cannot prepare the confirmation. Please record it on the purchase order."),
             format!("Die E-Mail nennt nicht jede Position von {number} als Lieferantenartikel | Termin | Menge | Preis mit dem Lieferanten; ich kann die Bestätigung nicht vorbereiten. Bitte an der Bestellung erfassen."),
@@ -549,7 +558,7 @@ pub(super) async fn from_mail(
     Ok(())
 }
 
-fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) {
+fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) {
     if let Some(line) = lines.iter().find(|line| line.date_only) {
         let day = &line.confirmed.delivery_date;
         run.say(
@@ -557,7 +566,7 @@ fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison]) {
             format!("Die E-Mail nennt den {} als neuen Liefertermin für {}; Mengen und Preise bleiben wie bestellt. Gleiche ihn vor dem Bestätigen mit dem Anhang ab.", super::process::de_date(day), order.purchase_order_number),
         );
     }
-    if proposal(run, order, lines) {
+    if proposal(run, order, lines, mail) {
         return;
     }
     run.sentences.push(one_period(format!(

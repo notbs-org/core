@@ -80,6 +80,8 @@ async fn a_supplier_answer_in_the_thread_prepares_the_confirmation() {
         answer["proposal"]["request"]["body"]["delivery_date"],
         "2027-02-02"
     );
+    // The confirmation names the mail it came with.
+    assert_eq!(answer["proposal"]["request"]["body"]["mail_id"], MAIL);
     assert!(owner.requests().iter().all(|r| r.method == "GET"));
 }
 
