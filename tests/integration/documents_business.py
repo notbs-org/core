@@ -309,7 +309,8 @@ def main():
                 check = config[kind]["attach_path"].replace("{id}", ids[kind])
                 record = client.ok(200, "GET", read, subject=READER)
                 if kind == "order-purchase-order":
-                    assert record["purchase_order_id"] == purchase and record["state"] == "issued"
+                    # Text lines are never stocked, so the order is received at issue.
+                    assert record["purchase_order_id"] == purchase and record["state"] == "received", record
                     assert record["total"] == {"amount": "10.00", "currency": "EUR"}
                 status, headers, body = client("GET", check, subject=AUTHOR)
                 assert (status, headers["cache-control"], body) == (204, "no-store", b"")
