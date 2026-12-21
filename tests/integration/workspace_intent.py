@@ -237,10 +237,10 @@ def verify_list_keys(port):
     for key in (
         "articles", "article-history", "article-versions", "classification.candidates",
         "classification.attributes", "partners", "documents", "sales-orders", "sales-orders.lines",
-        "sales-quotations", "sales-quotations.lines", "purchase-orders.issued", "purchase-orders.sales-stock",
+        "sales-quotations", "sales-quotations.lines", "purchase-orders.sales-stock",
         "purchase-orders.lines", "goods-receipt", "goods-receipt.lines", "reorder", "warehouses",
         "warehouse-stock", "warehouse-balances", "stock-run.balances", "stock-run.journal",
-        "stock-counts", "kanban.requests", "admin.roles", "admin.users",
+        "stock-counts", "kanban.requests", "bom-revisions", "admin.roles", "admin.users",
         "admin.directory-users", "admin.directory-organizations", "admin.scopes", "admin.services",
         "admin.history", "admin.runtime", "admin.logs", "admin.databases", "admin.messaging", "admin.consumers",
         "documents.files", "admin.health", "admin.log-window", "stock-threshold",

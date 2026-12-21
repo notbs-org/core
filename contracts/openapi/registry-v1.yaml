@@ -2702,7 +2702,6 @@ components:
         - sales-invoices
         description: sales.invoice.read
       - enum:
-        - purchase-orders.issued
         - purchase-orders.sales-stock
         - purchase-orders.lines
         description: procurement.purchase-order.read
@@ -2738,6 +2737,9 @@ components:
       - enum:
         - kanban.requests
         description: inventory.kanban.read
+      - enum:
+        - bom-revisions
+        description: manufacturing.plan.read
       - enum:
         - documents
         description: documents.document.read and documents.directory.read
