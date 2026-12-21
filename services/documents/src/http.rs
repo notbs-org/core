@@ -260,6 +260,10 @@ pub(crate) fn router(app: App) -> Router {
             get(crate::mail_api::list).route_layer(guard("documents.mail.read")),
         )
         .route(
+            "/v1/documents/mail/senders",
+            get(crate::mail_api::senders).route_layer(guard("documents.mail.read")),
+        )
+        .route(
             "/v1/documents/mail/outbound",
             post(crate::mail_api::send).route_layer(guard("documents.mail.send")),
         )

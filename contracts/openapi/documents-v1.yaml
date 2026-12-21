@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.15.0
+  version: 1.16.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed.
 security:
   - AccessToken: []
@@ -138,7 +138,9 @@ paths:
         the current versions of documents in the scope, each from a document whose current
         references are all readable to the caller, exactly as for GET /v1/documents/{id}; other
         documents are left out silently. With documents.mail.read, received mail that names every
-        word of the query exactly is listed in mails; mail received before its text was kept is
+        word of the query exactly is listed in mails, and so is mail tied to the quotation, order
+        or other record whose number is asked, or whose analysis found the customer's order
+        reference that is asked; mail received before its text was kept is
         indexed once in the background after start. A passage naming a business reference of the
         query exactly ranks above all others. Text is extracted in the background after a version is
         released (PDF text, text/plain, text/csv, mail subject and body), so a new version becomes
@@ -606,6 +608,30 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MailPage' }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/mail/senders:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listLearnedSenders
+      description: >
+        Requires documents.mail.read. The sender addresses tied to a partner, by a person who
+        assigned a mail with remember_sender or by mail sent to the partner. With partner_id: the
+        addresses of these partners, to show them next to each partner. With q: the addresses that
+        contain the text, so a search for an address or a domain finds the partner. Both
+        intersect. Address order. A read; nothing is learned or changed.
+      parameters:
+        - { name: partner_id, in: query, description: 'Up to 50 partner IDs separated by commas', schema: { type: string, maxLength: 1900 } }
+        - { name: q, in: query, description: 'Part of an address or a domain, for example example.com', schema: { type: string, minLength: 2, maxLength: 254 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200':
+          description: The learned addresses
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearnedSenders' }
+        '422': { description: 'Neither partner_id nor q, or an invalid value' }
         default: { $ref: '#/components/responses/Failure' }
   /v1/documents/mail/outbound:
     parameters:
@@ -1131,6 +1157,23 @@ components:
       additionalProperties: false
       properties:
         priority: { type: string, enum: [high, normal, low] }
+    LearnedSenders:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [address, domain, partner_id, learned_at]
+            additionalProperties: false
+            properties:
+              address: { type: string, maxLength: 254, examples: [orders@example.com] }
+              domain: { type: string, maxLength: 253, examples: [example.com] }
+              partner_id: { type: string, format: uuid }
+              learned_at: { type: [string, 'null'], format: date-time }
     MailPage:
       type: object
       required: [items]

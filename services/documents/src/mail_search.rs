@@ -143,13 +143,13 @@ pub(crate) async fn find(
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let filter = doc! {
+    let mut filter = doc! {
         "tenant_id": scope.tenant.to_string(),
         "organization_id": scope.organization.to_string(),
         "direction": "inbound",
-        "search_terms": { "$all": &wanted },
         "work.state": { "$ne": "deleted" },
     };
+    filter.insert("$or", matching(query, &wanted));
     let mut cursor = app
         .mail
         .messages
@@ -184,9 +184,50 @@ pub(crate) async fn find(
     Ok(hits)
 }
 
+/// A mail matches when it names every word, when a person or the intake tied it to the
+/// quotation, order or other record whose number is asked, or when its analysis found the
+/// customer's own order reference that is asked.
+fn matching(query: &str, wanted: &[String]) -> Vec<mongodb::bson::Document> {
+    let mut any = vec![doc! { "search_terms": { "$all": wanted } }];
+    let numbers: Vec<String> = crate::mail_match::numbers(query)
+        .into_iter()
+        .map(|(kind, number)| crate::mail_match::number_key(kind, &number))
+        .collect();
+    if !numbers.is_empty() {
+        any.push(doc! { "reference_keys": { "$in": numbers } });
+    }
+    let reference = query.trim().to_ascii_uppercase();
+    if (3..=40).contains(&reference.len())
+        && reference.bytes().any(|byte| byte.is_ascii_digit())
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-/._".contains(&byte))
+    {
+        any.push(doc! { "analysis.customer_order_number": reference });
+    }
+    any
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_number_or_customer_reference_also_finds_the_mail_tied_to_it() {
+        let wanted = words("SQ-00000012");
+        let any = matching("SQ-00000012", &wanted);
+        assert_eq!(any.len(), 3);
+        assert_eq!(
+            any[1],
+            doc! { "reference_keys": { "$in": ["sales-quotation#SQ-00000012"] } }
+        );
+        assert_eq!(
+            any[2],
+            doc! { "analysis.customer_order_number": "SQ-00000012" }
+        );
+        // Words alone are searched as words only.
+        assert_eq!(matching("motor plate", &words("motor plate")).len(), 1);
+    }
 
     #[test]
     fn references_stay_one_word() {

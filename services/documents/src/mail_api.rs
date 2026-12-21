@@ -457,6 +457,15 @@ impl Mail {
                 ),
             ])
             .await?;
+        let senders = database.collection::<Document>("mail_senders");
+        senders
+            .create_index(index(
+                doc! { "tenant_id": 1, "organization_id": 1, "partner_id": 1, "address": 1 },
+                false,
+                "mail_sender_partner_v1",
+                None,
+            ))
+            .await?;
         if let Some(panel) = &panel {
             panel.prepare().await?;
         }
@@ -465,7 +474,7 @@ impl Mail {
             panel,
             messages,
             status: database.collection("mailbox_status"),
-            senders: database.collection("mail_senders"),
+            senders,
             intake: None,
             analyzer: None,
             usage: database.collection("mail_analysis_usage"),
@@ -1213,6 +1222,62 @@ impl Mail {
         }
     }
 
+    /// Learned sender addresses of the scope: of the given partners, or those whose address
+    /// contains the text (an address part or its domain), address order, at most `limit`.
+    pub(crate) async fn learned_senders(
+        &self,
+        scope: (Uuid, Uuid),
+        partners: &[Uuid],
+        text: Option<&str>,
+        limit: i64,
+    ) -> mongodb::error::Result<Vec<LearnedSender>> {
+        let mut filter = doc! {
+            "tenant_id": scope.0.to_string(),
+            "organization_id": scope.1.to_string(),
+        };
+        if !partners.is_empty() {
+            let ids: Vec<String> = partners.iter().map(Uuid::to_string).collect();
+            filter.insert("partner_id", doc! { "$in": ids });
+        }
+        if let Some(text) = text {
+            filter.insert(
+                "address",
+                doc! { "$regex": regex_escape(&text.to_lowercase()) },
+            );
+        }
+        let mut cursor = self
+            .senders
+            .find(filter)
+            .sort(doc! { "address": 1 })
+            .limit(limit)
+            .await?;
+        let mut found = Vec::new();
+        while cursor.advance().await? {
+            let row = cursor.deserialize_current()?;
+            let (Ok(address), Some(partner_id)) = (
+                row.get_str("address"),
+                row.get_str("partner_id")
+                    .ok()
+                    .and_then(|id| Uuid::try_parse(id).ok()),
+            ) else {
+                continue;
+            };
+            let Some((_, domain)) = address.rsplit_once('@') else {
+                continue;
+            };
+            found.push(LearnedSender {
+                address: address.to_owned(),
+                domain: domain.to_owned(),
+                partner_id,
+                learned_at: row
+                    .get_datetime("updated_at")
+                    .ok()
+                    .map(|at| crate::model::rfc3339(*at)),
+            });
+        }
+        Ok(found)
+    }
+
     async fn match_inbound(
         &self,
         scope: (Uuid, Uuid),
@@ -1569,6 +1634,67 @@ async fn store_inbound(app: &App, mailbox: &Mailbox, bytes: Vec<u8>) -> Result<(
 }
 
 // --- reading -----------------------------------------------------------------
+
+/// A sender address tied to a partner, so a search for the address or its domain finds them.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct LearnedSender {
+    pub(crate) address: String,
+    pub(crate) domain: String,
+    pub(crate) partner_id: Uuid,
+    /// When the address was last tied to the partner.
+    pub(crate) learned_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SendersQuery {
+    /// Up to 50 partner IDs separated by commas.
+    partner_id: Option<String>,
+    /// Part of an address or a domain, at least 2 characters.
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+/// The learned sender addresses of partners, or the partners a typed address or domain belongs to.
+pub(crate) async fn senders(
+    State(app): State<App>,
+    Extension(scope): Extension<Scope>,
+    Query(query): Query<SendersQuery>,
+) -> Reply {
+    let mut partners = Vec::new();
+    for id in query
+        .partner_id
+        .as_deref()
+        .into_iter()
+        .flat_map(|ids| ids.split(','))
+    {
+        partners.push(
+            Uuid::try_parse(id.trim()).map_err(|_| invalid("partner_id must name partner IDs"))?,
+        );
+    }
+    if partners.len() > 50 {
+        return Err(invalid("partner_id names at most 50 partners"));
+    }
+    let text = query.q.as_deref().map(str::trim);
+    if text.is_some_and(|text| {
+        !(2..=254).contains(&text.chars().count()) || text.chars().any(char::is_control)
+    }) {
+        return Err(invalid("q must be 2 to 254 characters"));
+    }
+    if partners.is_empty() && text.is_none() {
+        return Err(invalid("Name partner_id or q"));
+    }
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(invalid("limit must be 1 to 100"));
+    }
+    let items = app
+        .mail
+        .learned_senders((scope.tenant, scope.organization), &partners, text, limit)
+        .await
+        .map_err(db_error)?;
+    Ok(json(StatusCode::OK, &serde_json::json!({ "items": items })))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

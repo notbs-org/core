@@ -432,6 +432,19 @@ def exercise_work(call, ports):
     assert assigned["work"]["state"] == "assigned" and assigned["candidates"] == [], assigned
     assert assigned["references"] == [{"kind": "sales-order", "id": order, "number": "SO-00000099",
                                        "source": "person", "confidence": "high"}], assigned
+    # The sender is tied to the partner; the partner's learned address and its domain find them,
+    # and the quotation the mail is tied to finds the mail though its text never names it.
+    partner, quotation = str(uuid4()), str(uuid4())
+    call.ok(200, "POST", f"/v1/documents/mail/{asked['id']}/assign", {
+        "partner": partner, "references": [{"kind": "sales-quotation", "id": quotation, "number": "SQ-00000123"}]})
+    [learned] = call.ok(200, "GET", f"/v1/documents/mail/senders?partner_id={partner}")["items"]
+    assert learned["address"] == asked["from"].lower() and learned["learned_at"], learned
+    by_domain = call.ok(200, "GET", f"/v1/documents/mail/senders?q={learned['domain']}")["items"]
+    assert learned in by_domain, by_domain
+    assert call.ok(200, "GET", "/v1/documents/mail/senders?q=nobody.invalid")["items"] == []
+    call.fails(422, "GET", "/v1/documents/mail/senders")
+    found = call.ok(200, "POST", "/v1/documents/search", {"query": "SQ-00000123"})
+    assert asked["id"] in {hit["mail_id"] for hit in found["mails"]}, found
     done = call.ok(200, "POST", f"/v1/documents/mail/{asked['id']}/done")
     assert done["work"]["state"] == "done" and done["history"][-1]["action"] == "done", done
     assert asked["id"] not in {item["id"] for item in call.ok(200, "GET", "/v1/documents/mail/work")["items"]}
