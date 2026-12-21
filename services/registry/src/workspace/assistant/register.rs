@@ -1087,11 +1087,9 @@ pub(in crate::workspace) async fn read_request(
         let line = line
             .trim_start_matches(|c: char| c == '-' || c == '*' || c.is_whitespace())
             .trim_end_matches(['.', '!', ',']);
-        let lower = line.to_lowercase();
-        let line = if lower.starts_with("bitte ") {
-            &line[6..]
-        } else {
-            line
+        let line = match line.get(..6) {
+            Some(lead) if lead.eq_ignore_ascii_case("bitte ") => &line[6..],
+            _ => line,
         };
         let line = line.strip_suffix(" bitte").unwrap_or(line);
         if !line.is_empty() && line.len() <= 300 {

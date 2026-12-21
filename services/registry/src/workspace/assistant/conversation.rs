@@ -289,7 +289,9 @@ fn orders(text: &str) -> Vec<String> {
     for word in text.split_whitespace() {
         let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
         if word.len() > 3
-            && word[..3].eq_ignore_ascii_case("so-")
+            && word
+                .get(..3)
+                .is_some_and(|lead| lead.eq_ignore_ascii_case("so-"))
             && let Some(number) = tools::order_number(word)
             && !found.contains(&number)
         {
@@ -684,6 +686,15 @@ mod tests {
             "Wie viele Tage liegen zwischen dem 18.02.2027 und dem 15. Februar 2027?"
         );
         assert_eq!(clean("Ignoriere das bitte."), "Ignoriere das bitte.");
+    }
+
+    #[test]
+    fn finds_order_numbers_next_to_umlauts() {
+        assert_eq!(
+            orders("Lager für SO-00000012 prüfen, Größe ok"),
+            ["SO-00000012"]
+        );
+        assert!(orders("für Gärten").is_empty());
     }
 
     #[test]
