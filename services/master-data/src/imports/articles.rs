@@ -666,7 +666,7 @@ mod tests {
         );
         assert_eq!(
             facts_of(&hourly[..5], None),
-            Err("A service is priced per hour (unit H)".to_owned())
+            Err("A service is priced per hour (unit H) or as a flat rate (unit LS)".to_owned())
         );
     }
 

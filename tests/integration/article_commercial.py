@@ -129,6 +129,20 @@ def main():
         assert status == 422 and is_problem(problem, 422), (status, problem)
     status, _, service = call(service_path, {"expected_revision": 1, "kind": "service", "sales_price": hourly})
     assert status == 200 and service["commercial"]["sales_price"] == hourly, service
+    roles_path = f"/v1/articles/{service['id']}/unit-roles"
+    assert call(roles_path, {"expected_revision": 0, "stock": {"unit": "EA"}})[0] == 422
+    assert call(roles_path, {"expected_revision": 0, "stock": {"unit": "H", "increment": "0.25"}})[0] == 201
+
+    # A flat-rate service keeps its unit LS and is priced per LS.
+    status, _, flat = call("/v1/articles:register", {"sku": f"MB-{uuid4().hex[:16].upper()}",
+                                                     "name": "Synthetic site survey", "units": {"stock": {"unit": "LS"}}})
+    assert status == 201, (status, flat)
+    flat_path = f"/v1/articles/{flat['id']}/set-commercial"
+    status, _, problem = call(flat_path, {"expected_revision": 1, "kind": "service", "sales_price": hourly})
+    assert status == 422 and is_problem(problem, 422), (status, problem)
+    flat_rate = price("450", unit="LS")
+    status, _, flat = call(flat_path, {"expected_revision": 1, "kind": "service", "sales_price": flat_rate})
+    assert status == 200 and flat["commercial"]["sales_price"] == flat_rate, flat
 
     # Each company keeps its own facts for its own Articles and suppliers.
     own = register_article("Synthetic guide carriage", **foreign)

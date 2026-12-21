@@ -1,4 +1,5 @@
 //! Article-scoped unit configuration; legacy pack rules are immutable inputs.
+use crate::article_commercial::{Kind, service_unit};
 use crate::{
     article_pack_rules::{
         self, PurchaseBinding, article_id, object, purchase_binding, valid_positive_decimal,
@@ -24,6 +25,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const DB_TIMEOUT: Duration = Duration::from_secs(2);
+const SERVICE_UNITS: &str =
+    "A service is counted in hours (H) or as a flat rate (LS), without other units";
 const SCHEMA_VERSION: i32 = 1;
 const SCALE: u8 = 6;
 const DECIMAL_FACTOR: i128 = 1_000_000;
@@ -381,6 +384,24 @@ fn article_selector(scope: Scope, id: Uuid) -> mongodb::bson::Document {
     }
 }
 
+/// The stock unit of the Article's current unit roles, if it has any.
+pub(crate) async fn stock_unit(
+    store: &Store,
+    scope: Scope,
+    id: Uuid,
+) -> mongodb::error::Result<Option<String>> {
+    Ok(latest(store, scope, id)
+        .await?
+        .map(|record| record.roles.stock.unit))
+}
+
+/// A service is counted in hours or as a flat rate, without other units.
+fn service_roles(roles: &Roles) -> bool {
+    service_unit(&roles.stock.unit)
+        && roles.purchase_pack_rule.is_none()
+        && roles.sales.unit == roles.stock.unit
+}
+
 pub(crate) async fn find(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
@@ -415,11 +436,13 @@ pub(crate) async fn revise(
             "Invalid expected revision",
         );
     }
-    match store.get(scope, id).await {
-        Ok(Some(_)) => {}
+    let service = match store.get(scope, id).await {
+        Ok(Some(article)) => article
+            .commercial
+            .is_some_and(|commercial| commercial.facts.kind == Kind::Service),
         Ok(None) => return problem(StatusCode::NOT_FOUND, "Article not found"),
         Err(error) => return unavailable("resolve_unit_roles_article", error),
-    }
+    };
     let conflict = || problem(StatusCode::CONFLICT, "Article unit role revision conflict");
     match latest(&store, scope, id).await {
         Ok(current)
@@ -449,6 +472,9 @@ pub(crate) async fn revise(
         Ok(roles) => roles,
         Err(detail) => return problem(StatusCode::UNPROCESSABLE_ENTITY, detail),
     };
+    if service && !service_roles(&roles) {
+        return problem(StatusCode::UNPROCESSABLE_ENTITY, SERVICE_UNITS);
+    }
     for code in [&roles.stock.unit, &roles.purchase.unit, &roles.sales.unit] {
         match store.unit_code_exists(scope, code).await {
             Ok(true) => {}

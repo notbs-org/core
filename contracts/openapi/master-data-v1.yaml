@@ -633,7 +633,7 @@ paths:
       description: >
         Requires master-data.article-unit-roles.write. Appends a complete immutable configuration
         in the verified scope, starting at expected_revision 0. Omitted or null trade roles inherit
-        the stock unit and increment with a factor of 1. Overrides use different units than stock.
+        the stock unit and increment with a factor of 1. Overrides use different units than stock. A service Article is counted in hours (H) or as a flat rate (LS), without purchase or sales overrides.
         The purchase override pins an existing pack revision of this same Article and scope, and its
         increment must fit that rule's purchase scale. Sales supplies its own fixed ratio.
         Each trade increment multiplied by its factor must produce an exact positive multiple of
@@ -1284,8 +1284,8 @@ paths:
       operationId: setArticleCommercial
       description: >
         Requires master-data.article-commercial.write. Replaces the Article kind (goods: trading goods of any trade, machine, spare_part,
-        bought_in_part, or service: work the company does itself, priced per hour (unit H), never
-        stocked or bought, so it has no preferred supplier), its sales and purchase unit prices and its preferred supplier with lead time
+        bought_in_part, or service: work the company does itself, priced per hour (unit H) or as a flat rate (unit LS), never
+        stocked or bought, so it has no preferred supplier; with unit roles, a service is priced in its stock unit), its sales and purchase unit prices and its preferred supplier with lead time
         in whole days and optional supplier article number (1-64 characters, copied onto purchase lines), and its optional minimum stock in whole pieces (EA, never for a service; below
         it Procurement proposes to reorder) if expected_revision matches, and increments the Article
         revision. Omitted prices or supplier are cleared; an omitted minimum_stock is kept and null

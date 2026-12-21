@@ -74,6 +74,13 @@ pub(crate) enum Kind {
 
 /// The unit a service is sold in: hours.
 pub(crate) const HOURS: &str = "H";
+/// The other unit a service may have: a flat rate (UN/ECE lump sum).
+pub(crate) const FLAT_RATE: &str = "LS";
+
+/// A service is counted in hours or as a flat rate, nothing else.
+pub(crate) fn service_unit(unit: &str) -> bool {
+    unit == HOURS || unit == FLAT_RATE
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,13 +223,13 @@ impl Facts {
         validate_breaks(self.sales_price.as_ref(), &self.sales_price_breaks)?;
         validate_breaks(self.purchase_price.as_ref(), &self.purchase_price_breaks)?;
         if self.kind == Kind::Service {
-            let hourly = |price: &Option<UnitPrice>| {
+            let service = |price: &Option<UnitPrice>| {
                 price
                     .as_ref()
-                    .is_none_or(|price| price.per.unit.as_str() == HOURS)
+                    .is_none_or(|price| service_unit(price.per.unit.as_str()))
             };
-            if !hourly(&self.sales_price) || !hourly(&self.purchase_price) {
-                return Err("A service is priced per hour (unit H)");
+            if !service(&self.sales_price) || !service(&self.purchase_price) {
+                return Err("A service is priced per hour (unit H) or as a flat rate (unit LS)");
             }
             if self.preferred_supplier.is_some() {
                 return Err("A service is not bought: it has no preferred supplier");
@@ -370,6 +377,25 @@ async fn set(
     if let Err(detail) = facts.validate() {
         return problem(StatusCode::UNPROCESSABLE_ENTITY, detail);
     }
+    // A service with configured units is counted and priced in its stock unit (H or LS).
+    if facts.kind == Kind::Service {
+        match crate::article_unit_roles::stock_unit(&store, scope, id).await {
+            Ok(Some(unit))
+                if !service_unit(&unit)
+                    || [&facts.sales_price, &facts.purchase_price]
+                        .into_iter()
+                        .flatten()
+                        .any(|price| price.per.unit.as_str() != unit) =>
+            {
+                return problem(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "A service is priced in its unit: hours (H) or a flat rate (LS)",
+                );
+            }
+            Ok(_) => {}
+            Err(error) => return unavailable("set_article_commercial_units", error),
+        }
+    }
     let commercial = Commercial {
         facts,
         updated_at: crate::article_management::now(),
@@ -476,6 +502,11 @@ mod tests {
         let service =
             facts(json!({"kind": "service", "sales_price": hourly, "purchase_price": hourly}));
         assert_eq!(service.validate(), Ok(()));
+        let flat = json!({"amount": "450", "currency": "EUR", "per": {"value": "1", "unit": "LS"}});
+        assert_eq!(
+            facts(json!({"kind": "service", "sales_price": flat})).validate(),
+            Ok(())
+        );
         assert_eq!(facts(json!({"kind": "service"})).validate(), Ok(()));
         for invalid in [
             json!({"kind": "service", "sales_price": price("95", "EUR")}),
