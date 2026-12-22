@@ -36,7 +36,13 @@ impl Targets {
         parsed.unwrap_or_default()
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    /// Where the deployment says a service listens.
+    pub(super) fn address(&self, service: &str) -> Option<(&str, u16)> {
+        let target = self.0.iter().find(|target| target.service == service)?;
+        Some((&target.host, target.port))
+    }
+
+    pub(super) fn parse(text: &str) -> Option<Self> {
         let targets = text
             .split(',')
             .map(str::trim)

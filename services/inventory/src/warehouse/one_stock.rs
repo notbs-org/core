@@ -86,7 +86,10 @@ pub(crate) async fn migrate(db: &Database) -> Result<usize> {
         }
         Err(error) => {
             refused += 1;
-            tracing::error!(cause = %error, "Inventory cannot read an old stock row; it stays out of the stock");
+            tracing::error!(
+                cause = cause(&error),
+                "Inventory cannot read an old stock row; it stays out of the stock"
+            );
         }
     };
     let id = |row: &Document| row.get_document("_id").cloned().map_err(Error::custom);
@@ -119,9 +122,12 @@ pub(crate) async fn migrate(db: &Database) -> Result<usize> {
                 let revisions = old_revisions(db, article).await;
                 let name = |field| article.get_str(field).unwrap_or("?").to_owned();
                 tracing::error!(
-                    tenant = name("tenantId"), company = name("organizationId"),
-                    warehouse = name("warehouseId"), article = name("catalogSku"),
-                    ?revisions, cause = %error,
+                    tenant = name("tenantId"),
+                    company = name("organizationId"),
+                    warehouse = name("warehouseId"),
+                    article = name("catalogSku"),
+                    ?revisions,
+                    cause = cause(&error),
                     "Inventory cannot join the old stock of an article; the article waits, the rest works"
                 );
             }
@@ -134,6 +140,17 @@ pub(crate) async fn migrate(db: &Database) -> Result<usize> {
         );
     }
     Ok(refused)
+}
+
+/// The driver prints no text for our own errors.
+fn cause(error: &Error) -> String {
+    match error.get_custom::<&'static str>() {
+        Some(cause) => (*cause).to_owned(),
+        None => match error.get_custom::<order_receipt::Rejected>() {
+            Some(cause) => format!("{cause:?}"),
+            None => error.to_string(),
+        },
+    }
 }
 
 /// A refusal of the stored rows is about this article; any other error is only if the database
@@ -317,13 +334,13 @@ async fn join_pool(
             old.get_i32(field)
                 .ok()
                 .filter(|n| *n >= 0)
-                .ok_or_else(|| Error::custom("Unsupported located stock"))
+                .ok_or_else(|| Error::custom("A place holds no valid number of pieces"))
         };
         let (physical, available) = (count("onHand")?, count("available")?);
         let mut held = physical
             .checked_sub(available)
             .filter(|held| *held >= 0)
-            .ok_or_else(|| Error::custom("Unsupported located stock"))?;
+            .ok_or_else(|| Error::custom("A place has more pieces free than it holds"))?;
         if held > 0 {
             // Only reservations at a location still end; other holds have no owner any more.
             held = held.min(open_holds(db, session, pool, location, holds).await?);

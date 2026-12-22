@@ -63,6 +63,13 @@ paths:
                             $ref: '#/components/schemas/PipelineConsumerCounters'
                   article_relay_heartbeat:
                     $ref: '#/components/schemas/ArticleRelayHeartbeat'
+                  unjoined_articles:
+                    type: [integer, 'null']
+                    minimum: 0
+                    description: >
+                      Articles whose stock from an older release Inventory could not take over;
+                      null when Inventory does not answer. Its log names company, warehouse,
+                      article and cause; it tries again every five minutes.
         '401': { description: No verified access token }
         '403': { description: Missing platform grant }
         '503': { description: 'Reporting service unavailable or concurrent probe limit reached' }
@@ -496,13 +503,6 @@ components:
                 pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
                 maxLength: 32
                 description: Observed release version when available, otherwise null. Not an image identity.
-              unjoined_articles:
-                type: integer
-                minimum: 1
-                description: >
-                  Only for inventory, and only when there are any: articles whose stock from an
-                  older release could not be taken over. The service's log names each with the
-                  cause; it is tried again every five minutes.
     MongoDiagnostics:
       type: object
       additionalProperties: false
