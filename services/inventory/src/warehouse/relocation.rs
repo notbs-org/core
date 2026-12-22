@@ -1,6 +1,5 @@
 //! Atomic transfers of located stock between two warehouses of one scope.
-//! Holds, the unlocated pool and ownership stay untouched: only free
-//! physical stock moves from one bin to another.
+//! Holds and ownership stay untouched: only free physical stock moves from one bin to another.
 use super::{Layout, Reject, journal, stock, store};
 use crate::values::count_unit;
 use crate::{item::Item, stock_admission};
@@ -135,8 +134,8 @@ pub(super) async fn post_once(
     )
     .await?;
     let reconciliation = Reconciliation {
-        source: PositionChange::read(issued)?,
-        destination: PositionChange::read(received)?,
+        source: PositionChange::read(issued),
+        destination: PositionChange::read(received),
     };
     let reconciliation = bson::to_document(&reconciliation).map_err(Error::custom)?;
     let now = DateTime::now();
@@ -166,12 +165,11 @@ struct PositionChange {
 }
 
 impl PositionChange {
-    fn read(shift: stock::Shift) -> Result<Self> {
-        let (before, after) = shift.located_states()?;
-        Ok(Self {
-            before: before.map(PositionBalance::from),
-            after: after.into(),
-        })
+    fn read(moved: stock::Moved) -> Self {
+        Self {
+            before: moved.before.map(PositionBalance::from),
+            after: moved.after.into(),
+        }
     }
 }
 

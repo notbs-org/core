@@ -9,6 +9,7 @@ use axum::{
     body::to_bytes,
     extract::{Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use futures_util::FutureExt;
@@ -292,12 +293,66 @@ async fn read_posting(
     .ok_or(StatusCode::NOT_FOUND)
 }
 
+/// An input with fewer free pieces at the run's location than it used.
+#[derive(Clone, Debug, Serialize)]
+struct Missing {
+    #[serde(flatten)]
+    item: item::Item,
+    needed: String,
+    free: String,
+}
+
+/// Why a posting was refused.
+enum Refused {
+    Status(StatusCode),
+    Short(Vec<Missing>),
+}
+
+impl From<StatusCode> for Refused {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        let missing = match self {
+            Self::Status(status) => return status.into_response(),
+            Self::Short(missing) => missing,
+        };
+        let listed = missing
+            .iter()
+            .map(|row| format!("{}: {} needed, {} free", row.item.sku, row.needed, row.free))
+            .collect::<Vec<_>>()
+            .join("; ");
+        // The same members as any problem, and which inputs are short.
+        let body = serde_json::json!({
+            "type": "https://notbs.org/problems/inventory-inputs-short",
+            "title": "Not enough parts at this location", "status": 409,
+            "detail": listed, "missing": missing,
+        });
+        let mut response = (StatusCode::CONFLICT, Json(body)).into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
+        response
+    }
+}
+
+fn refused(error: Error) -> Refused {
+    match error.get_custom::<Vec<Missing>>() {
+        Some(missing) => Refused::Short(missing.clone()),
+        None => status(error).into(),
+    }
+}
+
 async fn post_run(
     State(inventory): State<Inventory>,
     Extension(ManufacturingPeer(peer)): Extension<ManufacturingPeer>,
     Path(run): Path<Uuid>,
     request: Request,
-) -> std::result::Result<(StatusCode, Json<Posting>), StatusCode> {
+) -> std::result::Result<(StatusCode, Json<Posting>), Refused> {
     crate::query::authorize(&inventory.auth, request.headers(), READ)?;
     let scope = crate::query::authorize(&inventory.auth, request.headers(), POST)?;
     let run = run_id(run)?;
@@ -305,7 +360,7 @@ async fn post_run(
     let key = posting_key(scope, run);
     let db = &inventory.db;
     if let Some(saved) = bounded_with(committed(db, &key), status).await? {
-        return saved.replay(scope).map_err(status);
+        return saved.replay(scope).map_err(refused);
     }
     let peer = peer.ok_or(UNAVAILABLE)?;
     let bearer = headers
@@ -320,7 +375,7 @@ async fn post_run(
     )
     .await?;
     let batch = completion.batch(scope, run)?;
-    bounded_with(post_batch(db, scope, run, key, batch), status).await
+    bounded_with(post_batch(db, scope, run, key, batch), refused).await
 }
 
 pub(super) async fn empty_body(request: Request) -> std::result::Result<HeaderMap, StatusCode> {
@@ -389,12 +444,27 @@ async fn apply(
     let at = DateTime::now();
     let ledger = store::ledger(db);
     let mut movements = Vec::with_capacity(batch.deltas.len());
+    let mut missing = Vec::new();
     for delta in &batch.deltas {
-        let stock = stock::stock_key(scope, batch.warehouse, &delta.item);
-        let pool = stock.balance_id();
-        stock_admission::legacy(db, &pool, session).await?;
-        let position = stock.located_balance_id(batch.location);
-        stock::shift(db, session, &position, true, delta.quantity).await?;
+        let pool = stock::stock_key(scope, batch.warehouse, &delta.item).balance_id();
+        if delta.quantity < 0 {
+            let needed = -delta.quantity;
+            // Received pieces at no recorded location are in the workshop, too.
+            if let Err(free) = stock::lose(db, session, &pool, batch.location, needed, true).await?
+            {
+                missing.push(Missing {
+                    item: delta.item.clone(),
+                    needed: needed.to_string(),
+                    free: free.to_string(),
+                });
+            }
+        } else if missing.is_empty() {
+            let output = [(None, delta.quantity)];
+            stock::gain(db, session, &pool, batch.location, &output).await?;
+        }
+        if !missing.is_empty() {
+            continue;
+        }
         let movement = Uuid::new_v4();
         ledger
             .insert_one(doc! {
@@ -410,6 +480,9 @@ async fn apply(
             item: delta.item.clone(),
             quantity: delta.quantity.to_string(),
         });
+    }
+    if !missing.is_empty() {
+        return Err(Error::custom(missing));
     }
     Ok(Posting {
         run_id: run,

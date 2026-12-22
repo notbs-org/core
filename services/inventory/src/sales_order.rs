@@ -4,7 +4,7 @@
 //! released. Pieces a change or cancellation releases go to waiting order lines first, by the
 //! same rule as a goods receipt. A partly shipped line may shrink down to what shipped (the
 //! customer no longer wants the rest). Older and repeated revisions are ignored. A line that
-//! warehouse work already holds (an admission, material plan, receipt or fulfillment), or a
+//! warehouse work already holds (a receipt or fulfillment), or a
 //! change below what shipped, is not applied: the order is marked blocked at that revision.
 use crate::{
     allocate,
@@ -109,10 +109,6 @@ fn ordered(row: &Document) -> Option<i32> {
     row.get_i32("requested").ok()?.checked_add(shipped(row)?)
 }
 
-fn admitted(row: &Document) -> bool {
-    row.contains_key("locatedAdmission") || row.contains_key("partialAdmission")
-}
-
 /// The steps that bring `rows` (the order's reservation rows) to `fact`, or why they cannot.
 fn plan(
     warehouse: Warehouse,
@@ -147,13 +143,6 @@ fn plan(
             steps.push(Step::Allocate(index));
             continue;
         };
-        if admitted(row) {
-            let event = (fact.intent == Intent::Confirmed).then_some(fact.message_id);
-            match crate::warehouse::order_admission::matches_confirmation(row, event, line)? {
-                Some(true) => continue,
-                _ => return Ok(Err("line-admitted")),
-            }
-        }
         let stock = warehouse.stock_key(&line.sku, line.product_revision.as_deref());
         let offered = line
             .article_version
@@ -438,7 +427,10 @@ async fn run(
             let scope = scoped(warehouse.tenant, warehouse.organization);
             let key = line_key(&scope, fact.order_id, line.line_id);
             let stock = warehouse.stock_key(&line.sku, line.product_revision.as_deref());
-            open_stock(session, db, &stock).await?;
+            // Sales names only articles it sells, so the first order for an article opens its
+            // stock, as its first receipt does.
+            let offered = line.article_version.as_ref();
+            draw(session, db, &stock, line.requested, offered).await?;
             allocate(
                 session,
                 db,
@@ -463,6 +455,9 @@ async fn run(
         Step::Adjust { row, requested } => {
             let row = &rows[row];
             let before = row.get_i32("reserved").map_err(Error::custom)?;
+            let offered = ArticleVersion::read(row, "offeredVersion")?;
+            let stock = row.get_document("stock").map_err(Error::custom)?;
+            draw(session, db, stock, requested - before, offered.as_ref()).await?;
             let hold = rebalance(session, db, warehouse, row, requested).await?;
             let set = doc! {
                 "requested": requested,
@@ -530,28 +525,26 @@ async fn serve_waiting(
     Ok(())
 }
 
-/// Opens an empty stock pool for an article Inventory has not kept yet. Sales names only
-/// articles it sells (a Manufacturing product revision or a Master Data article with a sales
-/// price), so the first order for an article opens its stock, as its first receipt does.
-async fn open_stock(session: &mut ClientSession, db: &Database, stock: &Document) -> Result<()> {
-    let balances = db.collection::<Document>("balances");
-    if balances
-        .find_one(doc! {"_id": stock})
-        .session(&mut *session)
-        .await?
-        .is_some()
-    {
-        return Ok(());
-    }
-    stock_admission::legacy(db, stock, session).await?;
-    balances
-        .insert_one(doc! {
-            "_id": stock, "available": 0, "expected": 0, "onHand": 0, "schemaVersion": 1,
-        })
-        .session(session)
-        .await
-        .map_err(stock_admission::retry_first_write)?;
-    Ok(())
+/// Before a line reserves `wanted` pieces more: what is not free yet comes from pieces built
+/// for stock.
+async fn draw(
+    session: &mut ClientSession,
+    db: &Database,
+    stock: &Document,
+    wanted: i32,
+    offered: Option<&ArticleVersion>,
+) -> Result<()> {
+    let free = match crate::warehouse::pool_row(db, session, stock, true).await? {
+        Some(row) => {
+            let mut pool = Pool::read(&row)?;
+            if let Some(offered) = offered {
+                pool.adopt(offered);
+            }
+            pool.compatible(offered).1
+        }
+        None => 0,
+    };
+    crate::warehouse::draw_built(db, session, stock, wanted - free, offered).await
 }
 
 /// Returns the row's reservation to the balance and reserves up to `requested` again.

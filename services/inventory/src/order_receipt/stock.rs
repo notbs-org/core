@@ -258,6 +258,88 @@ impl Pool {
     }
 }
 
+/// Pieces of one release; `None` for stock without a recorded release.
+pub(crate) type Lot = (Option<ArticleVersion>, i32);
+
+impl Pool {
+    /// Takes free pieces, the oldest release first.
+    pub(crate) fn take(&mut self, quantity: i32) -> Result<Vec<Lot>> {
+        let mut left = quantity;
+        let mut lots = Vec::new();
+        for layer in &mut self.0 {
+            let pieces = layer.available.min(left);
+            if pieces > 0 {
+                layer.available -= pieces;
+                layer.on_hand = layer.on_hand.map(|n| n - pieces);
+                left -= pieces;
+                lots.push((layer.version.clone(), pieces));
+            }
+        }
+        if left != 0 {
+            return Err(reject(Rejected::Conflict));
+        }
+        Ok(lots)
+    }
+
+    /// Adds pieces. Without a release that fits this stock they count as its oldest one, never
+    /// as a newer one. Returns the release unversioned stock became.
+    pub(crate) fn put(
+        &mut self,
+        version: Option<&ArticleVersion>,
+        quantity: i32,
+    ) -> Result<Option<ArticleVersion>> {
+        for version in [version, None] {
+            match self.receive(version, quantity, None) {
+                Ok((_, adopted)) => return Ok(adopted),
+                Err(error) if error.get_custom::<Rejected>() == Some(&Rejected::Conflict) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.absorb(quantity, quantity)?;
+        Ok(None)
+    }
+
+    /// Adds pieces of which some are held, to the oldest release.
+    pub(crate) fn absorb(&mut self, on_hand: i32, available: i32) -> Result<()> {
+        let layer = self
+            .0
+            .first_mut()
+            .ok_or_else(|| reject(Rejected::Inconsistent))?;
+        let sum = |a: i32, b: i32| {
+            a.checked_add(b)
+                .filter(|n| *n <= i32::MAX / 2)
+                .ok_or_else(|| reject(Rejected::Inconsistent))
+        };
+        layer.available = sum(layer.available, available)?;
+        layer.on_hand = layer.on_hand.map(|n| sum(n, on_hand)).transpose()?;
+        Ok(())
+    }
+
+    /// A hold recorded without its release, attributed to the oldest one that holds as much.
+    pub(crate) fn attributed(&self, hold: &Document) -> Result<Document> {
+        if self.held(hold).is_ok() {
+            return Ok(hold.clone());
+        }
+        let reserved = hold
+            .get_i32("reserved")
+            .map_err(|_| reject(Rejected::Inconsistent))?;
+        let mut hold = hold.clone();
+        let version = self
+            .0
+            .iter()
+            .find(|layer| {
+                layer
+                    .on_hand
+                    .is_none_or(|n| n - layer.available >= reserved)
+            })
+            .and_then(|layer| layer.version.as_ref())
+            .ok_or_else(|| reject(Rejected::Inconsistent))?;
+        hold.insert("articleVersion", version.document());
+        hold.insert("offeredVersion", version.document());
+        Ok(hold)
+    }
+}
+
 /// Open demand holding pieces of adopted stock holds the first release, too.
 pub(crate) async fn adopt_holds(
     db: &Database,

@@ -6,7 +6,9 @@ mod http;
 mod journal;
 mod kanban;
 mod measured_run;
-pub(crate) mod order_admission;
+mod one_stock;
+#[cfg(test)]
+mod one_stock_tests;
 mod relocation;
 mod reservation;
 pub(crate) mod shelf;
@@ -19,6 +21,7 @@ mod usage;
 
 pub(super) use http::routes;
 pub(crate) use http::shelf as shelf_http;
+pub(crate) use stock::{draw_built, pool_row, settle};
 pub(crate) use store::{
     code_index, ensure_for_company, kept, lock_for_stock, of_company, provision,
 };

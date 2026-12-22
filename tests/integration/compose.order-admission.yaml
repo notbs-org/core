@@ -1,4 +1,0 @@
-services:
-  inventory:
-    environment:
-      INVENTORY_SALES_ADMISSION_PEER: sales:8092

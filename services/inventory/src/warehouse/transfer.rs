@@ -162,7 +162,7 @@ pub(super) async fn post_once(
             "source": original.get_document("destination").map_err(Error::custom)?,
             "destination": original.get_document("source").map_err(Error::custom)?,
             "quantity": original.get_i32("quantity").map_err(Error::custom)?,
-            "businessReference": original.get_str("businessReference").map_err(Error::custom)?,
+            "businessReference": original.get_str("businessReference").unwrap_or_default(),
         });
     }
     let source = intent.get_document("source").map_err(Error::custom)?;

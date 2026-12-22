@@ -1,4 +1,4 @@
-//! Scope-wide stock directory over the located and unlocated balances.
+//! Scope-wide stock directory: the pieces at each location and each pool's rest at none.
 //! One aggregation reads a keyset page; warehouse and location names come from
 //! one bulk layout read, so a page never costs a request per row.
 use super::{Layout, MAX_LOCATIONS, Reject, journal, stock, store};
@@ -160,6 +160,11 @@ fn pipeline(
             "$_id.warehouseId", PART, {"$ifNull": ["$_loc", ""]},
         ]},
     };
+    // A pool with located pieces lists only its rest here; its locations are rows of their own.
+    let rest = doc! {
+        "onHand": {"$ifNull": ["$unshelved.onHand", "$onHand"]},
+        "available": {"$ifNull": ["$unshelved.available", "$available"]},
+    };
     let number = filter.sort.number();
     if let Some(number) = &number {
         keys.insert("_n", number.clone());
@@ -216,6 +221,7 @@ fn pipeline(
     };
     Ok(vec![
         doc! {"$match": base},
+        doc! {"$addFields": rest},
         doc! {"$addFields": fields},
         doc! {"$addFields": keys},
         doc! {"$match": select},
@@ -223,7 +229,8 @@ fn pipeline(
         doc! {"$limit": (limit + 1) as i64},
         doc! {"$project": {
             "_id.warehouseId": 1, "_sku": 1, "_rev": 1, "_loc": 1, "_n": 1, "_k": 1,
-            "onHand": 1, "available": 1, "schemaVersion": 1,
+            "onHand": 1, "available": 1, "held": 1, "stockRevision": 1, "schemaVersion": 1,
+            "_id.locationId": 1,
         }},
     ])
 }
@@ -326,7 +333,7 @@ fn read(row: &Document) -> Result<Hit> {
             sku: row.get_str("_sku").map_err(Error::custom)?.to_owned(),
             revision: text(row.get("_rev"))?,
             unit: count_unit(),
-            quantities: stock::Quantities::from_row(row, location_id.is_some())?,
+            quantities: stock::Quantities::from_row(row)?,
         },
     })
 }

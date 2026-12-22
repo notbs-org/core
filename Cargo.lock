@@ -2025,7 +2025,6 @@ dependencies = [
  "nabs-messaging",
  "nabs-owner-http",
  "nabs-record-file",
- "nabs-sales",
  "nabs-service-runtime",
  "nabs-spreadsheet",
  "nabs-values",

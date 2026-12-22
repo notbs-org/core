@@ -1,91 +1,639 @@
+//! Where stock lies. A warehouse keeps one balance per article and revision: the pool, the one
+//! truth for physical, reserved and available pieces. A located balance says how many of these
+//! pieces lie at one location of the warehouse; pieces at no recorded location are the pool's
+//! `unshelved` rest. Every change of the pool settles its locations in the same transaction:
+//! pieces that leave without a named location, and pieces reserved for orders, come first from
+//! the rest and then from the locations in code order.
 use super::{Reject, store};
 use crate::values::count_unit;
-use crate::{item::Item, legacy_stock, stock_admission, stock_identity::CatalogStock};
-use futures_util::FutureExt;
+use crate::{
+    item::Item,
+    legacy_stock,
+    order_receipt::{
+        self, ArticleVersion,
+        stock::{Lot, Pool, adopt_holds},
+    },
+    preview, sales_order, stock_admission,
+    stock_identity::CatalogStock,
+};
+use futures_util::TryStreamExt;
 use mongodb::{
     ClientSession, Database,
-    bson::{DateTime, Document, doc},
+    bson::{Bson, DateTime, Document, doc},
     error::{Error, Result},
 };
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(super) const SCHEMA: i32 = 1;
+/// A located balance that is part of its pool. Version 1 kept its pieces beside the pool.
+pub(super) const LOCATED: i32 = 2;
 
-pub(super) fn located_pieces(row: &Document) -> Result<i32> {
-    Ok(Balance::read(row, true)?.count_state()?.physical)
+fn inconsistent() -> Error {
+    Error::custom("Unsupported or inconsistent stock balance")
 }
 
-#[derive(Clone, Copy)]
-struct Balance {
-    available: i32,
-    physical: Option<i32>,
-    stock_revision: Option<i32>,
+/// The pieces of one pool at one location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Spot {
+    pub location: Uuid,
+    pub physical: i32,
+    /// Held at this location by an explicit reservation.
+    pub held: i32,
+    /// Neither held here nor needed for the pool's other reservations.
+    pub available: i32,
+    /// Changes whenever `physical` or `held` does; 0 before the first recorded change.
+    pub revision: i32,
 }
 
-impl Balance {
-    fn read(row: &Document, located: bool) -> Result<Self> {
-        let invalid = || Error::custom("Unsupported or inconsistent stock balance");
-        let available = legacy_stock::available(row).map_err(|_| invalid())?;
-        let physical = row
-            .get("onHand")
-            .map(|value| {
-                value
-                    .as_i32()
-                    .filter(|n| *n >= available)
-                    .ok_or_else(invalid)
-            })
-            .transpose()?;
-        if located && (row.get_i32("schemaVersion") != Ok(SCHEMA) || physical.is_none()) {
-            return Err(invalid());
+impl Spot {
+    pub(super) fn empty(location: Uuid) -> Self {
+        Self {
+            location,
+            physical: 0,
+            held: 0,
+            available: 0,
+            revision: 0,
         }
-        let stock_revision = located
-            .then(|| match row.get("stockRevision") {
-                None => Ok(0), // Historical located balances have not been revised by this binary.
-                Some(revision) => revision.as_i32().filter(|n| *n > 0).ok_or_else(invalid),
+    }
+
+    pub(super) fn read(row: &Document) -> Result<Self> {
+        let count = |field| row.get_i32(field).ok().filter(|n| *n >= 0);
+        (|| {
+            let spot = Self {
+                location: location_of(row.get_document("_id").ok()?)?,
+                physical: count("onHand")?,
+                held: count("held")?,
+                available: count("available")?,
+                revision: count("stockRevision")?,
+            };
+            (row.get_i32("schemaVersion") == Ok(LOCATED)
+                && spot.held.checked_add(spot.available)? <= spot.physical)
+                .then_some(spot)
+        })()
+        .ok_or_else(inconsistent)
+    }
+
+    /// Pieces that may leave this location: everything but what is held here.
+    pub(super) fn movable(&self) -> i32 {
+        self.physical - self.held
+    }
+}
+
+fn location_of(id: &Document) -> Option<Uuid> {
+    Uuid::parse_str(id.get_str("locationId").ok()?).ok()
+}
+
+/// The located balance ID of a pool's pieces at a location.
+pub(super) fn located_id(pool: &Document, location: Uuid) -> Document {
+    let mut id = Document::new();
+    for field in ["tenantId", "organizationId", "warehouseId"] {
+        id.insert(field, pool.get(field));
+    }
+    id.insert("locationId", location.to_string());
+    id.insert(
+        "item",
+        doc! {
+            "catalogSku": pool.get("catalogSku"),
+            "productRevision": pool.get("productRevision"),
+            "unit": pool.get("unit"),
+        },
+    );
+    id
+}
+
+/// The pool and the location a located balance ID names.
+pub(super) fn place_of(id: &Document) -> Result<(Document, Uuid)> {
+    let location = location_of(id).ok_or_else(inconsistent)?;
+    let mut pool = Document::new();
+    for field in ["tenantId", "organizationId", "warehouseId"] {
+        pool.insert(field, id.get(field));
+    }
+    for (field, value) in id.get_document("item").map_err(Error::custom)? {
+        pool.insert(field, value.clone());
+    }
+    Ok((pool, location))
+}
+
+pub(super) fn located_filter(pool: &Document) -> Document {
+    doc! {
+        "_id.tenantId": pool.get("tenantId"),
+        "_id.organizationId": pool.get("organizationId"),
+        "_id.item.catalogSku": pool.get("catalogSku"),
+        "_id.item.productRevision": pool.get("productRevision"),
+        "_id.warehouseId": pool.get("warehouseId"),
+    }
+}
+
+pub(super) fn scope_of(pool: &Document) -> Result<(Scope, Uuid)> {
+    let id = |field| {
+        pool.get_str(field)
+            .ok()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(inconsistent)
+    };
+    let scope = Scope {
+        tenant: id("tenantId")?,
+        organization: id("organizationId")?,
+        actor: Uuid::nil(),
+    };
+    Ok((scope, id("warehouseId")?))
+}
+
+/// The recorded locations of a pool in location code order.
+pub(super) async fn spots(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+) -> Result<Vec<Spot>> {
+    if !pool.contains_key("catalogSku") {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<Document> = store::balances(db)
+        .find(located_filter(pool))
+        .session(&mut *session)
+        .await?
+        .stream(&mut *session)
+        .try_collect()
+        .await?;
+    let mut spots = rows.iter().map(Spot::read).collect::<Result<Vec<_>>>()?;
+    if spots.len() > 1 {
+        let (scope, warehouse) = scope_of(pool)?;
+        let layout = store::snapshot(db, &store::key(scope, warehouse), session).await?;
+        let codes: HashMap<Uuid, String> = layout
+            .into_iter()
+            .flat_map(|layout| layout.locations)
+            .map(|location| (location.id, location.code))
+            .collect();
+        spots.sort_by_key(|spot| (codes.get(&spot.location).cloned(), spot.location));
+    }
+    Ok(spots)
+}
+
+/// Brings the locations in line with the pool: together they hold at most its physical pieces
+/// and their available pieces and those of the rest add up to the pool's. Returns the rest.
+fn balance(physical: i32, available: i32, spots: &mut [Spot]) -> Option<(i32, i32)> {
+    let sum = |spots: &[Spot], of: fn(&Spot) -> i32| {
+        spots
+            .iter()
+            .try_fold(0_i32, |sum, spot| sum.checked_add(of(spot)))
+    };
+    let mut excess = sum(spots, |spot| spot.physical)?.checked_sub(physical)?;
+    for spot in &mut *spots {
+        let gone = spot.movable().min(excess);
+        if gone <= 0 {
+            continue;
+        }
+        spot.physical -= gone;
+        excess -= gone;
+    }
+    let rest = physical - sum(spots, |spot| spot.physical)?;
+    let mut reserved = physical
+        .checked_sub(available)?
+        .checked_sub(sum(spots, |spot| spot.held)?)?;
+    if rest < 0 || reserved < 0 {
+        return None;
+    }
+    let from_rest = reserved.min(rest);
+    reserved -= from_rest;
+    for spot in &mut *spots {
+        let taken = spot.movable().min(reserved);
+        spot.available = spot.movable() - taken;
+        reserved -= taken;
+    }
+    (reserved == 0).then_some((rest, rest - from_rest))
+}
+
+/// Settles the locations of a pool whose new totals are being written. Called by every writer
+/// of a pool, in its transaction.
+pub(crate) async fn settle(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    physical: Option<i32>,
+    available: i32,
+) -> Result<()> {
+    let before = spots(db, session, pool).await?;
+    if before.is_empty() {
+        return Ok(());
+    }
+    let mut after = before.clone();
+    let (rest, free) = physical
+        .and_then(|physical| balance(physical, available, &mut after))
+        .ok_or_else(inconsistent)?;
+    for (old, new) in before.iter().zip(&mut after) {
+        if old != new {
+            if (old.physical, old.held) != (new.physical, new.held) {
+                new.revision = next(old.revision)?;
+            }
+            write(db, session, pool, new).await?;
+        }
+    }
+    store::balances(db)
+        .update_one(
+            doc! {"_id": pool},
+            doc! {"$set": {"unshelved": {"onHand": rest, "available": free}}},
+        )
+        .session(session)
+        .await?;
+    Ok(())
+}
+
+fn next(revision: i32) -> Result<i32> {
+    revision
+        .checked_add(1)
+        .ok_or_else(|| Error::custom("Located stock revision exhausted"))
+}
+
+pub(super) async fn write(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    spot: &Spot,
+) -> Result<()> {
+    store::balances(db)
+        .update_one(
+            doc! {"_id": located_id(pool, spot.location)},
+            doc! {"$set": {
+                "onHand": spot.physical, "held": spot.held, "available": spot.available,
+                "stockRevision": spot.revision, "schemaVersion": LOCATED,
+            }},
+        )
+        .upsert(true)
+        .session(session)
+        .await?;
+    Ok(())
+}
+
+/// Changes one location before the pool is saved, which settles the rest.
+async fn change(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    physical: i32,
+    held: i32,
+) -> Result<()> {
+    let mut spot = spots(db, session, pool)
+        .await?
+        .into_iter()
+        .find(|spot| spot.location == location)
+        .unwrap_or_else(|| Spot::empty(location));
+    spot.physical = spot
+        .physical
+        .checked_add(physical)
+        .ok_or_else(inconsistent)?;
+    spot.held += held;
+    if spot.held < 0 || spot.movable() < 0 {
+        return Err(inconsistent());
+    }
+    spot.available = 0;
+    spot.revision = next(spot.revision)?;
+    write(db, session, pool, &spot).await
+}
+
+pub(super) async fn put_on(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    pieces: i32,
+) -> Result<()> {
+    change(db, session, pool, location, pieces, 0).await
+}
+
+/// Takes pieces off a location; `Err` with what may leave it when that is less.
+pub(super) async fn take_off(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    pieces: i32,
+) -> Result<std::result::Result<(), i32>> {
+    let movable = spots(db, session, pool)
+        .await?
+        .iter()
+        .find(|spot| spot.location == location)
+        .map_or(0, Spot::movable);
+    if movable < pieces {
+        return Ok(Err(movable));
+    }
+    change(db, session, pool, location, -pieces, 0).await?;
+    Ok(Ok(()))
+}
+
+/// The balance of a pool under its admission guard. Opens it when `open`. A pool from before
+/// physical stock was recorded holds what is free and what is reserved.
+pub(crate) async fn pool_row(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    open: bool,
+) -> Result<Option<Document>> {
+    stock_admission::legacy(db, pool, session).await?;
+    let balances = store::balances(db);
+    let Some(mut row) = balances
+        .find_one(doc! {"_id": pool})
+        .session(&mut *session)
+        .await?
+    else {
+        if !open {
+            return Ok(None);
+        }
+        let row = doc! {
+            "_id": pool, "available": 0, "expected": 0, "onHand": 0, "schemaVersion": SCHEMA,
+        };
+        balances
+            .insert_one(&row)
+            .session(session)
+            .await
+            .map_err(stock_admission::retry_first_write)?;
+        return Ok(Some(row));
+    };
+    if !row.contains_key("onHand") && !row.contains_key("versionBalances") {
+        let mut physical = legacy_stock::available(&row).map_err(|_| inconsistent())?;
+        let held: Vec<Document> = preview::reservations(db)
+            .find(doc! {"stock": pool, "cancellation": {"$exists": false}, "reserved": {"$gt": 0}})
+            .session(&mut *session)
+            .await?
+            .stream(&mut *session)
+            .try_collect()
+            .await?;
+        for hold in held {
+            physical = hold
+                .get_i32("reserved")
+                .ok()
+                .and_then(|reserved| physical.checked_add(reserved))
+                .ok_or_else(inconsistent)?;
+        }
+        row.insert("onHand", physical);
+    }
+    Ok(Some(row))
+}
+
+/// Books new pieces at a location: they are stock of the warehouse at once and go to waiting
+/// order lines first, as received goods do.
+pub(super) async fn gain(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    lots: &[Lot],
+) -> Result<()> {
+    let row = pool_row(db, session, pool, true)
+        .await?
+        .ok_or_else(inconsistent)?;
+    let mut stock = Pool::read(&row)?;
+    let mut pieces = 0_i32;
+    for (version, quantity) in lots {
+        pieces = pieces
+            .checked_add(*quantity)
+            .ok_or_else(|| Error::custom(Reject::Conflict))?;
+        if let Some(initial) = stock.put(version.as_ref(), *quantity)? {
+            adopt_holds(db, pool, &initial.document(), session).await?;
+        }
+    }
+    put_on(db, session, pool, location, pieces).await?;
+    let (scope, _) = scope_of(pool)?;
+    order_receipt::serve(session, db, (scope.tenant, scope.organization), &row, stock).await?;
+    serve_sold(db, session, pool).await
+}
+
+/// Takes free pieces at a location out of the warehouse; with `rest` also those that lie at no
+/// recorded location. `Err` with what is free there when that is less.
+pub(super) async fn lose(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    quantity: i32,
+    rest: bool,
+) -> Result<std::result::Result<Vec<Lot>, i32>> {
+    let Some(row) = pool_row(db, session, pool, false).await? else {
+        return Ok(Err(0));
+    };
+    let mut stock = Pool::read(&row)?;
+    let (physical, available) = stock.totals();
+    let spots = spots(db, session, pool).await?;
+    let here = spots
+        .iter()
+        .find(|spot| spot.location == location)
+        .map_or(0, Spot::movable);
+    let elsewhere: i32 = spots.iter().map(|spot| spot.physical).sum();
+    let unshelved = physical.unwrap_or(0) - elsewhere;
+    let free = (here + if rest { unshelved.max(0) } else { 0 }).min(available);
+    if free < quantity {
+        return Ok(Err(free));
+    }
+    let lots = stock.take(quantity)?;
+    if here > 0 {
+        change(db, session, pool, location, -here.min(quantity), 0).await?;
+    }
+    stock.save(session, db, &row).await?;
+    Ok(Ok(lots))
+}
+
+/// Moves pieces of one pool between its locations and the rest (`None`). Reservations stay with
+/// the article. `Err` with what may leave the source when that is less.
+pub(super) async fn shelve(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    from: Option<Uuid>,
+    to: Option<Uuid>,
+    pieces: i32,
+) -> Result<std::result::Result<(), i32>> {
+    let Some(row) = pool_row(db, session, pool, false).await? else {
+        return Ok(Err(0));
+    };
+    let stock = Pool::read(&row)?;
+    match from {
+        Some(location) => {
+            if let Err(movable) = take_off(db, session, pool, location, pieces).await? {
+                return Ok(Err(movable));
+            }
+        }
+        None => {
+            let placed: i32 = spots(db, session, pool)
+                .await?
+                .iter()
+                .map(|spot| spot.physical)
+                .sum();
+            let rest = stock.totals().0.unwrap_or(0) - placed;
+            if rest < pieces {
+                return Ok(Err(rest.max(0)));
+            }
+        }
+    }
+    if let Some(location) = to {
+        put_on(db, session, pool, location, pieces).await?;
+    }
+    stock.save(session, db, &row).await?;
+    Ok(Ok(()))
+}
+
+/// Built pieces are kept under the revision they were built from. A Sales order line that names
+/// no revision takes them, too: what it still waits for moves from the article's revisions into
+/// the stock the line is served from, and stays where it lies.
+pub(crate) async fn draw_built(
+    db: &Database,
+    session: &mut ClientSession,
+    sold: &Document,
+    mut wanted: i32,
+    offered: Option<&ArticleVersion>,
+) -> Result<()> {
+    if wanted <= 0 || !matches!(sold.get("productRevision"), Some(Bson::Null)) {
+        return Ok(());
+    }
+    let mut filter = sold.clone();
+    filter.remove("productRevision");
+    let mut filter: Document = filter
+        .into_iter()
+        .map(|(field, value)| (format!("_id.{field}"), value))
+        .collect();
+    filter.insert("_id.productRevision", doc! {"$type": "string"});
+    filter.insert("available", doc! {"$gt": 0});
+    let built: Vec<Document> = store::balances(db)
+        .find(filter)
+        .sort(doc! {"_id.productRevision": -1})
+        .session(&mut *session)
+        .await?
+        .stream(&mut *session)
+        .try_collect()
+        .await?;
+    for found in built {
+        let pool = found.get_document("_id").map_err(Error::custom)?;
+        let Some(row) = pool_row(db, session, pool, false).await? else {
+            continue;
+        };
+        let mut stock = Pool::read(&row)?;
+        let quantity = stock.totals().1.min(wanted);
+        if quantity <= 0 {
+            continue;
+        }
+        let spots = spots(db, session, pool).await?;
+        let placed: i32 = spots.iter().map(|spot| spot.physical).sum();
+        let mut left = quantity - (stock.totals().0.unwrap_or(0) - placed).clamp(0, quantity);
+        let mut moved = Vec::new();
+        for spot in &spots {
+            let pieces = spot.movable().min(left);
+            if pieces > 0 {
+                change(db, session, pool, spot.location, -pieces, 0).await?;
+                moved.push((spot.location, pieces));
+                left -= pieces;
+            }
+        }
+        stock.take(quantity)?;
+        stock.save(session, db, &row).await?;
+        let target = pool_row(db, session, sold, true)
+            .await?
+            .ok_or_else(inconsistent)?;
+        let mut stock = Pool::read(&target)?;
+        if let Some(initial) = stock.put(offered, quantity)? {
+            adopt_holds(db, sold, &initial.document(), session).await?;
+        }
+        for (location, pieces) in moved {
+            put_on(db, session, sold, location, pieces).await?;
+        }
+        stock.save(session, db, &target).await?;
+        store::ledger(db)
+            .insert_one(doc! {
+                "_id": {"stock": pool, "kind": "sold-as-article", "movementId": Uuid::new_v4().to_string()},
+                "schemaVersion": SCHEMA, "destination": sold, "quantity": quantity,
+                "createdAt": DateTime::now(),
             })
-            .transpose()?;
-        Ok(Self {
-            available,
-            physical,
-            stock_revision,
-        })
+            .session(&mut *session)
+            .await?;
+        wanted -= quantity;
+        if wanted == 0 {
+            break;
+        }
     }
+    Ok(())
+}
 
-    fn change(self, available_delta: i32, physical_delta: i32) -> Result<Balance> {
-        let conflict = || Error::custom(Reject::Conflict);
-        let available = self
-            .available
-            .checked_add(available_delta)
-            .filter(|n| *n >= 0)
-            .ok_or_else(conflict)?;
-        let physical = self
-            .physical
-            .and_then(|n| n.checked_add(physical_delta))
-            .filter(|n| *n >= available)
-            .ok_or_else(conflict)?;
-        Ok(Balance {
-            available,
-            physical: Some(physical),
-            stock_revision: self.stock_revision,
-        })
+/// After pieces of a revision came in: Sales order lines waiting for the article take them.
+async fn serve_sold(db: &Database, session: &mut ClientSession, pool: &Document) -> Result<()> {
+    if !matches!(pool.get("productRevision"), Some(Bson::String(_))) {
+        return Ok(());
     }
+    let mut sold = pool.clone();
+    sold.insert("productRevision", Bson::Null);
+    let rows: Vec<Document> = preview::reservations(db)
+        .find(order_receipt::waiting_filter(&sold, true))
+        .session(&mut *session)
+        .await?
+        .stream(&mut *session)
+        .try_collect()
+        .await?;
+    let mut waiting = false;
+    for row in rows.iter().filter(|row| sales_order::plain_or_shipped(row)) {
+        let short = row.get_i32("outstanding").map_err(Error::custom)?;
+        let offered = ArticleVersion::read(row, "offeredVersion")?;
+        draw_built(db, session, &sold, short, offered.as_ref()).await?;
+        waiting = true;
+    }
+    if waiting && let Some(row) = pool_row(db, session, &sold, false).await? {
+        let stock = Pool::read(&row)?;
+        let (scope, _) = scope_of(pool)?;
+        order_receipt::serve(session, db, (scope.tenant, scope.organization), &row, stock).await?;
+    }
+    Ok(())
+}
 
-    fn count_state(&self) -> Result<CountState> {
-        let physical = self
-            .physical
-            .ok_or_else(|| Error::custom("Missing physical stock for count"))?;
-        let stock_revision = self
-            .stock_revision
-            .ok_or_else(|| Error::custom("Missing located stock revision"))?;
-        Ok(CountState {
-            physical,
-            reserved: physical - self.available,
-            stock_revision,
-        })
+/// Holds free pieces at a location for an explicit reservation, as many as there are. Returns
+/// how many, and what the reservation keeps to give back exactly these.
+pub(super) async fn hold(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    requested: i32,
+) -> Result<(i32, Document)> {
+    let mut record = doc! {"reserved": 0};
+    let Some(row) = pool_row(db, session, pool, false).await? else {
+        return Ok((0, record));
+    };
+    let mut stock = Pool::read(&row)?;
+    let here = spots(db, session, pool)
+        .await?
+        .iter()
+        .find(|spot| spot.location == location)
+        .map_or(0, Spot::movable);
+    let hold = stock.resize(&record, requested.min(here).min(stock.totals().1))?;
+    hold.write(&mut record)?;
+    if hold.reserved > 0 {
+        change(db, session, pool, location, 0, hold.reserved).await?;
+        stock.save(session, db, &row).await?;
     }
+    Ok((hold.reserved, record))
+}
+
+/// Ends a reservation: its pieces are free again, or they leave the warehouse.
+pub(super) async fn settle_hold(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+    location: Uuid,
+    record: &Document,
+    consume: bool,
+) -> Result<()> {
+    let row = pool_row(db, session, pool, false)
+        .await?
+        .ok_or_else(|| Error::custom("Missing allocated bin balance"))?;
+    let mut stock = Pool::read(&row)?;
+    let record = stock.attributed(record)?;
+    let quantity = record.get_i32("reserved").map_err(Error::custom)?;
+    if consume {
+        stock.ship(&record, quantity)?;
+        change(db, session, pool, location, -quantity, -quantity).await?;
+    } else {
+        stock.resize(&record, 0)?;
+        change(db, session, pool, location, 0, -quantity).await?;
+    }
+    stock.save(session, db, &row).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -103,17 +651,23 @@ pub(crate) struct CountState {
     pub stock_revision: i32,
 }
 
+/// What a count finds at a location: its pieces and those reserved or held among them.
 pub(super) async fn count_state(
     db: &Database,
     session: &mut ClientSession,
     position: &Document,
 ) -> Result<Option<CountState>> {
-    store::balances(db)
+    Ok(store::balances(db)
         .find_one(doc! {"_id": position})
         .session(session)
         .await?
-        .map(|row| Balance::read(&row, true)?.count_state())
-        .transpose()
+        .map(|row| Spot::read(&row))
+        .transpose()?
+        .map(|spot| CountState {
+            physical: spot.physical,
+            reserved: spot.physical - spot.available,
+            stock_revision: spot.revision,
+        }))
 }
 
 pub(super) fn stock_key(scope: Scope, warehouse: Uuid, item: &Item) -> CatalogStock<'_> {
@@ -162,12 +716,31 @@ impl Quantities {
         }
     }
 
-    pub(super) fn from_row(row: &Document, located: bool) -> Result<Self> {
-        let balance = Balance::read(row, located)?;
-        Ok(Self::new(
-            i64::from(balance.available),
-            balance.physical.map(i64::from),
-        ))
+    /// The pieces of a balance row: those at its location, or a pool's rest at none.
+    pub(super) fn from_row(row: &Document) -> Result<Self> {
+        if row
+            .get_document("_id")
+            .is_ok_and(|id| id.contains_key("locationId"))
+        {
+            let spot = Spot::read(row)?;
+            return Ok(Self::new(
+                i64::from(spot.available),
+                Some(i64::from(spot.physical)),
+            ));
+        }
+        let rest = match row.get("unshelved") {
+            Some(rest) => rest.as_document().ok_or_else(inconsistent)?,
+            None => row,
+        };
+        let physical = rest
+            .get("onHand")
+            .map(|value| value.as_i32().ok_or_else(inconsistent))
+            .transpose()?;
+        let available = legacy_stock::aggregate(rest).map_err(|_| inconsistent())?;
+        if physical.is_some_and(|physical| physical < available) {
+            return Err(inconsistent());
+        }
+        Ok(Self::new(i64::from(available), physical.map(i64::from)))
     }
 
     pub(super) fn located(physical: i32, reserved: i32) -> Self {
@@ -205,51 +778,44 @@ pub(super) async fn observe(
         .find(doc! {"_id": {"$in": lookup}})
         .session(&mut session)
         .await?;
-    let mut by_location = BTreeMap::new();
+    let mut rows = Vec::new();
     while let Some(row) = cursor.next(&mut session).await {
         let row = row?;
-        let key = row.get_document("_id").map_err(Error::custom)?;
-        let location = key
-            .get("locationId")
-            .map(|value| {
-                value
-                    .as_str()
-                    .and_then(|id| Uuid::parse_str(id).ok())
-                    .ok_or_else(|| Error::custom("Invalid stock location"))
-            })
-            .transpose()?;
-        by_location.insert(location, Balance::read(&row, location.is_some())?);
+        let id = row.get_document("_id").map_err(Error::custom)?;
+        rows.push((location_of(id), row));
     }
-    if layout.is_none() && by_location.is_empty() {
+    rows.sort_by_key(|(location, _)| *location);
+    if layout.is_none() && rows.is_empty() {
         return Err(Error::custom(Reject::Missing));
     }
-    let count_snapshot = location.and_then(|id| {
-        let layout = layout.as_ref()?;
-        let bin = layout.location(id).ok()?;
-        let stock_revision = by_location.get(&location)?.stock_revision?;
-        (layout.warehouse.active && bin.active).then_some(CountSnapshot {
-            warehouse_revision: layout.warehouse.revision,
-            stock_revision,
-        })
-    });
+    let mut count_snapshot = None;
+    if let (Some(id), Some(layout), Some((_, row))) = (location, &layout, rows.first()) {
+        let bin = layout.location(id).map_err(Error::custom)?;
+        if layout.warehouse.active && bin.active {
+            count_snapshot = Some(CountSnapshot {
+                warehouse_revision: layout.warehouse.revision,
+                stock_revision: Spot::read(row)?.revision,
+            });
+        }
+    }
     let mut available = 0_i64;
     let mut physical = Some(0_i64);
-    let buckets: Vec<_> = by_location
-        .into_iter()
-        .map(|(location_id, balance)| {
-            available += i64::from(balance.available);
-            physical = physical
-                .zip(balance.physical)
-                .map(|(sum, n)| sum + i64::from(n));
-            Bucket {
-                location_id,
-                quantities: Quantities::new(
-                    i64::from(balance.available),
-                    balance.physical.map(i64::from),
-                ),
-            }
+    let buckets = rows
+        .iter()
+        .map(|(location_id, row)| {
+            let quantities = Quantities::from_row(row)?;
+            let count = |text: &str| text.parse::<i64>().map_err(Error::custom);
+            available += count(&quantities.available)?;
+            physical = match (physical, &quantities.physical) {
+                (Some(sum), Some(more)) => Some(sum + count(more)?),
+                _ => None,
+            };
+            Ok(Bucket {
+                location_id: *location_id,
+                quantities,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     Ok(Observation {
         warehouse_id: warehouse,
         location_id: location,
@@ -261,283 +827,110 @@ pub(super) async fn observe(
     })
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Direction {
-    PutAway,
-    ReturnToPool,
-}
-
-pub(super) struct Placement {
-    pub movement_id: Uuid,
-    pub location_id: Uuid,
-    pub expected_revision: i32,
-    pub item: Item,
-    pub direction: Direction,
-    pub quantity: i32,
-}
-
 #[derive(Serialize)]
 pub(super) struct Posted {
     pub movement_id: Uuid,
 }
 
-pub(super) async fn place(
-    db: &Database,
-    scope: Scope,
-    warehouse: Uuid,
-    command: Placement,
-) -> Result<(Posted, bool)> {
-    let id = command.movement_id;
-    let created = stock_admission::transaction(
-        db,
-        (db, scope, warehouse, command),
-        |session, (db, scope, warehouse, command)| {
-            place_once(db, session, *scope, *warehouse, command).boxed()
-        },
-    )
-    .await?;
-    Ok((Posted { movement_id: id }, created))
-}
-
-async fn place_once(
-    db: &Database,
-    session: &mut ClientSession,
-    scope: Scope,
-    warehouse: Uuid,
-    command: &Placement,
-) -> Result<bool> {
-    let key = store::key(scope, warehouse);
-    let movement_id = store::movement_key(&key, store::PLACEMENT, command.movement_id);
-    let stock = stock_key(scope, warehouse, &command.item);
-    let pool = stock.balance_id();
-    let located = stock.located_balance_id(command.location_id);
-    let (source, destination) = match command.direction {
-        Direction::PutAway => (&pool, &located),
-        Direction::ReturnToPool => (&located, &pool),
-    };
-    let intent = doc! {
-        "source": source, "destination": destination, "quantity": command.quantity,
-        "warehouseRevision": command.expected_revision, "actor": scope.actor.to_string(),
-    };
-    let ledger = store::ledger(db);
-    if let Some(row) = ledger
-        .find_one(doc! {"_id": &movement_id})
-        .session(&mut *session)
-        .await?
-    {
-        if row.get_i32("schemaVersion") == Ok(SCHEMA) && row.get_document("intent") == Ok(&intent) {
-            return Ok(false);
-        }
-        return Err(Error::custom(Reject::Conflict));
-    }
-    let layout = store::load_for_update(db, &key, session).await?;
-    store::reject_reused_movement_id(&ledger, session, &key, command.movement_id).await?;
-    let location = layout
-        .location(command.location_id)
-        .map_err(Error::custom)?;
-    if !layout.warehouse.active
-        || !location.active
-        || layout.warehouse.revision != command.expected_revision
-    {
-        return Err(Error::custom(Reject::Conflict));
-    }
-    stock_admission::legacy(db, &pool, session).await?;
-    let delta = match command.direction {
-        Direction::PutAway => -command.quantity,
-        Direction::ReturnToPool => command.quantity,
-    };
-    shift(db, session, &pool, false, delta).await?;
-    shift(db, session, &located, true, -delta).await?;
-    ledger.insert_one(doc! {
-        "_id": movement_id, "intent": intent, "schemaVersion": SCHEMA, "createdAt": DateTime::now(),
-    }).session(session).await?;
-    Ok(true)
-}
-
-pub(super) struct Shift {
-    before: Option<Balance>,
-    after: Balance,
-}
-
-impl Shift {
-    pub(super) fn located_states(self) -> Result<(Option<CountState>, CountState)> {
-        let before = self
-            .before
-            .map(|balance| balance.count_state())
-            .transpose()?;
-        Ok((before, self.after.count_state()?))
-    }
-}
-
-pub(super) async fn shift(
-    db: &Database,
-    session: &mut ClientSession,
-    key: &Document,
-    located: bool,
-    delta: i32,
-) -> Result<Shift> {
-    change(db, session, key, located, delta, delta).await
-}
-
-// Callers hold the participating layout fences. Validate both stock revisions
-// before changing either position; a missing position has no revisions yet.
+/// Moves free pieces between two located positions, of one warehouse or two. Callers hold the
+/// layout fences. Both stock revisions are checked first; a missing position has revision 0.
 pub(super) async fn move_free(
     db: &Database,
     session: &mut ClientSession,
     positions: [&Document; 2],
     quantity: i32,
     expected: Option<[i32; 2]>,
-) -> Result<[Shift; 2]> {
-    if let Some(expected) = expected {
-        for (position, revision) in positions.into_iter().zip(expected) {
-            let actual = count_state(db, session, position)
-                .await?
-                .map_or(0, |state| state.stock_revision);
-            if actual != revision {
-                return Err(Error::custom(Reject::Conflict));
-            }
-        }
+) -> Result<[Moved; 2]> {
+    let conflict = || Error::custom(Reject::Conflict);
+    let mut before = Vec::with_capacity(2);
+    for position in positions {
+        before.push(count_state(db, session, position).await?);
     }
-    let [source, destination] = positions;
-    Ok([
-        shift(db, session, source, true, -quantity).await?,
-        shift(db, session, destination, true, quantity).await?,
-    ])
-}
-
-async fn change(
-    db: &Database,
-    session: &mut ClientSession,
-    key: &Document,
-    located: bool,
-    available_delta: i32,
-    physical_delta: i32,
-) -> Result<Shift> {
-    let balances = store::balances(db);
-    let selector = doc! {"_id": key};
-    let current = balances
-        .find_one(selector.clone())
-        .session(&mut *session)
-        .await?
-        .map(|row| Balance::read(&row, located))
-        .transpose()?;
-    let updated = match current {
-        Some(balance) => balance.change(available_delta, physical_delta)?,
-        None if located
-            && (0..=physical_delta).contains(&available_delta)
-            && physical_delta > 0 =>
-        {
-            Balance {
-                available: available_delta,
-                physical: Some(physical_delta),
-                stock_revision: Some(0),
-            }
-        }
-        None => return Err(Error::custom(Reject::Conflict)),
-    };
-    let after = write_balance(&balances, session, selector, updated, located).await?;
-    Ok(Shift {
-        before: current,
-        after,
-    })
-}
-
-// Located writers take the warehouse fence before changing any bucket.
-pub(super) async fn hold(
-    db: &Database,
-    session: &mut ClientSession,
-    key: &Document,
-    requested: i32,
-) -> Result<i32> {
-    let balances = store::balances(db);
-    let selector = doc! {"_id": key};
-    let Some(row) = balances
-        .find_one(selector.clone())
-        .session(&mut *session)
-        .await?
-    else {
-        return Ok(0);
-    };
-    let current = Balance::read(&row, true)?;
-    let allocated = current.available.min(requested);
-    if allocated > 0 {
-        let updated = current.change(-allocated, 0)?;
-        write_balance(&balances, session, selector, updated, false).await?;
+    if let Some(expected) = expected
+        && before
+            .iter()
+            .zip(expected)
+            .any(|(state, revision)| state.as_ref().map_or(0, |s| s.stock_revision) != revision)
+    {
+        return Err(conflict());
     }
-    Ok(allocated)
-}
-
-pub(super) async fn settle_hold(
-    db: &Database,
-    session: &mut ClientSession,
-    key: &Document,
-    available_delta: i32,
-    physical_delta: i32,
-) -> Result<()> {
-    let balances = store::balances(db);
-    let selector = doc! {"_id": key};
-    let row = balances
-        .find_one(selector.clone())
-        .session(&mut *session)
-        .await?
-        .ok_or_else(|| Error::custom("Missing allocated bin balance"))?;
-    let updated = Balance::read(&row, true)?.change(available_delta, physical_delta)?;
-    write_balance(&balances, session, selector, updated, false).await?;
-    Ok(())
-}
-
-async fn write_balance(
-    balances: &mongodb::Collection<Document>,
-    session: &mut ClientSession,
-    selector: Document,
-    mut balance: Balance,
-    upsert: bool,
-) -> Result<Balance> {
-    let physical = balance
-        .physical
-        .ok_or_else(|| Error::custom(Reject::Conflict))?;
-    let mut counters = doc! {"available": balance.available, "onHand": physical};
-    if let Some(revision) = balance.stock_revision {
-        let next = revision
-            .checked_add(1)
-            .ok_or_else(|| Error::custom("Located stock revision exhausted"))?;
-        counters.insert("stockRevision", next);
-        balance.stock_revision = Some(next);
-    }
-    let result = balances
-        .update_one(
-            selector,
-            doc! {
-                "$set": counters, "$setOnInsert": {"schemaVersion": SCHEMA},
-            },
+    let (from, source) = place_of(positions[0])?;
+    let (to, destination) = place_of(positions[1])?;
+    if from == to {
+        shelve(
+            db,
+            session,
+            &from,
+            Some(source),
+            Some(destination),
+            quantity,
         )
-        .upsert(upsert)
-        .session(session)
-        .await?;
-    if result.matched_count == 0 && result.upserted_id.is_none() {
-        return Err(Error::custom(Reject::Conflict));
+        .await?
+        .map_err(|_| conflict())?;
+    } else {
+        let lots = lose(db, session, &from, source, quantity, false)
+            .await?
+            .map_err(|_| conflict())?;
+        gain(db, session, &to, destination, &lots).await?;
     }
-    Ok(balance)
+    let mut moved = Vec::with_capacity(2);
+    for (position, before) in positions.into_iter().zip(before) {
+        let after = count_state(db, session, position)
+            .await?
+            .ok_or_else(inconsistent)?;
+        moved.push(Moved { before, after });
+    }
+    moved.try_into().map_err(|_| inconsistent())
+}
+
+/// A position before and after a movement.
+pub(super) struct Moved {
+    pub before: Option<CountState>,
+    pub after: CountState,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn spot(location: u128, physical: i32, held: i32) -> Spot {
+        Spot {
+            location: Uuid::from_u128(location),
+            physical,
+            held,
+            available: 0,
+            revision: 1,
+        }
+    }
+
+    fn settled(physical: i32, available: i32, spots: &[Spot]) -> Option<Vec<(i32, i32)>> {
+        let mut spots = spots.to_vec();
+        let rest = balance(physical, available, &mut spots)?;
+        let mut rows = vec![rest];
+        rows.extend(spots.iter().map(|spot| (spot.physical, spot.available)));
+        assert_eq!(rows.iter().map(|row| row.0).sum::<i32>(), physical);
+        assert_eq!(rows.iter().map(|row| row.1).sum::<i32>(), available);
+        Some(rows)
+    }
+
     #[test]
-    fn located_movements_preserve_holds_and_cannot_take_held_stock() {
-        let row = doc! {"available": 3, "onHand": 10, "schemaVersion": SCHEMA};
-        let remaining = Balance::read(&row, true).unwrap().change(-3, -3).unwrap();
-        assert_eq!((remaining.available, remaining.physical), (0, Some(7)));
-        assert!(remaining.change(-1, -1).is_err());
-        assert!(
-            Balance::read(
-                &doc! {"available": 3, "onHand": 2, "schemaVersion": SCHEMA},
-                true
-            )
-            .is_err()
-        );
-        assert!(Balance::read(&doc! {"available": 3, "schemaVersion": SCHEMA}, true).is_err());
+    fn locations_follow_the_pool_in_code_order() {
+        let shelves = [spot(1, 3, 0), spot(2, 4, 0)];
+        // Three pieces lie on no shelf; what is reserved is counted there first.
+        assert_eq!(settled(10, 10, &shelves).unwrap(), [(3, 3), (3, 3), (4, 4)]);
+        assert_eq!(settled(10, 5, &shelves).unwrap(), [(3, 0), (3, 1), (4, 4)]);
+        // Five pieces left without a named shelf: the rest first, then the first shelf.
+        assert_eq!(settled(5, 5, &shelves).unwrap(), [(0, 0), (1, 1), (4, 4)]);
+        assert_eq!(settled(0, 0, &shelves).unwrap(), [(0, 0), (0, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn held_pieces_stay_at_their_location() {
+        let shelves = [spot(1, 3, 2), spot(2, 4, 0)];
+        assert_eq!(settled(5, 3, &shelves).unwrap(), [(0, 0), (2, 0), (3, 3)]);
+        assert_eq!(settled(7, 1, &shelves).unwrap(), [(0, 0), (3, 0), (4, 1)]);
+        // More available than the holds leave is a broken balance, not a guess.
+        assert!(settled(7, 6, &shelves).is_none());
+        assert!(settled(1, 0, &shelves).is_none());
     }
 }

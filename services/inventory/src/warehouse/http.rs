@@ -1,16 +1,15 @@
 use super::{
-    Layout, Location, MAX_PAGE, Reject, Warehouse, directory, journal,
-    order_admission::{self, settlement},
-    relocation, reservation, stock, store, transfer, usage, valid_code, valid_name,
+    Layout, Location, MAX_PAGE, Reject, Warehouse, directory, journal, relocation, reservation,
+    stock, store, transfer, usage, valid_code, valid_name,
 };
 use crate::{
     item,
     query::{Inventory, authorize},
 };
 use axum::{
-    Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode, header, uri::Authority},
+    Json, Router,
+    extract::{Path, Query, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use mongodb::error::Result as MongoResult;
@@ -19,7 +18,6 @@ use std::{future::Future, time::Duration};
 use uuid::Uuid;
 
 mod count;
-mod fulfillment;
 mod kanban;
 pub(crate) mod shelf;
 
@@ -27,7 +25,6 @@ pub(super) const READ: &str = "inventory.warehouse.read";
 const WRITE: &str = "inventory.warehouse.write";
 const STOCK_READ: &str = "inventory.warehouse-stock.read";
 const DIRECTORY_READ: &str = "inventory.warehouse-stock.directory.read";
-const PLACE_STOCK: &str = "inventory.warehouse-stock.place";
 const TRANSFER_STOCK: &str = "inventory.warehouse-stock.transfer";
 const REVERSE_TRANSFER: &str = "inventory.warehouse-stock.reverse";
 const READ_JOURNAL: &str = "inventory.warehouse-stock.journal.read";
@@ -37,18 +34,7 @@ const SETTLE_RESERVATION: &str = "inventory.warehouse-stock.settle";
 
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     let router = shelf::routes(router);
-    super::assistant_tools::routes(fulfillment::routes(kanban::routes(count::routes(router))))
-        .route(
-            "/v1/inventory/order-admissions/{order_id}/{line_id}",
-            get(get_order_admission).put(admit_order),
-        )
-        .route(
-            "/v1/inventory/order-admissions/{order_id}/{line_id}/settlement",
-            get(get_order_settlement)
-                .put(settle_order)
-                // This command echoes up to 256 exact bin commitments.
-                .layer(DefaultBodyLimit::max(32 * 1024)),
-        )
+    super::assistant_tools::routes(kanban::routes(count::routes(router)))
         .route("/v1/inventory/warehouses", get(warehouses).post(create))
         .route("/v1/inventory/stock", get(stock_directory))
         .route(
@@ -70,10 +56,6 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
         .route(
             "/v1/inventory/warehouses/{warehouse_id}/stock",
             get(observe_stock),
-        )
-        .route(
-            "/v1/inventory/warehouses/{warehouse_id}/stock-placements",
-            post(place_stock),
         )
         .route(
             "/v1/inventory/warehouses/{warehouse_id}/stock-movements",
@@ -128,94 +110,6 @@ pub(super) async fn bounded_with<T, E: From<StatusCode>>(
         .await
         .map_err(|_| E::from(StatusCode::SERVICE_UNAVAILABLE))?
         .map_err(classify)
-}
-
-async fn get_order_admission(
-    State(state): State<Inventory>,
-    headers: HeaderMap,
-    Path((order, line)): Path<(Uuid, Uuid)>,
-) -> Result<Json<order_admission::Admission>, StatusCode> {
-    let scope = authorize(&state.auth, &headers, "inventory.reservation.read")?;
-    bounded(order_admission::lookup(
-        &state.db,
-        scope,
-        id(order)?,
-        id(line)?,
-        None,
-        order_admission::Kind::Terminal,
-    ))
-    .await?
-    .map(Json)
-    .ok_or(StatusCode::NOT_FOUND)
-}
-
-async fn admit_order(
-    State(state): State<Inventory>,
-    Extension(peer): Extension<Option<Authority>>,
-    headers: HeaderMap,
-    Path((order, line)): Path<(Uuid, Uuid)>,
-    payload: Result<Json<order_admission::Command>, JsonRejection>,
-) -> Result<(StatusCode, Json<order_admission::Admission>), StatusCode> {
-    admit_with_kind(
-        state,
-        peer,
-        headers,
-        order,
-        line,
-        payload,
-        order_admission::Kind::Terminal,
-    )
-    .await
-}
-
-async fn admit_with_kind(
-    state: Inventory,
-    peer: Option<Authority>,
-    headers: HeaderMap,
-    order: Uuid,
-    line: Uuid,
-    payload: Result<Json<order_admission::Command>, JsonRejection>,
-    kind: order_admission::Kind,
-) -> Result<(StatusCode, Json<order_admission::Admission>), StatusCode> {
-    let scope = authorize(&state.auth, &headers, RESERVE_STOCK)?;
-    let (order, line) = (id(order)?, id(line)?);
-    let command = body(payload)?;
-    id(command.warehouse_id)?;
-    revision(command.expected_warehouse_revision)?;
-    if command.expected_order_revision == 0 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    if let Some(saved) = bounded(order_admission::lookup(
-        &state.db,
-        scope,
-        order,
-        line,
-        Some(&command),
-        kind,
-    ))
-    .await?
-    {
-        return Ok(acknowledge((saved, false)));
-    }
-    let peer = peer.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .ok_or(StatusCode::UNAUTHORIZED)?
-        .clone();
-    let revision = command.expected_order_revision;
-    let confirmed = match kind {
-        order_admission::Kind::Terminal => {
-            order_admission::read_confirmed(peer, scope, bearer, order, line, revision).await
-        }
-        order_admission::Kind::Partial => {
-            order_admission::read_partial(peer, scope, bearer, order, line, revision).await
-        }
-    }?;
-    bounded(order_admission::admit(
-        &state.db, scope, command, confirmed, kind,
-    ))
-    .await
-    .map(acknowledge)
 }
 
 fn body<T>(value: Result<Json<T>, JsonRejection>) -> Result<T, StatusCode> {
@@ -707,39 +601,6 @@ async fn stock_movements(
     .map(Json)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlaceStock {
-    movement_id: Uuid,
-    location_id: Uuid,
-    expected_revision: i32,
-    sku: String,
-    revision: Option<String>,
-    direction: stock::Direction,
-    quantity: String,
-}
-
-async fn place_stock(
-    State(state): State<Inventory>,
-    headers: HeaderMap,
-    Path(warehouse): Path<Uuid>,
-    payload: Result<Json<PlaceStock>, JsonRejection>,
-) -> Result<(StatusCode, Json<stock::Posted>), StatusCode> {
-    let scope = authorize(&state.auth, &headers, PLACE_STOCK)?;
-    let request = body(payload)?;
-    let command = stock::Placement {
-        movement_id: id(request.movement_id)?,
-        location_id: id(request.location_id)?,
-        expected_revision: revision(request.expected_revision)?,
-        item: stock_item(request.sku, request.revision)?,
-        direction: request.direction,
-        quantity: item::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?,
-    };
-    bounded(stock::place(&state.db, scope, id(warehouse)?, command))
-        .await
-        .map(acknowledge)
-}
-
 fn acknowledge<T>((result, created): (T, bool)) -> (StatusCode, Json<T>) {
     (
         if created {
@@ -925,38 +786,6 @@ async fn reserve_stock(
     ))
     .await
     .map(acknowledge)
-}
-
-async fn get_order_settlement(
-    State(state): State<Inventory>,
-    headers: HeaderMap,
-    Path((order, line)): Path<(Uuid, Uuid)>,
-) -> Result<Json<settlement::Lifecycle>, StatusCode> {
-    let scope = authorize(&state.auth, &headers, "inventory.reservation.read")?;
-    bounded(settlement::get(&state.db, scope, id(order)?, id(line)?))
-        .await
-        .map(Json)
-}
-
-async fn settle_order(
-    State(state): State<Inventory>,
-    Extension(peer): Extension<Option<Authority>>,
-    headers: HeaderMap,
-    Path((order, line)): Path<(Uuid, Uuid)>,
-    payload: Result<Json<settlement::Command>, JsonRejection>,
-) -> Result<(StatusCode, Json<settlement::Settlement>), StatusCode> {
-    let scope = authorize(&state.auth, &headers, SETTLE_RESERVATION)?;
-    let (order, line) = (id(order)?, id(line)?);
-    let command = body(payload)?;
-    if !command.valid() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    if peer.is_none() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    bounded(settlement::close(&state.db, scope, order, line, command))
-        .await
-        .map(acknowledge)
 }
 
 async fn get_reservation(

@@ -422,14 +422,8 @@ async fn reconcile_once(
         .ok_or_else(|| conflict(ConflictCode::StaleSnapshot))?;
     let observed = quantity(&count.observed_physical)
         .ok_or_else(|| Error::custom("Invalid stored observation"))?;
-    // Give the approver the concrete reservation blocker even when the hold
-    // was created after counting. Releasing it still requires a recount.
-    if observed < balance.reserved {
-        return Err(conflict(ConflictCode::ReservationConflict));
-    }
     if balance.stock_revision != count.snapshot.stock_revision
         || count.expected_physical != balance.physical.to_string()
-        || count.expected_reserved != balance.reserved.to_string()
     {
         return Err(conflict(ConflictCode::StaleSnapshot));
     }
@@ -445,6 +439,19 @@ async fn reconcile_once(
             }
         })?;
     let delta = observed - balance.physical;
+    let pool = stock::stock_key(scope, warehouse, &count.position.item).balance_id();
+    let location = count.position.location_id;
+    if delta < 0 {
+        // Pieces that are missing cannot be reserved; the approver releases them first.
+        stock::lose(db, session, &pool, location, -delta, false)
+            .await?
+            .map_err(|_| conflict(ConflictCode::ReservationConflict))?;
+    } else {
+        stock::gain(db, session, &pool, location, &[(None, delta)]).await?;
+    }
+    let after = stock::count_state(db, session, &position)
+        .await?
+        .ok_or_else(|| Error::custom("Missing counted stock"))?;
     let now = DateTime::now();
     let movement = Movement {
         kind: store::COUNT_ADJUSTMENT.to_owned(),
@@ -459,9 +466,8 @@ async fn reconcile_once(
         reason: command.reason.clone(),
         warehouse_delta: delta.to_string(),
         before: stock::Quantities::located(balance.physical, balance.reserved),
-        after: stock::Quantities::located(observed, balance.reserved),
+        after: stock::Quantities::located(after.physical, after.reserved),
     };
-    stock::shift(db, session, &position, true, delta).await?;
     ledger
         .insert_one(doc! {
             "_id": movement_key, "schemaVersion": SCHEMA, "createdAt": now, "quantity": delta,

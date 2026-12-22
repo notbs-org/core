@@ -626,27 +626,9 @@ async fn book_finished(
     quantity: i32,
 ) -> Result<()> {
     let stock = &line.stock;
-    stock_admission::legacy(db, stock, session).await?;
-    let balances = db.collection::<Document>("balances");
-    let balance = match balances
-        .find_one(doc! {"_id": stock})
-        .session(&mut *session)
+    let balance = crate::warehouse::pool_row(db, session, stock, true)
         .await?
-    {
-        Some(balance) => balance,
-        None => {
-            let balance = doc! {
-                "_id": stock, "available": 0, "expected": 0, "onHand": 0,
-                "schemaVersion": SCHEMA_VERSION,
-            };
-            balances
-                .insert_one(&balance)
-                .session(&mut *session)
-                .await
-                .map_err(stock_admission::retry_first_write)?;
-            balance
-        }
-    };
+        .ok_or_else(inconsistent)?;
     let mut pool = Pool::read(&balance)?;
     let offered = ArticleVersion::read(&line.row, "offeredVersion")?;
     pool.receive(offered.as_ref(), quantity, None)?;

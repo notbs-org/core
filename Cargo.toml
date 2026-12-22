@@ -46,7 +46,6 @@ nabs-messaging = { git = "https://github.com/notbs-org/sdk", rev = "828a810b2296
 nabs-owner-http = { git = "https://github.com/notbs-org/sdk", rev = "828a810b22964f9a7360de71427677d76b3669ac", version = "0.2.0" }
 nabs-partner-catalog = { path = "services/master-data/client/partner", version = "0.1.0" }
 nabs-s3 = { git = "https://github.com/notbs-org/sdk", rev = "828a810b22964f9a7360de71427677d76b3669ac", version = "0.1.0" }
-nabs-sales = { path = "services/sales/client", version = "0.1.0" }
 nabs-service-runtime = { git = "https://github.com/notbs-org/sdk", rev = "828a810b22964f9a7360de71427677d76b3669ac", version = "0.2.0", features = ["json-tracing", "mongo", "version"] }
 nabs-letter = { git = "https://github.com/notbs-org/sdk", rev = "828a810b22964f9a7360de71427677d76b3669ac", version = "0.1.0" }
 nabs-values = { git = "https://github.com/notbs-org/sdk", rev = "828a810b22964f9a7360de71427677d76b3669ac", version = "0.1.0" }

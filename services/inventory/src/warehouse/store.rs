@@ -136,7 +136,6 @@ pub(crate) async fn provision() -> io::Result<()> {
         super::kanban::provision(&db).await?;
         super::stock_run::provision(&db).await?;
         super::measured_run::provision(&db).await?;
-        super::shelf::provision(&db).await?;
         Ok::<(), Error>(())
     })
     .await
@@ -249,7 +248,7 @@ async fn has_stock(
         selector.insert("_id.locationId", location.to_string());
         selector.insert(
             "$nor",
-            vec![doc! {"schemaVersion": 1, "onHand": 0, "available": 0}],
+            vec![doc! {"schemaVersion": super::stock::LOCATED, "onHand": 0}],
         );
     }
     let balances = balances(db);

@@ -14,8 +14,8 @@ use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const ALLOCATION: &str = "located-allocation";
-const SETTLEMENT: &str = "located-allocation-settlement";
+pub(super) const ALLOCATION: &str = "located-allocation";
+pub(super) const SETTLEMENT: &str = "located-allocation-settlement";
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Hold {
@@ -31,16 +31,6 @@ pub(super) struct Hold {
 pub(super) enum Action {
     Release,
     Consume,
-}
-
-impl Action {
-    pub(super) fn deltas(self, quantity: i32) -> Result<(i32, i32)> {
-        match self {
-            Self::Release => Ok((quantity, 0)),
-            Self::Consume if quantity > 0 => Ok((0, -quantity)),
-            Self::Consume => Err(Error::custom(Reject::Conflict)),
-        }
-    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -211,11 +201,11 @@ async fn reserve_once(
     {
         return Err(Error::custom(Reject::Conflict));
     }
-    let item = stock::stock_key(*scope, *warehouse, &hold.item);
-    stock_admission::legacy(db, &item.balance_id(), session).await?;
-    let bucket = item.located_balance_id(hold.location_id);
-    let allocated = stock::hold(db, session, &bucket, hold.requested).await?;
+    let pool = stock::stock_key(*scope, *warehouse, &hold.item).balance_id();
+    let (allocated, held) =
+        stock::hold(db, session, &pool, hold.location_id, hold.requested).await?;
     row.insert("allocated", allocated);
+    row.insert("hold", held);
     let result = allocation(&row, *id)?;
     ledger.insert_one(row).session(session).await?;
     Ok((result, true))
@@ -270,12 +260,21 @@ async fn close_once(
         .await?
         .ok_or_else(|| Error::custom(Reject::Missing))?;
     let (hold, quantity) = held(&original)?;
-    let (available_delta, physical_delta) = command.action.deltas(quantity)?;
+    let consume = command.action == Action::Consume;
+    if consume && quantity == 0 {
+        return Err(Error::custom(Reject::Conflict));
+    }
+    let physical_delta = if consume { -quantity } else { 0 };
     let stock = stock::stock_key(*scope, *warehouse, &hold.item);
     let bucket = stock.located_balance_id(hold.location_id);
     if quantity > 0 {
-        stock_admission::legacy(db, &stock.balance_id(), session).await?;
-        stock::settle_hold(db, session, &bucket, available_delta, physical_delta).await?;
+        // An allocation from before releases were recorded names only its quantity.
+        let held = original
+            .get_document("hold")
+            .cloned()
+            .unwrap_or_else(|_| doc! {"reserved": quantity});
+        let pool = stock.balance_id();
+        stock::settle_hold(db, session, &pool, hold.location_id, &held, consume).await?;
     }
     row.extend(doc! {
         "stock": bucket, "quantity": quantity, "physicalDelta": physical_delta,

@@ -826,28 +826,10 @@ async fn book(
             return Err(reject(Rejected::Inconsistent));
         }
     }
-    stock_admission::legacy(db, stock, session).await?;
-    let balances = db.collection::<Document>("balances");
-    let balance = match balances
-        .find_one(doc! {"_id": stock})
-        .session(&mut *session)
+    // The first receipt of an article opens its stock.
+    let balance = crate::warehouse::pool_row(db, session, stock, true)
         .await?
-    {
-        Some(balance) => balance,
-        None => {
-            // The first receipt of an article opens its stock.
-            let balance = doc! {
-                "_id": stock, "available": 0, "expected": 0, "onHand": 0,
-                "schemaVersion": SCHEMA_VERSION,
-            };
-            balances
-                .insert_one(&balance)
-                .session(&mut *session)
-                .await
-                .map_err(stock_admission::retry_first_write)?;
-            balance
-        }
-    };
+        .ok_or_else(|| reject(Rejected::Inconsistent))?;
     let mut pool = stock::Pool::read(&balance)?;
     let (version, adopted) = pool.receive(actual, quantity, initial)?;
     if let Some(initial) = adopted {
