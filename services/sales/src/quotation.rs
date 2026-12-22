@@ -2,7 +2,7 @@ use crate::{
     PageQuery, Sales, catalog, command_rejection,
     domain::{
         OfferChanges, OfferInput, OrderView, QuotedOffer, Replaced, keep_ids, offer_changes,
-        parse_date, valid_delivery_date,
+        parse_date, valid_delivery_date, valid_subject,
     },
     named_scope,
     refusal::Refusal,
@@ -36,7 +36,7 @@ pub(crate) fn router() -> Router<Sales> {
             "/v1/sales/quotations/{id}/document-attach-check",
             get(check_document_attachment),
         )
-        .route("/v1/sales/quotations/{id}/customer", put(set_customer))
+        .route("/v1/sales/quotations/{id}/heading", put(set_heading))
         .route("/v1/sales/quotations/{id}/issue", post(issue))
         .route("/v1/sales/quotations/{id}/accept", post(accept))
         .route("/v1/sales/quotations/{id}/decline", post(decline))
@@ -105,9 +105,12 @@ struct UpdateQuotation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SetCustomer {
+struct SetHeading {
     expected_revision: u32,
-    customer_id: Uuid,
+    #[serde(default)]
+    customer_id: Option<Uuid>,
+    #[serde(default)]
+    subject: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -620,28 +623,38 @@ async fn update(
         .response()?)
 }
 
-/// Names or changes the customer of a draft. Lines, texts, prices and the calculation stay
+/// Names or changes who and what a draft is for. Lines, texts, prices and the calculation stay
 /// exactly as they are.
-async fn set_customer(
+async fn set_heading(
     State(app): State<Sales>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    input: Result<Json<SetCustomer>, JsonRejection>,
+    input: Result<Json<SetHeading>, JsonRejection>,
 ) -> Result<Json<Quotation>, Refusal> {
     let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
     let Json(input) = input.map_err(command_rejection)?;
     check_revision(input.expected_revision)?;
-    check_id(input.customer_id)?;
+    if input.customer_id.is_none() && input.subject.is_none() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    if input.subject.as_deref().is_some_and(|s| !valid_subject(s)) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+    }
     let saved = readable(&app, &headers, scope, id).await?;
-    let offer = match saved.working() {
+    let mut offer = match saved.working() {
         Some((_, offer)) if saved.can_edit(input.expected_revision) => offer.clone(),
         _ => return Err(StatusCode::CONFLICT.into()),
     };
-    if !saved.may_address(Some(input.customer_id)) {
-        return Err(Refusal::customer_kept());
+    if let Some(id) = input.customer_id {
+        check_id(id)?;
+        if !saved.may_address(Some(id)) {
+            return Err(Refusal::customer_kept());
+        }
+        offer = offer.addressed_to(catalog::customer(&headers, scope, id).await?);
     }
-    let customer = catalog::customer(&headers, scope, input.customer_id).await?;
-    let offer = offer.addressed_to(customer);
+    if let Some(subject) = input.subject {
+        offer = offer.about(subject);
+    }
     Ok(app
         .orders
         .update_quotation(scope, id, input.expected_revision, offer)

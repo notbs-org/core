@@ -13,7 +13,7 @@ Under `/v1/sales/quotations` ([openapi/sales-v1.yaml](openapi/sales-v1.yaml)):
 | `POST` (collection) | `sales.quotation.draft.write` | `{id, offer}` → `201`; exact retry → `200` |
 | `GET`, `GET /{id}` | `sales.quotation.read` | page (`limit` 1–50, `after`) or quotation |
 | `PUT /{id}` | `sales.quotation.draft.write` | `{expected_revision, offer}` → `200` |
-| `PUT /{id}/customer` | `sales.quotation.draft.write` | `{expected_revision, customer_id}` → `200`; everything else in the draft stays |
+| `PUT /{id}/heading` | `sales.quotation.draft.write` | `{expected_revision, customer_id?, subject?}` → `200`; everything else in the draft stays |
 | `POST /{id}/issue` | `sales.quotation.issue` | `{expected_revision, valid_until}` → `200` |
 | `POST /{id}/accept`, `/decline` | `sales.quotation.record-decision` | `{expected_revision}` → `200`; same decision retried → `200` |
 | `GET /v1/sales/quotation-line-texts?sku=` | `sales.quotation.read` | the last texts lines of this article had, at most 10 |

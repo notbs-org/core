@@ -466,19 +466,19 @@ paths:
         '403': { description: Missing a required scoped grant }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '503': { description: Storage unavailable }
-  /v1/sales/quotations/{id}/customer:
+  /v1/sales/quotations/{id}/heading:
     parameters:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Organization'
       - $ref: '#/components/parameters/QuotationId'
     put:
-      operationId: setSalesQuotationCustomer
-      description: Requires sales.quotation.draft.write and upstream customer read grants. Names or changes the customer of a draft at the expected revision. Lines, texts, prices, the subject and the calculation stay exactly as they are. The next version of an issued quotation keeps its customer (422).
+      operationId: setSalesQuotationHeading
+      description: Requires sales.quotation.draft.write and, for a customer, upstream customer read grants. Names or changes the customer, the subject or both of a draft at the expected revision; what is left out stays. Lines, texts, prices and the calculation stay exactly as they are. The next version of an issued quotation keeps its customer (422).
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/SetQuotationCustomer' }
+            schema: { $ref: '#/components/schemas/SetQuotationHeading' }
       responses:
         '200': { $ref: '#/components/responses/Quotation' }
         '404': { $ref: '#/components/responses/QuotationMissing' }
@@ -2207,13 +2207,15 @@ components:
       properties:
         expected_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         offer: { $ref: '#/components/schemas/QuotationOfferInput' }
-    SetQuotationCustomer:
+    SetQuotationHeading:
       type: object
       additionalProperties: false
-      required: [expected_revision, customer_id]
+      required: [expected_revision]
+      anyOf: [{ required: [customer_id] }, { required: [subject] }]
       properties:
         expected_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         customer_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        subject: { $ref: '#/components/schemas/QuotationOfferInput/properties/subject' }
     IssueQuotation:
       type: object
       additionalProperties: false

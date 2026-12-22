@@ -274,7 +274,7 @@ def without_customer(source, customer, sales, quoter):
     for hidden in ("", "/versions", "/versions/1", "/document-attach-check", "/pdf"):
         assert sales(path + hidden, bearer=quoter)[0] == 404, hidden
     assert sales(f"/v1/sales/timeline/sales-quotation/{quotation}", bearer=quoter)[0] == 404
-    assert sales(path + "/customer", {"expected_revision": 1, "customer_id": customer}, method="PUT",
+    assert sales(path + "/heading", {"expected_revision": 1, "customer_id": customer}, method="PUT",
                  bearer=quoter)[0] == 404
     assert sales(CALCULATIONS, bearer=quoter)[0] == 403
     assert all("customer" not in item for item in listed("without_customer=true"))
@@ -341,23 +341,27 @@ def without_customer(source, customer, sales, quoter):
     # Naming the customer changes nothing else.
     name = {"expected_revision": 2, "customer_id": customer}
     observer = token(subject="synthetic-quotation-observer")
-    assert sales(path + "/customer", name, method="PUT", bearer=observer)[0] == 403
-    assert sales(path + "/customer", {**name, "customer_id": str(uuid4())}, method="PUT")[0] in (404, 422)
-    status, _, named = sales(path + "/customer", name, method="PUT")
+    assert sales(path + "/heading", name, method="PUT", bearer=observer)[0] == 403
+    assert sales(path + "/heading", {**name, "customer_id": str(uuid4())}, method="PUT")[0] in (404, 422)
+    status, _, named = sales(path + "/heading", name, method="PUT")
     assert status == 200 and named["offer"]["customer"]["id"] == customer, named
     assert {**named["offer"], "customer": None} == {**offered["offer"], "customer": None}
-    assert sales(path + "/customer", name, method="PUT")[0] == 409
+    assert sales(path + "/heading", name, method="PUT")[0] == 409
     assert sales(path + "/calculation")[2]["offer"]["matches"] is True
-    status, _, issued = sales(path + "/issue", {"expected_revision": 3, "valid_until": valid_until()})
+    assert sales(path + "/heading", {"expected_revision": 3}, method="PUT")[0] == 400
+    assert sales(path + "/heading", {"expected_revision": 3, "subject": "x" * 81}, method="PUT")[0] == 422
+    status, _, renamed = sales(path + "/heading", {"expected_revision": 3, "subject": "Known project"}, method="PUT")
+    assert status == 200 and renamed["offer"] == {**named["offer"], "subject": "Known project"}, renamed
+    status, _, issued = sales(path + "/issue", {"expected_revision": 4, "valid_until": valid_until()})
     assert status == 200 and issued["quotation_number"], issued
     assert sales(f"{CALCULATIONS}/{quotation}/discard", {
-        "expected_revision": 1, "expected_quotation_revision": 4})[0] == 409
-    assert sales(path + "/customer", {**name, "expected_revision": 4}, method="PUT")[0] == 409
+        "expected_revision": 1, "expected_quotation_revision": 5})[0] == 409
+    assert sales(path + "/heading", {**name, "expected_revision": 5}, method="PUT")[0] == 409
     # The next version is for the same customer.
-    assert sales(path + "/versions", {"expected_revision": 4})[0] == 201
-    refused(sales(path + "/customer", {"expected_revision": 5, "customer_id": str(uuid4())}, method="PUT"),
+    assert sales(path + "/versions", {"expected_revision": 5})[0] == 201
+    refused(sales(path + "/heading", {"expected_revision": 6, "customer_id": str(uuid4())}, method="PUT"),
             "sales-quotation-customer-kept")
-    refused(sales(path, {"expected_revision": 5, "offer": {"lines": [], "subject": "Open estimate"}}, method="PUT"),
+    refused(sales(path, {"expected_revision": 6, "offer": {"lines": [], "subject": "Open estimate"}}, method="PUT"),
             "sales-quotation-customer-kept")
     order = {"id": str(uuid4()), "offer": {"subject": "No customer", "lines": [
         {"title": "Robot", "quantity": {"value": "1", "unit": "LS"}, "unit_price": price("10", unit="LS")}]}}

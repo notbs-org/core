@@ -84,7 +84,7 @@ pub(super) fn valid_price(price: &UnitPrice) -> bool {
 }
 
 /// A subject prints in one line of the letter.
-fn valid_subject(subject: &str) -> bool {
+pub(crate) fn valid_subject(subject: &str) -> bool {
     valid_title(subject) && subject.chars().count() <= 80
 }
 
@@ -277,6 +277,14 @@ impl QuotedOffer {
     pub(crate) fn addressed_to(self, customer: Prospect) -> Self {
         Self {
             customer: Some(customer),
+            ..self
+        }
+    }
+
+    /// The same offer about this subject.
+    pub(crate) fn about(self, subject: String) -> Self {
+        Self {
+            subject: Some(subject),
             ..self
         }
     }

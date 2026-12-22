@@ -34,7 +34,9 @@ pub(crate) fn letterhead_fixture() -> Letterhead {
     letterhead.logo = Some(letterhead::tests::logo());
     letterhead
 }
-pub(crate) use offer::{LineInput, MAX_LINES, Offer, OfferError, OfferInput, QuotedOffer};
+pub(crate) use offer::{
+    LineInput, MAX_LINES, Offer, OfferError, OfferInput, QuotedOffer, valid_subject,
+};
 pub(crate) use shipment::{
     DeliveryNote, Fulfillment, Serial, ServiceDone, ServiceStatus, Shipment, ShipmentStatus,
     ShippedLine, delivery_note, fulfillment,
