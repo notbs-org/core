@@ -101,18 +101,19 @@ fn say_proposal(run: &mut Run<'_>, proposal: &Value) -> bool {
         for row in &rows {
             let sku = text(&row["sku"]).unwrap_or_default();
             let name = text(&row["name"]).unwrap_or_default();
-            let (minimum, free, ordered, waiting, reorder) = (
+            let (minimum, free, ordered, drafted, waiting, reorder) = (
                 pieces(&row["minimum_stock"]),
                 pieces(&row["available"]),
                 pieces(&row["on_order"]),
+                pieces(&row["drafted"]),
                 pieces(&row["waiting"]),
                 pieces(&row["reorder"]),
             );
             english.push(format!(
-                "{sku} ({name}): minimum {minimum}, {free} free, {ordered} on order, {waiting} needed by waiting orders, reorder {reorder}"
+                "{sku} ({name}): minimum {minimum}, {free} free, {ordered} on order, {drafted} in drafts, {waiting} needed by waiting orders, reorder {reorder}"
             ));
             german.push(format!(
-                "{sku} ({name}): Mindestbestand {minimum}, {free} frei, {ordered} bestellt, {waiting} für wartende Aufträge, nachbestellen {reorder}"
+                "{sku} ({name}): Mindestbestand {minimum}, {free} frei, {ordered} bestellt, {drafted} im Entwurf, {waiting} für wartende Aufträge, nachbestellen {reorder}"
             ));
         }
         run.say(

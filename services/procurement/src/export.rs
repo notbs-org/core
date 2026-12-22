@@ -75,7 +75,7 @@ pub(crate) static RECORDS: &[Record] = &[Record {
     table: missing,
 }];
 
-/// What is neither in stock nor on order, with the supplier it would be bought from.
+/// What is neither in stock nor on any purchase order, with the supplier it would be bought from.
 fn missing(needs: &Value, language: Language) -> Option<Table> {
     const PARTS: &[Column] = &[
         key("part", "Article no.", "Artikelnummer", Show::Text("/sku")),
@@ -98,6 +98,12 @@ fn missing(needs: &Value, language: Language) -> Option<Table> {
             "On order",
             "Bestellt",
             Show::Number("/on_order/value"),
+        ),
+        key(
+            "part",
+            "In draft",
+            "Im Entwurf",
+            Show::Number("/drafted/value"),
         ),
         key("part", "Missing", "Fehlt", Show::Number("/missing/value")),
         key(
@@ -281,6 +287,7 @@ mod tests {
         let part = |sku: &str, missing: &str| {
             json!({"sku": sku, "product_revision": null, "name": sku, "built": false,
                 "needed": pieces("4"), "in_stock": pieces("1"), "on_order": pieces("0"),
+                "drafted": pieces("0"),
                 "missing": pieces(missing)})
         };
         let needs = json!({"sku": "M", "product_revision": "A", "quantity": pieces("2"),
@@ -290,9 +297,9 @@ mod tests {
         let table = missing(&needs, Language::De).unwrap();
         assert_eq!(table.name, "Fehlende Teile M A x2");
         assert_eq!(table.rows.len(), 2);
-        assert_eq!(table.rows[0][7], Cell::text("L-1"));
+        assert_eq!(table.rows[0][8], Cell::text("L-1"));
         assert_eq!(
-            (&table.rows[1][0], &table.rows[1][7]),
+            (&table.rows[1][0], &table.rows[1][8]),
             (&Cell::text("C"), &Cell::Empty)
         );
     }

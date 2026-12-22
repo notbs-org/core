@@ -179,17 +179,14 @@ async fn current_proposal(
     skus.dedup();
     let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
     before(deadline)?;
-    let sold: Vec<String> = skus
+    let own: Vec<String> = view
+        .parts
         .iter()
-        .filter(|sku| {
-            view.parts
-                .iter()
-                .any(|part| part.sold && part.part.sku == **sku)
-        })
-        .cloned()
+        .filter(|part| owners::built_first(part.sold, &part.part))
+        .map(|part| part.part.sku.clone())
         .collect();
     api.manufacturing
-        .mark_assembled(bearer, scope, &mut facts, &skus, &sold)
+        .mark_assembled(bearer, scope, &mut facts, &skus, &own)
         .await?;
     owners::add_purchase_units(bearer, scope, &mut facts, &skus).await?;
     before(deadline)?;

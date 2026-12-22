@@ -787,6 +787,13 @@ fn speaks_of_pickup(answer: &str) -> bool {
     let lower = answer.to_lowercase();
     [
         "abhol",
+        "mitnehm",
+        "mitnimmt",
+        "mitgeb",
+        "auflad",
+        "verlad",
+        "fahrer",
+        "driver",
         "versandbereit",
         "versandfertig",
         "lieferbereit",

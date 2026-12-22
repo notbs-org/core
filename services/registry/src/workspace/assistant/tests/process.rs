@@ -70,6 +70,62 @@ fn purchase_orders() -> Value {
     }], "next_cursor": null})
 }
 
+#[tokio::test]
+async fn a_date_that_counts_on_goods_nobody_ordered_is_an_estimate() {
+    let mut board = stage();
+    board["item"].as_object_mut().unwrap().remove("next_step");
+    let mut needs = availability();
+    needs["parts"][0]["in_assembly"] = each("1");
+    needs["parts"][0]["ordered"] = each("0");
+    let mut draft = purchase_orders();
+    draft["items"][0]["state"] = json!("draft");
+    draft["items"][0]["purchase_order_number"] = json!(null);
+    draft["items"][0]["overdue"] = json!(false);
+    let supplier = json!({"id": PURCHASE_ORDER_ID, "code": "SUP-WORKS", "name": "Synthetic Works"});
+    let proposal = json!({"sales_order_id": ORDER_ID, "sales_revision": 3, "blocked": false,
+        "today": "2026-12-15", "delivery_date": "2099-01-08", "lines": [
+        {"line_id": OTHER_LINE_ID, "sku": "NM-2000", "product_revision": "A", "name": "Frame",
+         "quantity": each("4"), "delivery_date": "2099-01-08", "unknown": null, "sources": [
+            {"source": "new_purchase", "quantity": each("4"), "date": "2099-01-08",
+             "supplier": supplier, "lead_time_days": 24}]}
+    ]});
+    let owner = owner(vec![
+        ("/v1/sales/order-directory/combined", 200, directory()),
+        (STAGE, 200, board),
+        (AVAILABILITY, 200, needs),
+        ("/v1/procurement/order-purchase-orders", 200, draft),
+        (
+            "/v1/procurement/sales-orders/00000000-0000-4000-8000-0000000000c1/delivery-date-proposal",
+            200,
+            proposal,
+        ),
+    ])
+    .await;
+    let permissions = [PROCESS.as_slice(), &["master-data.partner.read"]].concat();
+    let gateway = start(&permissions, &owner).await;
+    let (status, body) = gateway
+        .ask("Was fehlt noch für SO-00000042 und wann können wir liefern?")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.starts_with(
+            "Für Auftrag SO-00000042 ist noch keine Bestellung ausgelöst; 1 Bestellung ist erst \
+             im Entwurf. Wenn wir heute bestellen, ist Auftrag SO-00000042 rechnerisch frühestens \
+             am 08.01.2099 lieferbar. 4 EA NM-2000 A Frame: 08.01.2099 (4 EA zukaufen bei \
+             Synthetic Works, noch nicht bestellt (24 Tage Lieferzeit, bei Bestellung heute da am \
+             08.01.2099))."
+        ),
+        "{answer}"
+    );
+    let missing = answer
+        .find("Weder reserviert noch bestellt: NM-2000 A 4 EA")
+        .unwrap();
+    assert!(missing > answer.find("lieferbar").unwrap(), "{answer}");
+    // An assembly order is open: nobody is told to create one.
+    assert!(!answer.contains("anlegen"), "{answer}");
+}
+
 /// The order as the order board and its file show it.
 fn stage() -> Value {
     json!({"stages": [], "incomplete": [], "item": {
@@ -90,7 +146,8 @@ fn stock() -> Value {
         "reserved": each("3"), "outstanding": each("1"), "on_order": each("1"),
         "orders": [{"sales_order_id": ORDER_ID, "line_id": LINE_ID, "delivery_date": null,
                     "needed": each("4"), "reserved": each("3"), "outstanding": each("1")}],
-        "purchase_orders": []
+        "purchase_orders": [], "unshelved": each("1"),
+        "shelves": [{"location_id": LINE_ID, "code": "B-01", "name": "Bay 1", "quantity": each("4")}]
     }]}]})
 }
 
@@ -357,7 +414,8 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
     assert_eq!(
         body["answer"],
         "NM-1000 (Motor 24V) revision A: 5 EA in stock, 2 EA free, 3 EA reserved for 1 open order lines, \
-         1 EA still needed by them, 1 EA on order."
+         1 EA still needed by them, 1 EA on order. \
+         Storage places: B-01 4 EA, 1 EA without a storage place; reserved pieces are not tied to a place."
     );
     assert_eq!(
         source(&body, "article")["ui"],
@@ -376,7 +434,17 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
         body["answer"],
         "NM-1000 kostet im Verkauf 36.089,55 € je Stück. NM-1000 (Motor 24V) Revision A: \
          5 EA am Lager, 2 EA frei, 3 EA reserviert für 1 offene Auftragspositionen, \
-         1 EA dafür noch benötigt, 1 EA bestellt."
+         1 EA dafür noch benötigt, 1 EA bestellt. \
+         Lagerplätze: B-01 4 EA, 1 EA ohne Lagerplatz; reservierte Stücke sind keinem Platz zugeordnet."
+    );
+    // Asked for the places, it says no price.
+    let (_, body) = gateway
+        .ask("Wie viele Stück NM-1000 sind insgesamt frei, je Lagerplatz?")
+        .await;
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.contains("Lagerplätze: B-01 4 EA") && !answer.contains("€"),
+        "{answer}"
     );
     assert_eq!(
         source(&body, "article")["ui"],
@@ -661,6 +729,29 @@ async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
     assert_eq!(body["source"], "deterministic", "{body}");
     let answer = body["answer"].as_str().unwrap();
     assert!(answer.contains("NM-1000 A: 0 EA versandbereit"), "{answer}");
+    // A follow-up without a number stays with the order; without any order nothing is released.
+    let ask = |text: &str, session: Value| json!({"text": text, "mode": "assistant_v1", "session_id": session});
+    let session = json!("00000000-0000-4000-8000-0000000000f7");
+    for text in [
+        "Der Fahrer steht am Tor für SO-00000042, darf er beide mitnehmen?",
+        "Und darf der Fahrer wenigstens einen aufladen?",
+    ] {
+        let (_, body) = gateway.send(TENANT, &ask(text, session.clone())).await;
+        assert_eq!(body["source"], "deterministic", "{body}");
+        let answer = body["answer"].as_str().unwrap();
+        assert!(
+            answer.contains("NM-1000 A: 0 EA versandbereit"),
+            "{text}: {answer}"
+        );
+    }
+    let (_, body) = gateway
+        .send(
+            TENANT,
+            &ask("Darf der Fahrer die Motoren mitnehmen?", json!(null)),
+        )
+        .await;
+    let which = body["answer"].as_str().unwrap();
+    assert!(which.starts_with("Um welchen Auftrag geht es?"), "{body}");
     assert!(answer.contains("2 EA noch nicht fertig"), "{answer}");
     assert!(
         answer.contains("noch keine Abholung ankündigen"),

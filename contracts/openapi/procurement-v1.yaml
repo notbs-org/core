@@ -396,7 +396,8 @@ paths:
         line is what is bought; no bill of materials is exploded. An order line whose article the
         company builds from a released bill of materials (Manufacturing assemblable-articles) is
         not bought: it is in unresolved with the reason assembled. So is a component of an assembly
-        order that the company builds and that has no preferred supplier. expected_date is today (UTC)
+        order the company builds, if the bill of materials names its revision or it has no
+        preferred supplier; the delivery date proposal makes the same choice. expected_date is today (UTC)
         plus the longest lead time of the order. A caller without master-data.purchase-price.read gets every
         such part in unresolved with the reason purchase_price_withheld. Missing parts that cannot be proposed are
         listed in unresolved with the reason, never dropped. A read; nothing is written.
@@ -428,7 +429,8 @@ paths:
         assembly order's last component line is there (today at the earliest) plus the
         assembly lead time (PROCUREMENT_ASSEMBLY_LEAD_TIME_DAYS, two days unless configured),
         and names that component and the purchase order it is on. Component lines are listed
-        with their assembly_order_id. Without a lead time, or with a component without a date,
+        with their assembly_order_id. What the purchase proposal leaves to the company to build
+        is a build source, unless a draft purchase order of the order already covers it. Without a lead time, or with a component without a date,
         the line date is null with the reason, never guessed. delivery_date is the latest line
         date, null if any line has none; it is meant for the order's existing delivery date
         (changeSalesOrder). Every source names its quantity and date. A read; nothing is
@@ -615,8 +617,9 @@ paths:
         Requires the grants of the purchase proposal and manufacturing.plan.read. What building
         this many pieces of an own assembly still needs, net. A subassembly in stock covers its
         share, so only what is not covered is resolved into its parts. Per part free stock is used
-        first, then what draft and issued purchase orders still bring beyond the waiting orders;
-        the rest is missing. `builds` lists what to build, subassemblies first and the asked
+        first, then what issued purchase orders still bring beyond the waiting orders (on_order),
+        then what is on drafts (drafted: nobody has ordered it yet, but it is not proposed again);
+        the rest is missing. `drafts` names the draft purchase orders with drafted parts. `builds` lists what to build, subassemblies first and the asked
         assembly last; a build is ready when all its direct parts are in stock. `purchases` lists
         the bought parts of these builds, `purchase_orders` the missing ones per preferred
         supplier. The gross list is Manufacturing's explosion. A read: it writes nothing.
@@ -648,7 +651,7 @@ paths:
     get:
       operationId: exportMissingParts
       description: >-
-        The parts of `GET /v1/procurement/material-needs` that are neither in stock nor on order, with the supplier they would be bought from. No prices.
+        The parts of `GET /v1/procurement/material-needs` that are neither in stock nor on any purchase order, with the supplier they would be bought from. No prices.
       responses:
         '200': { $ref: '#/components/responses/TableFile' }
         '204': { $ref: '#/components/responses/TableRows' }
@@ -2522,7 +2525,7 @@ components:
             allOf:
               - { $ref: '#/components/schemas/OrderPart' }
               - type: object
-                required: [article_id, name, minimum_stock, available, on_order, waiting, reorder]
+                required: [article_id, name, minimum_stock, available, on_order, drafted, waiting, reorder]
                 properties:
                   article_id:
                     description: Master Data's ID of the article.
@@ -2530,7 +2533,8 @@ components:
                   name: { type: string, minLength: 1, maxLength: 200 }
                   minimum_stock: { $ref: '#/components/schemas/CountQuantity' }
                   available: { $ref: '#/components/schemas/CountQuantity' }
-                  on_order: { $ref: '#/components/schemas/CountQuantity' }
+                  on_order: { $ref: '#/components/schemas/CountQuantity', description: Still to come on issued purchase orders. }
+                  drafted: { $ref: '#/components/schemas/CountQuantity', description: On draft purchase orders; not ordered yet but not proposed again. }
                   waiting: { $ref: '#/components/schemas/CountQuantity' }
                   reorder: { $ref: '#/components/schemas/CountQuantity' }
             unevaluatedProperties: false
@@ -2540,19 +2544,20 @@ components:
       allOf:
         - { $ref: '#/components/schemas/OrderPart' }
         - type: object
-          required: [name, built, needed, in_stock, on_order, missing]
+          required: [name, built, needed, in_stock, on_order, drafted, missing]
           properties:
             name: { type: string }
             built: { type: boolean, description: The company builds it from its own bill of materials. }
             needed: { $ref: '#/components/schemas/CountQuantity' }
             in_stock: { $ref: '#/components/schemas/CountQuantity' }
-            on_order: { $ref: '#/components/schemas/CountQuantity' }
-            missing: { $ref: '#/components/schemas/CountQuantity' }
+            on_order: { $ref: '#/components/schemas/CountQuantity', description: On issued purchase orders. }
+            drafted: { $ref: '#/components/schemas/CountQuantity', description: On draft purchase orders; not ordered yet. }
+            missing: { $ref: '#/components/schemas/CountQuantity', description: Neither in stock nor on any purchase order. }
       unevaluatedProperties: false
     MaterialNeeds:
       type: object
       additionalProperties: false
-      required: [sku, product_revision, quantity, in_stock, builds, purchases, purchase_orders, unresolved]
+      required: [sku, product_revision, quantity, in_stock, builds, purchases, purchase_orders, unresolved, drafts]
       properties:
         sku: { $ref: '#/components/schemas/Sku' }
         product_revision: { type: string }
@@ -2575,6 +2580,16 @@ components:
         purchases: { type: array, items: { $ref: '#/components/schemas/MaterialNeed' } }
         purchase_orders: { type: array, items: { $ref: '#/components/schemas/ProposedPurchaseOrder' } }
         unresolved: { type: array, items: { $ref: '#/components/schemas/UnresolvedOrderPart' } }
+        drafts:
+          description: The draft purchase orders with drafted parts, oldest first. Someone still has to send them.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [purchase_order_id, supplier]
+            properties:
+              purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
+              supplier: { $ref: '#/components/schemas/OrderPurchaseSupplier' }
     CreateMaterialNeedsPurchaseOrders:
       type: object
       additionalProperties: false
@@ -2754,7 +2769,7 @@ components:
               oneOf: [{ enum: [unknown_article, no_lead_time, supplier_unavailable, component_undated, parts_undated] }, { type: 'null' }]
             sources: { type: array, maxItems: 1001, items: { $ref: '#/components/schemas/DeliveryDateSource' } }
             missing_parts:
-              description: The company builds the article; these bought parts are neither in stock nor on order.
+              description: The company builds the article; these bought parts are neither in stock nor ordered yet (those on draft purchase orders included).
               type: array
               items:
                 allOf:

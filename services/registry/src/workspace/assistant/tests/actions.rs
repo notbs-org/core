@@ -84,10 +84,10 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
             200,
             json!({"complete": true, "articles": [
                 {"sku": "NM-2000", "product_revision": "B", "name": "Spare",
-                 "minimum_stock": each(20), "available": each(6), "on_order": each(2),
+                 "minimum_stock": each(20), "available": each(6), "on_order": each(1), "drafted": each(1),
                  "waiting": each(3), "reorder": each(15)},
                 {"sku": "NM-3000", "product_revision": null, "name": "Seal kit",
-                 "minimum_stock": each(10), "available": each(0), "on_order": each(0),
+                 "minimum_stock": each(10), "available": each(0), "on_order": each(0), "drafted": each(0),
                  "waiting": each(0), "reorder": each(10)}],
                 "purchase_orders": [{"supplier": {"id": SUPPLIER_ID, "code": "SUP-WORKS",
                                                    "name": "Synthetic Supply"},
@@ -843,8 +843,8 @@ async fn a_proposed_delivery_date_is_set_on_the_order_only_after_confirmation() 
     assert_eq!(body["source"], "deterministic");
     assert_eq!(
         body["answer"],
-        "2 EA NM-1000 A Machine NM: 2027-01-05 (1 EA reserved, 1 EA bought new from Synthetic \
-         Supply (21 days lead time, 2027-01-05)). Earliest delivery date: 2027-01-05. Asking \
+        "2 EA NM-1000 A Machine NM: 2027-01-05 (1 EA reserved, 1 EA to buy from Synthetic \
+         Supply, not ordered yet (21 days lead time, there on 2027-01-05 if ordered today)). Earliest delivery date if we order today: 2027-01-05. Asking \
          reserved and ordered nothing. Set the delivery date of order SO-00000042 to \
          2027-01-05 (now: none). Sales applies it only if the order is still at revision 2 \
          when you confirm."
@@ -912,7 +912,7 @@ async fn a_proposed_delivery_date_is_set_on_the_order_only_after_confirmation() 
     assert!(body.get("proposal").is_none(), "{body}");
     let answer = body["answer"].as_str().unwrap();
     assert!(
-        answer.contains("Frühester Liefertermin: 05.01.2027"),
+        answer.contains("Frühester Liefertermin, wenn wir heute bestellen: 05.01.2027"),
         "{body}"
     );
     assert!(answer.contains("sales.order.change"), "{body}");
@@ -932,9 +932,9 @@ async fn stock_is_reordered_and_bought_only_after_confirmation() {
     assert_eq!(body["source"], "deterministic");
     assert_eq!(
         body["answer"],
-        "Below minimum stock: NM-2000 (Spare): minimum 20, 6 free, 2 on order, 3 needed by \
-         waiting orders, reorder 15; NM-3000 (Seal kit): minimum 10, 0 free, 0 on order, 0 \
-         needed by waiting orders, reorder 10. Proposed purchase order from Synthetic Supply \
+        "Below minimum stock: NM-2000 (Spare): minimum 20, 6 free, 1 on order, 1 in drafts, 3 needed by \
+         waiting orders, reorder 15; NM-3000 (Seal kit): minimum 10, 0 free, 0 on order, 0 in \
+         drafts, 0 needed by waiting orders, reorder 10. Proposed purchase order from Synthetic Supply \
          (SUP-WORKS): 15 EA NM-2000, total EUR 75.00, expected 2026-12-25. Not proposed, buy by \
          hand or complete the article: NM-3000 (no preferred supplier). Say \"Order what needs \
          reordering\" to draft these purchase orders. Asking ordered nothing."

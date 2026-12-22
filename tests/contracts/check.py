@@ -880,10 +880,11 @@ def check_stock_purchasing(procurement):
     created.validate(example["created_reorder"])
     stated.validate(example["stated"])
     order.validate(example["stated_order"])
-    # Up to the minimum again: minimum + waiting - available - on order.
+    # Up to the minimum again: minimum + waiting - available - on order - drafted.
     for row in example["reorder_proposal"]["articles"]:
-        count = {key: int(row[key]["value"]) for key in ("minimum_stock", "available", "on_order", "waiting", "reorder")}
-        assert count["reorder"] == count["minimum_stock"] + count["waiting"] - count["available"] - count["on_order"] > 0
+        count = {key: int(row[key]["value"]) for key in ("minimum_stock", "available", "on_order", "drafted", "waiting", "reorder")}
+        assert count["reorder"] == (
+            count["minimum_stock"] + count["waiting"] - count["available"] - count["on_order"] - count["drafted"]) > 0
     # A text line has no article; it cannot also name one, and needs its price.
     text = example["stated"]["lines"][1]
     assert not stated.is_valid({**example["stated"], "lines": [{**text, "sku": "NM-1000"}]})

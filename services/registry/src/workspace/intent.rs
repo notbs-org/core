@@ -320,6 +320,10 @@ const SKUS: &[&str] = &[
     "finde artikel mit sku",
     "zeige mir den artikel mit sku",
     "finde produkt nach sku",
+    "welcher artikel gehört zur sku",
+    "welcher artikel hat die sku",
+    "which article has sku",
+    "which article has the sku",
 ];
 const ARTICLE_LOOKUP: &[&str] = &[
     "find articles",
@@ -789,6 +793,9 @@ mod tests {
     fn exact_reads_and_incomplete_goals_never_need_model_routing() {
         assert!(
             matches!(parse("Find article with SKU nm-1000"), Parse::Read(Intent::Sku(value)) if value == "NM-1000")
+        );
+        assert!(
+            matches!(parse("Welcher Artikel gehört zur SKU PRT-3170?"), Parse::Read(Intent::Sku(value)) if value == "PRT-3170")
         );
         assert!(
             matches!(parse("Zeige Artikel namens \"Endplatte\""), Parse::Read(Intent::Name(value)) if value == "Endplatte")

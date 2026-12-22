@@ -1,6 +1,7 @@
 //! What a build still needs, net: a subassembly in stock covers its share of the structure, so
 //! only what is not covered is resolved into its parts. Free stock is used first, then what is
-//! still to come on purchase orders and not promised to waiting orders; the rest is missing.
+//! still to come on purchase orders and not promised to waiting orders, issued ones before drafts;
+//! the rest is missing.
 //! A pure calculation over the gross structure and one level per article; nothing is reserved.
 use super::{Inconsistent, Part, Pieces};
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,8 @@ impl Element {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Level {
     pub available: i64,
-    pub coming: i64,
+    pub ordered: i64,
+    pub drafted: i64,
 }
 
 /// How the pieces of one article are covered.
@@ -53,8 +55,11 @@ pub(crate) struct Need {
     pub built: bool,
     pub needed: Pieces,
     pub in_stock: Pieces,
+    /// On issued purchase orders.
     pub on_order: Pieces,
-    /// Neither in stock nor on order: to build, or to buy.
+    /// On draft purchase orders: planned, but nobody has ordered them.
+    pub drafted: Pieces,
+    /// Neither in stock nor on any purchase order: to build, or to buy.
     pub missing: Pieces,
 }
 
@@ -130,26 +135,33 @@ pub(crate) fn net(
             0 => Level::default(),
             _ => *levels.get(&part).ok_or(Inconsistent)?,
         };
-        let mut total = (0_i64, 0_i64, 0_i64);
+        let mut total = Figures::default();
         for (user, needed) in wanted {
             let in_stock = level.available.clamp(0, needed);
             level.available -= in_stock;
-            let on_order = level.coming.clamp(0, needed - in_stock);
-            level.coming -= on_order;
-            total.0 = total.0.checked_add(needed).ok_or(Inconsistent)?;
-            total.1 += in_stock;
-            total.2 += on_order;
+            let on_order = level.ordered.clamp(0, needed - in_stock);
+            level.ordered -= on_order;
+            let drafted = level.drafted.clamp(0, needed - in_stock - on_order);
+            level.drafted -= drafted;
+            total.needed = total.needed.checked_add(needed).ok_or(Inconsistent)?;
+            total.in_stock += in_stock;
+            total.on_order += on_order;
+            total.drafted += drafted;
             if step > 0 {
                 let build = builds.get_mut(&user).ok_or(Inconsistent)?;
                 build.ready &= in_stock == needed;
-                build
-                    .parts
-                    .push(need(element, &part, (needed, in_stock, on_order)));
+                let figures = Figures {
+                    needed,
+                    in_stock,
+                    on_order,
+                    drafted,
+                };
+                build.parts.push(need(element, &part, figures));
             }
         }
-        let missing = total.0 - total.1 - total.2;
+        let missing = total.missing();
         if missing == 0 {
-            if total.0 > 0 && element.revision.is_none() {
+            if total.needed > 0 && element.revision.is_none() {
                 purchases.push(need(element, &part, total));
             }
             continue;
@@ -190,15 +202,30 @@ pub(crate) fn net(
     })
 }
 
-fn need(element: &Element, part: &Part, (needed, in_stock, on_order): (i64, i64, i64)) -> Need {
+#[derive(Clone, Copy, Default)]
+struct Figures {
+    needed: i64,
+    in_stock: i64,
+    on_order: i64,
+    drafted: i64,
+}
+
+impl Figures {
+    fn missing(self) -> i64 {
+        self.needed - self.in_stock - self.on_order - self.drafted
+    }
+}
+
+fn need(element: &Element, part: &Part, figures: Figures) -> Need {
     Need {
         part: part.clone(),
         name: element.name.clone(),
         built: element.revision.is_some(),
-        needed: Pieces(needed),
-        in_stock: Pieces(in_stock),
-        on_order: Pieces(on_order),
-        missing: Pieces(needed - in_stock - on_order),
+        needed: Pieces(figures.needed),
+        in_stock: Pieces(figures.in_stock),
+        on_order: Pieces(figures.on_order),
+        drafted: Pieces(figures.drafted),
+        missing: Pieces(figures.missing()),
     }
 }
 
@@ -236,7 +263,8 @@ mod tests {
                     .find(|row| row.0 == part.sku)
                     .map(|row| Level {
                         available: row.1,
-                        coming: row.2,
+                        ordered: row.2,
+                        drafted: 0,
                     })
                     .unwrap_or_default();
                 (part, level)
@@ -305,6 +333,23 @@ mod tests {
                 ("SCREW", 6, 3, 2, 1)
             ]
         );
+    }
+
+    #[test]
+    fn a_draft_covers_a_need_but_is_not_on_order() {
+        let mut stock = levels(&[("SCREW", 1, 2)]);
+        for (part, level) in &mut stock {
+            if part.sku == "SCREW" {
+                level.drafted = 20;
+            }
+        }
+        let needs = net(&machine(), 1, &stock).unwrap();
+        let screws = needs.purchases.last().unwrap();
+        assert_eq!(
+            (screws.needed.0, screws.in_stock.0, screws.on_order.0),
+            (16, 1, 2)
+        );
+        assert_eq!((screws.drafted.0, screws.missing.0), (13, 0));
     }
 
     #[test]

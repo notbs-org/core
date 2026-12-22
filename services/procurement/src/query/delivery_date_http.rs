@@ -4,7 +4,7 @@
 //! confirmed dates, and the preferred supplier's lead time from Master Data.
 use super::{
     Api, LOOKUP_TIMEOUT, before, bounded,
-    material_needs_http::{self, Calculated},
+    material_needs_http::{self, Calculated, Used},
     order_purchasing_http::{bearer, body, id, reader, today},
 };
 use crate::{
@@ -72,6 +72,9 @@ struct Wanted {
     queued: Option<(Uuid, Uuid)>,
     /// Pieces open assembly orders build for the line; they are not bought.
     assembled: i64,
+    /// The order's own purchase orders cover the line, some of them drafts: somebody chose to buy
+    /// it.
+    drafted: bool,
     /// A component line: the assembly order it feeds and the line that builds.
     component_of: Option<(Uuid, Uuid)>,
 }
@@ -91,7 +94,7 @@ struct LineView {
     #[serde(skip_serializing_if = "Option::is_none")]
     assembly_order_id: Option<Uuid>,
     /// The company builds the article: the parts that are missing for it, neither in stock nor
-    /// on order.
+    /// ordered; a draft purchase order is not an order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     missing_parts: Vec<MissingPart>,
 }
@@ -157,6 +160,7 @@ async fn propose_for_lines(
             need: line.quantity.0,
             queued: None,
             assembled: 0,
+            drafted: false,
             component_of: None,
         })
         .collect();
@@ -184,21 +188,29 @@ async fn propose_for_order(
             return Err(StatusCode::CONFLICT);
         }
         before(deadline)?;
+        let own = api.order_purchases.on_order(scope, order_id).await?;
         let wanted = coverage
             .lines
             .iter()
-            .map(|line| Wanted {
-                line_id: Some(line.line_id),
-                part: Part {
+            .map(|line| {
+                let part = Part {
                     offered_version: line.offered_version.clone(),
                     sku: line.sku.clone(),
                     product_revision: line.product_revision.clone(),
-                },
-                reserved: line.reserved.0,
-                need: line.outstanding.0,
-                queued: Some((order_id, line.line_id)),
-                assembled: line.in_assembly.0.min(line.outstanding.0),
-                component_of: line.assembly_order_id.zip(line.assembly_line_id),
+                };
+                let assembled = line.in_assembly.0.min(line.outstanding.0);
+                let covered = own.get(&part).copied().unwrap_or_default();
+                Wanted {
+                    line_id: Some(line.line_id),
+                    part,
+                    reserved: line.reserved.0,
+                    need: line.outstanding.0,
+                    queued: Some((order_id, line.line_id)),
+                    assembled,
+                    drafted: covered.drafted.0 > 0
+                        && covered.total().0 >= line.outstanding.0 - assembled,
+                    component_of: line.assembly_order_id.zip(line.assembly_line_id),
+                }
             })
             .collect();
         let proposed = propose(&api, &bearer, scope, wanted, false, deadline).await?;
@@ -352,20 +364,21 @@ fn assembled_date(
 }
 
 /// The build of `quantity` pieces the company has not started: its source with the date, or the
-/// reason why it has none, and the parts it is short of.
+/// reason why it has none, and the parts it is short of. What it uses is added to `used`.
 async fn build_date(
     api: &Api,
     bearer: &HeaderValue,
     scope: Scope,
     (sku, product_revision, quantity): (&str, &str, i64),
-    rebuy: bool,
+    (rebuy, used): (bool, &mut Used),
     deadline: Instant,
 ) -> Result<(Result<Source, Undated>, Vec<MissingPart>), StatusCode> {
     let today = today();
     let lead_time_days = api.assembly_lead_time_days;
     let build = (sku, product_revision, quantity);
     let Calculated { needs, stocks, .. } =
-        material_needs_http::calculate(api, bearer, scope, build, deadline).await?;
+        // A draft promises nothing: its pieces are still to be ordered or built.
+        material_needs_http::calculate(api, bearer, scope, build, used, false, deadline).await?;
     before(deadline)?;
     let skus: Vec<String> = needs
         .purchases
@@ -391,7 +404,7 @@ async fn build_date(
             Demand {
                 reserved: 0,
                 need,
-                ahead: waiting_ahead(stock, None),
+                ahead: waiting_ahead(stock, None) + used.get(part).copied().unwrap_or_default(),
                 supply: &supply,
                 purchase,
                 rebuy,
@@ -427,8 +440,11 @@ async fn build_date(
                 },
             };
             if need.built && need.on_order.0 > 0 {
-                let covered = need.in_stock.0 + need.on_order.0;
-                let ordered = dated(&need.part, covered, Err(Undated::NoLeadTime))?;
+                let ordered = dated(
+                    &need.part,
+                    need.in_stock.0 + need.on_order.0,
+                    Err(Undated::NoLeadTime),
+                )?;
                 day.date = day.date.zip(ordered.date).map(|(a, b)| a.max(b));
                 day.sources.extend(ordered.sources);
             }
@@ -458,6 +474,10 @@ async fn build_date(
                 sources: Vec::new(),
             },
         );
+    }
+    let built = needs.builds.iter().flat_map(|build| &build.parts);
+    for need in needs.purchases.iter().chain(built.filter(|n| n.built)) {
+        *used.entry(need.part.clone()).or_default() += need.needed.0 - need.missing.0;
     }
     let source = last.map(|source| match source {
         Source::Assembly {
@@ -541,7 +561,18 @@ async fn propose(
     before(deadline)?;
     let mut skus: Vec<String> = parts.iter().map(|part| part.sku.clone()).collect();
     skus.dedup();
-    let facts = owners::articles(bearer, scope, skus.into_iter()).await?;
+    let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
+    before(deadline)?;
+    // The purchase proposal makes the same choice.
+    let own: Vec<String> = wanted
+        .iter()
+        .filter(|line| owners::built_first(line.component_of.is_none(), &line.part))
+        .map(|line| line.part.sku.clone())
+        .collect();
+    let built = api
+        .manufacturing
+        .mark_assembled(bearer, scope, &mut facts, &skus, &own)
+        .await?;
     before(deadline)?;
     let suppliers = owners::suppliers(
         bearer,
@@ -555,10 +586,6 @@ async fn propose(
     .await?;
     before(deadline)?;
     let due = due_dates(api, scope, &stocks).await?;
-    let asked: Vec<String> = facts.keys().cloned().collect();
-    // What the company builds itself has no supplier to wait for.
-    let built = api.manufacturing.assembled(bearer, scope, &asked).await?;
-    before(deadline)?;
     let mut supplies = HashMap::new();
     for part in &parts {
         let stock = stocks.get(part).and_then(Option::as_ref);
@@ -569,6 +596,7 @@ async fn propose(
     let mut dates = Vec::with_capacity(wanted.len());
     let mut lines = Vec::with_capacity(wanted.len());
     let mut assembled = Vec::new();
+    let mut used = Used::new();
     // A question may buy anew where that is earlier; an order keeps its purchase orders.
     let rebuy = any_revision;
     for line in &wanted {
@@ -583,12 +611,10 @@ async fn propose(
         let purchase = purchase_of(article, &suppliers);
         // Pieces in assembly are dated by their components below.
         let bought = line.need - line.assembled;
-        let builds = line
-            .part
-            .product_revision
-            .as_ref()
-            .filter(|_| built.contains_key(&line.part.sku))
-            .or_else(|| built.get(&line.part.sku));
+        let builds = built
+            .get(&line.part.sku)
+            .filter(|_| !line.drafted)
+            .map(|newest| line.part.product_revision.as_ref().unwrap_or(newest));
         let purchase = if bought > 0 && builds.is_none() {
             purchase
         } else {
@@ -616,7 +642,7 @@ async fn propose(
                 })
                 .sum();
             let build = (line.part.sku.as_str(), revision.as_str(), bought - in_stock);
-            match build_date(api, bearer, scope, build, rebuy, deadline).await {
+            match build_date(api, bearer, scope, build, (rebuy, &mut used), deadline).await {
                 Ok((source, missing)) => {
                     missing_parts = missing;
                     match source {
@@ -771,6 +797,7 @@ mod tests {
             need: 2,
             queued: None,
             assembled,
+            drafted: false,
             component_of,
         };
         let lines = [

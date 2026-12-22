@@ -10,10 +10,10 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        ArticleFacts, Inconsistent, Part, Pieces, ProposedOrder, UnresolvedPart, buy,
+        ArticleFacts, Inconsistent, OnOrder, Part, Pieces, ProposedOrder, UnresolvedPart, buy,
         needs::{Element, Level, Needs, net},
         owners::{self, ArticleStock},
-        store::Basis,
+        store::{Basis, OpenDraft},
     },
     wire::{canonical_id, revision},
 };
@@ -78,8 +78,11 @@ pub(super) struct Calculated {
     pub finished: Pieces,
     pub stocks: HashMap<Part, Option<ArticleStock>>,
     /// On draft and issued purchase orders, per SKU.
-    pub on_order: HashMap<String, Pieces>,
+    pub on_order: HashMap<String, OnOrder>,
 }
+
+/// Pieces an earlier build of the same answer already uses.
+pub(super) type Used = HashMap<Part, i64>;
 
 fn available(stocks: &HashMap<Part, Option<ArticleStock>>, part: &Part) -> i64 {
     let stock = stocks.get(part).and_then(Option::as_ref);
@@ -88,11 +91,14 @@ fn available(stocks: &HashMap<Part, Option<ArticleStock>>, part: &Part) -> i64 {
     })
 }
 
+/// The net needs of a build; `drafts` says whether draft purchase orders cover a part of them.
 pub(super) async fn calculate(
     api: &Api,
     bearer: &HeaderValue,
     scope: Scope,
     (sku, product_revision, quantity): (&str, &str, i64),
+    used: &Used,
+    drafts: bool,
     deadline: Instant,
 ) -> Result<Calculated, StatusCode> {
     let broken = |_: Inconsistent| StatusCode::SERVICE_UNAVAILABLE;
@@ -141,12 +147,21 @@ pub(super) async fn calculate(
             .flat_map(|w| &w.orders)
             .map(|line| line.outstanding.0)
             .sum();
-        let coming = left.remove(&part.sku).unwrap_or_default().0 - waiting;
+        let used = used.get(&part).copied().unwrap_or_default();
+        let coming = left.remove(&part.sku).unwrap_or_default();
+        // What comes first goes to the waiting orders first.
+        let taken = waiting + (used - available).max(0);
+        let ordered = coming.ordered.0 - taken;
         levels.insert(
             part,
             Level {
-                available,
-                coming: coming.max(0),
+                available: (available - used).max(0),
+                ordered: ordered.max(0),
+                drafted: if drafts {
+                    (coming.drafted.0 + ordered.min(0)).max(0)
+                } else {
+                    0
+                },
             },
         );
     }
@@ -170,6 +185,8 @@ struct View {
     /// The missing bought parts as purchase orders, one per preferred supplier and currency.
     purchase_orders: Vec<ProposedOrder>,
     unresolved: Vec<UnresolvedPart>,
+    /// The purchase orders the drafted parts are on; nobody has sent them yet.
+    drafts: Vec<OpenDraft>,
 }
 
 async fn current(
@@ -178,13 +195,13 @@ async fn current(
     scope: Scope,
     wanted: Wanted,
     deadline: Instant,
-) -> Result<(View, HashMap<String, Pieces>), StatusCode> {
+) -> Result<(View, HashMap<String, OnOrder>), StatusCode> {
     let build = (
         wanted.sku.as_str(),
         wanted.product_revision.as_str(),
         wanted.quantity,
     );
-    let calculated = calculate(api, bearer, scope, build, deadline).await?;
+    let calculated = calculate(api, bearer, scope, build, &Used::new(), true, deadline).await?;
     before(deadline)?;
     let missing: Vec<(Part, Pieces)> = calculated
         .needs
@@ -208,6 +225,18 @@ async fn current(
     let suppliers = owners::suppliers(bearer, scope, partners.into_iter()).await?;
     let (purchase_orders, unresolved) = buy(&missing, &facts, &suppliers, today())
         .map_err(|_: Inconsistent| StatusCode::SERVICE_UNAVAILABLE)?;
+    let needs = &calculated.needs;
+    let mut drafted: Vec<String> = needs
+        .builds
+        .iter()
+        .flat_map(|build| &build.parts)
+        .chain(&needs.purchases)
+        .filter(|need| need.drafted.0 > 0)
+        .map(|need| need.part.sku.clone())
+        .collect();
+    drafted.sort();
+    drafted.dedup();
+    let drafts = api.order_purchases.drafts_of(scope, &drafted).await?;
     let basis = skus
         .into_iter()
         .map(|sku| {
@@ -224,6 +253,7 @@ async fn current(
             needs: calculated.needs,
             purchase_orders,
             unresolved,
+            drafts,
         },
         basis,
     ))

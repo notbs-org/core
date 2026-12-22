@@ -49,6 +49,12 @@ fn configured(setting: &str) -> io::Result<Option<Arc<Peer>>> {
 #[derive(Clone)]
 pub(crate) struct Manufacturing(Option<Arc<Peer>>);
 
+/// What an order sells is built from its bill of materials, and so is a component whose bill of
+/// materials names the revision to build, also if a supplier could deliver it.
+pub(crate) fn built_first(sold: bool, part: &Part) -> bool {
+    sold || part.product_revision.is_some()
+}
+
 impl Manufacturing {
     pub(crate) fn from_env() -> io::Result<Self> {
         configured(MANUFACTURING_SETTING).map(Self)
@@ -93,31 +99,32 @@ impl Manufacturing {
         Ok((answer.root.name, answer.tree))
     }
 
-    /// Marks which of the missing `skus` the company builds itself. What an order sells is built
-    /// whenever it can be; a subassembly or stock article only if nobody chose a supplier to
-    /// buy it from. Neither needs a supplier: it needs its own parts.
+    /// Marks which of the missing `skus` the company builds itself, and returns them with their
+    /// newest revision: those in `own` (see `built_first`) whenever they can be built, any other
+    /// only if nobody chose a supplier to buy it from.
     pub(crate) async fn mark_assembled(
         &self,
         bearer: &HeaderValue,
         scope: Scope,
         facts: &mut HashMap<String, Option<ArticleFacts>>,
         skus: &[String],
-        sold: &[String],
-    ) -> Result<(), StatusCode> {
+        own: &[String],
+    ) -> Result<HashMap<String, String>, StatusCode> {
         let asked: Vec<String> = skus
             .iter()
             .filter(|sku| {
-                sold.contains(sku)
+                own.contains(sku)
                     || matches!(facts.get(*sku), Some(Some(article)) if article.preferred_supplier.is_none())
             })
             .cloned()
             .collect();
-        for sku in self.assembled(bearer, scope, &asked).await?.into_keys() {
-            if let Some(Some(article)) = facts.get_mut(&sku) {
+        let built = self.assembled(bearer, scope, &asked).await?;
+        for sku in built.keys() {
+            if let Some(Some(article)) = facts.get_mut(sku) {
                 article.assembled = true;
             }
         }
-        Ok(())
+        Ok(built)
     }
 
     /// The articles among `skus` the company builds from a released bill of materials, each
@@ -125,7 +132,7 @@ impl Manufacturing {
     /// for someone who may not read assembly orders and while Manufacturing does not answer (an
     /// installation may run without it): then they are proposed like any other part, and the
     /// person reviews the proposal.
-    pub(crate) async fn assembled(
+    async fn assembled(
         &self,
         bearer: &HeaderValue,
         scope: Scope,

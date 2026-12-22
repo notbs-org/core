@@ -515,12 +515,20 @@ pub(crate) struct Attention {
     unconfirmed: u64,
 }
 
+/// A purchase order not sent yet, to open it.
+#[derive(Debug, Serialize)]
+pub(crate) struct OpenDraft {
+    #[serde(with = "canonical_id")]
+    purchase_order_id: Uuid,
+    supplier: Supplier,
+}
+
 /// What a draft creation compares, inside its transaction, with what the proposal subtracted.
 pub(crate) enum Basis {
     /// The open purchase quantities of this Sales order, per part.
     Order(Uuid, HashMap<Part, OnOrder>),
     /// The open purchase quantities of these SKUs on any purchase order.
-    Stock(HashMap<String, Pieces>),
+    Stock(HashMap<String, OnOrder>),
     /// A person stated the lines; nothing was subtracted.
     Stated,
 }
@@ -1013,15 +1021,20 @@ impl Store {
 
     /// Still to come per SKU, any revision, on the draft and issued purchase orders of any Sales
     /// order or for stock.
-    fn sum_by_sku(records: &[Record], skus: &[String]) -> Result<HashMap<String, Pieces>, Failure> {
-        let mut open: HashMap<String, Pieces> = HashMap::new();
+    fn sum_by_sku(
+        records: &[Record],
+        skus: &[String],
+    ) -> Result<HashMap<String, OnOrder>, Failure> {
+        let mut open: HashMap<String, OnOrder> = HashMap::new();
         for (part, totals) in Self::sum(records)? {
             if skus.contains(&part.sku) {
                 let entry = open.entry(part.sku).or_default();
-                *entry = entry
-                    .checked_add(totals.drafted)
-                    .and_then(|sum| sum.checked_add(totals.ordered))
-                    .ok_or(Failure::Unavailable)?;
+                for (sum, more) in [
+                    (&mut entry.drafted, totals.drafted),
+                    (&mut entry.ordered, totals.ordered),
+                ] {
+                    *sum = sum.checked_add(more).ok_or(Failure::Unavailable)?;
+                }
             }
         }
         Ok(open)
@@ -1032,7 +1045,7 @@ impl Store {
         &self,
         scope: Scope,
         skus: &[String],
-    ) -> Result<HashMap<String, Pieces>, Failure> {
+    ) -> Result<HashMap<String, OnOrder>, Failure> {
         let records: Vec<Record> = self
             .orders
             .find(Self::stock_filter(scope, skus))
@@ -1043,6 +1056,36 @@ impl Store {
             .await
             .map_err(|_| Failure::Unavailable)?;
         Self::sum_by_sku(&records, skus)
+    }
+
+    /// The drafts that would bring any of these SKUs, oldest first.
+    pub(crate) async fn drafts_of(
+        &self,
+        scope: Scope,
+        skus: &[String],
+    ) -> Result<Vec<OpenDraft>, Failure> {
+        if skus.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut filter = Self::stock_filter(scope, skus);
+        filter.insert("state", "draft");
+        let records: Vec<Record> = self
+            .orders
+            .find(filter)
+            .sort(doc! {"createdAt": 1, "_id": 1})
+            .max_time(DB_TIMEOUT)
+            .await
+            .map_err(|_| Failure::Unavailable)?
+            .try_collect()
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(records
+            .into_iter()
+            .map(|record| OpenDraft {
+                purchase_order_id: record.purchase_order_id,
+                supplier: record.supplier,
+            })
+            .collect())
     }
 
     async fn basis_in(&self, scope: Scope, basis: &Basis, session: &mut ClientSession) -> Tx<bool> {
@@ -1067,8 +1110,10 @@ impl Store {
             Basis::Stock(open) => {
                 let skus: Vec<String> = open.keys().cloned().collect();
                 let now = Self::sum_by_sku(&records, &skus).map_err(TransactionError::Rule)?;
-                skus.iter()
-                    .all(|sku| now.get(sku).copied().unwrap_or_default() == open[sku])
+                // A draft sent meanwhile covers the same pieces.
+                skus.iter().all(|sku| {
+                    now.get(sku).copied().unwrap_or_default().total() == open[sku].total()
+                })
             }
             Basis::Stated => true,
         })

@@ -37,7 +37,7 @@ NAME = "/v1/articles:find-by-name?name=NovaMotion+Linear+Module+1000"
 ASSISTANT_QUESTION = f"Which parts correspond to {ARTICLE_NAME}?"
 ASSISTANT_ANSWER = f"NM-1000 is {ARTICLE_NAME}."
 ENGLISH = "Could you pull up SKU NM-1000 for me?"
-GERMAN_ARTICLE = "Welcher Artikel gehört zur SKU NM-1000?"
+GERMAN_ARTICLE = "Kannst du mir SKU NM-1000 heraussuchen?"
 GERMAN = "Bitte zeig den Lagerbestand unter 10 Stück."
 ENGLISH_STOCK = "List stock below 10 pieces for me."
 WAREHOUSE = "dd8f2211-b47b-42a4-891d-64d89631928e"
@@ -739,7 +739,7 @@ def verify_health(port, fast, observation=None, error=None, *, subject="syntheti
 
 def verify(port, article, by_name, stock_path, seen):
     # Exact parsing wins even with a provider explicitly selected by the user.
-    for text in ("Find article with SKU nm-1000", "Finde Artikel mit SKU NM-1000"):
+    for text in ("Find article with SKU nm-1000", "Welcher Artikel gehört zur SKU NM-1000?"):
         assert evaluate(port, text) == {
             "kind": "answer", "source": "deterministic", "evidence": ARTICLE, "data": article,
         }

@@ -122,6 +122,8 @@ enum Question {
     /// The sales price of an article by SKU and how much of it is free, in one answer.
     /// Its price and stock; with a piece count also the total at the unit price.
     ArticlePriceAndStock(String, Option<u32>),
+    /// What may be picked up now, for each Sales order named; none if the question names none.
+    Pickup(Vec<String>),
     /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
     Order(super::conversation::About, String),
 }
@@ -150,9 +152,10 @@ impl Recognized {
     /// The tool that must succeed for any answer; its owner must be configured.
     fn primary(&self) -> Tool {
         match &self.question {
-            Question::OrderMissing(_) | Question::OrderStatusAndDate(_) | Question::Order(..) => {
-                Tool::SalesOrderByNumber
-            }
+            Question::OrderMissing(_)
+            | Question::OrderStatusAndDate(_)
+            | Question::Pickup(_)
+            | Question::Order(..) => Tool::SalesOrderByNumber,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) | Question::ArticlePriceAndStock(..) => Tool::ArticleStock,
@@ -478,6 +481,78 @@ fn pieces(word: &str) -> Option<u32> {
         .filter(|count| (1..=1000).contains(count) && word.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The one article number among the words, and where it stands.
+fn one_sku(words: &[&str]) -> Option<(usize, String)> {
+    // An amount like "24,90" is no article number; an article number has a letter.
+    let mut skus = words.iter().enumerate().filter(|(_, word)| {
+        word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(|b| b.is_ascii_alphabetic())
+            && !["so-", "po-", "sq-"]
+                .iter()
+                .any(|code| word.starts_with(code))
+    });
+    let (at, sku) = skus.next()?;
+    let sku = intent::sku(sku)?;
+    skus.next().is_none().then_some((at, sku))
+}
+
+/// "Wie viele PRT-3907 sind frei, je Lagerplatz?": the stock of one article by storage place.
+fn stock_by_place(lower: &str) -> Option<(String, Language)> {
+    const PLACE_DE: &[&str] = &[
+        "lagerplatz",
+        "lagerplätze",
+        "lagerplätzen",
+        "lagerort",
+        "lagerorte",
+        "regal",
+        "regalen",
+        "regalplatz",
+    ];
+    const PLACE_EN: &[&str] = &[
+        "shelf",
+        "shelves",
+        "place",
+        "places",
+        "location",
+        "locations",
+    ];
+    const PRICE: &[&str] = &[
+        "kostet",
+        "kosten",
+        "preis",
+        "verkaufspreis",
+        "price",
+        "cost",
+        "costs",
+    ];
+    const STOCK: &[&str] = &[
+        "frei",
+        "freie",
+        "freien",
+        "verfügbar",
+        "bestand",
+        "stück",
+        "liegt",
+        "liegen",
+        "free",
+        "available",
+        "stock",
+        "pieces",
+    ];
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if !(has(PLACE_DE) || has(PLACE_EN)) || !has(STOCK) || has(PRICE) {
+        return None;
+    }
+    let (_, sku) = one_sku(&words)?;
+    let language = if has(PLACE_DE) {
+        Language::German
+    } else {
+        Language::English
+    };
+    Some((sku, language))
+}
+
 fn price_and_stock(lower: &str) -> Option<(String, Option<u32>, Language)> {
     const PRICE: &[&str] = &[
         "kostet",
@@ -508,19 +583,7 @@ fn price_and_stock(lower: &str) -> Option<(String, Option<u32>, Language)> {
     if !has(PRICE) || !has(STOCK) {
         return None;
     }
-    // An amount like "24,90" is no article number; an article number has a letter.
-    let mut skus = words.iter().enumerate().filter(|(_, word)| {
-        word.bytes().any(|b| b.is_ascii_digit())
-            && word.bytes().any(|b| b.is_ascii_alphabetic())
-            && !["so-", "po-", "sq-"]
-                .iter()
-                .any(|code| word.starts_with(code))
-    });
-    let (at, sku) = skus.next()?;
-    let sku = intent::sku(sku)?;
-    if skus.next().is_some() {
-        return None;
-    }
+    let (at, sku) = one_sku(&words)?;
     // "Zwei SIM-ROLLE-620", "2 x SIM-ROLLE-620", "2 Stück SIM-ROLLE-620"
     let count = words[..at]
         .iter()
@@ -572,6 +635,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
+    if let Some((numbers, language)) = super::conversation::pickup(&lower) {
+        return Some(Recognized {
+            question: Question::Pickup(numbers),
+            language,
+        });
+    }
     if let Some((about, number, language)) = super::conversation::order_question(&lower) {
         return Some(Recognized {
             question: Question::Order(about, number),
@@ -581,6 +650,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     if let Some((number, language, true)) = order_state(&lower) {
         return Some(Recognized {
             question: Question::OrderStatusAndDate(number),
+            language,
+        });
+    }
+    if let Some((sku, language)) = stock_by_place(&lower) {
+        return Some(Recognized {
+            question: Question::ArticleStock(Article::Sku(sku)),
             language,
         });
     }
@@ -855,7 +930,7 @@ pub(in crate::workspace) async fn answer(
     let mut run = Run::new(owners, granted, &[], scope, bearer, recognized.language);
     match recognized.question {
         Question::OrderMissing(number) => {
-            order_missing(&mut run, &number).await?;
+            order_missing(&mut run, &number, false).await?;
         }
         Question::LatePurchaseOrders => late_purchase_orders(&mut run).await?,
         Question::ArticleStock(article) => article_stock(&mut run, article, None).await?,
@@ -876,16 +951,19 @@ pub(in crate::workspace) async fn answer(
         Question::Order(super::conversation::About::Reply, number) => {
             super::conversation::customer_reply(&mut run, &number).await?;
         }
-        Question::Order(super::conversation::About::Ready, number) => {
-            super::conversation::ready(&mut run, &number).await?;
+        Question::Pickup(numbers) => {
+            if numbers.is_empty() {
+                super::conversation::which_order(&mut run);
+            }
+            for number in numbers.iter().take(5) {
+                super::conversation::ready(&mut run, number).await?;
+            }
         }
         Question::Order(super::conversation::About::Shipped, number) => {
             super::conversation::shipped(&mut run, &number).await?;
         }
         Question::OrderStatusAndDate(number) => {
-            if order_missing(&mut run, &number).await? {
-                delivery::order_date(&mut run, &number).await?;
-            }
+            order_missing(&mut run, &number, true).await?;
         }
     }
     Ok(run.finish())
@@ -958,8 +1036,9 @@ async fn purchase_order_arrival(run: &mut Run<'_>, number: &str) -> Result<(), S
     Ok(())
 }
 
-/// What order `number` still needs; whether there is an open order to say more about.
-async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCode> {
+/// What order `number` still needs. With `dated` the answer starts with what is not ordered yet
+/// and the date it can be delivered.
+async fn order_missing(run: &mut Run<'_>, number: &str, dated: bool) -> Result<(), StatusCode> {
     let (outcome, directory) = run
         .primary(Tool::SalesOrderByNumber, json!({"order_number": number}))
         .await?;
@@ -974,14 +1053,14 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
                     "Mehrere Aufträge haben die Nummer {number}; bitte in der Auftragsliste öffnen."
                 ),
             );
-            return Ok(false);
+            return Ok(());
         }
         _ => {
             run.say(
                 format!("There is no order {number} that you may see."),
                 format!("Es gibt keinen Auftrag {number}, den du sehen darfst."),
             );
-            return Ok(false);
+            return Ok(());
         }
     }
     let order = &directory["items"][0]["order"];
@@ -997,23 +1076,51 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
                 format!("Order {number} is cancelled; nothing is needed for it."),
                 format!("Auftrag {number} ist storniert; dafür wird nichts mehr benötigt."),
             );
-            return Ok(false);
+            return Ok(());
         }
         Some("draft") => {
             run.say(
                 format!("Order {number} is not confirmed yet; nothing is reserved or bought for it."),
                 format!("Auftrag {number} ist noch nicht bestätigt; dafür ist nichts reserviert oder bestellt."),
             );
-            return Ok(false);
+            return Ok(());
         }
         _ if fulfillment == "shipped" => {
             run.say(
                 format!("Order {number} is shipped completely; nothing is missing."),
                 format!("Auftrag {number} ist vollständig geliefert; es fehlt nichts."),
             );
-            return Ok(false);
+            return Ok(());
         }
         _ => {}
+    }
+    let id = json!({"order_id": order_id});
+    let (stage_read, stage) = run.read(Tool::SalesOrderStage, id.clone()).await?;
+    let availability = if run.may(Tool::OrderAvailability) {
+        Some(run.read(Tool::OrderAvailability, id.clone()).await?)
+    } else {
+        None
+    };
+    let assembly_page = if run.may(Tool::AssemblyOrders) {
+        let (outcome, page) = run
+            .read(Tool::AssemblyOrders, json!({"sales_order_id": order_id}))
+            .await?;
+        (outcome == Outcome::Found).then_some(page)
+    } else {
+        None
+    };
+    let purchases = if run.may(Tool::OrderPurchaseOrders) {
+        Some(run.read(Tool::OrderPurchaseOrders, id).await?)
+    } else {
+        None
+    };
+    if dated {
+        if let (Some((Outcome::Found, needs)), Some((Outcome::Found, page))) =
+            (&availability, &purchases)
+        {
+            nothing_ordered(run, number, needs, page);
+        }
+        delivery::order_date(run, number).await?;
     }
     let (english, german) = match fulfillment {
         "partly_shipped" => (
@@ -1030,59 +1137,84 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
         format!("Auftrag {number} ist {german}."),
     );
     // Blocked or at risk exactly as the order board and the order file say.
-    let (outcome, stage) = run
-        .read(Tool::SalesOrderStage, json!({"order_id": order_id}))
-        .await?;
-    let next = outcome == Outcome::Found && stage::say(run, number, &stage["item"]);
-    if run.may(Tool::OrderAvailability) {
-        let (outcome, availability) = run
-            .read(Tool::OrderAvailability, json!({"order_id": order_id}))
-            .await?;
-        match outcome {
-            Outcome::Found => {
-                // An uncovered need always ends in what to do; the order file
-                // (cited below the answer) holds the action.
-                if parts(run, &availability) && !next {
-                    run.say(
-                        format!(
-                            "Next step: in order {number} under “What is missing”, order the missing parts, \
-                             create the assembly or set the article's supplier."
-                        ),
-                        format!(
-                            "Nächster Schritt: In Auftrag {number} unter „Was fehlt“ die fehlenden Teile \
-                             bestellen, die Montage anlegen oder den Lieferanten am Artikel festlegen."
-                        ),
-                    );
-                }
+    let next = stage_read == Outcome::Found && stage::say(run, number, &stage["item"]);
+    match &availability {
+        None => open_lines(run, order),
+        Some((Outcome::Found, needs)) => {
+            // An uncovered need always ends in what to do; the order file
+            // (cited below the answer) holds the action.
+            if parts(run, needs) && !next {
+                // Known from Inventory, also to someone who may not read assembly orders.
+                let building = needs["parts"].as_array().is_some_and(|parts| {
+                    let mut pieces = parts.iter().map(|part| quantity(&part["in_assembly"]));
+                    pieces.any(|q| q.is_some_and(|q| q.value.is_positive()))
+                });
+                let (assembly, montage) = if building {
+                    ("", "")
+                } else {
+                    (", create the assembly", ", die Montage anlegen")
+                };
+                run.say(
+                    format!(
+                        "Next step: in order {number} under “What is missing”, order the missing \
+                         parts{assembly} or set the article's supplier."
+                    ),
+                    format!(
+                        "Nächster Schritt: In Auftrag {number} unter „Was fehlt“ die fehlenden Teile \
+                         bestellen{montage} oder den Lieferanten am Artikel festlegen."
+                    ),
+                );
             }
-            Outcome::Forbidden => run.refused(AVAILABILITY),
-            _ => run.say(
-                "Inventory has no open lines of this order yet.".to_owned(),
-                "Das Lager kennt noch keine offenen Positionen dieses Auftrags.".to_owned(),
-            ),
         }
-    } else {
-        open_lines(run, order);
+        Some((Outcome::Forbidden, _)) => run.refused(AVAILABILITY),
+        Some(_) => run.say(
+            "Inventory has no open lines of this order yet.".to_owned(),
+            "Das Lager kennt noch keine offenen Positionen dieses Auftrags.".to_owned(),
+        ),
     }
-    if run.may(Tool::AssemblyOrders) {
-        let (outcome, page) = run
-            .read(Tool::AssemblyOrders, json!({"sales_order_id": order_id}))
-            .await?;
-        if outcome == Outcome::Found {
-            assemblies(run, &page);
-        }
+    if let Some(page) = &assembly_page {
+        assemblies(run, page);
     }
-    if run.may(Tool::OrderPurchaseOrders) {
-        let (outcome, page) = run
-            .read(Tool::OrderPurchaseOrders, json!({"order_id": order_id}))
-            .await?;
-        match outcome {
-            Outcome::Found => order_purchases(run, &page),
-            Outcome::Forbidden => run.refused(PURCHASE_ORDERS),
-            _ => {}
-        }
+    match &purchases {
+        Some((Outcome::Found, page)) => order_purchases(run, page),
+        Some((Outcome::Forbidden, _)) => run.refused(PURCHASE_ORDERS),
+        _ => {}
     }
-    Ok(true)
+    Ok(())
+}
+
+/// Says that nobody has ordered anything for the order yet, if something still has to be bought
+/// or built for it. A draft is not an order.
+fn nothing_ordered(run: &mut Run<'_>, number: &str, needs: &Value, page: &Value) {
+    let positive = |value: &Value| quantity(value).is_some_and(|q| q.value.is_positive());
+    let open = needs["parts"].as_array().is_some_and(|parts| {
+        let mut parts = parts.iter();
+        parts.any(|part| positive(&part["missing"]) || positive(&part["drafted"]))
+    });
+    let items = page["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let state = |wanted: &str| items.iter().filter(|item| item["state"] == wanted).count();
+    if !open
+        || ["issued", "partly_received", "received"]
+            .iter()
+            .any(|s| state(s) > 0)
+    {
+        return;
+    }
+    let (english, german) = match state("draft") {
+        0 => (String::new(), String::new()),
+        1 => (
+            "; 1 purchase order is only a draft".to_owned(),
+            "; 1 Bestellung ist erst im Entwurf".to_owned(),
+        ),
+        n => (
+            format!("; {n} purchase orders are only drafts"),
+            format!("; {n} Bestellungen sind erst im Entwurf"),
+        ),
+    };
+    run.say(
+        format!("No purchase order has been issued for order {number} yet{english}."),
+        format!("Für Auftrag {number} ist noch keine Bestellung ausgelöst{german}."),
+    );
 }
 
 /// The order's assembly orders by number, with what is still open in each.
@@ -1129,6 +1261,7 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
     }
     let mut waiting = Vec::new();
     let mut to_buy = Vec::new();
+    let (mut any_drafted, mut any_building) = (false, false);
     for row in availability["parts"].as_array().into_iter().flatten() {
         let (Some(needed), Some(reserved), Some(ordered), Some(missing)) = (
             quantity(&row["needed"]),
@@ -1153,6 +1286,12 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
         if let Some(drafted) = drafted {
             english.push_str(&format!(", {drafted} in draft purchase orders"));
             german.push_str(&format!(", {drafted} in Bestellentwürfen"));
+            any_drafted = true;
+        }
+        if let Some(building) = quantity(&row["in_assembly"]).filter(|q| q.value.is_positive()) {
+            english.push_str(&format!(", {building} in assembly"));
+            german.push_str(&format!(", {building} in Montage"));
+            any_building = true;
         }
         waiting.push((english, german));
         if missing.value.is_positive() {
@@ -1172,10 +1311,21 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
         format!("Wartet noch auf Ware: {}.", german.join("; ")),
     );
     if to_buy.is_empty() {
-        run.say(
-            "Everything missing is already on purchase orders.".to_owned(),
-            "Alles Fehlende ist bereits bestellt.".to_owned(),
-        );
+        let (english, german) = match (any_drafted, any_building) {
+            (true, _) => (
+                "Nothing else is missing, but the draft purchase orders are not sent yet.",
+                "Sonst fehlt nichts, aber die Bestellentwürfe sind noch nicht versendet.",
+            ),
+            (false, true) => (
+                "Everything missing is on order or in assembly.",
+                "Alles Fehlende ist bestellt oder in Montage.",
+            ),
+            (false, false) => (
+                "Everything missing is already on purchase orders.",
+                "Alles Fehlende ist bereits bestellt.",
+            ),
+        };
+        run.say(english.to_owned(), german.to_owned());
         return false;
     }
     let list = to_buy.join(", ");
@@ -1235,9 +1385,10 @@ fn order_purchases(run: &mut Run<'_>, page: &Value) {
             )
         })
         .map(|order| {
-            let number = text(&order["purchase_order_number"]).unwrap_or("draft");
+            let number = text(&order["purchase_order_number"]);
+            let (number, nummer) = (number.unwrap_or("draft"), number.unwrap_or("Entwurf"));
             let (state, zustand) = match text(&order["state"]) {
-                Some("draft") => ("draft", "Entwurf"),
+                Some("draft") => ("not sent yet", "noch nicht versendet"),
                 Some("partly_received") => ("partly received", "teilweise eingegangen"),
                 _ => ("issued", "bestellt"),
             };
@@ -1259,7 +1410,7 @@ fn order_purchases(run: &mut Run<'_>, page: &Value) {
                     if late { ", late" } else { "" }
                 ),
                 format!(
-                    "{number}{} ({zustand}, {herkunft} {}{})",
+                    "{nummer}{} ({zustand}, {herkunft} {}{})",
                     supplier.1,
                     de_date(due),
                     if late { ", überfällig" } else { "" }
@@ -1545,8 +1696,48 @@ async fn article_stock(
                 "{subject_de}: {physical_de}{available} frei, {reserved} reserviert für {lines} offene Auftragspositionen, {outstanding} dafür noch benötigt, {on_order} bestellt."
             ),
         );
+        places(run, &warehouses, reserved.value.is_positive());
     }
     Ok(())
+}
+
+/// Where the pieces lie. Reservations hold pieces of the article, not of a place.
+fn places(run: &mut Run<'_>, warehouses: &[Value], reserved: bool) {
+    let shelves: Vec<String> = warehouses
+        .iter()
+        .flat_map(|row| row["shelves"].as_array().into_iter().flatten())
+        .filter_map(|shelf| {
+            Some(format!(
+                "{} {}",
+                text(&shelf["code"])?,
+                quantity(&shelf["quantity"])?
+            ))
+        })
+        .collect();
+    if shelves.is_empty() {
+        return;
+    }
+    let loose = sum(warehouses.iter().map(|row| &row["unshelved"]))
+        .filter(|loose| loose.value.is_positive());
+    let (loose_en, loose_de) = loose.map_or_else(Default::default, |loose| {
+        (
+            format!(", {loose} without a storage place"),
+            format!(", {loose} ohne Lagerplatz"),
+        )
+    });
+    let (held_en, held_de) = if reserved {
+        (
+            "; reserved pieces are not tied to a place",
+            "; reservierte Stücke sind keinem Platz zugeordnet",
+        )
+    } else {
+        ("", "")
+    };
+    let shelves = shelves.join(", ");
+    run.say(
+        format!("Storage places: {shelves}{loose_en}{held_en}."),
+        format!("Lagerplätze: {shelves}{loose_de}{held_de}."),
+    );
 }
 
 #[cfg(test)]

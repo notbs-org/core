@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        BelowMinimum, Inconsistent, Part, Pieces, ProposedOrder, Refused, StockLevel,
+        BelowMinimum, Inconsistent, OnOrder, Part, Pieces, ProposedOrder, Refused, StockLevel,
         UnresolvedPart, Wanted, owners, reorder, stated,
         store::{Basis, Created, PurchaseOrder},
     },
@@ -61,7 +61,7 @@ async fn current_reorder(
     bearer: &HeaderValue,
     scope: Scope,
     deadline: Instant,
-) -> Result<(ReorderView, HashMap<String, Pieces>), StatusCode> {
+) -> Result<(ReorderView, HashMap<String, OnOrder>), StatusCode> {
     let (skus, complete) = owners::stocked_articles(bearer, scope).await?;
     before(deadline)?;
     let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
@@ -116,7 +116,7 @@ async fn current_reorder(
             },
             minimum_stock,
             available,
-            on_order: on_order.get(sku).copied().unwrap_or_default(),
+            coming: on_order.get(sku).copied().unwrap_or_default(),
             waiting,
         });
     }

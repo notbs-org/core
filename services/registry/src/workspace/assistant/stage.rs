@@ -68,6 +68,11 @@ fn next(step: &Value) -> Option<(String, String)> {
             p("missing"),
             p("sku")
         ),
+        "sales-order.next.build-part" => format!(
+            "{} × {} bauen; dieses Teil fertigt ihr selbst",
+            p("missing"),
+            p("sku")
+        ),
         "sales-order.next.set-supplier" => format!(
             "bevorzugten Lieferanten und Einkaufspreis von {} festlegen; der Bestellvorschlag kann die {} fehlenden noch nicht bestellen",
             p("sku"),

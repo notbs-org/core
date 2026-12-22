@@ -141,13 +141,19 @@ pub(super) enum OrderState {
     Cancelled,
 }
 
-/// What this order's own purchase orders already cover, per part.
+/// What open purchase orders already cover of a part. A draft is not ordered yet.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct OnOrder {
     /// On draft purchase orders that are not sent yet.
     pub drafted: Pieces,
     /// On issued purchase orders and not received yet.
     pub ordered: Pieces,
+}
+
+impl OnOrder {
+    pub(super) fn total(self) -> Pieces {
+        Pieces(self.drafted.0 + self.ordered.0)
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -660,8 +666,8 @@ pub(super) struct StockLevel {
     pub minimum_stock: Pieces,
     /// Free stock in the warehouses.
     pub available: Pieces,
-    /// Still to come on draft and issued purchase orders, for any Sales order or for stock.
-    pub on_order: Pieces,
+    /// Still to come on purchase orders for any Sales order or for stock.
+    pub coming: OnOrder,
     /// What waiting Sales order lines still need beyond their reservations.
     pub waiting: Pieces,
 }
@@ -671,7 +677,7 @@ impl StockLevel {
     pub(super) fn reorder(&self) -> Result<Option<Pieces>, Inconsistent> {
         let covered = self
             .available
-            .checked_add(self.on_order)
+            .checked_add(self.coming.total())
             .ok_or(Inconsistent)?;
         let wanted = self
             .minimum_stock
@@ -681,7 +687,7 @@ impl StockLevel {
     }
 }
 
-/// An article whose free stock plus what is on order, less what waiting orders need, is below
+/// An article whose free stock plus what is drafted and on order, less what waiting orders need, is below
 /// its minimum stock.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct BelowMinimum {
@@ -692,6 +698,8 @@ pub(super) struct BelowMinimum {
     pub name: String,
     pub minimum_stock: Pieces,
     pub available: Pieces,
+    /// On draft purchase orders, not ordered yet; the drafts count, so nothing is proposed twice.
+    pub drafted: Pieces,
     pub on_order: Pieces,
     pub waiting: Pieces,
     /// Up to the minimum stock again; the purchase order rounds up to whole purchase units.
@@ -727,7 +735,8 @@ pub(super) fn reorder(
             name: known.map_or_else(|| level.part.sku.clone(), |facts| facts.name.clone()),
             minimum_stock: level.minimum_stock,
             available: level.available,
-            on_order: level.on_order,
+            drafted: level.coming.drafted,
+            on_order: level.coming.ordered,
             waiting: level.waiting,
             reorder,
         });
@@ -1278,7 +1287,13 @@ pub(super) mod tests {
         );
     }
 
-    fn level(sku: &str, minimum: i64, available: i64, on_order: i64, waiting: i64) -> StockLevel {
+    fn level(
+        sku: &str,
+        minimum: i64,
+        available: i64,
+        coming: (i64, i64),
+        waiting: i64,
+    ) -> StockLevel {
         StockLevel {
             part: Part {
                 offered_version: None,
@@ -1287,7 +1302,10 @@ pub(super) mod tests {
             },
             minimum_stock: Pieces(minimum),
             available: Pieces(available),
-            on_order: Pieces(on_order),
+            coming: OnOrder {
+                drafted: Pieces(coming.0),
+                ordered: Pieces(coming.1),
+            },
             waiting: Pieces(waiting),
         }
     }
@@ -1307,11 +1325,11 @@ pub(super) mod tests {
         ]);
         let suppliers = HashMap::from([(Uuid::from_u128(1), supplier(1, "SUP-A"))]);
         let levels = [
-            // 6 free + 2 on order - 3 waiting = 5, minimum 20: reorder 15.
-            level("MB-BELT", 20, 6, 2, 3),
-            level("MB-SEAL", 10, 0, 0, 0),
+            // 6 free + 1 drafted + 1 on order - 3 waiting = 5, minimum 20: reorder 15.
+            level("MB-BELT", 20, 6, (1, 1), 3),
+            level("MB-SEAL", 10, 0, (0, 0), 0),
             // Exactly at the minimum counts as enough.
-            level("MB-BOLT", 5, 4, 4, 3),
+            level("MB-BOLT", 5, 4, (4, 0), 3),
         ];
         let today = Date::constant(2026, 12, 15);
         let proposal = reorder(&levels, &known, &suppliers, today).unwrap();
@@ -1336,6 +1354,8 @@ pub(super) mod tests {
         );
         let json = serde_json::to_value(&proposal.articles[0]).unwrap();
         assert_eq!(json["reorder"], json!({"value": "15", "unit": "EA"}));
+        assert_eq!(json["drafted"], json!({"value": "1", "unit": "EA"}));
+        assert_eq!(json["on_order"], json!({"value": "1", "unit": "EA"}));
         assert_eq!(json["product_revision"], json!(null));
         assert_eq!(json["article_id"], json!(Uuid::from_u128(7)));
     }

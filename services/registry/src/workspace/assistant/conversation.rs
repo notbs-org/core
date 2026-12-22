@@ -119,14 +119,21 @@ pub(in crate::workspace) struct Noted {
 }
 
 impl Notes {
-    /// Keep what the answer named, unless it named nothing.
-    pub(in crate::workspace) fn note(&self, scope: Scope, session: Uuid, answer: &str) {
+    /// Keep what the question and its answer named, unless they named nothing. The answer may
+    /// be missing: a question about an order stays about it.
+    pub(in crate::workspace) fn note(
+        &self,
+        scope: Scope,
+        session: Uuid,
+        question: &str,
+        answer: &str,
+    ) {
         if session.is_nil() {
             return;
         }
         let noted = Noted {
             dates: dates(answer).into_iter().take(MAX_DATES).collect(),
-            order: orders(answer).into_iter().next(),
+            order: orders(question).into_iter().chain(orders(answer)).next(),
         };
         if noted.dates.is_empty() && noted.order.is_none() {
             return;
@@ -146,10 +153,15 @@ impl Notes {
         }
         let key = [scope.tenant, scope.organization, scope.actor, session];
         let previous = kept.remove(&key).map(|(_, noted)| noted);
-        let order = noted
-            .order
-            .or_else(|| previous.and_then(|previous| previous.order));
-        let dates = noted.dates;
+        let (previous_dates, previous_order) = previous
+            .map(|previous| (previous.dates, previous.order))
+            .unwrap_or_default();
+        let order = noted.order.or(previous_order);
+        let dates = if noted.dates.is_empty() && answer.is_empty() {
+            previous_dates
+        } else {
+            noted.dates
+        };
         kept.insert(key, (now, Noted { dates, order }));
     }
 
@@ -177,7 +189,8 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     let Some(order) = &noted.order else {
         return question;
     };
-    if !orders(&question).is_empty()
+    if !asked_orders(&lower).is_empty()
+        || lower.contains("po-")
         || !(reply_asked(&lower) || ready_asked(&lower) || shipping_asked(&lower))
     {
         return question;
@@ -287,18 +300,34 @@ fn dotted(word: &str) -> Option<Date> {
 
 /// Sales order numbers a text names, in order and once each.
 fn orders(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
-        if word.len() > 3
+    order_words(text, |word, _, _| {
+        word.len() > 3
             && word
                 .get(..3)
                 .is_some_and(|lead| lead.eq_ignore_ascii_case("so-"))
+    })
+}
+
+/// The same in a question, where "Auftrag 42" and "order 42" name one too.
+fn asked_orders(lower: &str) -> Vec<String> {
+    order_words(lower, |word, before, earlier| {
+        word.starts_with("so-")
+            || ["auftrag", "kundenauftrag", "order"].contains(&before) && earlier != "purchase"
+    })
+}
+
+fn order_words(text: &str, names: impl Fn(&str, &str, &str) -> bool) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let (mut earlier, mut before) = ("", "");
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
+        if names(word, before, earlier)
             && let Some(number) = tools::order_number(word)
             && !found.contains(&number)
         {
             found.push(number);
         }
+        (earlier, before) = (before, word);
     }
     found
 }
@@ -431,6 +460,60 @@ const READY: &[&str] = &[
     "truck",
 ];
 
+/// Someone takes the goods along: what a driver at the gate asks.
+const PICKUP: &[&str] = &[
+    "abholen",
+    "abholt",
+    "abgeholt",
+    "abholer",
+    "selbstabholer",
+    "mitnehmen",
+    "mitnimmt",
+    "mitgenommen",
+    "mitgeben",
+    "aufladen",
+    "auflädt",
+    "aufgeladen",
+    "verladen",
+    "verlädt",
+    "beladen",
+    "fahrer",
+    "fahrerin",
+    "spediteur",
+    "spedition",
+];
+
+/// The same in several words.
+const PICKUP_PHRASES: &[&str] = &[
+    "am tor",
+    "at the gate",
+    "take it along",
+    "take them along",
+    "take it with",
+    "take them with",
+    "take both",
+    "take them away",
+    "pick up",
+    "pick it up",
+    "pick them up",
+    "picks up",
+    "picked up",
+    "load it",
+    "load them",
+    "load up",
+    "load the truck",
+];
+
+/// German verbs that split: "Nimmt er beide mit?".
+const PICKUP_SPLIT: &[(&str, &str)] = &[
+    ("nimmt", "mit"),
+    ("nehmen", "mit"),
+    ("holt", "ab"),
+    ("holen", "ab"),
+    ("lädt", "auf"),
+    ("laden", "auf"),
+];
+
 const REPLY: &[&str] = &[
     "formuliere",
     "formulier",
@@ -453,7 +536,49 @@ fn shipping_asked(lower: &str) -> bool {
 }
 
 fn ready_asked(lower: &str) -> bool {
-    words(lower).iter().any(|word| READY.contains(word)) || lower.contains("ready to ship")
+    words(lower).iter().any(|word| READY.contains(word))
+        || lower.contains("ready to ship")
+        || pickup_asked(lower)
+}
+
+fn pickup_asked(lower: &str) -> bool {
+    let words = words(lower);
+    words.iter().any(|word| PICKUP.contains(word))
+        || PICKUP_PHRASES.iter().any(|phrase| lower.contains(phrase))
+        || words.contains(&"driver")
+            && [
+                "take", "load", "waiting", "waits", "leave", "here", "collects",
+            ]
+            .iter()
+            .any(|word| words.contains(word))
+        || PICKUP_SPLIT.iter().any(|(verb, end)| {
+            let at = words.iter().position(|word| word == verb);
+            at.is_some_and(|at| words[at..].contains(end))
+        })
+}
+
+/// Which Sales orders someone wants to pick up, take along or load; none if the question names
+/// none. Only Inventory's ready quantity answers that, so it never goes to a model. A list
+/// ("welche Aufträge …") and goods coming in on a purchase order are other questions.
+pub(super) fn pickup(lower: &str) -> Option<(Vec<String>, Language)> {
+    let orders = asked_orders(lower);
+    let asked = if orders.is_empty() {
+        pickup_asked(lower)
+            && !["po-", "aufträge", "bestellung", "orders", "purchase"]
+                .iter()
+                .any(|other| lower.contains(other))
+    } else {
+        ready_asked(lower)
+    };
+    (asked && !reply_asked(lower)).then(|| (orders, language_of(lower)))
+}
+
+/// Without an order nothing can be said about a pickup.
+pub(super) fn which_order(run: &mut Run<'_>) {
+    run.say(
+        "Which order is it? Give me its number, for example “What is ready for pickup for SO-00000042?”. Hand over nothing until the ready quantity is known.".into(),
+        "Um welchen Auftrag geht es? Nenne mir die Nummer, zum Beispiel „Was ist für SO-00000042 versandbereit?“. Gib nichts mit, bevor die versandbereite Menge feststeht.".into(),
+    );
 }
 
 fn reply_asked(lower: &str) -> bool {
@@ -469,33 +594,33 @@ fn reply_asked(lower: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum About {
     Reply,
-    /// How much may be picked up or shipped now.
-    Ready,
     Shipped,
 }
 
 pub(super) fn order_question(lower: &str) -> Option<(About, String, Language)> {
     let [number] = orders(lower).try_into().ok()?;
-    let german = words(lower).iter().any(|word| {
-        [
-            "ist", "schon", "oder", "nur", "beim", "kunden", "kunde", "eine", "für", "zu", "an",
-            "was",
-        ]
-        .contains(word)
-    });
-    let language = if german {
-        Language::German
-    } else {
-        Language::English
-    };
+    let language = language_of(lower);
     if reply_asked(lower) {
         Some((About::Reply, number, language))
-    } else if ready_asked(lower) {
-        Some((About::Ready, number, language))
     } else if shipping_asked(lower) {
         Some((About::Shipped, number, language))
     } else {
         None
+    }
+}
+
+fn language_of(lower: &str) -> Language {
+    let german = words(lower).iter().any(|word| {
+        [
+            "ist", "schon", "oder", "nur", "beim", "kunden", "kunde", "eine", "für", "zu", "an",
+            "was", "der", "darf", "kann", "er", "wir",
+        ]
+        .contains(word)
+    });
+    if german {
+        Language::German
+    } else {
+        Language::English
     }
 }
 
@@ -910,6 +1035,34 @@ mod tests {
             ),
             "Was kann ich davon an den Kunden weitergeben zu Auftrag SO-00000015?"
         );
+        // A driver at the gate: the ready quantity of the order, never a model.
+        for text in [
+            "Der Fahrer steht schon am Tor für SO-00000015. Es sind noch zwei offen, dann kann er doch gleich beide mitnehmen, oder?",
+            "Können wir Auftrag 15 heute aufladen?",
+            "Holt der Kunde SO-00000015 morgen ab?",
+            "The driver is at the gate for order 15, can he take both?",
+            "Can they pick up SO-00000015 today?",
+        ] {
+            let (orders, _) = pickup(&text.to_lowercase()).expect(text);
+            assert_eq!(orders, ["SO-00000015"], "{text}");
+        }
+        let follow_up = with_order("Und darf er beide mitnehmen?".into(), &noted);
+        assert_eq!(
+            pickup(&follow_up.to_lowercase()).unwrap().0,
+            ["SO-00000015"]
+        );
+        assert_eq!(
+            pickup("kann der fahrer die motoren mitnehmen?"),
+            Some((Vec::new(), Language::German))
+        );
+        for text in [
+            "welche aufträge können wir heute verladen?",
+            "wann holt die spedition po-00000007 ab?",
+            "wie viele schraubendreher sind frei?",
+            "screwdriver in stock",
+        ] {
+            assert_eq!(pickup(text), None, "{text}");
+        }
         let (_, german) = draft("not_shipped", Some("blocked"), Some("2027-02-15"));
         assert!(german.starts_with("Den 15. Februar können wir nach heutigem Stand nicht halten."));
         // Without a stage the draft promises no date.

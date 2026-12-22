@@ -16,7 +16,11 @@
           "unit": "EA"
         },
         "on_order": {
-          "value": "2",
+          "value": "1",
+          "unit": "EA"
+        },
+        "drafted": {
+          "value": "1",
           "unit": "EA"
         },
         "waiting": {
@@ -42,6 +46,10 @@
           "unit": "EA"
         },
         "on_order": {
+          "value": "0",
+          "unit": "EA"
+        },
+        "drafted": {
           "value": "0",
           "unit": "EA"
         },

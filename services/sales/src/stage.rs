@@ -107,6 +107,8 @@ pub(crate) enum Source {
     Buy,
     /// An order line with a released bill of materials: an assembly order builds it.
     Assemble,
+    /// A component the company builds itself.
+    Build,
     /// The purchase proposal cannot buy it: the article has no preferred supplier or price.
     NoSupplier,
     /// The person asking may not see purchase prices; someone who buys orders it.
@@ -223,6 +225,10 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                 Source::Assemble => (
                     "sales-order.next.assemble-part",
                     format!("Create the assembly order for {missing} x {sku}"),
+                ),
+                Source::Build => (
+                    "sales-order.next.build-part",
+                    format!("Build {missing} x {sku}: the company makes this part itself"),
                 ),
                 Source::NoSupplier => (
                     "sales-order.next.set-supplier",
@@ -853,6 +859,7 @@ async fn source(
     let unresolved = proposal.map_or_else(Vec::new, |proposal| proposal.unresolved);
     match unresolved.iter().find(|part| part.sku == sku) {
         Some(part) if part.reason == "purchase_price_withheld" => Source::Buyer,
+        Some(part) if part.reason == "assembled" => Source::Build,
         Some(_) => Source::NoSupplier,
         None => Source::Buy,
     }
@@ -1422,6 +1429,9 @@ mod tests {
         supply.first_missing = Source::Buyer;
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(next(&card).0, "sales-order.next.ask-buyer");
+        supply.first_missing = Source::Build;
+        let card = derive(&order, &[], Some(&supply), today()).unwrap();
+        assert_eq!(next(&card).0, "sales-order.next.build-part");
         supply.first_missing = Source::Assemble;
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(next(&card).0, "sales-order.next.assemble-part");

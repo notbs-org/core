@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from delivery import eventually
 from machine_builder import (
-    SELLER, SHIPPER, cents, command, each, eur, in_inventory, inventory, load_data_set, partner, pick,
+    SELLER, SHIPPER, cents, command, each, eur, in_inventory, inventory, load_data_set, master, partner, pick,
     purchase_order, sales, sales_order, set_commercial,
 )
 from order_purchasing import call
@@ -272,7 +272,10 @@ def needs_of_the_next_machine():
         row["purchase_order_id"] for row in created["purchase_orders"]], again
     status, _, needs = workshop(question.replace("quantity=1", "quantity=100"))
     assert status == 200 and needs["purchase_orders"] == [], needs
-    assert all(count(part["missing"]) == 0 for part in needs["purchases"]), needs
+    assert all(count(part["missing"]) == 0 and count(part["on_order"]) == 0 for part in needs["purchases"]), needs
+    assert all(count(part["drafted"]) >= drafted[part["sku"]] for part in needs["purchases"]), needs
+    drafts = {row["purchase_order_id"] for row in created["purchase_orders"]}
+    assert {row["purchase_order_id"] for row in needs["drafts"]} >= drafts, needs
 
     # When could we deliver one? The company builds it, so its parts decide, not a supplier of machines.
     status, _, proposal = workshop("/v1/procurement/delivery-date-proposal", {"lines": [
@@ -281,6 +284,42 @@ def needs_of_the_next_machine():
     assert status == 200 and line["delivery_date"] and line["unknown"] is None, proposal
     [built] = [source for source in line["sources"] if source["source"] == "build"]
     assert built["product_revision"] == "A" and built["latest_part"]["sku"] in wanted, proposal
+
+
+def pinned_subassembly_keeps_its_date(customer, facts, supplier):
+    """A bill of materials that names the frame's revision has it built, before and after the assembly order."""
+    set_commercial(FRAME, **facts, preferred_supplier={"partner_id": supplier["id"], "lead_time_days": 60})
+    cell = f"CELL-{uuid4().hex[:8].upper()}"
+    status, _, article = master("/v1/articles:register", {"sku": cell, "name": "Synthetic cell"},
+                                subject="synthetic-writer")
+    assert status == 201, (status, article)
+    set_commercial(cell, kind=facts["kind"], sales_price=facts["sales_price"])
+    status, _, bom = manufacturing("/v1/manufacturing/boms", {
+        "sku": cell, "revision": "A", "lines": [{"sku": FRAME, "revision": "A", "pieces": 1}]})
+    assert status == 201, (status, bom)
+    assert manufacturing(f"/v1/manufacturing/boms/{cell}/A/release", {"expected_version": bom["version"]})[0] == 200
+    pieces = each(stock(FRAME)["available"] + 1)
+    order, _ = confirmed_order(customer, [{"sku": cell, "quantity": pieces}],
+                               (date.today() + timedelta(days=20)).isoformat())
+    eventually(lambda: in_coverage(order["id"]), "order reserved in Inventory")
+
+    def read(what):
+        status, _, body = call(f"/v1/procurement/sales-orders/{order['id']}/{what}", subject="synthetic-workshop")
+        assert status == 200, (status, body)
+        return body
+    before = read("delivery-date-proposal")
+    assert before["delivery_date"] and before["lines"][0]["sources"][0]["source"] == "build", before
+    status, _, created = manufacturing(ASSEMBLY, {"id": str(uuid4()), "sales_order_id": order["id"],
+                                                  "line_id": order["lines"][0]["id"], "quantity": pieces})
+    assert status == 201, (status, created)
+    proposal = read("purchase-proposal")
+    assert proposal["purchase_orders"] == [], proposal
+    assert [(part["sku"], part["reason"]) for part in proposal["unresolved"]] == [(FRAME, "assembled")], proposal
+    after = read("delivery-date-proposal")
+    assert after["delivery_date"] == before["delivery_date"], (before, after)
+    status, _, cancelled = sales(f"{ORDERS}/{order['id']}/cancellation",
+                                 command(expected_revision=order["revision"], reason="Customer withdrew"))
+    assert status == 200, (status, cancelled)
 
 
 def own_subassembly_is_built(customer, frame, supplier):
@@ -311,6 +350,7 @@ def own_subassembly_is_built(customer, frame, supplier):
     assert proposed() == (True, None), proposed()
     set_commercial(FRAME, **facts)
     assert proposed() == (False, "assembled"), proposed()
+    pinned_subassembly_keeps_its_date(customer, facts, supplier)
     set_commercial(FRAME, **facts, preferred_supplier={"partner_id": supplier["id"], "lead_time_days": 7})
     status, _, cancelled = sales(f"{ORDERS}/{order['id']}/cancellation",
                                  command(expected_revision=order["revision"], reason="Customer withdrew"))

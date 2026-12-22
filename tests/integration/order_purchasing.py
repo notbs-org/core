@@ -327,9 +327,9 @@ def stock_purchasing(spares):
     status, _, again = call(path, stated)
     assert status == 200 and again == draft, again
 
-    # The draft counts as on order: the reorder is now 15.
+    # The draft counts, though nothing is on order yet: the reorder is now 15.
     [row], _ = below()
-    assert (row["on_order"]["value"], row["reorder"]["value"]) == ("5", "15"), row
+    assert [row[key]["value"] for key in ("on_order", "drafted", "reorder")] == ["0", "5", "15"], row
 
     # Issued; Inventory expecting only the article line and the receipt are checked in goods_receipt.py.
     issue = {"command_id": str(uuid4()), "expected_revision": 1}

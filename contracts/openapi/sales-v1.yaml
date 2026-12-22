@@ -1414,7 +1414,8 @@ paths:
         confirmation is the same exception. Facts that cannot be read are named in incomplete. next_step is a short hint derived from the same facts, most
         pressing first: confirm a draft, for a part nobody ordered (sku, missing) the step that
         is possible: assemble an order line Manufacturing can assemble
-        (sales-order.next.assemble-part, manufacturing.assembly-order.read), set the preferred
+        (sales-order.next.assemble-part, manufacturing.assembly-order.read), build a component the
+        company makes itself (sales-order.next.build-part), set the preferred
         supplier of a part Procurement's purchase proposal cannot buy
         (sales-order.next.set-supplier), leave it to purchasing when the caller may not see
         purchase prices (sales-order.next.ask-buyer), else order it (sales-order.next.order-part), send a

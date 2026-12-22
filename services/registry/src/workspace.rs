@@ -422,11 +422,14 @@ async fn evaluate_goal(
 ) -> Result<Json<ResultBody>, StatusCode> {
     let mut conversation = None;
     let result = answer_goal(workspace.clone(), request, progress, &mut conversation).await;
-    if let (Some((scope, session)), Ok(Json(ResultBody::AssistantAnswer { answer, .. }))) =
-        (conversation, &result)
-        && let Some(text) = answer.text()
-    {
-        workspace.notes.note(scope, session, text);
+    if let (Some((scope, session, question)), Ok(Json(body))) = (conversation, &result) {
+        let text = match body {
+            ResultBody::AssistantAnswer { answer, .. } => answer.text(),
+            _ => None,
+        };
+        workspace
+            .notes
+            .note(scope, session, &question, text.unwrap_or_default());
     }
     result
 }
@@ -436,7 +439,7 @@ async fn answer_goal(
     workspace: Arc<Workspace>,
     request: Request,
     progress: events::Progress,
-    conversation: &mut Option<(Scope, Uuid)>,
+    conversation: &mut Option<(Scope, Uuid, String)>,
 ) -> Result<Json<ResultBody>, StatusCode> {
     let _slot = workspace
         .requests
@@ -511,7 +514,7 @@ async fn answer_goal(
     let cleaned;
     let question = if assistant_mode {
         let session = goal.session()?;
-        *conversation = Some((grants.scope, session));
+        *conversation = Some((grants.scope, session, question.to_owned()));
         let noted = workspace.notes.recall(grants.scope, session);
         cleaned = assistant::with_order(assistant::clean(question), &noted);
         // Answers follow the person's language, not the words of one question.

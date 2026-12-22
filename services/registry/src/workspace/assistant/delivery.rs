@@ -183,13 +183,8 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
                 format!("{amount} aus {number} ({german} {de})"),
             )
         }
-        "assembly" => {
-            let order = text(&row["assembly_order_id"])
-                .and_then(|id| names.get(id))
-                .map_or("an assembly order", String::as_str);
-            let order_de = text(&row["assembly_order_id"])
-                .and_then(|id| names.get(id))
-                .map_or("einem Montageauftrag", String::as_str);
+        // In an open assembly order, or one the company still has to start.
+        kind @ ("assembly" | "build") => {
             let days = row["lead_time_days"].as_u64()?;
             let parts = text(&row["parts_date"])?;
             let parts_de = de_date(parts);
@@ -206,6 +201,19 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
                 ),
                 None => (format!("there on {parts}"), format!("da am {parts_de}")),
             };
+            if kind == "build" {
+                return Some((
+                    format!(
+                        "{amount} to build ourselves by {date}: {sku} {english}, plus {days} days of assembly"
+                    ),
+                    format!(
+                        "{amount} selbst bauen bis {de}: {sku} {german}, plus {days} Tage Montage"
+                    ),
+                ));
+            }
+            let name = text(&row["assembly_order_id"]).and_then(|id| names.get(id));
+            let order = name.map_or("an assembly order", String::as_str);
+            let order_de = name.map_or("einem Montageauftrag", String::as_str);
             (
                 format!(
                     "{amount} assembled in {order} by {date}: {sku} {english}, plus {days} days of assembly"
@@ -219,8 +227,12 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             let supplier = text(&row["supplier"]["name"]).unwrap_or("?");
             let days = row["lead_time_days"].as_u64()?;
             (
-                format!("{amount} bought new from {supplier} ({days} days lead time, {date})"),
-                format!("{amount} neu bestellt bei {supplier} ({days} Tage Lieferzeit, {de})"),
+                format!(
+                    "{amount} to buy from {supplier}, not ordered yet ({days} days lead time, there on {date} if ordered today)"
+                ),
+                format!(
+                    "{amount} zukaufen bei {supplier}, noch nicht bestellt ({days} Tage Lieferzeit, bei Bestellung heute da am {de})"
+                ),
             )
         }
         _ => return None,
@@ -242,8 +254,25 @@ fn reason(code: Option<&str>) -> (&'static str, &'static str) {
             "a component of its assembly has no date",
             "ein Bauteil seiner Montage hat keinen Termin",
         ),
+        Some("parts_undated") => (
+            "a part it is built from has no date",
+            "ein Teil, aus dem ihr ihn baut, hat keinen Termin",
+        ),
         _ => ("it cannot be known yet", "das ist noch nicht bekannt"),
     }
+}
+
+/// Whether the date counts on goods nobody has ordered yet.
+fn unordered(proposal: &Value) -> bool {
+    proposal["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|line| {
+            let some = |key: &str| line[key].as_array().into_iter().flatten();
+            some("sources").any(|source| source["source"] == "new_purchase")
+                || some("missing_parts").next().is_some()
+        })
 }
 
 /// The date and its sources, line by line.
@@ -273,6 +302,17 @@ fn say_lines(run: &mut Run<'_>, proposal: &Value, names: &Names) {
                 german.push(format!("{name}: kein Termin, {de}"));
             }
         }
+        let parts: Vec<String> = line["missing_parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some(format!("{} {}", quantity(&row["missing"])?, part(row))))
+            .collect();
+        if !parts.is_empty() {
+            let parts = parts.join(", ");
+            english.push(format!("not ordered yet for it: {parts}"));
+            german.push(format!("dafür noch nicht bestellt: {parts}"));
+        }
     }
     if !english.is_empty() {
         run.say(
@@ -287,6 +327,13 @@ fn say_dates(run: &mut Run<'_>, proposal: &Value) -> Option<String> {
     say_lines(run, proposal, &Names::new());
     let date = text(&proposal["delivery_date"]).map(str::to_owned);
     match &date {
+        Some(date) if unordered(proposal) => run.say(
+            format!("Earliest delivery date if we order today: {date}. Asking reserved and ordered nothing."),
+            format!(
+                "Frühester Liefertermin, wenn wir heute bestellen: {}. Die Frage hat nichts reserviert oder bestellt.",
+                de_date(date)
+            ),
+        ),
         Some(date) => run.say(
             format!("Earliest delivery date: {date}. Asking reserved and ordered nothing."),
             format!(
@@ -699,6 +746,10 @@ pub(super) async fn order_on_day(
     );
     let earliest = text(&proposal["delivery_date"]);
     match earliest {
+        Some(date) if date <= asked.to_string().as_str() && unordered(&proposal) => run.say(
+            format!("Only if we order today: order {number} can then be delivered on {en_day}, everything is expected by {date}."),
+            format!("Nur wenn wir heute bestellen: Dann kann Auftrag {number} am {de_day} geliefert werden, alles ist rechnerisch bis {} da.", de_date(date)),
+        ),
         Some(date) if date <= asked.to_string().as_str() => run.say(
             format!("Yes. Order {number} can be delivered on {en_day}: everything is there by {date}."),
             format!("Ja. Auftrag {number} kann am {de_day} geliefert werden: alles ist bis {} da.", de_date(date)),
@@ -733,8 +784,7 @@ pub(super) async fn order_on_day(
     Ok(())
 }
 
-/// The date part of "Wie ist der Stand von Auftrag 42 und wann können wir liefern?", after the
-/// order's state: the earliest date with its sources and the agreed one. Prepares nothing.
+/// The date part of "Wie ist der Stand von Auftrag 42 und wann können wir liefern?": the earliest date with its sources and the agreed one. Prepares nothing.
 pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
     if !run.granted.contains(&Tool::OrderDeliveryDate.catalog()) {
         return Ok(());
@@ -753,6 +803,15 @@ pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), St
     let names = assembly_names(run, &proposal, id).await?;
     let earliest = text(&proposal["delivery_date"]);
     match earliest {
+        Some(date) if unordered(&proposal) => run.say(
+            format!(
+                "Estimate if we order today: order {number} can be delivered on {date} at the earliest."
+            ),
+            format!(
+                "Wenn wir heute bestellen, ist Auftrag {number} rechnerisch frühestens am {} lieferbar.",
+                de_date(date)
+            ),
+        ),
         Some(date) => run.say(
             format!("Order {number} can be delivered on {date} at the earliest."),
             format!(
