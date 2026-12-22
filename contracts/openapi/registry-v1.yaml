@@ -526,6 +526,36 @@ paths:
                           type: integer
                           minimum: 0
                           maximum: 100
+                        history:
+                          description: 'Month by month, oldest first. For revenue the months of its year so far,
+                            net invoiced; otherwise the last twelve months: orders confirmed, quotations issued,
+                            purchase orders issued, supplier invoices by invoice date, and for delivery_reliability
+                            the purchase orders completed in that month, count of of. It says what came in each
+                            month, not what was open then, so open_items has none. A month without records counts
+                            0; a month whose records were not all read is left out.'
+                          type: array
+                          maxItems: 12
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required:
+                            - month
+                            - count
+                            properties:
+                              month:
+                                type: string
+                                pattern: ^[0-9]{4}-(0[1-9]|1[0-2])$
+                              count:
+                                type: integer
+                                minimum: 0
+                              amounts:
+                                description: One sum per currency.
+                                type: array
+                                items:
+                                  $ref: ../schemas/business-values-v1.json#/$defs/Money
+                              of:
+                                type: integer
+                                minimum: 0
                   exceptions:
                     type: array
                     items:
