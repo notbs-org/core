@@ -320,7 +320,7 @@ def exercise(env, master_data_uri):
     deactivate = URL + "/deactivate"
     with registry(env, stop_signal=signal.SIGTERM) as (port, audit):
         call(port, (204,), "/health/live", subject=None)
-        call(port, (404,), "/health/ready", subject=None)
+        call(port, (204,), "/health/ready", subject=None)
         invalid_submissions(port, body, path)
         call(port, (404,), path)
         call(port, (404,), activate, body={"expectedRevision": str(uuid4())})
