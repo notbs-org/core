@@ -80,7 +80,7 @@ impl Record {
                     name: format!("{number}.pdf"),
                     media_type: "application/pdf".to_owned(),
                     href: Some(format!(
-                        "/v1/procurement/order-purchase-orders/{}/pdf",
+                        "/v1/procurement/order-purchase-orders/{}/issued/pdf",
                         self.purchase_order_id
                     )),
                     document_id: None,

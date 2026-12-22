@@ -290,13 +290,14 @@ where
         Ok(quote)
     }
 
-    /// Freezes the draft with an exclusive deadline. On uncertainty, read it back.
+    /// Freezes the draft, valid through the day of the deadline. On uncertainty, read it back.
     pub fn issue_quotation(
         &mut self,
         id: Uuid,
         command: &IssueQuotation,
     ) -> Result<Quotation, Error<E>> {
         check_id(id).map_err(Error::InvalidInput)?;
+        // A deadline Sales extends to the end of the day it falls on.
         let deadline = OffsetDateTime::parse(&command.valid_until, &Rfc3339)
             .map_err(|_| Error::InvalidInput(ValidationError::Timestamp))?;
         let response = self.send(
@@ -309,7 +310,9 @@ where
         let QuotationState::Issued(issuance) = &quote.state else {
             return Err(Error::InvalidResponse);
         };
-        if OffsetDateTime::parse(&issuance.valid_until, &Rfc3339).ok() != Some(deadline) {
+        if !OffsetDateTime::parse(&issuance.valid_until, &Rfc3339)
+            .is_ok_and(|until| until >= deadline)
+        {
             return Err(Error::InvalidResponse);
         }
         Ok(quote)

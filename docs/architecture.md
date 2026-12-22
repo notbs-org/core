@@ -49,6 +49,16 @@ own, given to the assistant in the chat, or attached to a mail to the assistant)
 it. Its text is indexed like any other document, so the assistant can prepare an article or
 partner from it; confirming files the document at the new record.
 
+## Issued documents
+
+What a company issues never changes: quotation versions, order confirmations, delivery notes,
+invoices with their e-invoice, purchase orders and their cancellations. Sales and Procurement
+store the bytes with a SHA-256 checksum in their own database (`issued_documents`), in the same
+transaction that issues the record, so nothing is issued without its document and a retry finds the
+one that exists. Every read, download, export and mail gets those bytes. Documents issued before
+this existed were rendered once more by the first version that stores them and have been fixed
+since that day. `nabsctl backup` covers them with the databases.
+
 ## Record files
 
 Every record (customer order, purchase order, quotation, later complaints, service orders,

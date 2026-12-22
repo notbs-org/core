@@ -858,7 +858,8 @@
     "quotation_number": "SQ-00000026",
     "issued_at": "2026-12-22T01:49:18.591358583Z",
     "issued_by": "5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b704",
-    "valid_until": "2027-01-12T00:00:00Z",
+    "valid_through": "2027-01-11",
+    "valid_until": "2027-01-11T23:00:00Z",
     "issued_revision": 7,
     "letterhead_revision": 1,
     "replaces": {

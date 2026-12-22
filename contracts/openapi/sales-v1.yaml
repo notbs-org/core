@@ -13,7 +13,7 @@ paths:
       - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
     get:
       operationId: exportSalesInvoiceXml
-      description: Requires sales.invoice.read. Standalone ZUGFeRD EN 16931 XML alongside the PDF. Prices are net per billed lot. A zero rate denotes zero-rated supply.
+      description: Requires sales.invoice.read. Standalone ZUGFeRD EN 16931 XML alongside the PDF, stored when the invoice was issued. Prices are net per billed lot. A zero rate denotes zero-rated supply.
       responses:
         '200':
           description: Cross Industry Invoice
@@ -48,7 +48,7 @@ paths:
       - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
     get:
       operationId: printSalesInvoice
-      description: Requires sales.invoice.read. Prints the issued snapshot and its saved letterhead revision in the customer's document language (German for de, else English). Documents uses this route for printable sales-invoice mail attachments.
+      description: Requires sales.invoice.read. The invoice in the customer's document language (German for de, else English), stored when it was issued; those bytes are served from then on. Documents uses this route for printable sales-invoice mail attachments.
       responses:
         '200':
           description: Invoice PDF
@@ -492,7 +492,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: issueSalesQuotation
-      description: Requires sales.quotation.issue. Freezes the draft with its calculation, assigns a number (a later version keeps it and replaces the one before) and records the exclusive validity deadline (must be in the future, else 422). Also reads the Master Data company profile with the caller's credentials (master-data.company-profile.read) and records its revision as `letterhead_revision`; without a profile the quotation is issued without letterhead. Does not deliver the quotation; the printable document is available from `/pdf` afterwards.
+      description: Requires sales.quotation.issue. Freezes the draft with its calculation, assigns a number (a later version keeps it and replaces the one before) and stores the printed document of this version in the same write. `valid_until` names the last day the offer is valid (`YYYY-MM-DD`) or a moment in the future (else 422); the offer is always valid through the whole day in the time zone of the company, so a moment is extended to the end of the day it falls on. Also reads the Master Data company profile with the caller's credentials (master-data.company-profile.read) and records its revision as `letterhead_revision`; without a profile the quotation is issued without letterhead. Does not deliver the quotation; the printable document is available from `/pdf` afterwards.
       requestBody:
         required: true
         content:
@@ -622,7 +622,7 @@ paths:
       - { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
     get:
       operationId: getSalesQuotationVersionPdf
-      description: Requires sales.quotation.read. The document of an issued version as the customer got it, also after a later one replaced it. From version 2 on it prints the version and the one it replaces.
+      description: Requires sales.quotation.read. The document of an issued version as the customer got it, also after a later one replaced it. It was stored when the version was issued. From version 2 on it prints the version and the one it replaces.
       responses:
         '200':
           description: The quotation document
@@ -867,7 +867,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     get:
       operationId: getSalesQuotationPdf
-      description: Requires sales.quotation.read. The printable quotation (A4 PDF) of an issued quotation, rendered from the frozen issued snapshot and its number, date, validity and requested delivery date (without one, the delivery date is printed as still to be clarified), in the customer's document language (German for de, else English), with the letterhead (logo, sender line, company footer) of the company profile revision it was issued with. The bytes are the same on every read, also after the profile changed. Drafts have no document (409). Not stored in Documents.
+      description: Requires sales.quotation.read. The printable quotation (A4 PDF) of an issued quotation, from the frozen issued snapshot with its number, date, validity and requested delivery date (without one, the delivery date is printed as still to be clarified), in the customer's document language (German for de, else English), with the letterhead (logo, sender line, company footer) of the company profile revision it was issued with. It is stored when the version is issued and those bytes are served from then on. Drafts have no document (409). Not stored in Documents.
       responses:
         '200':
           description: The quotation document
@@ -1229,7 +1229,7 @@ paths:
       - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
     get:
       operationId: getSalesOrderConfirmationPdf
-      description: Requires sales.order.read. The order confirmation (A4 PDF) of a confirmed or cancelled order at its current revision, with every line, the totals and the delivery date, in the customer's document language (German for de, else English); a cancelled order is marked as cancelled. It prints the letterhead of the company profile revision recorded at confirmation. Drafts have none (409). Not stored in Documents.
+      description: Requires sales.order.read. The order confirmation (A4 PDF) of a confirmed or cancelled order at its current revision, with every line, the totals and the delivery date, in the customer's document language (German for de, else English); a cancelled order is marked as cancelled. It prints the letterhead of the company profile revision recorded at confirmation. It is stored when the order is confirmed, changed or cancelled and those bytes are served from then on. Drafts have none (409). Not stored in Documents.
       responses:
         '200':
           description: The order confirmation document
@@ -1243,6 +1243,30 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing exact permission in this scope }
         '404': { description: No matching order in this organization }
+        '409': { description: 'The order is a draft or has no order number' }
+        '503': { description: Storage unavailable }
+  /v1/sales/orders/{id}/revisions/{revision}/pdf:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
+      - { in: path, name: revision, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      operationId: getSalesOrderConfirmationRevisionPdf
+      description: Requires sales.order.read. The order confirmation as it was issued at this revision of the order. Revisions replaced before Sales stored its documents are not available (404).
+      responses:
+        '200':
+          description: The order confirmation document
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="SO-[0-9]+-r[0-9]+\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: 'No matching order, or no document kept for this revision' }
         '409': { description: 'The order is a draft or has no order number' }
         '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/file:
@@ -1394,7 +1418,7 @@ paths:
         Requires sales.order.read. The delivery note (A4 PDF) of one shipment of the order, as
         Inventory reported it in inventory.event.shipment.recorded.v1: the delivery address,
         the order number and per shipped line what was ordered, delivered now, delivered in
-        total and is still open; no prices, in the customer's document language (German for de, else English). It prints the letterhead the order was confirmed with. The same shipment always renders the same bytes.
+        total and is still open; no prices, in the customer's document language (German for de, else English). It prints the letterhead the order was confirmed with. It is stored when Sales records the shipment and those bytes are served from then on.
         A shipment shows here shortly after Inventory recorded it. Not stored in Documents.
       responses:
         '200':
@@ -2230,7 +2254,11 @@ components:
       required: [expected_revision, valid_until]
       properties:
         expected_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
-        valid_until: { type: string, format: date-time }
+        valid_until:
+          oneOf:
+            - { type: string, format: date }
+            - { type: string, format: date-time }
+          description: The last day the offer is valid, or a moment on that day.
     QuotationDecisionCommand:
       type: object
       additionalProperties: false
@@ -2282,7 +2310,8 @@ components:
         issued_by_name: { $ref: '#/components/schemas/ActorName' }
         issued_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         letterhead_revision: { type: integer, minimum: 1, description: The company profile revision the issued quotation prints; absent when none was set up }
-        valid_until: { type: string, format: date-time, description: Exclusive cutoff for an undecided offer }
+        valid_through: { type: string, format: date, description: 'The last day the offer is valid, as the document prints it; the date to show. Present once issued.' }
+        valid_until: { type: string, format: date-time, description: 'The moment that day ends in the time zone of the company (from the country of its address; without one, when the day has ended everywhere): from then on an undecided offer is expired' }
         decision:
           type: object
           required: [outcome, decided_at, recorded_by, revision]
@@ -2320,6 +2349,7 @@ components:
         issued_by_name: { $ref: '#/components/schemas/ActorName' }
         issued_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         letterhead_revision: { type: integer, minimum: 1 }
+        valid_through: { type: string, format: date, description: The last day the version is valid }
         valid_until: { type: string, format: date-time }
         replaces: { $ref: '#/components/schemas/ReplacedVersion' }
         decision: { $ref: '#/components/schemas/Quotation/properties/decision' }

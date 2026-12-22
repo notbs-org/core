@@ -443,7 +443,7 @@ async fn sales_table(
                     item.offer.customer().map(|customer| customer.name().into()),
                 ),
                 ("total", Some(amount(total))),
-                ("valid_until", Some(issued.valid_until.into())),
+                ("valid_until", Some(issued.valid_through.into())),
                 ("quotation_id", Some(item.id.to_string().into())),
             ]));
         }

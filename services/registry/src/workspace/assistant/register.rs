@@ -422,10 +422,11 @@ fn labelled(text: &str, labels: &[&str]) -> Option<String> {
     for (index, line) in lines.iter().enumerate() {
         let lower = line.to_lowercase();
         for label in labels {
-            let Some(at) = lower.find(label) else {
-                continue;
-            };
-            if at != 0 {
+            // "Artikelnummer" and "Artikel-Nr." are other labels than "Artikel".
+            let whole = lower
+                .strip_prefix(label)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-'));
+            if !whole {
                 continue;
             }
             let rest = line.get(label.len()..).unwrap_or_default();
@@ -457,6 +458,7 @@ const NAME_LABELS: &[&str] = &[
 const NUMBER_LABELS: &[&str] = &[
     "artikelnummer",
     "artikel-nr",
+    "artikel nr",
     "art.-nr",
     "art-nr",
     "art. nr",
@@ -621,7 +623,12 @@ pub(super) struct ArticleFacts {
 }
 
 pub(super) fn article_facts(text: &str) -> ArticleFacts {
-    let name = labelled(text, NAME_LABELS).or_else(|| {
+    // "Artikel Nr. MV 24/2" starts with a name's label and is a number.
+    let named: Vec<&str> = text
+        .lines()
+        .filter(|line| labelled(line, NUMBER_LABELS).is_none())
+        .collect();
+    let name = labelled(&named.join("\n"), NAME_LABELS).or_else(|| {
         // Else the first line that reads like a name: letters, not a heading word alone.
         text.lines()
             .map(str::trim)
@@ -1739,6 +1746,23 @@ mod tests {
                 matches!(command(question, text), Command::Article { .. }),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_number_line_is_no_name() {
+        for number in [
+            "Artikelnummer: MV 24/2",
+            "Artikel-Nr.: MV 24/2",
+            "Artikel Nr. MV 24/2",
+        ] {
+            let facts = article_facts(&format!("{number}\nBezeichnung: Magnetventil 24 V DC\n"));
+            assert_eq!(
+                facts.name.as_deref(),
+                Some("Magnetventil 24 V DC"),
+                "{number}"
+            );
+            assert_eq!(facts.number.as_deref(), Some("MV 24/2"), "{number}");
         }
     }
 

@@ -35,9 +35,20 @@ impl SavedOrder {
         }
     }
 
-    /// The order's own timeline, without its invoices.
-    pub(crate) fn timeline(&self) -> Timeline {
+    /// The order's own timeline, without its invoices. `kept` are the revisions whose order
+    /// confirmation is stored; each step links the one it was issued with.
+    pub(crate) fn timeline(&self, kept: &[u32]) -> Timeline {
         let order = self.record();
+        let number = self.document_number().unwrap_or_default();
+        let printed = |revision: u32| {
+            pdf(
+                &format!("{number}-r{revision}"),
+                format!(
+                    "/v1/sales/orders/{}/revisions/{revision}/pdf",
+                    self.draft.id
+                ),
+            )
+        };
         let id = self.draft.id;
         let first = self.created.as_ref().unwrap_or(&self.draft);
         let mut entries = Vec::new();
@@ -67,7 +78,7 @@ impl SavedOrder {
         };
         entries.push(created.by(Some(&self.created_by), None));
         if let Some(confirmation) = &self.confirmation {
-            let number = self.document_number().unwrap_or_default();
+            let first = confirmation.expected_revision + 1;
             entries.push(
                 Entry::new(
                     &order,
@@ -79,7 +90,11 @@ impl SavedOrder {
                 )
                 .by(Some(&confirmation.confirmed_by), None)
                 .param("number", &number)
-                .attach(pdf(&number, format!("/v1/sales/orders/{id}/pdf"))),
+                .attach(if kept.contains(&first) {
+                    printed(first)
+                } else {
+                    pdf(&number, format!("/v1/sales/orders/{id}/pdf"))
+                }),
             );
         }
         for command in self
@@ -87,18 +102,20 @@ impl SavedOrder {
             .iter()
             .filter(|command| command.kind == CommandKind::Change)
         {
-            entries.push(
-                Entry::new(
-                    &order,
-                    &format!("changed:{}", command.revision),
-                    &command.recorded_at,
-                    Source::User,
-                    "sales-order.changed",
-                    format!("Order changed (revision {})", command.revision),
-                )
-                .by(Some(&command.actor), None)
-                .param("revision", command.revision.to_string()),
-            );
+            let mut entry = Entry::new(
+                &order,
+                &format!("changed:{}", command.revision),
+                &command.recorded_at,
+                Source::User,
+                "sales-order.changed",
+                format!("Order changed (revision {})", command.revision),
+            )
+            .by(Some(&command.actor), None)
+            .param("revision", command.revision.to_string());
+            if kept.contains(&command.revision) {
+                entry = entry.attach(printed(command.revision));
+            }
+            entries.push(entry);
         }
         let current = &self.draft;
         for reduction in current.reductions() {
@@ -384,7 +401,7 @@ pub(crate) mod tests {
         order
             .shipments
             .push(shipment_fixture(9, "DN-00000004", &[(line, "2", "2")]));
-        let timeline = order.timeline().finish();
+        let timeline = order.timeline(&[2]).finish();
         let keys: Vec<&str> = timeline
             .entries
             .iter()
@@ -411,6 +428,11 @@ pub(crate) mod tests {
         );
         let confirmed = &timeline.entries[1];
         assert_eq!(confirmed.source, Source::User);
+        assert_eq!(
+            confirmed.attachments[0].href.as_deref(),
+            Some("/v1/sales/orders/00000000-0000-0000-0000-000000000005/revisions/2/pdf"),
+            "the confirmation as it was issued"
+        );
         assert_eq!(
             confirmed
                 .actor

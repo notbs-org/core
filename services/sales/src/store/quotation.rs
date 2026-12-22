@@ -1,8 +1,11 @@
-use super::{SavedOrder, Sequence, Store, duplicate_key, older, order_filter, scoped};
+use super::{
+    SavedOrder, Sequence, Store, duplicate_key, issued::Paper, older, order_filter, scoped,
+    scoped_ids,
+};
 use crate::{
     domain::{
-        Draft, Heading, Letterhead, OfferInput, Prospect, QuotationSource, QuotedOffer, Replaced,
-        render_document, valid_delivery_date,
+        Draft, OfferInput, Prospect, QuotationSource, QuotedOffer, Replaced, end_of,
+        valid_delivery_date, whole_day,
     },
     quotation::{
         Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision,
@@ -19,6 +22,14 @@ use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
+
+/// How long a new quotation is valid, as the command says it.
+pub(crate) enum Validity {
+    /// Through this day, `YYYY-MM-DD`.
+    Day(String),
+    /// At least until this moment; the quotation is valid through the day it falls on.
+    Until(OffsetDateTime),
+}
 
 /// Which issued quotations a list selects by number.
 pub(crate) enum NumberFilter {
@@ -106,27 +117,18 @@ pub(crate) struct ArchivedVersion {
 }
 
 impl ArchivedVersion {
-    pub(crate) fn document(&self, letterhead: Option<&Letterhead>) -> Option<Vec<u8>> {
-        print(&self.issuance, &self.offer, self.version, letterhead)
+    pub(super) fn owner(&self) -> Option<Scope> {
+        scoped_ids(&self.tenant_id, &self.organization_id)
     }
-}
 
-/// Every issued version has its customer; without one there is nothing to print.
-fn print(
-    issuance: &Issuance,
-    offer: &QuotedOffer,
-    version: u32,
-    letterhead: Option<&Letterhead>,
-) -> Option<Vec<u8>> {
-    let offer = offer.sold()?;
-    let heading = Heading::quotation(
-        &issuance.quotation_number,
-        &issuance.issued_at,
-        &issuance.valid_until,
-        &offer,
-        (version, issuance.replaces.as_ref()),
-    );
-    Some(render_document(&heading, &offer, letterhead))
+    pub(crate) fn paper(&self) -> Paper<'_> {
+        Paper::Quotation {
+            id: self.quotation_id,
+            version: self.version,
+            issuance: &self.issuance,
+            offer: &self.offer,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -314,7 +316,7 @@ impl SavedQuotation {
                     "sales-quotation.issued",
                     format!(
                         "Quotation {number} issued, valid until {}",
-                        issuance.valid_until
+                        issuance.valid_through
                     ),
                     if self.version == 1 {
                         format!("/v1/sales/quotations/{}/pdf", self.id)
@@ -328,7 +330,7 @@ impl SavedQuotation {
                     "sales-quotation.version-issued",
                     format!(
                         "Version {version} of quotation {number} issued, valid until {}",
-                        issuance.valid_until
+                        issuance.valid_through
                     ),
                     format!("/v1/sales/quotations/{}/versions/{version}/pdf", self.id),
                 )
@@ -340,7 +342,7 @@ impl SavedQuotation {
                         issuance.issued_by_name.as_deref(),
                     )
                     .param("number", number)
-                    .param("valid_until", &issuance.valid_until)
+                    .param("valid_until", &issuance.valid_through)
                     .param("version", version.to_string())
                     .attach(Attachment {
                         name: format!("{number}.pdf"),
@@ -417,19 +419,18 @@ impl SavedQuotation {
         }
     }
 
-    /// The company profile revision an issued quotation prints its letterhead from.
-    pub(crate) fn letterhead_revision(&self) -> Option<u32> {
-        self.issuance.as_ref()?.letterhead_revision
+    pub(super) fn owner(&self) -> Option<Scope> {
+        scoped_ids(&self.tenant_id, &self.organization_id)
     }
 
-    /// The quotation number and printable document of an issued quotation. The issued
-    /// snapshot and its letterhead are frozen, so every read renders the same bytes.
-    pub(crate) fn document(&self, letterhead: Option<&Letterhead>) -> Option<(&str, Vec<u8>)> {
-        let issuance = self.issuance.as_ref()?;
-        Some((
-            &issuance.quotation_number,
-            print(issuance, &self.offer, self.version, letterhead)?,
-        ))
+    /// The printed quotation of the version issued last; a first draft has none.
+    pub(crate) fn paper(&self) -> Option<Paper<'_>> {
+        Some(Paper::Quotation {
+            id: self.id,
+            version: self.version,
+            issuance: self.issuance.as_ref()?,
+            offer: &self.offer,
+        })
     }
 
     /// A repeated decision by the same actor at the same expected revision.
@@ -882,10 +883,87 @@ impl Store {
         let mut filter = scoped(scope);
         filter.insert("quotation_id", id.to_string());
         filter.insert("version", i64::from(version));
-        self.db
-            .collection::<ArchivedVersion>(ARCHIVE)
-            .find_one(filter)
-            .await
+        self.archive().find_one(filter).await
+    }
+
+    pub(super) fn archive(&self) -> Collection<ArchivedVersion> {
+        self.db.collection(ARCHIVE)
+    }
+
+    /// The country of the company, which says when its day ends.
+    async fn country(
+        &self,
+        scope: Scope,
+        letterhead: Option<u32>,
+    ) -> Result<Option<String>, Error> {
+        match letterhead {
+            Some(revision) => Ok(self
+                .letterhead(scope, revision)
+                .await?
+                .map(|letterhead| letterhead.address.country)),
+            None => Ok(None),
+        }
+    }
+
+    /// Extends the deadlines saved before quotations were valid through whole days to the end
+    /// of the day their paper and their page show, never the other way round.
+    pub(super) async fn extend_deadlines(&self) -> Result<(), Error> {
+        let earlier = |field: &str| {
+            doc! {
+                format!("{field}.valid_until"): { "$exists": true },
+                format!("{field}.valid_through"): { "$exists": false },
+            }
+        };
+        let mut quotations = self.quotations.find(earlier("issuance")).await?;
+        while quotations.advance().await? {
+            let mut saved = quotations.deserialize_current()?;
+            let (Some(scope), Some(mut issuance)) = (saved.owner(), saved.issuance.take()) else {
+                continue;
+            };
+            self.extend(scope, &mut issuance).await?;
+            let mut set = doc! { "issuance": document(&issuance)? };
+            for (index, old) in saved.history.iter_mut().enumerate() {
+                self.extend(scope, &mut old.issuance).await?;
+                set.insert(
+                    format!("history.{index}.issuance"),
+                    document(&old.issuance)?,
+                );
+            }
+            // Another process of Sales may have done it; both write the same.
+            self.quotations
+                .update_one(
+                    revision_filter(scope, saved.id, saved.revision),
+                    doc! { "$set": set },
+                )
+                .await?;
+        }
+        let mut versions = self.archive().find(earlier("issuance")).await?;
+        while versions.advance().await? {
+            let mut saved = versions.deserialize_current()?;
+            let Some(scope) = saved.owner() else { continue };
+            self.extend(scope, &mut saved.issuance).await?;
+            let mut filter = scoped(scope);
+            filter.insert("quotation_id", saved.quotation_id.to_string());
+            filter.insert("version", i64::from(saved.version));
+            self.archive()
+                .update_one(
+                    filter,
+                    doc! { "$set": { "issuance": document(&saved.issuance)? } },
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn extend(&self, scope: Scope, issuance: &mut Issuance) -> Result<(), Error> {
+        let country = self.country(scope, issuance.letterhead_revision).await?;
+        let until =
+            OffsetDateTime::parse(&issuance.valid_until, &Rfc3339).map_err(Error::custom)?;
+        let (day, end) = whole_day(until, country.as_deref())
+            .ok_or_else(|| Error::custom("Sales quotation deadline out of range"))?;
+        issuance.valid_through = day;
+        issuance.valid_until = timestamp(end)?;
+        Ok(())
     }
 
     async fn change_quotation(
@@ -978,7 +1056,7 @@ impl Store {
         scope: Scope,
         id: Uuid,
         revision: u32,
-        valid_until: OffsetDateTime,
+        valid: &Validity,
         (letterhead, actor_name): (Option<u32>, Option<&str>),
     ) -> Result<Change<Quotation>, Error> {
         let Some(saved) = self.get_quotation(scope, id).await? else {
@@ -991,6 +1069,16 @@ impl Store {
             .working()
             .is_none_or(|(_, offer)| offer.lines().is_empty() || offer.sold().is_none())
         {
+            return Ok(Change::Rejected);
+        }
+        let country = self.country(scope, letterhead).await?;
+        let Some((day, end)) = (match valid {
+            Validity::Day(day) => end_of(day, country.as_deref()).map(|end| (day.clone(), end)),
+            Validity::Until(until) => whole_day(*until, country.as_deref()),
+        }) else {
+            return Ok(Change::Rejected);
+        };
+        if end <= OffsetDateTime::now_utc() {
             return Ok(Change::Rejected);
         }
         self.quotation_sequences
@@ -1007,12 +1095,13 @@ impl Store {
             .start_transaction()
             .read_concern(ReadConcern::snapshot())
             .write_concern(WriteConcern::majority())
-            .and_run(self, |session, store| {
+            .and_run((self, &day), |session, context| {
+                let (store, day) = *context;
                 Box::pin(store.issue_in_session(
                     session,
                     scope,
                     id,
-                    (revision, valid_until, letterhead, actor_name),
+                    (revision, day, end, letterhead, actor_name),
                 ))
             })
             .await
@@ -1023,8 +1112,9 @@ impl Store {
         session: &mut ClientSession,
         scope: Scope,
         id: Uuid,
-        (revision, valid_until, letterhead, actor_name): (
+        (revision, valid_through, valid_until, letterhead, actor_name): (
             u32,
+            &str,
             OffsetDateTime,
             Option<u32>,
             Option<&str>,
@@ -1105,6 +1195,7 @@ impl Store {
             issued_at: timestamp(now)?,
             issued_by: scope.actor.to_string(),
             issued_by_name: actor_name.map(str::to_owned),
+            valid_through: valid_through.to_owned(),
             valid_until: timestamp(valid_until)?,
             issued_revision: next_revision(revision)?,
             letterhead_revision: letterhead,
@@ -1117,9 +1208,13 @@ impl Store {
             .quotations
             .find_one_and_update(revision_filter(scope, id, revision), update)
             .return_document(ReturnDocument::After)
-            .session(session)
+            .session(&mut *session)
             .await?
             .ok_or_else(|| Error::custom("Sales quotation changed during issuance"))?;
+        let paper = saved
+            .paper()
+            .ok_or_else(|| Error::custom("Issued quotation has no issuance"))?;
+        self.issue_paper(session, scope, paper).await?;
         Ok(Change::Saved(saved.view(now)?))
     }
 
@@ -1245,7 +1340,12 @@ impl Store {
         if result.matched_count != 1 {
             return Err(Error::custom("Sales quotation changed during conversion"));
         }
-        self.orders.insert_one(&order).session(session).await?;
+        self.orders
+            .insert_one(&order)
+            .session(&mut *session)
+            .await?;
+        self.issue_paper(session, scope, Paper::Order(&order))
+            .await?;
         Ok(Change::Saved(Conversion::Created(order.view())))
     }
 }
@@ -1341,6 +1441,7 @@ mod tests {
             issued_at: "2026-12-01T09:30:00Z".into(),
             issued_by: actor.to_string(),
             issued_by_name: Some("Alex Example".into()),
+            valid_through: "2026-12-31".into(),
             valid_until: "2026-12-31T23:00:00Z".into(),
             issued_revision: 2,
             letterhead_revision: None,

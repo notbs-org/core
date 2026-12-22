@@ -519,13 +519,13 @@ fn ready_orders_due_soon_are_shipped_and_quotations_followed_up() {
 
     let quotation = |n: u128, status: &str, valid: &str| {
         json!({"id": Uuid::from_u128(n).to_string(), "status": status, "quotation_number": format!("SQ-{n}"),
-               "valid_until": valid, "offer": {"customer": {"name": "Synthetic Customer"}}})
+               "valid_through": valid, "offer": {"customer": {"name": "Synthetic Customer"}}})
     };
     let open = sources::follow_ups(
         &[
-            quotation(1, "issued", "2026-03-11T00:00:00Z"),
-            quotation(2, "issued", "2026-05-01T00:00:00Z"),
-            quotation(3, "expired", "2026-03-01T00:00:00Z"),
+            quotation(1, "issued", "2026-03-10"),
+            quotation(2, "issued", "2026-04-30"),
+            quotation(3, "expired", "2026-02-28"),
         ],
         &now(),
     );

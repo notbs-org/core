@@ -340,7 +340,7 @@ fn a_decided_quotation_shows_its_number_and_state() {
     quotations(
         &[
             json!({"id": A, "status": "accepted", "quotation_number": "SQ-00000023",
-                   "issued_at": "2026-12-20T09:00:00Z", "valid_until": "2027-01-19T23:00:00Z",
+                   "issued_at": "2026-12-20T09:00:00Z", "valid_through": "2027-01-19", "valid_until": "2027-01-19T23:00:00Z",
                    "created_at": "2026-12-20T08:00:00Z", "offer": {"total": eur("72179.10")}}),
             json!({"id": B, "status": "draft", "created_at": "2026-12-20T08:00:00Z",
                    "offer": {"total": eur("10.00")}}),

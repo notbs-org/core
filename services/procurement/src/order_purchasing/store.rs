@@ -12,6 +12,7 @@ use super::{
 use crate::{
     Scope,
     db::{DB_TIMEOUT, TransactionError, WriteGuard, majority_collection},
+    letterhead::Letterheads,
     manual_drafts::optional_id,
     partners::Supplier,
     wire::canonical_id,
@@ -22,6 +23,7 @@ use mongodb::{
     ClientSession, Collection, Database, IndexModel,
     bson::{self, DateTime, Document, doc},
 };
+use nabs_issued_documents::IssuedDocuments;
 use nabs_values::{Currency, Money, Rounding, UnitPrice, line_net};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, io};
@@ -699,12 +701,157 @@ impl Pending {
 pub(crate) struct Store {
     orders: Collection<Record>,
     commands: Collection<Receipt>,
+    letterheads: Letterheads,
+    issued: IssuedDocuments,
     tags: nabs_record_tags::RecordTags,
 }
 
 type Tx<T> = Result<T, TransactionError<Failure>>;
 
+/// The papers of a purchase order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Paper {
+    /// The purchase order as the supplier got it.
+    Issued,
+    /// The same order marked as cancelled.
+    Cancelled,
+}
+
+impl Paper {
+    fn key(self, order: Uuid) -> String {
+        match self {
+            Self::Issued => format!("purchase-order/{order}"),
+            Self::Cancelled => format!("purchase-order/{order}/cancelled"),
+        }
+    }
+}
+
+impl Record {
+    /// The order as its paper shows it. What the supplier confirmed later is its answer and
+    /// never part of what it was sent.
+    fn on_paper(&self, paper: Paper) -> Result<PurchaseOrder, Failure> {
+        let mut record = self.clone();
+        record.confirmed = None;
+        record.confirmed_date = None;
+        if let Some(issued) = record.issued.as_mut()
+            && !issued.original_lines.is_empty()
+        {
+            record.lines = std::mem::take(&mut issued.original_lines);
+            record.total = Money::sum(record.currency, record.lines.iter().map(|l| &l.line.net))
+                .map_err(|_| Failure::Unavailable)?;
+        }
+        if record.state != State::Cancelled && record.issued.is_some() {
+            record.state = receipt_state(&record.lines);
+        }
+        // Being overdue is not printed, so the day does not matter.
+        let mut order = record.view(Date::MIN)?;
+        if paper == Paper::Issued {
+            order.cancellation = None;
+        }
+        Ok(order)
+    }
+}
+
 impl Store {
+    /// A paper of the order as it was issued; a draft has none, and only a cancelled order has
+    /// the cancellation.
+    pub(crate) async fn paper(
+        &self,
+        scope: Scope,
+        id: Uuid,
+        paper: Option<Paper>,
+    ) -> Result<(String, Vec<u8>), Failure> {
+        let mut filter = scoped(scope);
+        filter.insert("_id", id.to_string());
+        let record = self
+            .orders
+            .find_one(filter)
+            .max_time(DB_TIMEOUT)
+            .await
+            .map_err(|_| Failure::Unavailable)?
+            .ok_or(Failure::NotFound)?;
+        let number = record
+            .issued
+            .as_ref()
+            .map(|issued| issued.number.clone())
+            .ok_or(Failure::Conflict)?;
+        let paper = paper.unwrap_or(match record.state {
+            State::Cancelled => Paper::Cancelled,
+            _ => Paper::Issued,
+        });
+        Ok((number, self.kept(scope, &record, paper).await?))
+    }
+
+    /// The stored paper. One issued before papers were stored is rendered once more and kept.
+    async fn kept(&self, scope: Scope, record: &Record, paper: Paper) -> Result<Vec<u8>, Failure> {
+        let owner = (scope.tenant_id, scope.organization_id);
+        let key = paper.key(record.purchase_order_id);
+        if let Some(content) = self
+            .issued
+            .get(owner, &key)
+            .await
+            .map_err(|_| Failure::Unavailable)?
+        {
+            return Ok(content);
+        }
+        let content = self.render(scope, record, paper).await?;
+        self.issued
+            .keep(owner, &key, content)
+            .await
+            .map_err(|_| Failure::Unavailable)
+    }
+
+    async fn render(
+        &self,
+        scope: Scope,
+        record: &Record,
+        paper: Paper,
+    ) -> Result<Vec<u8>, Failure> {
+        let order = record.on_paper(paper)?;
+        let letterhead = self
+            .letterheads
+            .printed(scope, order.letterhead_revision)
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        super::document::render(&order, letterhead.as_ref()).ok_or(Failure::Conflict)
+    }
+
+    /// Keeps the papers issued before Procurement stored them, once after the update.
+    pub(crate) async fn keep_earlier_papers(&self) -> Result<(), mongodb::error::Error> {
+        if self.issued.complete().await? {
+            return Ok(());
+        }
+        let (mut kept, mut failed) = (0_u64, 0_u64);
+        let mut orders = self
+            .orders
+            .find(doc! { "issued": { "$exists": true } })
+            .await?;
+        while orders.advance().await? {
+            let record: Record = orders.deserialize_current()?;
+            let scope = Scope {
+                tenant_id: record.tenant_id,
+                organization_id: record.organization_id,
+            };
+            let cancelled = (record.state == State::Cancelled).then_some(Paper::Cancelled);
+            for paper in [Some(Paper::Issued), cancelled].into_iter().flatten() {
+                match self.kept(scope, &record, paper).await {
+                    Ok(_) => kept += 1,
+                    Err(_) => failed += 1,
+                }
+            }
+        }
+        tracing::info!(
+            kept,
+            failed,
+            "Procurement keeps the documents issued before"
+        );
+        // What failed is tried again at the next start, or when somebody opens it.
+        if failed == 0 {
+            self.issued.mark_complete().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn open(db: &Database) -> io::Result<Self> {
         let orders: Collection<Record> = db.collection_with_options(ORDERS, majority_collection());
         let index = |keys| IndexModel::builder().keys(keys).build();
@@ -738,9 +885,14 @@ impl Store {
         let tags = nabs_record_tags::RecordTags::open(db, "purchase_order")
             .await
             .map_err(|_| io::Error::other("Cannot initialize Procurement purchase order tags"))?;
+        let issued = IssuedDocuments::open(db)
+            .await
+            .map_err(|_| io::Error::other("Cannot initialize Procurement issued documents"))?;
         Ok(Self {
             orders,
             commands: db.collection_with_options(COMMANDS, majority_collection()),
+            letterheads: Letterheads::open(db).await?,
+            issued,
             tags,
         })
     }
@@ -1628,6 +1780,23 @@ impl Store {
             .session(&mut *session)
             .await?
             .ok_or(rule(Failure::Conflict))?;
+        let paper = match change {
+            Change::Issue(_) => Some(Paper::Issued),
+            Change::Cancel(_) if updated.issued.is_some() => Some(Paper::Cancelled),
+            _ => None,
+        };
+        if let Some(paper) = paper {
+            let content = store.render(*scope, &updated, paper).await.map_err(rule)?;
+            store
+                .issued
+                .issue(
+                    session,
+                    (scope.tenant_id, scope.organization_id),
+                    &paper.key(updated.purchase_order_id),
+                    content,
+                )
+                .await?;
+        }
         updated.view(*today).map_err(rule)
     }
 }
@@ -1945,6 +2114,41 @@ mod tests {
         assert!(
             json.get("supplier_address").is_none() && json.get("letterhead_revision").is_none()
         );
+    }
+
+    #[test]
+    fn the_paper_stays_what_the_supplier_got() {
+        let sent = record(State::Issued);
+        let text = |record: &Record, paper| {
+            super::super::document::render(&record.on_paper(paper).unwrap(), None).unwrap()
+        };
+        let issued = text(&sent, Paper::Issued);
+        // The supplier confirms another day, quantity and price, and the goods arrive.
+        let mut later = sent.clone();
+        later.issued.as_mut().unwrap().original_lines = sent.lines.clone();
+        later.lines[0].line.quantity = Pieces(4);
+        later.lines[0].line.net = Money::parse("30.00", "EUR").unwrap();
+        later.lines[0].received = Pieces(4);
+        later.total = Money::parse("30.00", "EUR").unwrap();
+        later.state = State::Received;
+        later.confirmed_date = Some("2027-02-10".into());
+        later.confirmed = Some(Confirmed {
+            amendments: Vec::new(),
+            delivery_date: "2027-02-10".into(),
+            supplier_reference: Some("AB-77".into()),
+            lines: Vec::new(),
+            mail_id: None,
+            confirmed_at: DateTime::from_millis(3000),
+            actor_id: Uuid::from_u128(8),
+            actor_name: None,
+            command_id: Uuid::from_u128(11),
+        });
+        assert_eq!(text(&later, Paper::Issued), issued);
+        // The cancellation is a paper of its own; the order it cancels stays.
+        let cancelled = record(State::Cancelled);
+        assert_eq!(text(&cancelled, Paper::Issued), issued);
+        let cancellation = text(&cancelled, Paper::Cancelled);
+        assert!(String::from_utf8_lossy(&cancellation).contains("Customer withdrew"));
     }
 
     #[test]

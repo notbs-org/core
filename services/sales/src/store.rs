@@ -5,6 +5,7 @@ use crate::{
         Rejected, ServiceDone, Shipment, Status,
     },
 };
+use issued::Paper;
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
     bson::{self, DateTime, Document, doc, oid::ObjectId},
@@ -20,10 +21,11 @@ pub(crate) mod calculation;
 pub(crate) mod directory;
 pub(crate) mod invoice;
 pub(crate) mod invoice_export;
+pub(crate) mod issued;
 mod letterhead;
 pub(crate) mod partial;
 mod quotation;
-pub(crate) use quotation::{NumberFilter, Pending, SavedQuotation};
+pub(crate) use quotation::{NumberFilter, Pending, SavedQuotation, Validity};
 pub(crate) mod timeline;
 
 /// Orders written since multi-line orders keep their state in `draft`.
@@ -674,6 +676,7 @@ pub(crate) struct Store {
     quotations: Collection<quotation::SavedQuotation>,
     quotation_sequences: Collection<Sequence>,
     letterheads: Collection<letterhead::SavedLetterhead>,
+    issued: nabs_issued_documents::IssuedDocuments,
     order_tags: nabs_record_tags::RecordTags,
     quotation_tags: nabs_record_tags::RecordTags,
 }
@@ -696,6 +699,15 @@ pub(crate) enum Confirm {
 
 fn scoped(scope: Scope) -> Document {
     doc! { "tenant_id": scope.tenant.to_string(), "organization_id": scope.organization.to_string() }
+}
+
+/// The company a record is saved for, for work no person asked for.
+fn scoped_ids(tenant: &str, organization: &str) -> Option<Scope> {
+    Some(Scope {
+        tenant: Uuid::parse_str(tenant).ok()?,
+        organization: Uuid::parse_str(organization).ok()?,
+        actor: Uuid::nil(),
+    })
 }
 
 /// The records after this one in a list sorted newest first, each part as (field, value). For
@@ -769,16 +781,20 @@ impl Store {
         let letterheads = letterhead::open(&db).await?;
         let order_tags = nabs_record_tags::RecordTags::open(&db, "order").await?;
         let quotation_tags = nabs_record_tags::RecordTags::open(&db, "quotation").await?;
-        Ok(Self {
+        let issued = nabs_issued_documents::IssuedDocuments::open(&db).await?;
+        let store = Self {
             db,
             orders,
             sequences,
             quotations,
             quotation_sequences,
             letterheads,
+            issued,
             order_tags,
             quotation_tags,
-        })
+        };
+        store.extend_deadlines().await?;
+        Ok(store)
     }
 
     /// Tags of orders, with and without partial delivery.
@@ -1135,9 +1151,11 @@ impl Store {
             .orders
             .find_one_and_update(filter, doc! { "$set": set })
             .return_document(ReturnDocument::After)
-            .session(session)
+            .session(&mut *session)
             .await?
             .ok_or_else(|| Error::custom("Sales order disappeared during confirmation"))?;
+        self.issue_paper(session, scope, Paper::Order(&saved))
+            .await?;
         Ok(Confirm::Saved(Box::new(saved.directory_entry())))
     }
 
@@ -1268,21 +1286,53 @@ impl Store {
                 doc! {"$set": order.replace_draft(&after)?, "$push": push},
             )
             .return_document(ReturnDocument::After)
-            .session(session)
+            .session(&mut *session)
             .await?
             .ok_or_else(|| Error::custom("Sales order changed during the command"))?;
+        // The changed or cancelled order goes to the customer as a new confirmation.
+        if saved.confirmation.is_some() {
+            self.issue_paper(session, scope, Paper::Order(&saved))
+                .await?;
+        }
         Ok(Mutation::Saved(Box::new(saved.view())))
     }
 
-    /// Records a shipment Inventory reported for an order, once per shipment ID.
+    /// Records a shipment Inventory reported for an order, once per shipment ID, together with
+    /// its delivery note.
     pub(crate) async fn record_shipment(
         &self,
         scope: Scope,
         id: Uuid,
         shipment: &Shipment,
     ) -> Result<Shipped, Error> {
+        self.db
+            .client()
+            .start_session()
+            .await?
+            .start_transaction()
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .and_run((self, shipment), |session, context| {
+                let (store, shipment) = *context;
+                Box::pin(store.record_shipment_in_session(session, scope, id, shipment))
+            })
+            .await
+    }
+
+    async fn record_shipment_in_session(
+        &self,
+        session: &mut ClientSession,
+        scope: Scope,
+        id: Uuid,
+        shipment: &Shipment,
+    ) -> Result<Shipped, Error> {
         let filter = order_filter(scope, id);
-        let Some(order) = self.orders.find_one(filter.clone()).await? else {
+        let Some(order) = self
+            .orders
+            .find_one(filter.clone())
+            .session(&mut *session)
+            .await?
+        else {
             return Ok(Shipped::Missing);
         };
         if let Some(known) = order
@@ -1299,23 +1349,18 @@ impl Store {
         if order.current().status() == Status::Draft {
             return Ok(Shipped::Missing);
         }
-        let mut guarded = filter;
-        guarded.insert(
-            "shipments.shipment_id",
-            doc! {"$ne": shipment.shipment_id.to_string()},
-        );
-        let result = self
+        let saved = self
             .orders
-            .update_one(
-                guarded,
+            .find_one_and_update(
+                filter,
                 doc! {"$push": {"shipments": bson::to_document(shipment).map_err(Error::custom)?}},
             )
-            .await?;
-        if result.matched_count != 1 {
-            return Err(Error::custom(
-                "Sales order changed while recording a shipment",
-            ));
-        }
+            .return_document(ReturnDocument::After)
+            .session(&mut *session)
+            .await?
+            .ok_or_else(|| Error::custom("Sales order changed while recording a shipment"))?;
+        let note = Paper::DeliveryNote(&saved, shipment.shipment_id);
+        self.issue_paper(session, scope, note).await?;
         Ok(Shipped::Recorded)
     }
 

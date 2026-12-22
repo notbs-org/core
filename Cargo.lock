@@ -2625,6 +2625,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nabs-issued-documents"
+version = "0.1.0"
+dependencies = [
+ "mongodb",
+ "sha2",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "nabs-letter"
 version = "0.1.0"
 source = "git+https://github.com/notbs-org/sdk?rev=828a810b22964f9a7360de71427677d76b3669ac#828a810b22964f9a7360de71427677d76b3669ac"
@@ -3096,6 +3106,7 @@ dependencies = [
  "nabs-assistant-tools",
  "nabs-booking-batch",
  "nabs-identity",
+ "nabs-issued-documents",
  "nabs-letter",
  "nabs-messaging",
  "nabs-owner-http",
@@ -3479,12 +3490,14 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jiff",
  "miniz_oxide 0.8.9",
  "mongodb",
  "nabs-article-code",
  "nabs-assistant-tools",
  "nabs-booking-batch",
  "nabs-identity",
+ "nabs-issued-documents",
  "nabs-letter",
  "nabs-messaging",
  "nabs-owner-http",

@@ -457,7 +457,7 @@ pub(super) fn follow_ups(items: &[Value], now: &Now) -> Vec<Open> {
         .filter_map(|quotation| {
             let quotation_id = id(quotation, "/id")?;
             let number = text(quotation, "/quotation_number");
-            let due = date(text(quotation, "/valid_until"));
+            let due = date(text(quotation, "/valid_through"));
             let soon = due.as_deref().is_some_and(|due| due <= now.soon.as_str());
             Some(
                 Draft {

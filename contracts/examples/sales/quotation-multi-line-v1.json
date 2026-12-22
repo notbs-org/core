@@ -89,6 +89,7 @@
     "issued_at": "2026-12-01T09:30:00Z",
     "issued_by": "8d4f2c1a-6b3e-4f5a-9c7d-2e1f0a3b4c5d",
     "issued_by_name": "Alex Example",
+    "valid_through": "2026-12-31",
     "valid_until": "2026-12-31T23:00:00Z",
     "issued_revision": 2,
     "decision": {

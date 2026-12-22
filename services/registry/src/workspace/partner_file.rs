@@ -455,7 +455,7 @@ pub(super) fn quotations(items: &[Value], parts: &mut Parts) {
                 .param("total", total.amount())
                 .param("currency", total.currency().to_string());
         }
-        if let Some(until) = text(quotation, "/valid_until") {
+        if let Some(until) = text(quotation, "/valid_through") {
             item = item.param("valid_until", until);
         }
         parts.entries.push(item);

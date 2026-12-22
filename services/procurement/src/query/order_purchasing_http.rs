@@ -7,10 +7,10 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        Availability, Proposal, UnresolvedPart, availability, document, owners, propose,
+        Availability, Proposal, UnresolvedPart, availability, owners, propose,
         store::{
             Amendment, Attention, Basis, Change, Failure, LineDate, MAX_PAGE, OtherVersionLine,
-            Printed, PurchaseOrder, Selection, State as OrderState, SupplierConfirmation,
+            Paper, Printed, PurchaseOrder, Selection, State as OrderState, SupplierConfirmation,
         },
     },
     partners,
@@ -87,6 +87,7 @@ pub(super) fn routes() -> Router<Api> {
             get(other_version_lines),
         )
         .route(super::prices::PDF, get(pdf))
+        .route(super::prices::ISSUED_PDF, get(issued_pdf))
         .route("/v1/procurement/timeline/{kind}/{id}", get(read_timeline))
         .route(
             "/v1/procurement/order-purchase-orders/{id}/issue",
@@ -801,29 +802,38 @@ async fn printed(
     })
 }
 
-/// The printed purchase order of an issued or cancelled order. Drafts have none (409).
+/// The printed purchase order, or its cancellation once the order is cancelled. Drafts have
+/// none (409).
 async fn pdf(
     State(api): State<Api>,
     headers: HeaderMap,
     Path(order): Path<String>,
 ) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
-    let scope: Scope = purchase_identity(&api.auth, &headers, false)?.into();
-    let order = id(&order)?;
+    paper(api, &headers, &order, None).await
+}
+
+/// The purchase order as it was issued, also after it was cancelled.
+async fn issued_pdf(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    Path(order): Path<String>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    paper(api, &headers, &order, Some(Paper::Issued)).await
+}
+
+async fn paper(
+    api: Api,
+    headers: &HeaderMap,
+    order: &str,
+    paper: Option<Paper>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope: Scope = purchase_identity(&api.auth, headers, false)?.into();
+    let order = id(order)?;
     bounded(
         &api.operations.clone(),
         Instant::now() + LOOKUP_TIMEOUT,
         async move {
-            let order = api.order_purchases.get(scope, order, today()).await?;
-            let letterhead = api
-                .letterheads
-                .printed(scope, order.letterhead_revision)
-                .await?;
-            let number = order
-                .purchase_order_number
-                .clone()
-                .ok_or(StatusCode::CONFLICT)?;
-            let document =
-                document::render(&order, letterhead.as_ref()).ok_or(StatusCode::CONFLICT)?;
+            let (number, document) = api.order_purchases.paper(scope, order, paper).await?;
             let mut headers = HeaderMap::new();
             headers.insert(
                 header::CONTENT_TYPE,

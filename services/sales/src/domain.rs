@@ -18,6 +18,7 @@ mod offer;
 pub(crate) mod payment;
 mod shipment;
 pub(crate) mod similar;
+mod validity;
 mod version;
 
 pub(crate) use change::{Actor, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines};
@@ -25,6 +26,7 @@ pub(crate) use document::{
     Heading, render as render_document, render_delivery_note, render_invoice,
 };
 pub(crate) use letterhead::Letterhead;
+pub(crate) use validity::{end_of, whole_day};
 pub(crate) use version::{OfferChanges, changes as offer_changes, keep_ids};
 
 /// A synthetic letterhead with a logo, for store tests.

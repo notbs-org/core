@@ -8,14 +8,15 @@
 //! numbers of serial-numbered articles (schema 1.1.0) are kept for the delivery note.
 use crate::{
     READ, Sales,
-    domain::{Serial, Shipment, ShippedLine, delivery_note, render_delivery_note},
+    domain::{Serial, Shipment, ShippedLine},
+    quotation::{pdf_headers, printed},
     required, scope, storage,
-    store::{Shipped, Store},
+    store::{Shipped, Store, issued::Paper},
 };
 use axum::{
     Router,
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     routing::get,
 };
 use futures_util::StreamExt;
@@ -337,34 +338,14 @@ async fn pdf(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let index = saved
+    let number = &saved
         .shipments
         .iter()
-        .position(|shipment| shipment.shipment_id == shipment_id)
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let number = saved.document_number().ok_or(StatusCode::CONFLICT)?;
-    let order = saved.current();
-    let note = delivery_note(&number, &order, &saved.shipments, index)
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    // A delivery note prints the letterhead its order was confirmed with.
-    let letterhead = app
-        .orders
-        .printed_letterhead(scope, saved.letterhead_revision())
-        .await
-        .map_err(storage)?;
-    let document = render_delivery_note(&note, letterhead.as_ref());
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/pdf"),
-    );
-    let disposition = HeaderValue::try_from(format!(
-        "inline; filename=\"{}.pdf\"",
-        note.shipment.delivery_note_number
-    ))
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    headers.insert(header::CONTENT_DISPOSITION, disposition);
-    Ok((headers, document))
+        .find(|shipment| shipment.shipment_id == shipment_id)
+        .ok_or(StatusCode::NOT_FOUND)?
+        .delivery_note_number;
+    let document = printed(&app, scope, Paper::DeliveryNote(&saved, shipment_id)).await?;
+    Ok((pdf_headers(number)?, document))
 }
 
 #[cfg(test)]

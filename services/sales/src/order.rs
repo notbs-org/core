@@ -3,20 +3,18 @@
 //! printable order confirmation.
 use crate::{
     READ, Sales, catalog, command_rejection,
-    domain::{
-        CancelOrder, ChangeOrder, Heading, OrderView, ReduceOrder, Status, price_new_lines,
-        render_document,
-    },
+    domain::{CancelOrder, ChangeOrder, OrderView, ReduceOrder, price_new_lines},
     named_scope,
+    quotation::{pdf_headers, printed},
     refusal::Refusal,
     scope, storage,
-    store::{MarkedDone, Mutation, OrderMutation},
+    store::{MarkedDone, Mutation, OrderMutation, issued::Paper},
     traceparent,
 };
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use nabs_identity::NamedScope;
@@ -39,6 +37,10 @@ pub(crate) fn router() -> Router<Sales> {
             post(service_done),
         )
         .route("/v1/sales/orders/{id}/pdf", get(pdf))
+        .route(
+            "/v1/sales/orders/{id}/revisions/{revision}/pdf",
+            get(revision_pdf),
+        )
         // A change can name up to 50 lines.
         .layer(DefaultBodyLimit::max(crate::LINES_BODY_LIMIT))
 }
@@ -202,7 +204,25 @@ async fn pdf(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
-    let scope = scope(&app.auth, &headers, READ)?;
+    confirmation(&app, &headers, id, None).await
+}
+
+/// The order confirmation as it was issued at this revision.
+async fn revision_pdf(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path((id, revision)): Path<(Uuid, u32)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    confirmation(&app, &headers, id, Some(revision)).await
+}
+
+async fn confirmation(
+    app: &Sales,
+    headers: &HeaderMap,
+    id: Uuid,
+    revision: Option<u32>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope = scope(&app.auth, headers, READ)?;
     if id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -213,30 +233,16 @@ async fn pdf(
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let number = saved.document_number().ok_or(StatusCode::CONFLICT)?;
-    let order = saved.current();
-    if order.status() == Status::Draft {
-        return Err(StatusCode::CONFLICT);
-    }
-    let letterhead = app
-        .orders
-        .printed_letterhead(scope, saved.letterhead_revision())
-        .await
-        .map_err(storage)?;
-    let document = render_document(
-        &Heading::order_confirmation(&number, &order),
-        order.offer(),
-        letterhead.as_ref(),
-    );
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/pdf"),
-    );
-    let disposition = HeaderValue::try_from(format!(
-        "inline; filename=\"{number}-r{}.pdf\"",
-        order.revision()
-    ))
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    headers.insert(header::CONTENT_DISPOSITION, disposition);
-    Ok((headers, document))
+    let current = saved.current().revision();
+    let revision = revision.unwrap_or(current);
+    let document = if revision == current {
+        printed(app, scope, Paper::Order(&saved)).await?
+    } else {
+        app.orders
+            .order_confirmation(scope, id, revision)
+            .await
+            .map_err(storage)?
+            .ok_or(StatusCode::NOT_FOUND)?
+    };
+    Ok((pdf_headers(&format!("{number}-r{revision}"))?, document))
 }

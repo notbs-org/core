@@ -51,7 +51,7 @@ pub struct UpdateQuotation {
 #[serde(deny_unknown_fields)]
 pub struct IssueQuotation {
     pub expected_revision: NonZeroU32,
-    /// Exclusive RFC 3339 deadline; Sales decides whether it is still in the future.
+    /// RFC 3339 deadline in the future; the offer is valid through the day it falls on.
     pub valid_until: String,
 }
 

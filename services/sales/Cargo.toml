@@ -12,6 +12,7 @@ nabs-assistant-tools.workspace = true
 nabs-booking-batch.workspace = true
 axum = "=0.8.9"
 nabs-identity.workspace = true
+nabs-issued-documents.workspace = true
 nabs-record-tags.workspace = true
 nabs-messaging.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }
@@ -20,6 +21,7 @@ nabs-record-file.workspace = true
 nabs-letter.workspace = true
 nabs-service-runtime.workspace = true
 nabs-values.workspace = true
+jiff = { version = "=1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 futures-util = "=0.3.32"
 mongodb = "=3.10.2"
 pdf-writer = "=0.16.0"

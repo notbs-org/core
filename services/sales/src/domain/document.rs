@@ -14,7 +14,6 @@ use nabs_letter::{
 };
 use nabs_values::{Decimal, Money, Quantity, UnitPrice};
 use pdf_writer::Name;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const ROW: f32 = 26.0;
 /// Line spacing of an article name that wraps onto further lines.
@@ -101,16 +100,6 @@ impl Language {
         }
     }
 
-    /// The last day before `until`: an offer that ends at midnight is valid through the day
-    /// before. The hour and its time zone say nothing to a customer.
-    fn last_day(self, until: &str) -> String {
-        let last = OffsetDateTime::parse(until, &Rfc3339)
-            .ok()
-            .and_then(|until| until.checked_sub(time::Duration::SECOND))
-            .and_then(|last| last.format(&Rfc3339).ok());
-        self.date(last.as_deref().unwrap_or(until))
-    }
-
     pub(super) fn money(self, value: &Money) -> String {
         format!("{} {}", self.amount(&value.amount()), value.currency())
     }
@@ -148,13 +137,13 @@ impl Heading {
     pub(crate) fn quotation(
         number: &str,
         issued_at: &str,
-        valid_until: &str,
+        valid_through: &str,
         offer: &Offer,
         (version, replaces): (u32, Option<&Replaced>),
     ) -> Self {
         let language = Language::of(offer.customer());
         let say = |english, german| language.say(english, german);
-        let until = language.last_day(valid_until);
+        let until = language.date(valid_through);
         let mut facts = vec![
             (say("Number", "Nummer"), number.to_owned()),
             (say("Date", "Datum"), language.date(issued_at)),
@@ -862,7 +851,7 @@ mod tests {
         Heading::quotation(
             "SQ-00000042",
             "2026-12-14T09:30:00Z",
-            "2027-01-13T23:00:00Z",
+            "2027-01-13",
             offer,
             (1, None),
         )
@@ -1274,9 +1263,6 @@ mod tests {
     fn formats_amounts_for_print() {
         let german = Language::German;
         assert_eq!(german.amount("1234567.5"), "1.234.567,50");
-        // Through 13 January, whether the company sits in Berlin or uses UTC.
-        assert_eq!(german.last_day("2027-01-13T23:00:00Z"), "13.01.2027");
-        assert_eq!(german.last_day("2027-01-14T00:00:00Z"), "13.01.2027");
         assert_eq!(german.date("2027-02-15"), "15.02.2027");
         assert_eq!(
             german.quantity(&Quantity::parse("2.5", "H").unwrap()),
@@ -1286,10 +1272,6 @@ mod tests {
         assert_eq!(amount("1234567.125"), "1,234,567.125");
         assert_eq!(amount("100"), "100.00");
         assert_eq!(amount("-1000.00"), "-1,000.00");
-        assert_eq!(
-            Language::English.last_day("2027-01-13T23:00:00.5Z"),
-            "2027-01-13"
-        );
         assert_eq!(win_ansi("€ä\u{1F600}\n"), b"\x80\xe4? ");
         let cut = fit(&"W".repeat(200), REGULAR, 9.0, 100.0);
         assert!(cut.ends_with(b"...") && width(&cut, REGULAR, 9.0) <= 100.0);

@@ -7,7 +7,7 @@ use crate::{
     named_scope,
     refusal::Refusal,
     scope, storage,
-    store::{NumberFilter, Pending, SavedQuotation},
+    store::{NumberFilter, Pending, SavedQuotation, Validity, issued::Paper},
 };
 use axum::{
     Json, Router,
@@ -18,7 +18,7 @@ use axum::{
 use nabs_identity::{NamedScope, Scope};
 use nabs_values::{FormattedText, Money};
 use serde::{Deserialize, Serialize};
-use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 pub(crate) const READ: &str = "sales.quotation.read";
@@ -175,6 +175,10 @@ pub(crate) struct Issuance {
     /// The actor's display name from the token at the time, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issued_by_name: Option<String>,
+    /// The last day the offer is valid, `YYYY-MM-DD`: what the paper and every screen show.
+    #[serde(default)]
+    pub valid_through: String,
+    /// The moment that day ends for the company.
     pub valid_until: String,
     pub issued_revision: u32,
     /// The company profile revision the quotation prints its letterhead from.
@@ -673,13 +677,16 @@ async fn issue(
     let Json(input) = input.map_err(command_rejection)?;
     check_id(id)?;
     check_revision(input.expected_revision)?;
-    let valid_until = OffsetDateTime::parse(&input.valid_until, &Rfc3339)
-        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?
-        .checked_to_offset(UtcOffset::UTC)
-        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    if valid_until <= OffsetDateTime::now_utc() || valid_until.format(&Rfc3339).is_err() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
-    }
+    let valid = if parse_date(&input.valid_until).is_some() {
+        Validity::Day(input.valid_until)
+    } else {
+        let until = OffsetDateTime::parse(&input.valid_until, &Rfc3339)
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        if until <= OffsetDateTime::now_utc() {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+        }
+        Validity::Until(until)
+    };
     let saved = readable(&app, &headers, scope, id).await?;
     let mut revision = input.expected_revision;
     if saved.can_edit(revision)
@@ -708,7 +715,7 @@ async fn issue(
             scope,
             id,
             revision,
-            valid_until,
+            &valid,
             (letterhead, actor_name.as_deref()),
         )
         .await
@@ -810,15 +817,24 @@ async fn pdf(
 ) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
     let saved = readable(&app, &headers, scope, id).await?;
-    let letterhead = app
-        .orders
-        .printed_letterhead(scope, saved.letterhead_revision())
-        .await
-        .map_err(storage)?;
-    let (number, document) = saved
-        .document(letterhead.as_ref())
+    let (number, paper) = saved
+        .number()
+        .zip(saved.paper())
         .ok_or(StatusCode::CONFLICT)?;
-    Ok((pdf_headers(number)?, document))
+    Ok((pdf_headers(number)?, printed(&app, scope, paper).await?))
+}
+
+/// The paper as it was issued; 409 when the record has none.
+pub(crate) async fn printed(
+    app: &Sales,
+    scope: Scope,
+    paper: Paper<'_>,
+) -> Result<Vec<u8>, StatusCode> {
+    app.orders
+        .paper(scope, paper)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::CONFLICT)
 }
 
 pub(crate) fn pdf_headers(name: &str) -> Result<HeaderMap, StatusCode> {
@@ -932,18 +948,13 @@ async fn version_pdf(
 ) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
     let saved = readable(&app, &headers, scope, id).await?;
-    let letterhead = async |revision| {
-        app.orders
-            .printed_letterhead(scope, revision)
-            .await
-            .map_err(storage)
-    };
+    let headers = |number: &str| pdf_headers(&format!("{number}-v{version}"));
     if version == saved.version() {
-        let letterhead = letterhead(saved.letterhead_revision()).await?;
-        let (number, document) = saved
-            .document(letterhead.as_ref())
+        let (number, paper) = saved
+            .number()
+            .zip(saved.paper())
             .ok_or(StatusCode::CONFLICT)?;
-        return Ok((pdf_headers(&format!("{number}-v{version}"))?, document));
+        return Ok((headers(number)?, printed(&app, scope, paper).await?));
     }
     if saved
         .working()
@@ -957,13 +968,10 @@ async fn version_pdf(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let letterhead = letterhead(archived.issuance.letterhead_revision).await?;
     let number = &archived.issuance.quotation_number;
     Ok((
-        pdf_headers(&format!("{number}-v{version}"))?,
-        archived
-            .document(letterhead.as_ref())
-            .ok_or(StatusCode::CONFLICT)?,
+        headers(number)?,
+        printed(&app, scope, archived.paper()).await?,
     ))
 }
 

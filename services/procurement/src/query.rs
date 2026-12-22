@@ -219,6 +219,12 @@ pub(super) async fn serve() -> io::Result<()> {
         format!("127.0.0.1:{port}")
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;
+    let earlier = order_purchases.clone();
+    tokio::spawn(async move {
+        if let Err(error) = earlier.keep_earlier_papers().await {
+            tracing::warn!(%error, "Procurement keeps the documents issued before later");
+        }
+    });
     axum::serve(
         listener,
         Router::new()

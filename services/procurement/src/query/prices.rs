@@ -22,6 +22,7 @@ use serde_json::Value;
 
 const PURCHASE_PRICE_READ: &str = "master-data.purchase-price.read";
 pub(super) const PDF: &str = "/v1/procurement/order-purchase-orders/{id}/pdf";
+pub(super) const ISSUED_PDF: &str = "/v1/procurement/order-purchase-orders/{id}/issued/pdf";
 /// Every field that is a price or tells one.
 const FIELDS: [&str; 5] = [
     "unit_price",
@@ -70,7 +71,7 @@ pub(super) async fn layer(State(auth): State<Auth>, request: Request, next: Next
     let pdf = request
         .extensions()
         .get::<MatchedPath>()
-        .is_some_and(|path| path.as_str() == PDF);
+        .is_some_and(|path| [PDF, ISSUED_PDF].contains(&path.as_str()));
     let response = next.run(request).await;
     if !response.status().is_success() {
         return response;

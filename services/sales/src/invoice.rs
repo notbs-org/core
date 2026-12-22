@@ -2,8 +2,13 @@ use crate::{
     PageQuery, READ, Sales, catalog, command_rejection,
     domain::invoice::{Invoice, Issue},
     domain::payment::{Item, Payment, RecordPayment},
-    letterhead, named_scope, scope, storage,
-    store::invoice::{Balances, PaymentResult, ResultOfIssue},
+    letterhead, named_scope,
+    quotation::{pdf_headers, printed},
+    scope, storage,
+    store::{
+        invoice::{Balances, PaymentResult, ResultOfIssue},
+        issued::Paper,
+    },
 };
 use axum::{
     Json, Router,
@@ -40,7 +45,7 @@ async fn xml(
     State(app): State<Sales>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<(HeaderMap, String), StatusCode> {
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
     let caller = scope(&app.auth, &headers, VIEW)?;
     let invoice = app
         .orders
@@ -49,13 +54,11 @@ async fn xml(
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?
         .invoice;
-    let seller = app
+    let xml = app
         .orders
-        .printed_letterhead(caller, invoice.letterhead_revision)
+        .paper(caller, Paper::EInvoice(&invoice))
         .await
         .map_err(storage)?
-        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let xml = crate::domain::einvoice::render(&invoice, &seller)
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let mut response = HeaderMap::new();
     response.insert(
@@ -86,28 +89,8 @@ async fn pdf(
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?
         .invoice;
-    let profile = app
-        .orders
-        .printed_letterhead(caller, invoice.letterhead_revision)
-        .await
-        .map_err(storage)?;
-    let mut response = HeaderMap::new();
-    response.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/pdf"),
-    );
-    response.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::try_from(format!(
-            "inline; filename=\"{}.pdf\"",
-            invoice.invoice_number
-        ))
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
-    );
-    Ok((
-        response,
-        crate::domain::render_invoice(&invoice, profile.as_ref()),
-    ))
+    let document = printed(&app, caller, Paper::Invoice(&invoice)).await?;
+    Ok((pdf_headers(&invoice.invoice_number)?, document))
 }
 
 #[derive(Deserialize)]

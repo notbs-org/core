@@ -6,6 +6,7 @@ import subprocess
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from delivery import eventually
 import sales_calculation
@@ -73,6 +74,18 @@ def change_price(old, new):
                       f"{selector}, {update}).modifiedCount)") == 1
 
 
+def edit_quotation(quotation_id, update):
+    """Fault injection: changes a stored quotation behind Sales' back."""
+    selector = json.dumps({"tenant_id": TENANT, "organization_id": ORGANIZATION, "id": quotation_id})
+    assert mongo_eval(COMPOSE, "print(db.getSiblingDB('sales').quotations.updateOne("
+                      f"{selector}, {json.dumps(update)}).modifiedCount)") == 1
+
+
+def berlin(day):
+    """The moment a German day ends."""
+    return datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Europe/Berlin")) + timedelta(days=1)
+
+
 def lifecycle(offer):
     client_input = {"id": str(uuid4()), "offer": offer}
     path = f"{QUOTES}/{client_input['id']}"
@@ -111,7 +124,14 @@ def lifecycle(offer):
     assert status == 200 and headers["Content-Type"] == "application/pdf"
     assert headers["Content-Disposition"] == f'inline; filename="{issued["quotation_number"]}.pdf"'
     assert document.startswith(b"%PDF-1.4") and issued["quotation_number"].encode() in document
+    # Valid through the whole day the deadline falls on, in the time zone of the company.
+    until = datetime.fromisoformat(issued["valid_until"])
+    assert until == berlin(issued["valid_through"]) and until > datetime.now(timezone.utc)
+    assert german(issued["valid_through"]) in document
+    # The stored bytes are served, whatever happens to the record or the program.
+    edit_quotation(issued["id"], {"$set": {"issuance.valid_through": "2001-02-03"}})
     assert pdf(path)[2] == document
+    edit_quotation(issued["id"], {"$set": {"issuance.valid_through": issued["valid_through"]}})
     return client_input, original, issued
 
 
@@ -150,11 +170,16 @@ def verify_terminal_offers(offer, accepted_number):
     assert sales(declined_path + "/accept", {"expected_revision": 2})[0] == 409
     assert sales(declined_path + "/accept", {"expected_revision": 3})[0] == 409
 
-    status, _, issued_expiry = sales(expiring_path + "/issue", {
-        "expected_revision": 1, "valid_until": deadline(5),
-    })
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    issue = {"expected_revision": 1, "valid_until": str(today - timedelta(days=1))}
+    assert sales(expiring_path + "/issue", issue)[0] == 422
+    assert sales(expiring_path + "/issue", {**issue, "valid_until": "2099-02-30"})[0] == 422
+    status, _, issued_expiry = sales(expiring_path + "/issue", {**issue, "valid_until": str(today)})
     assert status == 200 and issued_expiry["status"] == "issued"
-    eventually(lambda: sales(expiring_path)[2]["status"] == "expired", "quotation expiry")
+    assert issued_expiry["valid_through"] == str(today)
+    assert datetime.fromisoformat(issued_expiry["valid_until"]) == berlin(str(today))
+    edit_quotation(expiring["id"], {"$set": {"issuance.valid_until": deadline(-1)}})
+    issued_expiry["valid_until"] = sales(expiring_path)[2]["valid_until"]
     expired = sales(expiring_path)[2]
     assert expired == {**issued_expiry, "status": "expired"}
     for outcome in ("accept", "decline"):
@@ -326,6 +351,37 @@ def verify_multi_line(customer_id):
     convert_multi_line(path, accepted)
 
 
+def verify_earlier_documents(offer):
+    """Quotations issued before documents were stored: fixed once, valid through their day."""
+    draft = new_offer(offer)[2]
+    path = f"{QUOTES}/{draft['id']}"
+    assert sales(path + "/issue", {"expected_revision": 1, "valid_until": "2099-07-20"})[0] == 200
+    edit_quotation(draft["id"], {"$set": {"issuance.valid_until": "2099-07-20T15:00:00Z"},
+                                 "$unset": {"issuance.valid_through": ""}})
+    assert mongo_eval(COMPOSE, "const sales = db.getSiblingDB('sales'); sales.issued_documents.deleteMany({});"
+                      "print(sales.issued_documents_state.deleteMany({}).deletedCount)") == 1
+    subprocess.run([*COMPOSE, "restart", "sales"], check=True, timeout=45)
+    wait_until_ready(ORIGIN)
+    saved = sales(path)[2]
+    assert (saved["valid_through"], saved["valid_until"]) == ("2099-07-20", "2099-07-20T22:00:00Z"), saved
+    eventually(lambda: mongo_eval(COMPOSE, "print(db.getSiblingDB('sales')"
+                                  ".issued_documents_state.countDocuments())") == 1, "earlier documents")
+    document = pdf(path)[2]
+    assert german("2099-07-20") in document
+    edit_quotation(draft["id"], {"$set": {"issuance.valid_through": "2001-02-03"}})
+    assert pdf(path)[2] == document
+    # A stored document that was damaged is refused, never served.
+    key = json.dumps({"key": f"quotation/{draft['id']}/v1"})
+    assert mongo_eval(COMPOSE, "print(db.getSiblingDB('sales').issued_documents.updateOne("
+                      f"{key}, {{$set: {{sha256: '0'}}}}).modifiedCount)") == 1
+    assert pdf(path)[0] == 503
+
+
+def german(day):
+    year, month, date = day.split("-")
+    return f"({date}.{month}.{year})".encode()
+
+
 def order_pdf(order_id):
     return pdf(f"{ORDERS}/{order_id}")
 
@@ -365,6 +421,7 @@ def convert_multi_line(path, accepted):
                  accepted["quotation_number"].encode()):
         assert text in document, text
     assert order_pdf(order["id"])[2] == document
+    confirmed = document
 
     first, dropped, kept = (line["id"] for line in order["lines"])
     change = {"command_id": str(uuid4()), "expected_revision": 2, "delivery_date": "2099-04-01",
@@ -396,6 +453,13 @@ def convert_multi_line(path, accepted):
     status, headers, document = order_pdf(order["id"])
     assert status == 200 and b"(12.207,50 EUR)" in document and b"(01.04.2099)" in document
     assert headers["Content-Disposition"] == f'inline; filename="{number}-r3.pdf"'
+    # The confirmation the customer already has stays as it was issued, and the file links it.
+    assert order_pdf(order["id"] + "/revisions/2")[2] == confirmed
+    assert order_pdf(order["id"] + "/revisions/3")[2] == document
+    assert order_pdf(order["id"] + "/revisions/9")[0] == 404
+    linked = {item["href"] for entry in sales(f"/v1/sales/timeline/sales-order/{order['id']}")[2]["entries"]
+              for item in entry.get("attachments", [])}
+    assert linked == {f"{order_path}/revisions/{revision}/pdf" for revision in (2, 3)}, linked
 
     cancel = {"command_id": str(uuid4()), "expected_revision": 3, "reason": "Customer withdrew the order"}
     assert sales(order_path + "/cancellation", {**cancel, "reason": " "})[0] == 400
@@ -460,6 +524,7 @@ def main():
     verify_terminal_offers(offer, issued["quotation_number"])
     verify_multi_line(atlas["id"])
     sales_calculation.verify(atlas["id"], sales)
+    verify_earlier_documents(offer)
     print("Sales quotation lines, discounts, PDF, permissions, lifecycle, atomic conversion, calculation, versions and restart verified")
 
 

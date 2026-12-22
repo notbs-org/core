@@ -99,7 +99,12 @@ async fn order_part(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let mut timeline = order.timeline();
+    let kept = app
+        .orders
+        .confirmed_revisions(scope, id)
+        .await
+        .map_err(storage)?;
+    let mut timeline = order.timeline(&kept);
     let quotation = timeline
         .links
         .iter()

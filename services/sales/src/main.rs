@@ -402,8 +402,17 @@ async fn serve() -> io::Result<()> {
                 response
             },
         ))
-        .with_state(Sales { auth, orders });
+        .with_state(Sales {
+            auth,
+            orders: orders.clone(),
+        });
+    let earlier = orders;
     lifecycle.mark_started();
+    tokio::spawn(async move {
+        if let Err(error) = earlier.keep_earlier_papers().await {
+            tracing::warn!(%error, "Sales keeps the documents issued before later");
+        }
+    });
     tracing::info!("Sales listening");
     let result = axum::serve(
         listener,

@@ -783,8 +783,30 @@ paths:
         the ordered article version (NM-PLATE-12 v1.1), quantity, unit price, total and the supplier's article number, and the company's
         address for delivery, with the letterhead of the company profile revision it was issued
         with, in the supplier's document language taken at issue (German for de, else English).
-        The bytes are the same on every read while the order is unchanged. Drafts have no
-        document (409).
+        It is stored when the order is issued and those bytes are served from then on; what the
+        supplier confirms later is not printed. A cancelled order answers with its cancellation,
+        stored when it was cancelled. Drafts have no document (409).
+      responses:
+        '200':
+          description: The purchase order document
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="PO-[0-9]+\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '409': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/order-purchase-orders/{id}/issued/pdf:
+    parameters: *orderPurchaseParameters
+    get:
+      operationId: getIssuedOrderPurchaseOrderPdf
+      description: >
+        Requires the permissions of the printed purchase order. The purchase order as it was
+        issued, also after it was cancelled.
       responses:
         '200':
           description: The purchase order document

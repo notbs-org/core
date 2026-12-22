@@ -1,5 +1,6 @@
 use super::{
-    Sequence, Store, after_timestamp, duplicate_key, newest_first, older, order_filter, scoped,
+    Sequence, Store, after_timestamp, duplicate_key, issued::Paper, newest_first, older,
+    order_filter, scoped, scoped_ids,
 };
 mod outbox;
 use crate::domain::{
@@ -58,6 +59,10 @@ pub(crate) enum ResultOfIssue {
 }
 
 impl SavedInvoice {
+    pub(super) fn owner(&self) -> Option<Scope> {
+        scoped_ids(&self.tenant_id, &self.organization_id)
+    }
+
     pub fn item(&self, today: Date) -> Item {
         let remaining = self
             .payments
@@ -204,7 +209,7 @@ fn balances(scope: Scope, today: Date, wanted: Balances) -> Document {
 }
 
 impl Store {
-    fn invoices(&self) -> Collection<SavedInvoice> {
+    pub(super) fn invoices(&self) -> Collection<SavedInvoice> {
         self.db.collection_with_options(
             "invoices",
             CollectionOptions::builder()
@@ -603,7 +608,11 @@ impl Store {
             pending: true,
             payments: Vec::new(),
         };
-        invoices.insert_one(&saved).session(session).await?;
+        invoices.insert_one(&saved).session(&mut *session).await?;
+        self.issue_paper(session, scope, Paper::Invoice(&saved.invoice))
+            .await?;
+        self.issue_paper(session, scope, Paper::EInvoice(&saved.invoice))
+            .await?;
         Ok(ResultOfIssue::Created(Box::new(saved.invoice)))
     }
 }

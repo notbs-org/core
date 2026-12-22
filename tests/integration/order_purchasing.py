@@ -240,7 +240,7 @@ def main():
     status, media, document = printed(path)
     assert (status, media) == (200, "application/pdf") and document.startswith(b"%PDF-"), status
     assert issued["purchase_order_number"].encode() in document
-    assert printed(path)[2] == document  # every print renders the same bytes
+    assert printed(path)[2] == document == printed(path + "/issued")[2]
     assert printed(path, subject="synthetic-goods-receiver")[0] == 403
     ordered = parts(order["id"])["NM-1000"]
     assert (ordered["drafted"]["value"], ordered["ordered"]["value"]) == ("0", "2")
@@ -270,6 +270,11 @@ def main():
     assert call(path + "/cancellation", {**cancel, "reason": " padded"})[0] == 400
     status, _, cancelled = call(path + "/cancellation", cancel)
     assert status == 200 and cancelled["state"] == "cancelled" and not cancelled["overdue"], cancelled
+    # The cancellation is a document of its own; the order the supplier got stays, also after the
+    # dates of the record changed.
+    cancellation = printed(path)[2]
+    assert b"Supplier cannot deliver" in cancellation and printed(path + "/issued")[2] == document
+    assert printed(path + "/issued", subject="synthetic-goods-receiver")[0] == 403
     assert orders_of(order["id"], unconfirmed="true") == []
     assert attention_today() == baseline
     assert parts(order["id"])["NM-1000"]["missing"]["value"] == "2"

@@ -67,8 +67,11 @@ Quotations saved with one line before this shape read as a one-line offer.
   valid. Issuing it keeps the number, freezes it with its calculation and replaces the version before,
   which stays readable with its PDF. Only the version issued last can be accepted and converted;
   accepting it drops an unissued next version.
-- The PDF is rendered on each read from the issued snapshot, number, issue date and validity, so it
-  is the same for every read; drafts have none. It is not stored in Documents.
+- An offer is valid through a whole day, `valid_through`, which the PDF and every screen show.
+  `valid_until` is the moment that day ends in the time zone of the company. A moment given at issue
+  is extended to the end of the day it falls on, never shortened.
+- The PDF is stored when a version is issued and those bytes are served from then on; drafts have
+  none. It is not stored in Documents.
 - Accept and decline after `valid_until` are rejected with `422`.
 - Conversion creates the confirmed Sales order from the accepted snapshot (every line with
   quantity, price, line discount, text and net, the document discount and the totals; lines get

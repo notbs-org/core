@@ -4,15 +4,15 @@
 use crate::{
     Sales, command_rejection,
     domain::{
-        Letterhead, einvoice, parse_date,
+        parse_date,
         payment::{Item, Status},
-        render_invoice,
     },
     invoice::VIEW,
     named_scope, scope, storage,
     store::{
         invoice::SavedInvoice,
         invoice_export::{ExportRun, Exported, Overlap, Saved},
+        issued::Paper,
     },
 };
 use axum::{
@@ -33,7 +33,7 @@ use nabs_identity::{NamedScope, Scope};
 use nabs_owner_http::problem::Problem;
 use nabs_values::{Currency, Money};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
@@ -520,40 +520,22 @@ async fn archive(
 ) -> Result<Response, StatusCode> {
     let (caller, run) = run(&app, &headers, id).await?;
     let invoices = invoices(&app, caller, &run).await?;
-    let mut letterheads = HashMap::<u32, Letterhead>::new();
-    for revision in invoices
-        .iter()
-        .filter_map(|s| s.invoice.letterhead_revision)
-    {
-        if let std::collections::hash_map::Entry::Vacant(slot) = letterheads.entry(revision) {
-            slot.insert(
-                app.orders
-                    .printed_letterhead(caller, Some(revision))
-                    .await
-                    .map_err(storage)?
-                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
-            );
+    let (name, csv) = render(&run, &invoices)?;
+    let mut files = vec![(name, csv)];
+    for SavedInvoice { invoice, .. } in &invoices {
+        for (paper, extension) in [
+            (Paper::Invoice(invoice), "pdf"),
+            (Paper::EInvoice(invoice), "xml"),
+        ] {
+            if let Some(bytes) = app.orders.paper(caller, paper).await.map_err(storage)? {
+                files.push((document_path(&invoice.invoice_number, extension), bytes));
+            }
         }
     }
-    let (name, csv) = render(&run, &invoices)?;
     let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
         let mut archive = Archive::default();
-        archive.add(&name, &csv)?;
-        for saved in &invoices {
-            let invoice = &saved.invoice;
-            let letterhead = invoice
-                .letterhead_revision
-                .and_then(|revision| letterheads.get(&revision));
-            archive.add(
-                &document_path(&invoice.invoice_number, "pdf"),
-                &render_invoice(invoice, letterhead),
-            )?;
-            if let Some(xml) = letterhead.and_then(|seller| einvoice::render(invoice, seller)) {
-                archive.add(
-                    &document_path(&invoice.invoice_number, "xml"),
-                    xml.as_bytes(),
-                )?;
-            }
+        for (name, bytes) in files {
+            archive.add(&name, &bytes)?;
         }
         archive.finish()
     })
