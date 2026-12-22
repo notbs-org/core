@@ -145,7 +145,16 @@ mod tests {
         let catalog = Catalog::parse(CATALOG).expect("catalog parses");
         assert!(catalog.ids().contains(super::super::MANAGE));
         let names: Vec<&str> = catalog.roles.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(names, ["administrator", "sales", "purchasing", "warehouse"]);
+        assert_eq!(
+            names,
+            [
+                "administrator",
+                "sales",
+                "calculation",
+                "purchasing",
+                "warehouse"
+            ]
+        );
         assert_eq!(
             &catalog.predefined("administrator").unwrap().permissions,
             catalog.ids()

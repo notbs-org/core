@@ -5,7 +5,8 @@
 //! one names a Master Data article and is priced from its Master Data sales price and its
 //! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
 //! A line with its own price can name an article without a sales price.
-use crate::domain::{ArticleVersion, CreateDraft, Customer, PriceBreak, Product};
+use crate::domain::calculation::{CostInput, Source};
+use crate::domain::{ArticleVersion, CreateDraft, Customer, EACH, PriceBreak, Product};
 use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -15,7 +16,7 @@ use nabs_owner_http::{
     hyper_transport::{JsonResponseError, Peer, check_no_store_json_response},
 };
 use nabs_partner_catalog::{Partner, partner_path};
-use nabs_values::{Decimal, UnitPrice};
+use nabs_values::{Currency, Decimal, Money, Quantity, UnitPrice};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
@@ -320,12 +321,192 @@ fn taxed(
         .map(|percent| (article.sku, percent)))
 }
 
+/// The parts of a Master Data Article a calculation reads: what it is bought and sold for.
+#[derive(Deserialize)]
+struct Costed {
+    sku: String,
+    name: String,
+    #[serde(default)]
+    commercial: Option<CostedCommercial>,
+}
+
+#[derive(Deserialize)]
+struct CostedCommercial {
+    #[serde(default)]
+    purchase_price: Option<UnitPrice>,
+    #[serde(default)]
+    sales_price: Option<UnitPrice>,
+}
+
+/// The parts of a Manufacturing explosion with costs a calculation reads.
+#[derive(Deserialize)]
+struct Exploded {
+    root: ExplodedRoot,
+    cost: ExplodedCost,
+}
+
+#[derive(Deserialize)]
+struct ExplodedRoot {
+    sku: String,
+    name: String,
+    #[serde(default)]
+    draft: bool,
+}
+
+#[derive(Deserialize)]
+struct ExplodedCost {
+    #[serde(default)]
+    total: Option<Money>,
+    unpriced: u32,
+    without_supplier: u32,
+}
+
+/// An explosion lists every part of the structure next to its cost.
+const MAX_EXPLOSION_BYTES: usize = 4 * 1024 * 1024;
+
+/// What the articles and bills of materials behind these cost lines are bought and sold for
+/// now, by line. The first one nobody knows is the error.
+pub(crate) async fn cost_sources(
+    headers: &HeaderMap,
+    scope: Scope,
+    lines: Vec<&CostInput>,
+    taken_at: &str,
+) -> Result<HashMap<Uuid, Source>, Refusal> {
+    if lines.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let bearer = bearer(headers)?;
+    let scope = owner_scope(scope);
+    let lines: Vec<(Uuid, String, Option<String>, Decimal)> = lines
+        .into_iter()
+        .filter_map(|line| {
+            let (sku, revision) = line.reference()?;
+            Some((line.id, sku, revision, line.quantity.as_ref()?.value))
+        })
+        .collect();
+    let found = stream::iter(lines)
+        .map(|(id, sku, revision, quantity)| async move {
+            let source = match &revision {
+                Some(revision) => exploded(&sku, revision, quantity, bearer, scope).await,
+                None => article_costs(&sku, bearer, scope).await,
+            };
+            match source {
+                Ok(source) => Ok((
+                    id,
+                    Source {
+                        taken_at: taken_at.to_owned(),
+                        ..source
+                    },
+                )),
+                Err(StatusCode::UNPROCESSABLE_ENTITY) => {
+                    Err(Refusal::unknown_source(&sku, revision.as_deref()))
+                }
+                Err(StatusCode::FORBIDDEN) => Err(Refusal::unreadable_source(&sku)),
+                Err(status) => Err(status.into()),
+            }
+        })
+        .buffer_unordered(PARALLEL_LOOKUPS)
+        .try_collect::<Vec<_>>()
+        .await?;
+    Ok(found.into_iter().collect())
+}
+
+/// Calculations are in EUR: a price in another currency counts as none.
+fn euros(price: Option<UnitPrice>) -> Option<UnitPrice> {
+    price.filter(|price| price.currency == Currency::EUR)
+}
+
+async fn article_costs(
+    sku: &str,
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Result<Source, StatusCode> {
+    let article = get::<Costed>(
+        MASTER_DATA,
+        "/v1/articles:find-by-sku".into(),
+        Some(json!({"sku": sku})),
+        bearer,
+        scope,
+    )
+    .await?;
+    if article.sku != sku {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let (cost, charge) = article
+        .commercial
+        .map(|facts| (facts.purchase_price, facts.sales_price))
+        .unwrap_or_default();
+    Ok(Source {
+        name: article.name,
+        cost_rate: euros(cost),
+        charge_rate: euros(charge),
+        draft: false,
+        without_supplier: 0,
+        without_price: 0,
+        taken_at: String::new(),
+    })
+}
+
+async fn exploded(
+    sku: &str,
+    revision: &str,
+    quantity: Decimal,
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Result<Source, StatusCode> {
+    let quantity = Quantity::new(quantity, EACH.parse().map_err(|_| StatusCode::BAD_REQUEST)?);
+    let found = get_within::<Exploded>(
+        MANUFACTURING,
+        "/v1/manufacturing/explosions".into(),
+        Some(json!({
+            "sku": sku, "revision": revision, "quantity": quantity.value.to_string(),
+            "view": "summary", "include": "costs",
+        })),
+        bearer,
+        scope,
+        MAX_EXPLOSION_BYTES,
+    )
+    .await?;
+    if found.root.sku != sku {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    // The cost of exactly this many pieces, so parts bought per 100 are not rounded per piece.
+    let cost_rate = found.cost.total.and_then(|total| {
+        UnitPrice::new(
+            Decimal::new(total.minor_units(), 2).ok()?,
+            total.currency(),
+            quantity,
+        )
+        .ok()
+    });
+    Ok(Source {
+        name: found.root.name,
+        cost_rate: euros(cost_rate),
+        charge_rate: None,
+        draft: found.root.draft,
+        without_supplier: found.cost.without_supplier,
+        without_price: found.cost.unpriced,
+        taken_at: String::new(),
+    })
+}
+
 async fn get<T: DeserializeOwned>(
+    peer: (&str, &str),
+    path: String,
+    query: Option<serde_json::Value>,
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Result<T, StatusCode> {
+    get_within(peer, path, query, bearer, scope, MAX_RESPONSE_BYTES).await
+}
+
+async fn get_within<T: DeserializeOwned>(
     (address, host): (&str, &str),
     path: String,
     query: Option<serde_json::Value>,
     bearer: &HeaderValue,
     scope: OwnerScope,
+    max_bytes: usize,
 ) -> Result<T, StatusCode> {
     let peer =
         Peer::new(address, host, OWNER_TIMEOUT).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -335,10 +516,8 @@ async fn get<T: DeserializeOwned>(
         query,
         body: None,
     };
-    let result = peer
-        .send(bearer, scope, request, MAX_RESPONSE_BYTES, &[200])
-        .await;
-    check_no_store_json_response(result, MAX_RESPONSE_BYTES, &[200]).map_err(|error| match error {
+    let result = peer.send(bearer, scope, request, max_bytes, &[200]).await;
+    check_no_store_json_response(result, max_bytes, &[200]).map_err(|error| match error {
         JsonResponseError::Status(401) => StatusCode::UNAUTHORIZED,
         JsonResponseError::Status(403) => StatusCode::FORBIDDEN,
         JsonResponseError::Status(404) => StatusCode::UNPROCESSABLE_ENTITY,

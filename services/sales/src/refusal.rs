@@ -113,21 +113,7 @@ impl From<OfferError> for Refusal {
             ),
             OfferError::Line | OfferError::Value(_) => return status.into(),
         };
-        let body = serde_json::json!({
-            "type": format!("{PROBLEMS}{code}"),
-            "title": title,
-            "status": status.as_u16(),
-            "detail": detail,
-            "sku": sku,
-        });
-        Self(Box::new(
-            (
-                status,
-                [(header::CONTENT_TYPE, "application/problem+json")],
-                Json(body),
-            )
-                .into_response(),
-        ))
+        Self::about(status, code, title, detail, &sku)
     }
 }
 
@@ -154,11 +140,63 @@ fn customer_currency(customer: &str, currency: &str) -> Refusal {
     ))
 }
 
+impl Refusal {
+    /// A refusal about one article, named for a client that words it itself.
+    fn about(status: StatusCode, code: &str, title: &str, detail: String, sku: &str) -> Self {
+        let body = serde_json::json!({
+            "type": format!("{PROBLEMS}{code}"),
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
+            "sku": sku,
+        });
+        Self(Box::new(
+            (
+                status,
+                [(header::CONTENT_TYPE, "application/problem+json")],
+                Json(body),
+            )
+                .into_response(),
+        ))
+    }
+
+    /// A cost line names an article or a bill of materials nobody knows.
+    pub(crate) fn unknown_source(sku: &str, revision: Option<&str>) -> Self {
+        let detail = match revision {
+            Some(revision) => format!("{sku} has no bill of materials {revision}."),
+            None => format!("{sku} is not an article of this company."),
+        };
+        Self::about(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CALCULATION_SOURCE_UNKNOWN,
+            "Article or bill of materials unknown",
+            detail,
+            sku,
+        )
+    }
+
+    /// The person may calculate, but not read what a cost line refers to.
+    pub(crate) fn unreadable_source(sku: &str) -> Self {
+        Self::about(
+            StatusCode::FORBIDDEN,
+            CALCULATION_SOURCE_FORBIDDEN,
+            "Costs not readable",
+            format!(
+                "Reading what {sku} costs needs the permission for articles and, for a bill of \
+                 materials, for manufacturing plans."
+            ),
+            sku,
+        )
+    }
+}
+
 /// The code of a refusal for a customer whose profile currency is not EUR.
 const CUSTOMER_CURRENCY: &str = "sales-customer-currency-unsupported";
 const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
 const LINE_UNIT: &str = "sales-line-unit";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
+const CALCULATION_SOURCE_UNKNOWN: &str = "sales-calculation-source-unknown";
+const CALCULATION_SOURCE_FORBIDDEN: &str = "sales-calculation-source-forbidden";
 
 #[cfg(test)]
 const CONTRACT: &str = include_str!("../../../contracts/openapi/sales-v1.yaml");
@@ -172,18 +210,38 @@ const QUOTATION_LINES: &str = "The customer, an article, a quantity or the reque
 const DECISION: &str = "Only an issued quotation that is still valid can be accepted or \
     declined, at its current revision. Reload the quotation to see its status.";
 
+const CALCULATION_CHANGED: &str = "The calculation or the quotation was changed meanwhile, or \
+    this version is already issued. Reload it; an issued version is not changed.";
+
 #[rustfmt::skip]
 const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/quotations", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
      "This quotation ID already belongs to another quotation. Create the quotation with a new ID."),
     ("POST", "/v1/sales/quotations", INVALID, "sales-quotation-lines", "Lines cannot be quoted", QUOTATION_LINES),
     ("PUT", "/v1/sales/quotations/{id}", CONFLICT, "sales-quotation-not-editable", "Quotation not editable",
-     "Only a draft quotation can be changed, and only at its current revision. Reload it; an issued quotation is not changed."),
+     "Only a draft can be changed, and only at its current revision. Reload it; an issued version is not changed, start a new one instead."),
     ("PUT", "/v1/sales/quotations/{id}", INVALID, "sales-quotation-lines", "Lines cannot be quoted", QUOTATION_LINES),
     ("POST", "/v1/sales/quotations/{id}/issue", CONFLICT, "sales-quotation-not-issuable", "Quotation not issuable",
      "The quotation is no longer a draft or was changed meanwhile. Reload it and issue its current revision."),
     ("POST", "/v1/sales/quotations/{id}/issue", INVALID, "sales-quotation-valid-until", "Validity in the past",
-     "valid_until must be a date and time in the future."),
+     "valid_until must be a date and time in the future, and the quotation needs at least one line."),
+    ("POST", "/v1/sales/quotations/{id}/versions", CONFLICT, "sales-quotation-version-not-startable", "New version not possible",
+     "A new version starts from an issued quotation the customer has not accepted, one at a time. Reload the quotation to see its status."),
+    ("POST", "/v1/sales/quotations/{id}/draft-version/discard", CONFLICT, "sales-quotation-no-draft-version", "No new version to discard",
+     "The quotation has no unissued version or was changed meanwhile. Reload it."),
+    ("GET", "/v1/sales/quotations/{id}/versions/{version}/pdf", CONFLICT, "sales-quotation-version-not-issued", "Version not issued",
+     "A version has a document once it is issued."),
+    ("PUT", "/v1/sales/quotations/{id}/calculation", CONFLICT, "sales-calculation-changed", "Calculation not saved", CALCULATION_CHANGED),
+    ("PUT", "/v1/sales/quotations/{id}/calculation", INVALID, "sales-calculation-invalid", "Calculation not valid",
+     "A line, a percentage or the rounding step is not valid. Labour counts in H or LS, a bill of materials in whole EA, prices are in EUR, and rates use the unit of the quantity."),
+    ("POST", "/v1/sales/quotations/{id}/calculation/recalculate", CONFLICT, "sales-calculation-changed", "Calculation not saved", CALCULATION_CHANGED),
+    ("POST", "/v1/sales/quotations/{id}/calculation/offer", CONFLICT, "sales-calculation-changed", "Offer not written", CALCULATION_CHANGED),
+    ("POST", "/v1/sales/quotations/{id}/calculation/offer", INVALID, "sales-calculation-incomplete", "Calculation incomplete",
+     "Every package needs a price before the offer can be written. Enter the missing charge rates and purchase prices."),
+    ("POST", "/v1/sales/quotations/{id}/calculation/copy", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
+     "This quotation ID already belongs to another quotation. Copy the calculation with a new ID."),
+    ("POST", "/v1/sales/quotations/{id}/calculation/copy", INVALID, "sales-quotation-lines", "Customer cannot be quoted",
+     "The customer must be an active customer billing in EUR."),
     ("POST", "/v1/sales/quotations/{id}/accept", CONFLICT, "sales-quotation-not-open", "Quotation not open", DECISION),
     ("POST", "/v1/sales/quotations/{id}/accept", INVALID, "sales-quotation-expired", "Quotation expired",
      "The quotation has expired. Issue a new quotation to the customer."),
@@ -274,7 +332,13 @@ mod tests {
                 .starts_with("K-10002 bills in CHF.")
         );
         assert!(CONTRACT.contains(CUSTOMER_CURRENCY));
-        for code in [LINE_PRICE_MISSING, LINE_UNIT, LINE_ARTICLE_UNKNOWN] {
+        for code in [
+            LINE_PRICE_MISSING,
+            LINE_UNIT,
+            LINE_ARTICLE_UNKNOWN,
+            CALCULATION_SOURCE_UNKNOWN,
+            CALCULATION_SOURCE_FORBIDDEN,
+        ] {
             assert!(CONTRACT.contains(code), "{code}");
         }
         let sku = "LE-B-001".to_owned();

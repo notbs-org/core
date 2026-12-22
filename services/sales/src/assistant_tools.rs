@@ -1,7 +1,11 @@
 //! The assistant's typed reads over customer quotations, orders and invoices.
 //! Registry discovers it at `GET /v1/assistant/tools`; it runs with the caller's own
 //! credentials and permission.
-use crate::{READ, Sales, domain::Draft, invoice::VIEW};
+use crate::{
+    READ, Sales,
+    domain::{Draft, calculation::changes, offer_changes, similar::fitting},
+    invoice::VIEW,
+};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -10,7 +14,7 @@ use axum::{
     routing::{get, post},
 };
 use nabs_assistant_tools::{
-    CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, money,
+    CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, money, quantity,
 };
 use nabs_identity::Denial;
 use nabs_values::Money;
@@ -140,6 +144,274 @@ fn invoice_tools() -> [Spec; 3] {
     ]
 }
 
+/// What the assistant may say about calculations. They need the calculation permission, so an
+/// answer never shows hours, cost or margin to somebody who may only read quotations.
+fn calculation_tools() -> [Spec; 3] {
+    let number = || {
+        Param::new(
+            "quotation_number",
+            ParamType::Text,
+            "The quotation, for example SQ-00000012",
+        )
+        .maximum(32)
+        .required()
+    };
+    [
+        Spec {
+            name: "similar_calculations".into(),
+            description: "Work and other costs of similar earlier internal calculations \
+                          (Kalkulation), with their hours or amounts and the quotation they \
+                          are from. Use it for how long something took before."
+                .into(),
+            permission: crate::calculation::READ.into(),
+            kind: "calculation".into(),
+            parameters: vec![
+                Param::new(
+                    "text",
+                    ParamType::Text,
+                    "What the work is about, a few words",
+                )
+                .maximum(200)
+                .required(),
+            ],
+            columns: vec![
+                Column::new("item", "Item", ColumnType::Text),
+                Column::new("package", "Package", ColumnType::Text),
+                Column::new("quantity", "Quantity", ColumnType::Quantity),
+                Column::new("amount", "Amount", ColumnType::Money),
+                Column::new("quotation_number", "Quotation", ColumnType::Text),
+                Column::new("customer", "Customer", ColumnType::Text),
+                Column::new("quotation_id", "Quotation ID", ColumnType::Id),
+            ],
+        },
+        Spec {
+            name: "quotation_calculation".into(),
+            description: "The internal calculation (Kalkulation) of one quotation per package: \
+                          material, hours, price, cost and margin. Internal, never for the \
+                          customer."
+                .into(),
+            permission: crate::calculation::READ.into(),
+            kind: "calculation".into(),
+            parameters: vec![number()],
+            columns: vec![
+                Column::new("package", "Package", ColumnType::Text),
+                Column::new("material", "Material", ColumnType::Money),
+                Column::new("hours", "Hours", ColumnType::Quantity),
+                Column::new("price", "Price", ColumnType::Money),
+                Column::new("cost", "Cost", ColumnType::Money),
+                Column::new("margin", "Margin", ColumnType::Money),
+                Column::new("quotation_id", "Quotation ID", ColumnType::Id),
+            ],
+        },
+        Spec {
+            name: "calculation_changes".into(),
+            description: "Why the price of a quotation differs from its version before: the \
+                          internal cost lines that were added, removed or changed. Internal, \
+                          never for the customer."
+                .into(),
+            permission: crate::calculation::READ.into(),
+            kind: "calculation".into(),
+            parameters: vec![number()],
+            columns: vec![
+                Column::new("item", "Item", ColumnType::Text),
+                Column::new("package", "Package", ColumnType::Text),
+                Column::new("change", "Change", ColumnType::Text),
+                Column::new("before", "Before", ColumnType::Money),
+                Column::new("after", "After", ColumnType::Money),
+                Column::new("quantity_before", "Quantity before", ColumnType::Quantity),
+                Column::new("quantity_after", "Quantity after", ColumnType::Quantity),
+                Column::new("quotation_id", "Quotation ID", ColumnType::Id),
+            ],
+        },
+    ]
+}
+
+fn version_changes_tool() -> Spec {
+    Spec {
+        name: "quotation_version_changes".into(),
+        description: "What changed for the customer between the last two versions of a \
+                      quotation: lines, texts and prices, without internal reasons."
+            .into(),
+        permission: crate::quotation::READ.into(),
+        kind: "quotation".into(),
+        parameters: vec![
+            Param::new(
+                "quotation_number",
+                ParamType::Text,
+                "The quotation, for example SQ-00000012",
+            )
+            .maximum(32)
+            .required(),
+        ],
+        columns: vec![
+            Column::new("item", "Item", ColumnType::Text),
+            Column::new("change", "Change", ColumnType::Text),
+            Column::new("before", "Before", ColumnType::Money),
+            Column::new("after", "After", ColumnType::Money),
+            Column::new("quotation_id", "Quotation ID", ColumnType::Id),
+        ],
+    }
+}
+
+fn cells(entries: impl IntoIterator<Item = (&'static str, Option<Value>)>) -> Map<String, Value> {
+    let entries = entries.into_iter();
+    entries
+        .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+        .collect()
+}
+
+fn amount(value: &Money) -> Value {
+    money(&value.amount(), &value.currency().to_string())
+}
+
+fn count(value: &nabs_values::Quantity) -> Value {
+    quantity(&value.value.to_string(), value.unit.as_str())
+}
+
+/// The name of a kind of change as the API writes it.
+fn word<T: serde::Serialize>(kind: T) -> Option<Value> {
+    serde_json::to_value(kind).ok()
+}
+
+/// The rows of the tools about calculations and versions; a quotation without what is asked
+/// for has none.
+async fn calculation_rows(
+    app: &Sales,
+    scope: nabs_identity::Scope,
+    name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<Vec<Map<String, Value>>, StatusCode> {
+    let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or("");
+    if name == "similar_calculations" {
+        let earlier = app
+            .orders
+            .recent_calculations(scope, crate::calculation::SIMILAR_AMONG)
+            .await
+            .map_err(crate::storage)?;
+        let fits = fitting(text("text"), &earlier, 30);
+        let ids = fits
+            .iter()
+            .map(|fit| fit.earlier.quotation_id.to_string())
+            .collect();
+        let names = app
+            .orders
+            .quotation_names(scope, ids)
+            .await
+            .map_err(crate::storage)?;
+        return Ok(fits
+            .into_iter()
+            .filter_map(|fit| {
+                let id = fit.earlier.quotation_id;
+                let (number, customer) = names.get(&id)?;
+                Some(cells([
+                    ("item", Some(fit.cost.name.clone().into())),
+                    ("package", fit.package.map(Into::into)),
+                    ("quantity", fit.cost.input.quantity.as_ref().map(count)),
+                    ("amount", fit.cost.input.amount.as_ref().map(amount)),
+                    ("quotation_number", number.clone().map(Into::into)),
+                    ("customer", Some(customer.clone().into())),
+                    ("quotation_id", Some(id.to_string().into())),
+                ]))
+            })
+            .collect());
+    }
+    let number = text("quotation_number").trim().to_ascii_uppercase();
+    let Some(quotation) = app
+        .orders
+        .quotation_by_number(scope, &number)
+        .await
+        .map_err(crate::storage)?
+    else {
+        return Ok(Vec::new());
+    };
+    let id = Some(Value::from(quotation.id().to_string()));
+    let version = quotation
+        .working()
+        .map_or(quotation.version(), |(version, _)| version);
+    if name == "quotation_version_changes" {
+        if version == 1 {
+            return Ok(Vec::new());
+        }
+        let after = crate::quotation::offer_of(app, scope, &quotation, version).await?;
+        let before = crate::quotation::offer_of(app, scope, &quotation, version - 1).await?;
+        return Ok(offer_changes(&before, &after)
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let side = line.after.as_ref().or(line.before.as_ref())?;
+                Some(cells([
+                    ("item", Some(side.name.clone().into())),
+                    ("change", word(line.kind)),
+                    ("before", line.before.as_ref().map(|side| amount(&side.net))),
+                    ("after", line.after.as_ref().map(|side| amount(&side.net))),
+                    ("quotation_id", id.clone()),
+                ]))
+            })
+            .collect());
+    }
+    let read = async |version: u32| {
+        app.orders
+            .calculation(scope, quotation.id(), version)
+            .await
+            .map_err(crate::storage)
+    };
+    let Some(saved) = read(version).await? else {
+        return Ok(Vec::new());
+    };
+    if name == "quotation_calculation" {
+        return Ok(saved
+            .state
+            .packages
+            .iter()
+            .map(|package| {
+                let figures = &package.figures;
+                cells([
+                    ("package", Some(package.title.clone().into())),
+                    ("material", Some(amount(&figures.material))),
+                    ("hours", Some(quantity(&figures.hours.to_string(), "H"))),
+                    ("price", Some(amount(&figures.price))),
+                    ("cost", figures.cost.as_ref().map(amount)),
+                    ("margin", figures.margin.as_ref().map(amount)),
+                    ("quotation_id", id.clone()),
+                ])
+            })
+            .collect());
+    }
+    let before = match version {
+        1 => None,
+        later => read(later - 1).await?,
+    };
+    let Some(before) = before else {
+        return Ok(Vec::new());
+    };
+    Ok(changes(&before.state, &saved.state)
+        .costs
+        .iter()
+        .map(|cost| {
+            let (was, is) = (cost.before.as_ref(), cost.after.as_ref());
+            cells([
+                ("item", Some(cost.name.clone().into())),
+                ("package", cost.package.clone().map(Into::into)),
+                ("change", word(cost.kind)),
+                (
+                    "before",
+                    was.and_then(|side| side.value.as_ref()).map(amount),
+                ),
+                ("after", is.and_then(|side| side.value.as_ref()).map(amount)),
+                (
+                    "quantity_before",
+                    was.and_then(|side| side.quantity.as_ref()).map(count),
+                ),
+                (
+                    "quantity_after",
+                    is.and_then(|side| side.quantity.as_ref()).map(count),
+                ),
+                ("quotation_id", id.clone()),
+            ])
+        })
+        .collect())
+}
+
 async fn sales_table(
     app: &Sales,
     scope: nabs_identity::Scope,
@@ -234,6 +506,8 @@ fn specs() -> impl Iterator<Item = Spec> {
     [top_customers(), open_quotations(), overdue_orders()]
         .into_iter()
         .chain(invoice_tools())
+        .chain([version_changes_tool()])
+        .chain(calculation_tools())
 }
 
 /// The tools the caller may run in the requested scope.
@@ -266,6 +540,16 @@ async fn run(
         .ok()
         .and_then(|arguments| spec.arguments(&arguments).ok())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    if spec.name == version_changes_tool().name || spec.permission == crate::calculation::READ {
+        let rows = tokio::time::timeout(
+            Duration::from_secs(5),
+            calculation_rows(&app, scope, &spec.name, &arguments),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+        let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
+    }
     if spec.name != "top_customers" {
         return tokio::time::timeout(
             Duration::from_secs(5),
@@ -401,6 +685,24 @@ mod tests {
     #[test]
     fn the_catalog_is_valid() {
         assert!(specs().all(|spec| spec.valid()));
+        // Whatever shows hours, cost or margin asks for the calculation permission.
+        for spec in specs() {
+            let internal = spec
+                .columns
+                .iter()
+                .any(|column| ["hours", "cost", "margin"].contains(&column.key.as_str()));
+            assert!(
+                !internal || spec.permission == crate::calculation::READ,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                spec.kind == "calculation",
+                spec.permission == crate::calculation::READ,
+                "{}",
+                spec.name
+            );
+        }
     }
 
     #[test]

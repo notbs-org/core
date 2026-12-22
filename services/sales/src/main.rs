@@ -1,4 +1,5 @@
 mod assistant_tools;
+mod calculation;
 mod catalog;
 mod delivery;
 mod directory;
@@ -382,6 +383,7 @@ async fn serve() -> io::Result<()> {
             get(directory::combined),
         )
         .merge(quotation::router())
+        .merge(calculation::router())
         .merge(tags::router())
         .merge(store::partial::router())
         .layer(DefaultBodyLimit::max(4096))

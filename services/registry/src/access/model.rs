@@ -247,6 +247,7 @@ mod tests {
             [
                 "administrator",
                 "sales",
+                "calculation",
                 "purchasing",
                 "warehouse",
                 "a-custom",
@@ -258,9 +259,9 @@ mod tests {
         // Permissions the catalog no longer has are dropped.
         assert_eq!(sales.permissions, set(&["sales.order.read"]));
         assert_eq!(sales.new_permissions, set(&["sales.order.cancel"]));
-        assert!(!views[4].predefined && !views[4].modified);
-        assert_eq!(views[4].new_permissions, set(&["sales.order.cancel"]));
-        assert!(views[5].new_permissions.is_empty());
+        assert!(!views[5].predefined && !views[5].modified);
+        assert_eq!(views[5].new_permissions, set(&["sales.order.cancel"]));
+        assert!(views[6].new_permissions.is_empty());
     }
 
     #[test]

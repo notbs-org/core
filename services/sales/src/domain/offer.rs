@@ -7,7 +7,8 @@
 //! amount is `subtotal × discount / 100`, rounded once, half-up; `total = subtotal − discount`.
 //! Saved offers keep their amounts; they are never recalculated on read.
 use super::{
-    Customer, Line, Product, sales_values, valid_line_quantity, valid_product_revision, valid_sku,
+    Customer, FLAT_RATE, HOURS, Line, Product, sales_values, valid_line_quantity,
+    valid_product_revision, valid_sku, valid_title,
 };
 use nabs_values::{
     Currency, Decimal, FormattedText, Money, Quantity, Rounding, UnitPrice, ValueError, line_net,
@@ -32,12 +33,20 @@ pub(crate) struct OfferInput {
     /// The delivery date the customer asked for, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_date: Option<String>,
+    /// What the quotation is about, printed under its number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LineInput {
+    /// Omitted for a free line: a service of the project with a title and its own price.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sku: String,
+    /// Replaces the article's name on this line; required for a free line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The Manufacturing product revision. Omitted for a Master Data article, which is priced
     /// from its Master Data sales price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,10 +78,17 @@ pub(super) fn valid_price(price: &UnitPrice) -> bool {
         && sales_values().is_ok_and(|values| values.check_price(price).is_ok())
 }
 
+/// A subject prints in one line of the letter.
+fn valid_subject(subject: &str) -> bool {
+    valid_title(subject) && subject.chars().count() <= 80
+}
+
 impl OfferInput {
     pub(crate) fn is_valid(&self) -> bool {
         !self.customer_id.is_nil()
-            && (1..=MAX_LINES).contains(&self.lines.len())
+            // A draft may start empty, to be filled from its calculation.
+            && self.lines.len() <= MAX_LINES
+            && self.subject.as_deref().is_none_or(valid_subject)
             && valid_percent(self.discount_percent.as_ref())
             && self.lines.iter().all(LineInput::is_valid)
     }
@@ -80,7 +96,15 @@ impl OfferInput {
 
 impl LineInput {
     pub(super) fn is_valid(&self) -> bool {
-        valid_sku(&self.sku)
+        (if self.sku.is_empty() {
+            // Nothing says what a free line is but its title, and nobody else prices it.
+            self.title.is_some()
+                && self.product_revision.is_none()
+                && self.unit_price.is_some()
+                && [HOURS, FLAT_RATE].contains(&self.quantity.unit.as_str())
+        } else {
+            valid_sku(&self.sku)
+        }) && self.title.as_deref().is_none_or(valid_title)
             && self
                 .product_revision
                 .as_deref()
@@ -150,6 +174,9 @@ pub(crate) struct Offer {
     /// The delivery date the customer asked for in the quotation; an order keeps its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_date: Option<String>,
+    /// What the quotation is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
 }
 
 /// What MongoDB holds, checked before it becomes an [`Offer`].
@@ -164,6 +191,8 @@ struct StoredOffer {
     total: Money,
     #[serde(default)]
     delivery_date: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
 }
 
 impl TryFrom<StoredOffer> for Offer {
@@ -173,9 +202,6 @@ impl TryFrom<StoredOffer> for Offer {
         if saved.currency != Currency::EUR {
             return Err(ValueError::Syntax("currency"));
         }
-        if saved.lines.is_empty() {
-            return Err(ValueError::Syntax("offer lines"));
-        }
         Ok(Self {
             customer: saved.customer,
             lines: saved.lines,
@@ -184,6 +210,7 @@ impl TryFrom<StoredOffer> for Offer {
             discount: saved.discount,
             total: saved.total,
             delivery_date: saved.delivery_date,
+            subject: saved.subject,
         })
     }
 }
@@ -223,8 +250,28 @@ impl Offer {
             .collect::<Result<Vec<_>, OfferError>>()?;
         Ok(Self {
             delivery_date: input.delivery_date.clone(),
+            subject: input.subject.clone(),
             ..Self::total(customer, lines, input.discount_percent)?
         })
+    }
+
+    /// Gives the lines these IDs, in order, so a line can be followed from version to version.
+    pub(crate) fn with_line_ids(mut self, ids: impl IntoIterator<Item = Uuid>) -> Self {
+        for (line, id) in self.lines.iter_mut().zip(ids) {
+            line.id = id;
+        }
+        self
+    }
+
+    /// The input that writes this offer again, line by line at its own price.
+    pub(crate) fn reworded(&self, lines: Vec<LineInput>) -> OfferInput {
+        OfferInput {
+            customer_id: self.customer.id(),
+            lines,
+            discount_percent: self.discount.as_ref().map(|discount| discount.percent),
+            delivery_date: self.delivery_date.clone(),
+            subject: self.subject.clone(),
+        }
     }
 
     /// A single catalog-priced line without discounts.
@@ -260,6 +307,7 @@ impl Offer {
             discount,
             total,
             delivery_date: None,
+            subject: None,
         })
     }
 
@@ -267,6 +315,7 @@ impl Offer {
     pub(super) fn with_lines(&self, lines: Vec<Line>) -> Result<Self, ValueError> {
         Ok(Self {
             delivery_date: self.delivery_date.clone(),
+            subject: self.subject.clone(),
             ..Self::total(
                 self.customer.clone(),
                 lines,
@@ -297,6 +346,10 @@ impl Offer {
     /// The delivery date the customer asked for in the quotation, `YYYY-MM-DD`.
     pub(crate) fn delivery_date(&self) -> Option<&str> {
         self.delivery_date.as_deref()
+    }
+
+    pub(crate) fn subject(&self) -> Option<&str> {
+        self.subject.as_deref()
     }
 
     pub(crate) fn lines(&self) -> &[Line] {
@@ -330,6 +383,24 @@ impl Line {
         input: &LineInput,
         products: &[Product],
     ) -> Result<Self, OfferError> {
+        if input.sku.is_empty() {
+            let (Some(title), Some(price)) = (&input.title, &input.unit_price) else {
+                return Err(OfferError::Line);
+            };
+            let mut line = Self::new(
+                id,
+                String::new(),
+                None,
+                title.clone(),
+                input.quantity.clone(),
+                price.clone(),
+                input.discount_percent,
+            )?;
+            line.manual_price = true;
+            line.own_title = true;
+            line.text.clone_from(&input.text);
+            return Ok(line);
+        }
         let product = products
             .iter()
             .find(|product| product.is(&input.sku, input.product_revision.as_deref()))
@@ -353,7 +424,7 @@ impl Line {
             id,
             input.sku.clone(),
             input.product_revision.clone(),
-            product.name.clone(),
+            input.title.as_ref().unwrap_or(&product.name).clone(),
             input.quantity.clone(),
             price,
             input.discount_percent,
@@ -361,6 +432,7 @@ impl Line {
         line.article_version.clone_from(&product.article_version);
         line.price_break_from = from;
         line.manual_price = input.unit_price.is_some();
+        line.own_title = input.title.is_some();
         line.text.clone_from(&input.text);
         Ok(line)
     }
@@ -692,7 +764,8 @@ mod tests {
         };
         assert!(offer(vec![line.clone(); MAX_LINES], json!({})).is_valid());
         assert!(!offer(vec![line.clone(); MAX_LINES + 1], json!({})).is_valid());
-        assert!(!offer(vec![], json!({})).is_valid());
+        // An empty draft can be saved and filled from its calculation; it cannot be issued.
+        assert!(offer(vec![], json!({})).is_valid());
         for percent in ["100.01", "-1", "0.125"] {
             assert!(!offer(vec![line.clone()], json!({"discount_percent": percent})).is_valid());
             let mut discounted = line.clone();

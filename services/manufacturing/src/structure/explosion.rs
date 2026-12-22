@@ -34,6 +34,9 @@ struct Root {
     identifier: String,
     name: String,
     source: Source,
+    /// The revision is not released yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    draft: bool,
 }
 
 #[derive(Serialize)]
@@ -127,6 +130,7 @@ pub(super) async fn explode_revision(
                 revision: root.revision.clone(),
                 name: root.name.clone(),
                 source: root.source,
+                draft: root.status == Status::Draft,
             },
             quantity: quantity.to_string(),
             unit: super::model::UNIT,

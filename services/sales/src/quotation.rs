@@ -1,10 +1,13 @@
 use crate::{
     PageQuery, Sales, catalog, command_rejection,
-    domain::{Offer, OfferInput, OrderView, parse_date, valid_delivery_date},
+    domain::{
+        Offer, OfferChanges, OfferInput, OrderView, Replaced, offer_changes, parse_date,
+        valid_delivery_date,
+    },
     named_scope,
     refusal::Refusal,
     scope, storage,
-    store::{NumberFilter, Pending},
+    store::{NumberFilter, Pending, SavedQuotation},
 };
 use axum::{
     Json, Router,
@@ -13,13 +16,13 @@ use axum::{
     routing::{get, post},
 };
 use nabs_identity::{NamedScope, Scope};
-use nabs_values::FormattedText;
+use nabs_values::{FormattedText, Money};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 pub(crate) const READ: &str = "sales.quotation.read";
-const WRITE_DRAFT: &str = "sales.quotation.draft.write";
+pub(crate) const WRITE_DRAFT: &str = "sales.quotation.draft.write";
 const ISSUE: &str = "sales.quotation.issue";
 const DECIDE: &str = "sales.quotation.record-decision";
 const CONVERT: &str = "sales.quotation.convert";
@@ -38,11 +41,28 @@ pub(crate) fn router() -> Router<Sales> {
         .route("/v1/sales/quotations/{id}/decline", post(decline))
         .route("/v1/sales/quotations/{id}/conversion", post(convert))
         .route("/v1/sales/quotations/{id}/pdf", get(pdf))
+        .route(
+            "/v1/sales/quotations/{id}/versions",
+            get(versions).post(start_version),
+        )
+        .route("/v1/sales/quotations/{id}/versions/{version}", get(version))
+        .route(
+            "/v1/sales/quotations/{id}/versions/{version}/pdf",
+            get(version_pdf),
+        )
+        .route(
+            "/v1/sales/quotations/{id}/draft-version/discard",
+            post(discard_version),
+        )
         .route("/v1/sales/quotation-line-texts", get(line_texts))
         .layer(DefaultBodyLimit::max(crate::LINES_BODY_LIMIT))
 }
 
-async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<Offer, Refusal> {
+pub(crate) async fn price(
+    input: &OfferInput,
+    headers: &HeaderMap,
+    scope: Scope,
+) -> Result<Offer, Refusal> {
     if !input.is_valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
@@ -57,6 +77,7 @@ async fn price(input: &OfferInput, headers: &HeaderMap, scope: Scope) -> Result<
     let wanted: Vec<catalog::Wanted> = input
         .lines
         .iter()
+        .filter(|line| !line.sku.is_empty())
         .map(|line| (line.sku.as_str(), line.product_revision.as_deref()))
         .collect();
     let (customer, products) =
@@ -132,7 +153,7 @@ pub(crate) enum Decision {
     Declined,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Issuance {
     pub quotation_number: String,
     pub issued_at: String,
@@ -145,9 +166,72 @@ pub(crate) struct Issuance {
     /// The company profile revision the quotation prints its letterhead from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letterhead_revision: Option<u32>,
+    /// The issued version this one replaces; absent for the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Replaced>,
 }
 
-#[derive(Deserialize, Serialize)]
+/// The next version of an issued quotation, while it is written.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct DraftVersion {
+    pub version: u32,
+    pub offer: Offer,
+    pub created_at: String,
+    pub created_by: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VersionStatus {
+    Draft,
+    Issued,
+    Accepted,
+    Declined,
+    Expired,
+    /// A later version was issued: it is only read now.
+    Replaced,
+}
+
+impl From<Status> for VersionStatus {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Draft => Self::Draft,
+            Status::Issued => Self::Issued,
+            Status::Accepted => Self::Accepted,
+            Status::Declined => Self::Declined,
+            Status::Expired => Self::Expired,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct VersionSummary {
+    pub version: u32,
+    pub status: VersionStatus,
+    pub total: Money,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub issuance: Option<Issuance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<CustomerDecision>,
+}
+
+#[derive(Serialize)]
+struct Versions {
+    items: Vec<VersionSummary>,
+}
+
+/// One version with its offer and what it changed for the customer.
+#[derive(Serialize)]
+struct VersionView {
+    #[serde(flatten)]
+    summary: VersionSummary,
+    offer: Offer,
+    /// Against the version before; absent for the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changes: Option<OfferChanges>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct CustomerDecision {
     pub outcome: Decision,
     pub decided_at: String,
@@ -174,7 +258,12 @@ pub(crate) struct Quotation {
     pub status: Status,
     pub created_at: String,
     pub updated_at: String,
+    /// The offer of `version`: the first draft, then the version issued last.
     pub offer: Offer,
+    pub version: u32,
+    /// The next version while it is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftVersion>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub issuance: Option<Issuance>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,14 +281,14 @@ struct Page {
     next_after: Option<Uuid>,
 }
 
-fn check_id(id: Uuid) -> Result<(), StatusCode> {
+pub(crate) fn check_id(id: Uuid) -> Result<(), StatusCode> {
     if id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(())
 }
 
-fn check_revision(revision: u32) -> Result<(), StatusCode> {
+pub(crate) fn check_revision(revision: u32) -> Result<(), StatusCode> {
     if revision == 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -216,7 +305,7 @@ pub(crate) enum Change<T> {
 }
 
 impl<T> Change<T> {
-    fn response(self) -> Result<Json<T>, StatusCode> {
+    pub(crate) fn response(self) -> Result<Json<T>, StatusCode> {
         match self {
             Self::Saved(value) => Ok(Json(value)),
             Self::Missing => Err(StatusCode::NOT_FOUND),
@@ -417,6 +506,9 @@ async fn list(
     with_tags(&app, scope, &mut items).await?;
     for item in &mut items {
         item.offer.drop_texts();
+        if let Some(draft) = &mut item.draft {
+            draft.offer.drop_texts();
+        }
     }
     Ok(Json(Page { items, next_after }))
 }
@@ -660,15 +752,172 @@ async fn pdf(
     let (number, document) = saved
         .document(letterhead.as_ref())
         .ok_or(StatusCode::CONFLICT)?;
+    Ok((pdf_headers(number)?, document))
+}
+
+pub(crate) fn pdf_headers(name: &str) -> Result<HeaderMap, StatusCode> {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/pdf"),
     );
-    let disposition = HeaderValue::try_from(format!("inline; filename=\"{number}.pdf\""))
+    let disposition = HeaderValue::try_from(format!("inline; filename=\"{name}.pdf\""))
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     headers.insert(header::CONTENT_DISPOSITION, disposition);
-    Ok((headers, document))
+    Ok(headers)
+}
+
+/// The quotation in the caller's company, or a refusal.
+pub(crate) async fn found(
+    app: &Sales,
+    scope: Scope,
+    id: Uuid,
+) -> Result<SavedQuotation, StatusCode> {
+    check_id(id)?;
+    app.orders
+        .get_quotation(scope, id)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn versions(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Versions>, StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let items = found(&app, scope, id)
+        .await?
+        .versions(OffsetDateTime::now_utc())
+        .map_err(storage)?;
+    Ok(Json(Versions { items }))
+}
+
+/// The offer of a version, whether it is replaced, current or still a draft.
+pub(crate) async fn offer_of(
+    app: &Sales,
+    scope: Scope,
+    saved: &SavedQuotation,
+    version: u32,
+) -> Result<Offer, StatusCode> {
+    if version == saved.version() {
+        return Ok(saved.offer().clone());
+    }
+    if let Some((_, offer)) = saved.working().filter(|(working, _)| *working == version) {
+        return Ok(offer.clone());
+    }
+    app.orders
+        .archived_version(scope, saved.id(), version)
+        .await
+        .map_err(storage)?
+        .map(|archived| archived.offer)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn version(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path((id, version)): Path<(Uuid, u32)>,
+) -> Result<Json<VersionView>, StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let saved = found(&app, scope, id).await?;
+    let summary = saved
+        .versions(OffsetDateTime::now_utc())
+        .map_err(storage)?
+        .into_iter()
+        .find(|summary| summary.version == version)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let offer = offer_of(&app, scope, &saved, version).await?;
+    let changes = match version {
+        1 => None,
+        later => {
+            let before = offer_of(&app, scope, &saved, later - 1).await?;
+            Some(offer_changes(&before, &offer))
+        }
+    };
+    Ok(Json(VersionView {
+        summary,
+        offer,
+        changes,
+    }))
+}
+
+/// The PDF of an issued version as it was sent, also after another one replaced it.
+async fn version_pdf(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path((id, version)): Path<(Uuid, u32)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let saved = found(&app, scope, id).await?;
+    let letterhead = async |revision| {
+        app.orders
+            .printed_letterhead(scope, revision)
+            .await
+            .map_err(storage)
+    };
+    if version == saved.version() {
+        let letterhead = letterhead(saved.letterhead_revision()).await?;
+        let (number, document) = saved
+            .document(letterhead.as_ref())
+            .ok_or(StatusCode::CONFLICT)?;
+        return Ok((pdf_headers(&format!("{number}-v{version}"))?, document));
+    }
+    if saved
+        .working()
+        .is_some_and(|(working, _)| working == version)
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    let archived = app
+        .orders
+        .archived_version(scope, id, version)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let letterhead = letterhead(archived.issuance.letterhead_revision).await?;
+    let number = &archived.issuance.quotation_number;
+    Ok((
+        pdf_headers(&format!("{number}-v{version}"))?,
+        archived.document(letterhead.as_ref()),
+    ))
+}
+
+async fn start_version(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    input: Result<Json<RecordDecision>, JsonRejection>,
+) -> Result<(StatusCode, Json<Quotation>), StatusCode> {
+    let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
+    let Json(input) = input.map_err(command_rejection)?;
+    check_id(id)?;
+    check_revision(input.expected_revision)?;
+    let started = app
+        .orders
+        .start_version(scope, id, input.expected_revision)
+        .await
+        .map_err(storage)?
+        .response()?;
+    Ok((StatusCode::CREATED, started))
+}
+
+async fn discard_version(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    input: Result<Json<RecordDecision>, JsonRejection>,
+) -> Result<Json<Quotation>, StatusCode> {
+    let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
+    let Json(input) = input.map_err(command_rejection)?;
+    check_id(id)?;
+    check_revision(input.expected_revision)?;
+    app.orders
+        .discard_version(scope, id, input.expected_revision)
+        .await
+        .map_err(storage)?
+        .response()
 }
 
 #[cfg(test)]

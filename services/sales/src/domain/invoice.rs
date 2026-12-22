@@ -113,6 +113,8 @@ pub(crate) struct Note {
 pub(crate) struct InvoiceLine {
     #[serde(with = "uuid::serde::hyphenated")]
     pub line_id: Uuid,
+    /// Absent for a free line of the order.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sku: String,
     pub name: String,
     pub quantity: Quantity,

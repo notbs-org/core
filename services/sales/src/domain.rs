@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use time::{Date, Month};
 use uuid::Uuid;
 
+pub(crate) mod calculation;
+pub(crate) mod calculation_document;
 mod change;
 mod document;
 pub(crate) mod einvoice;
@@ -15,12 +17,15 @@ mod letterhead;
 mod offer;
 pub(crate) mod payment;
 mod shipment;
+pub(crate) mod similar;
+mod version;
 
 pub(crate) use change::{Actor, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines};
 pub(crate) use document::{
     Heading, render as render_document, render_delivery_note, render_invoice,
 };
 pub(crate) use letterhead::Letterhead;
+pub(crate) use version::{OfferChanges, changes as offer_changes};
 
 /// A synthetic letterhead with a logo, for store tests.
 #[cfg(test)]
@@ -36,7 +41,7 @@ pub(crate) use shipment::{
 };
 
 /// Goods are sold in whole pieces.
-const EACH: &str = "EA";
+pub(crate) const EACH: &str = "EA";
 /// Services (installation, commissioning, training) are sold in hours, to the hundredth.
 const HOURS: &str = "H";
 /// Services at a fixed price are sold as whole flat rates (UN/ECE lump sum).
@@ -363,6 +368,8 @@ impl Product {
 pub(crate) struct Line {
     #[serde(with = "uuid::serde::hyphenated")]
     pub(crate) id: Uuid,
+    /// The article; absent for a free line, which only has a title and its own price.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     sku: String,
     /// The Manufacturing product revision; absent for a Master Data article.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +392,9 @@ pub(crate) struct Line {
     /// article's sales text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<FormattedText>,
+    /// `name` was written for this line instead of taken from the article.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own_title: bool,
 }
 
 /// The v1 wire unit. Lines carry a [`Quantity`] instead.
@@ -526,6 +536,20 @@ pub(crate) struct QuotationSource {
     pub accepted_revision: u32,
 }
 
+/// Sales rule: a title has 1 to 120 characters, trimmed, without control characters.
+pub(crate) fn valid_title(title: &str) -> bool {
+    title.trim() == title
+        && (1..=120).contains(&title.chars().count())
+        && !title.chars().any(char::is_control)
+}
+
+/// The issued version a later version of a quotation replaces.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct Replaced {
+    pub version: u32,
+    pub issued_at: String,
+}
+
 /// `YYYY-MM-DD`, a real calendar date.
 pub(crate) fn parse_date(text: &str) -> Option<Date> {
     let bytes = text.as_bytes();
@@ -574,6 +598,7 @@ impl Line {
             price_break_from: None,
             manual_price: false,
             text: None,
+            own_title: false,
         })
     }
 
@@ -640,6 +665,11 @@ impl Line {
     /// done and then invoiced.
     pub(crate) fn is_service(&self) -> bool {
         self.quantity.unit.as_str() != EACH
+    }
+
+    /// The article's SKU; `None` for a free line.
+    pub(crate) fn article(&self) -> Option<&str> {
+        Some(self.sku.as_str()).filter(|sku| !sku.is_empty())
     }
 
     pub(crate) fn text(&self) -> Option<&FormattedText> {

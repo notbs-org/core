@@ -5,7 +5,9 @@
 //! right, fold marks on the left edge and the company details in a three-column footer. Text
 //! uses the standard Helvetica fonts in WinAnsi encoding; characters outside it print as `?`.
 //! A document speaks the customer's document language: German for `de`, English otherwise.
-use super::{Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Status, invoice::Invoice};
+use super::{
+    Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Replaced, Status, invoice::Invoice,
+};
 use nabs_letter::{
     BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, date, fit, text_lines, width,
     win_ansi,
@@ -45,7 +47,7 @@ impl Language {
     }
 
     /// The English or the German wording.
-    fn say(self, english: &'static str, german: &'static str) -> &'static str {
+    pub(super) fn say(self, english: &'static str, german: &'static str) -> &'static str {
         match self {
             Self::English => english,
             Self::German => german,
@@ -53,7 +55,7 @@ impl Language {
     }
 
     /// `1,234.50` in English, `1.234,50` in German.
-    fn amount(self, text: &str) -> String {
+    pub(super) fn amount(self, text: &str) -> String {
         let printed = amount(text);
         match self {
             Self::English => printed,
@@ -68,18 +70,19 @@ impl Language {
         }
     }
 
-    /// A quantity as a customer reads it: `16.5 h`, `16,5 Std.`, `1 pauschal`, `3 EA`.
-    fn quantity(self, value: &Quantity) -> String {
+    /// A quantity as a customer reads it: `16.5 h`, `16,5 Std.`, `1 pauschal`, `3 Stk.`.
+    pub(super) fn quantity(self, value: &Quantity) -> String {
         let unit = match value.unit.as_str() {
             "H" => self.say("h", "Std."),
             "LS" => self.say("flat rate", "pauschal"),
+            "EA" => self.say("EA", "Stk."),
             other => other,
         };
         format!("{} {unit}", self.number(value.value.to_string()))
     }
 
     /// A decimal number: `2.5` in English, `2,5` in German.
-    fn number(self, text: String) -> String {
+    pub(super) fn number(self, text: String) -> String {
         match self {
             Self::English => text,
             Self::German => text.replace('.', ","),
@@ -88,7 +91,7 @@ impl Language {
 
     /// A timestamp or `YYYY-MM-DD` day: `2027-01-13` in English, `13.01.2027` in German, with
     /// `time` followed by the UTC time.
-    fn date(self, timestamp: &str, time: bool) -> String {
+    pub(super) fn date(self, timestamp: &str, time: bool) -> String {
         let printed = date(timestamp, time);
         match (self, printed.get(..10), printed.get(10..)) {
             (Self::German, Some(day), Some(rest)) if super::parse_date(day).is_some() => {
@@ -98,7 +101,7 @@ impl Language {
         }
     }
 
-    fn money(self, value: &Money) -> String {
+    pub(super) fn money(self, value: &Money) -> String {
         format!("{} {}", self.amount(&value.amount()), value.currency())
     }
 
@@ -112,7 +115,7 @@ impl Language {
         (!one).then(|| format!("{} {}", self.say("per", "je"), self.quantity(&value.per)))
     }
 
-    fn percent(self, value: &Decimal) -> String {
+    pub(super) fn percent(self, value: &Decimal) -> String {
         format!("{} %", self.number(value.to_string()))
     }
 }
@@ -137,6 +140,7 @@ impl Heading {
         issued_at: &str,
         valid_until: &str,
         offer: &Offer,
+        (version, replaces): (u32, Option<&Replaced>),
     ) -> Self {
         let language = Language::of(offer.customer());
         let say = |english, german| language.say(english, german);
@@ -146,6 +150,13 @@ impl Heading {
             (say("Date", "Datum"), language.date(issued_at, false)),
             (say("Valid until", "Gültig bis"), until.clone()),
         ];
+        // A first version prints as every quotation did; a later one says what it replaces.
+        if let Some(replaced) = replaces {
+            let day = language.date(&replaced.issued_at, false);
+            let replaced = format!("Version {}, {day}", replaced.version);
+            facts.insert(1, ("Version", version.to_string()));
+            facts.insert(2, (say("Replaces", "Ersetzt"), replaced));
+        }
         let mut terms = vec![match language {
             Language::English => format!("This quotation is valid until {until}."),
             Language::German => format!("Dieses Angebot ist gültig bis {until}."),
@@ -176,7 +187,7 @@ impl Heading {
             title: say("Quotation", "Angebot"),
             number: number.to_owned(),
             facts,
-            notice: None,
+            notice: offer.subject().map(str::to_owned),
             ship_to: false,
             terms,
         }
@@ -438,7 +449,13 @@ fn row(
             None => line.sku().to_owned(),
         },
     };
-    pages.left(REGULAR, 7.5, ARTICLE, y - 10.0 - grown, &reference);
+    // A free line has no article below its title: what follows moves up.
+    let grown = if reference.is_empty() {
+        grown - 10.0
+    } else {
+        pages.left(REGULAR, 7.5, ARTICLE, y - 10.0 - grown, &reference);
+        grown
+    };
     if let Some(detail) = detail {
         pages.left(REGULAR, 8.0, ARTICLE, y - 21.0 - grown, detail);
     }
@@ -600,6 +617,7 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             price_break_from: None,
             manual_price: false,
             text: item.text.clone(),
+            own_title: false,
         };
         let vat = say("VAT", "USt.");
         let mut detail = format!("{vat} {}", language.percent(&item.vat_percent));
@@ -842,6 +860,7 @@ mod tests {
             "2026-12-14T09:30:00Z",
             "2027-01-13T23:00:00Z",
             offer,
+            (1, None),
         )
     }
 

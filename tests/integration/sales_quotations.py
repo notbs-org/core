@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from delivery import eventually
+import sales_calculation
 from identity_fixture import ACTOR, ORGANIZATION, OTHER_ORGANIZATION, OTHER_TENANT, TENANT, token
 from sales_confirmation import COMPOSE, mongo_confirmation
 from sales_drafts import ORDERS, ORIGIN, directory, post
@@ -76,7 +77,6 @@ def lifecycle(offer):
     client_input = {"id": str(uuid4()), "offer": offer}
     path = f"{QUOTES}/{client_input['id']}"
     assert sales(QUOTES, {**client_input, "offer": {**offer, **order_fields(offer)}})[0] == 400
-    assert sales(QUOTES, {**client_input, "offer": {**offer, "lines": []}})[0] == 422
     assert sales(QUOTES, {**client_input, "offer": single(offer, quantity=each("3.5"))})[0] == 422
     assert sales(QUOTES, {**client_input, "offer": single(offer, quantity="3")})[0] == 400
     assert sales(path)[0] == 404
@@ -457,7 +457,8 @@ def main():
     assert sales(QUOTES, original_input)[2] == original
     verify_terminal_offers(offer, issued["quotation_number"])
     verify_multi_line(atlas["id"])
-    print("Sales quotation lines, discounts, PDF, permissions, lifecycle, atomic conversion and restart verified")
+    sales_calculation.verify(atlas["id"], sales)
+    print("Sales quotation lines, discounts, PDF, permissions, lifecycle, atomic conversion, calculation, versions and restart verified")
 
 
 if __name__ == "__main__":

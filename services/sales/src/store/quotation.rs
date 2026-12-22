@@ -1,12 +1,12 @@
 use super::{SavedOrder, Sequence, Store, duplicate_key, order_filter, scoped};
 use crate::{
     domain::{
-        Draft, Heading, Letterhead, Offer, OfferInput, QuotationSource, render_document,
+        Draft, Heading, Letterhead, Offer, OfferInput, QuotationSource, Replaced, render_document,
         valid_delivery_date,
     },
     quotation::{
-        Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision, Issuance,
-        Quotation, Status, UsedText,
+        Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision,
+        DraftVersion, Issuance, Quotation, Status, UsedText, VersionStatus, VersionSummary,
     },
 };
 use mongodb::{
@@ -55,13 +55,72 @@ pub(crate) struct SavedQuotation {
     revision: u32,
     original_input: OfferInput,
     original_offer: Offer,
+    /// The offer of `version`: the draft before the first issue, then the version issued last.
     offer: Offer,
+    #[serde(default = "first_version")]
+    version: u32,
+    /// The next version while it is written; the version issued last stays the valid offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft: Option<DraftVersion>,
+    /// The versions that were issued before and replaced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<ReplacedVersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     issuance: Option<Issuance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     decision: Option<CustomerDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     conversion: Option<SavedConversion>,
+}
+
+fn first_version() -> u32 {
+    1
+}
+
+/// An issued version another one replaced, for the list of versions and the timeline.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct ReplacedVersion {
+    version: u32,
+    total: nabs_values::Money,
+    issuance: Issuance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision: Option<CustomerDecision>,
+}
+
+/// A replaced version with its frozen offer, as it was issued.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ArchivedVersion {
+    tenant_id: String,
+    organization_id: String,
+    #[serde(with = "uuid::serde::hyphenated")]
+    quotation_id: Uuid,
+    pub version: u32,
+    pub offer: Offer,
+    pub issuance: Issuance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<CustomerDecision>,
+}
+
+impl ArchivedVersion {
+    pub(crate) fn document(&self, letterhead: Option<&Letterhead>) -> Vec<u8> {
+        print(&self.issuance, &self.offer, self.version, letterhead)
+    }
+}
+
+fn print(
+    issuance: &Issuance,
+    offer: &Offer,
+    version: u32,
+    letterhead: Option<&Letterhead>,
+) -> Vec<u8> {
+    let heading = Heading::quotation(
+        &issuance.quotation_number,
+        &issuance.issued_at,
+        &issuance.valid_until,
+        offer,
+        (version, issuance.replaces.as_ref()),
+    );
+    render_document(&heading, offer, letterhead)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,7 +140,71 @@ struct SavedConversion {
 
 impl SavedQuotation {
     pub(crate) fn can_edit(&self, revision: u32) -> bool {
-        self.issuance.is_none() && self.revision == revision
+        self.working().is_some() && self.revision == revision
+    }
+
+    /// The version that is written now and its offer: the first draft, or the next version.
+    pub(crate) fn working(&self) -> Option<(u32, &Offer)> {
+        match (&self.draft, &self.issuance) {
+            (Some(draft), _) => Some((draft.version, &draft.offer)),
+            (None, None) => Some((self.version, &self.offer)),
+            (None, Some(_)) => None,
+        }
+    }
+
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub(crate) fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub(crate) fn offer(&self) -> &Offer {
+        &self.offer
+    }
+
+    pub(crate) fn number(&self) -> Option<&str> {
+        Some(self.issuance.as_ref()?.quotation_number.as_str())
+    }
+
+    /// Whether a version of the quotation has this number: a replaced, the current or the next.
+    pub(crate) fn has_version(&self, version: u32) -> bool {
+        version > 0
+            && (version <= self.version
+                || self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.version == version))
+    }
+
+    /// Every version, the newest first.
+    pub(crate) fn versions(&self, now: OffsetDateTime) -> Result<Vec<VersionSummary>, Error> {
+        let mut versions = Vec::with_capacity(self.history.len() + 2);
+        if let Some(draft) = &self.draft {
+            versions.push(VersionSummary {
+                version: draft.version,
+                status: VersionStatus::Draft,
+                total: *draft.offer.total_amount(),
+                issuance: None,
+                decision: None,
+            });
+        }
+        versions.push(VersionSummary {
+            version: self.version,
+            status: self.status(now)?.into(),
+            total: *self.offer.total_amount(),
+            issuance: self.issuance.clone(),
+            decision: self.decision.clone(),
+        });
+        versions.extend(self.history.iter().rev().map(|old| VersionSummary {
+            version: old.version,
+            status: VersionStatus::Replaced,
+            total: old.total,
+            issuance: Some(old.issuance.clone()),
+            decision: old.decision.clone(),
+        }));
+        Ok(versions)
     }
 
     fn status(&self, now: OffsetDateTime) -> Result<Status, Error> {
@@ -111,6 +234,8 @@ impl SavedQuotation {
             created_at: self.created_at,
             updated_at: self.updated_at,
             offer: self.offer,
+            version: self.version,
+            draft: self.draft,
             issuance: self.issuance,
             decision: self.decision,
             conversion: self.conversion.map(|saved| ConversionView {
@@ -143,32 +268,58 @@ impl SavedQuotation {
             .by(Some(&self.created_by), None)
             .param("customer", self.offer.customer().name()),
         );
-        if let Some(issuance) = &self.issuance {
+        let issued = self
+            .history
+            .iter()
+            .map(|old| (old.version, &old.issuance))
+            .chain(
+                self.issuance
+                    .iter()
+                    .map(|issuance| (self.version, issuance)),
+            );
+        for (version, issuance) in issued {
             let number = &issuance.quotation_number;
-            timeline.entries.push(
-                Entry::new(
-                    &record,
-                    "issued",
-                    &issuance.issued_at,
-                    Source::User,
+            // The first version reads as a quotation without versions does.
+            let (step, key, text, href) = if version == 1 {
+                (
+                    "issued".to_owned(),
                     "sales-quotation.issued",
                     format!(
                         "Quotation {number} issued, valid until {}",
                         issuance.valid_until
                     ),
+                    if self.version == 1 {
+                        format!("/v1/sales/quotations/{}/pdf", self.id)
+                    } else {
+                        format!("/v1/sales/quotations/{}/versions/1/pdf", self.id)
+                    },
                 )
-                .by(
-                    Some(&issuance.issued_by),
-                    issuance.issued_by_name.as_deref(),
+            } else {
+                (
+                    format!("issued:{version}"),
+                    "sales-quotation.version-issued",
+                    format!(
+                        "Version {version} of quotation {number} issued, valid until {}",
+                        issuance.valid_until
+                    ),
+                    format!("/v1/sales/quotations/{}/versions/{version}/pdf", self.id),
                 )
-                .param("number", number)
-                .param("valid_until", &issuance.valid_until)
-                .attach(Attachment {
-                    name: format!("{number}.pdf"),
-                    media_type: "application/pdf".to_owned(),
-                    href: Some(format!("/v1/sales/quotations/{}/pdf", self.id)),
-                    document_id: None,
-                }),
+            };
+            timeline.entries.push(
+                Entry::new(&record, &step, &issuance.issued_at, Source::User, key, text)
+                    .by(
+                        Some(&issuance.issued_by),
+                        issuance.issued_by_name.as_deref(),
+                    )
+                    .param("number", number)
+                    .param("valid_until", &issuance.valid_until)
+                    .param("version", version.to_string())
+                    .attach(Attachment {
+                        name: format!("{number}.pdf"),
+                        media_type: "application/pdf".to_owned(),
+                        href: Some(href),
+                        document_id: None,
+                    }),
             );
         }
         if let Some(decision) = &self.decision {
@@ -247,15 +398,9 @@ impl SavedQuotation {
     /// snapshot and its letterhead are frozen, so every read renders the same bytes.
     pub(crate) fn document(&self, letterhead: Option<&Letterhead>) -> Option<(&str, Vec<u8>)> {
         let issuance = self.issuance.as_ref()?;
-        let heading = Heading::quotation(
-            &issuance.quotation_number,
-            &issuance.issued_at,
-            &issuance.valid_until,
-            &self.offer,
-        );
         Some((
             &issuance.quotation_number,
-            render_document(&heading, &self.offer, letterhead),
+            print(issuance, &self.offer, self.version, letterhead),
         ))
     }
 
@@ -277,6 +422,8 @@ impl SavedQuotation {
                 updated_at: self.created_at.clone(),
                 created_at: self.created_at,
                 offer: self.original_offer,
+                version: 1,
+                draft: None,
                 issuance: None,
                 decision: None,
                 conversion: None,
@@ -285,6 +432,9 @@ impl SavedQuotation {
         })
     }
 }
+
+/// Where replaced versions are kept, so lists of quotations stay small.
+const ARCHIVE: &str = "quotation_versions";
 
 pub(super) async fn open(
     db: &Database,
@@ -324,6 +474,17 @@ pub(super) async fn open(
                 .keys(doc! {
                     "tenant_id": 1, "organization_id": 1, "offer.lines.sku": 1, "updated_at": -1,
                 })
+                .build(),
+        )
+        .await?;
+    super::calculation::open(db).await?;
+    db.collection::<ArchivedVersion>(ARCHIVE)
+        .create_index(
+            IndexModel::builder()
+                .keys(
+                    doc! { "tenant_id": 1, "organization_id": 1, "quotation_id": 1, "version": 1 },
+                )
+                .options(IndexOptions::builder().unique(true).build())
                 .build(),
         )
         .await?;
@@ -368,6 +529,16 @@ impl Store {
         self.quotations.find_one(filter(scope, id)).await
     }
 
+    pub(crate) async fn quotation_by_number(
+        &self,
+        scope: Scope,
+        number: &str,
+    ) -> Result<Option<SavedQuotation>, Error> {
+        let mut filter = scoped(scope);
+        filter.insert("issuance.quotation_number", number);
+        self.quotations.find_one(filter).await
+    }
+
     pub(crate) async fn insert_quotation(
         &self,
         scope: Scope,
@@ -389,6 +560,9 @@ impl Store {
             original_input: input.clone(),
             original_offer: offer.clone(),
             offer,
+            version: 1,
+            draft: None,
+            history: Vec::new(),
             issuance: None,
             decision: None,
             conversion: None,
@@ -457,7 +631,13 @@ impl Store {
                 );
             }
             Some(NumberFilter::Pending(Pending::Issue)) => {
-                filter.insert("issuance", doc! { "$exists": false });
+                filter.insert(
+                    "$or",
+                    vec![
+                        doc! { "issuance": { "$exists": false } },
+                        doc! { "draft": { "$exists": true } },
+                    ],
+                );
             }
             Some(NumberFilter::Pending(Pending::Answer)) => {
                 filter.insert("issuance", doc! { "$exists": true });
@@ -534,25 +714,119 @@ impl Store {
         revision: u32,
         offer: Offer,
     ) -> Result<Change<Quotation>, Error> {
-        let mut filter = revision_filter(scope, id, revision);
-        filter.insert("issuance", doc! { "$exists": false });
         let now = OffsetDateTime::now_utc();
-        self.change_quotation(filter, doc! { "offer": document(&offer)? }, revision, now)
+        // The revision tells whether the first draft or the next version is written.
+        let field = match self.get_quotation(scope, id).await? {
+            None => return Ok(Change::Missing),
+            Some(saved) if !saved.can_edit(revision) => return Ok(Change::Conflict),
+            Some(saved) if saved.draft.is_some() => "draft.offer",
+            Some(_) => "offer",
+        };
+        let fields = doc! { (field): document(&offer)? };
+        self.change_quotation(
+            revision_filter(scope, id, revision),
+            (fields, Document::new()),
+            revision,
+            now,
+        )
+        .await
+    }
+
+    /// Starts the next version as a copy of the one issued last. The issued one stays the
+    /// valid offer until the next is issued.
+    pub(crate) async fn start_version(
+        &self,
+        scope: Scope,
+        id: Uuid,
+        revision: u32,
+    ) -> Result<Change<Quotation>, Error> {
+        let Some(saved) = self.get_quotation(scope, id).await? else {
+            return Ok(Change::Missing);
+        };
+        let now = OffsetDateTime::now_utc();
+        if saved.revision != revision
+            || saved.working().is_some()
+            || saved.status(now)? == Status::Accepted
+        {
+            return Ok(Change::Conflict);
+        }
+        let version = next_revision(saved.version)?;
+        let draft = DraftVersion {
+            version,
+            offer: saved.offer.clone(),
+            created_at: timestamp(now)?,
+            created_by: scope.actor.to_string(),
+        };
+        self.copy_calculation(scope, id, (saved.version, version), now)
+            .await?;
+        self.change_quotation(
+            revision_filter(scope, id, revision),
+            (doc! { "draft": document(&draft)? }, Document::new()),
+            revision,
+            now,
+        )
+        .await
+    }
+
+    /// Drops the next version while it is a draft, with its calculation.
+    pub(crate) async fn discard_version(
+        &self,
+        scope: Scope,
+        id: Uuid,
+        revision: u32,
+    ) -> Result<Change<Quotation>, Error> {
+        let Some(saved) = self.get_quotation(scope, id).await? else {
+            return Ok(Change::Missing);
+        };
+        let Some(draft) = saved.draft.as_ref().filter(|_| saved.revision == revision) else {
+            return Ok(Change::Conflict);
+        };
+        let changed = self
+            .change_quotation(
+                revision_filter(scope, id, revision),
+                (Document::new(), doc! { "draft": "" }),
+                revision,
+                OffsetDateTime::now_utc(),
+            )
+            .await?;
+        if matches!(changed, Change::Saved(_)) {
+            self.drop_calculation(scope, id, draft.version).await?;
+        }
+        Ok(changed)
+    }
+
+    /// A replaced version as it was issued.
+    pub(crate) async fn archived_version(
+        &self,
+        scope: Scope,
+        id: Uuid,
+        version: u32,
+    ) -> Result<Option<ArchivedVersion>, Error> {
+        let mut filter = scoped(scope);
+        filter.insert("quotation_id", id.to_string());
+        filter.insert("version", i64::from(version));
+        self.db
+            .collection::<ArchivedVersion>(ARCHIVE)
+            .find_one(filter)
             .await
     }
 
     async fn change_quotation(
         &self,
         filter: Document,
-        mut fields: Document,
+        (mut fields, dropped): (Document, Document),
         revision: u32,
         now: OffsetDateTime,
     ) -> Result<Change<Quotation>, Error> {
         fields.insert("updated_at", timestamp(now)?);
         fields.insert("revision", i64::from(next_revision(revision)?));
+        let mut update = doc! { "$set": fields };
+        if !dropped.is_empty() {
+            update.insert("$unset", dropped);
+        }
         match self
             .quotations
-            .find_one_and_update(filter, doc! { "$set": fields })
+            .find_one_and_update(filter, update)
             .return_document(ReturnDocument::After)
             .await?
         {
@@ -588,15 +862,29 @@ impl Store {
             recorded_by_name: actor_name.map(str::to_owned),
             revision: next_revision(revision)?,
         };
+        // The customer takes the issued version: a next one that was being written is void.
+        // After a refusal it is often the answer, so it stays.
+        let draft = saved
+            .draft
+            .as_ref()
+            .filter(|_| outcome == Decision::Accepted)
+            .map(|draft| draft.version);
+        let mut dropped = Document::new();
+        if draft.is_some() {
+            dropped.insert("draft", "");
+        }
         let change = self
             .change_quotation(
                 revision_filter(scope, id, revision),
-                doc! { "decision": document(&decision)? },
+                (doc! { "decision": document(&decision)? }, dropped),
                 revision,
                 now,
             )
             .await?;
         if !matches!(change, Change::Conflict) {
+            if let Some(version) = draft {
+                self.drop_calculation(scope, id, version).await?;
+            }
             return Ok(change);
         }
         // A concurrent identical command may have won; report its result.
@@ -621,6 +909,12 @@ impl Store {
         };
         if !saved.can_edit(revision) {
             return Ok(Change::Conflict);
+        }
+        if saved
+            .working()
+            .is_none_or(|(_, offer)| offer.lines().is_empty())
+        {
+            return Ok(Change::Rejected);
         }
         self.quotation_sequences
             .update_one(
@@ -671,18 +965,66 @@ impl Store {
         if !saved.can_edit(revision) || valid_until <= now {
             return Ok(Change::Conflict);
         }
-        let sequence = self
-            .quotation_sequences
-            .find_one_and_update(
-                doc! { "_id": scoped(scope), "last": { "$gte": 0_i64, "$lt": i64::MAX } },
-                doc! { "$inc": { "last": 1_i64 } },
-            )
-            .return_document(ReturnDocument::After)
-            .session(&mut *session)
-            .await?
-            .ok_or_else(|| Error::custom("Sales quotation sequence missing or exhausted"))?;
+        let mut fields = Document::new();
+        let mut update = Document::new();
+        // A later version keeps the number and puts the one before away as it was issued.
+        let (version, number, replaces) = match (&saved.draft, &saved.issuance) {
+            (Some(draft), Some(issuance)) => {
+                let replaced = ArchivedVersion {
+                    tenant_id: saved.tenant_id.clone(),
+                    organization_id: saved.organization_id.clone(),
+                    quotation_id: id,
+                    version: saved.version,
+                    offer: saved.offer.clone(),
+                    issuance: issuance.clone(),
+                    decision: saved.decision.clone(),
+                };
+                self.db
+                    .collection::<ArchivedVersion>(ARCHIVE)
+                    .insert_one(&replaced)
+                    .session(&mut *session)
+                    .await?;
+                let summary = ReplacedVersion {
+                    version: saved.version,
+                    total: *saved.offer.total_amount(),
+                    issuance: issuance.clone(),
+                    decision: saved.decision.clone(),
+                };
+                fields.insert("offer", document(&draft.offer)?);
+                fields.insert("version", i64::from(draft.version));
+                update.insert("$unset", doc! { "draft": "", "decision": "" });
+                update.insert("$push", doc! { "history": document(&summary)? });
+                let replaces = Replaced {
+                    version: saved.version,
+                    issued_at: issuance.issued_at.clone(),
+                };
+                (
+                    draft.version,
+                    issuance.quotation_number.clone(),
+                    Some(replaces),
+                )
+            }
+            _ => {
+                let sequence = self
+                    .quotation_sequences
+                    .find_one_and_update(
+                        doc! { "_id": scoped(scope), "last": { "$gte": 0_i64, "$lt": i64::MAX } },
+                        doc! { "$inc": { "last": 1_i64 } },
+                    )
+                    .return_document(ReturnDocument::After)
+                    .session(&mut *session)
+                    .await?
+                    .ok_or_else(|| {
+                        Error::custom("Sales quotation sequence missing or exhausted")
+                    })?;
+                (saved.version, format!("SQ-{:08}", sequence.last), None)
+            }
+        };
+        self.freeze_calculation(session, scope, id, version, now)
+            .await?;
         let issuance = Issuance {
-            quotation_number: format!("SQ-{:08}", sequence.last),
+            quotation_number: number,
+            replaces,
             issued_at: timestamp(now)?,
             issued_by: scope.actor.to_string(),
             issued_by_name: actor_name.map(str::to_owned),
@@ -690,10 +1032,16 @@ impl Store {
             issued_revision: next_revision(revision)?,
             letterhead_revision: letterhead,
         };
-        let saved = self.quotations.find_one_and_update(revision_filter(scope, id, revision),
-            doc! { "$set": { "issuance": document(&issuance)?,
-                "revision": i64::from(issuance.issued_revision), "updated_at": &issuance.issued_at } },
-        ).return_document(ReturnDocument::After).session(session).await?
+        fields.insert("issuance", document(&issuance)?);
+        fields.insert("revision", i64::from(issuance.issued_revision));
+        fields.insert("updated_at", &issuance.issued_at);
+        update.insert("$set", fields);
+        let saved = self
+            .quotations
+            .find_one_and_update(revision_filter(scope, id, revision), update)
+            .return_document(ReturnDocument::After)
+            .session(session)
+            .await?
             .ok_or_else(|| Error::custom("Sales quotation changed during issuance"))?;
         Ok(Change::Saved(saved.view(now)?))
     }
@@ -914,6 +1262,7 @@ mod tests {
             valid_until: "2026-12-31T23:00:00Z".into(),
             issued_revision: 2,
             letterhead_revision: None,
+            replaces: None,
         });
         saved.decision = Some(CustomerDecision {
             outcome: Decision::Accepted,

@@ -408,7 +408,7 @@ def main():
     for pdf in (document(path), document(f"{ORDERS}/{order['id']}")):
         assert f"({MACHINE} {lines[0]['article_version']['label']})".encode() in pdf
         german = nets[2].replace(".", ",")
-        assert b"(je 100 EA)" in pdf and f"({german} EUR)".encode() in pdf
+        assert b"(je 100 Stk.)" in pdf and f"({german} EUR)".encode() in pdf
 
     # 3. What is missing: no machine in stock, a few spare parts and screws at most. The screws
     # are counted in EA, not in their price basis.

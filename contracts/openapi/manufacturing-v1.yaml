@@ -1630,6 +1630,7 @@ components:
             identifier: { type: string }
             name: { type: string }
             source: { type: string, enum: [authored, seeded] }
+            draft: { type: boolean, const: true, description: Present when the revision is not released yet }
         quantity: { type: string }
         unit: { type: string, const: EA }
         as_of: { type: string, format: date }

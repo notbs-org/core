@@ -16,13 +16,14 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub(crate) mod calculation;
 pub(crate) mod directory;
 pub(crate) mod invoice;
 pub(crate) mod invoice_export;
 mod letterhead;
 pub(crate) mod partial;
 mod quotation;
-pub(crate) use quotation::{NumberFilter, Pending};
+pub(crate) use quotation::{NumberFilter, Pending, SavedQuotation};
 pub(crate) mod timeline;
 
 /// Orders written since multi-line orders keep their state in `draft`.
@@ -391,7 +392,8 @@ impl SavedOrder {
                 .filter(|line| {
                     input.service_line_ids.contains(&line.id) && input.rate(line.id).is_none()
                 })
-                .map(|line| line.sku().to_owned()),
+                .filter_map(|line| line.article())
+                .map(str::to_owned),
         );
         skus.sort_unstable();
         skus.dedup();

@@ -146,6 +146,33 @@ fn table_head(pages: &mut Document, language: Language) {
     pages.y = y - 20.0;
 }
 
+/// `2.5 KG` as the supplier reads it: unchanged in English, `2,5 kg` in German, with the short
+/// or the standard name of the unit.
+fn quantity(language: Language, text: &str) -> String {
+    let Some((value, unit)) = text
+        .rsplit_once(' ')
+        .filter(|_| language == Language::German)
+    else {
+        return text.to_owned();
+    };
+    let name = match unit {
+        "EA" => "Stk.",
+        "H" => "Std.",
+        "G" => "g",
+        "KG" => "kg",
+        "T" => "t",
+        "MM" => "mm",
+        "CM" => "cm",
+        "M" => "m",
+        "M2" => "m²",
+        "M3" => "m³",
+        "ML" => "ml",
+        "L" => "l",
+        other => nabs_values::StandardUnit::find(other).map_or(other, |unit| unit.name("de")),
+    };
+    format!("{} {name}", value.replace('.', ","))
+}
+
 fn row(pages: &mut Document, language: Language, position: usize, line: &PrintLine) {
     let mut references = line.references.clone();
     if let Some(number) = &line.supplier_number {
@@ -177,12 +204,18 @@ fn row(pages: &mut Document, language: Language, position: usize, line: &PrintLi
         let basis = format!(
             "{} {}",
             language.say("per", "je"),
-            language.say(basis, &basis.replace('.', ","))
+            quantity(language, basis)
         );
         pages.right(REGULAR, 7.5, UNIT_PRICE, y - 10.0, &basis);
     }
     pages.grey(false);
-    pages.right(REGULAR, 9.0, QUANTITY, y, &line.quantity);
+    pages.right(
+        REGULAR,
+        9.0,
+        QUANTITY,
+        y,
+        &quantity(language, &line.quantity),
+    );
     pages.right(
         REGULAR,
         9.0,
@@ -313,6 +346,19 @@ pub(crate) fn render(order: &PurchaseOrder, letterhead: Option<&Letterhead>) -> 
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn german_orders_name_units_in_german() {
+        for (text, german) in [
+            ("3 EA", "3 Stk."),
+            ("2.5 KG", "2,5 kg"),
+            ("4 CASE", "4 Karton"),
+            ("1 SYN-DRUM", "1 SYN-DRUM"),
+        ] {
+            assert_eq!(quantity(Language::German, text), german);
+            assert_eq!(quantity(Language::English, text), text);
+        }
+    }
 
     #[test]
     fn a_line_prints_the_ordered_version_next_to_the_sku() {

@@ -94,6 +94,7 @@ async fn change(
             .collect();
         let wanted: Vec<catalog::Wanted> = new_lines
             .iter()
+            .filter(|line| !line.sku.is_empty())
             .map(|line| (line.sku.as_str(), line.product_revision.as_deref()))
             .chain(requantified.iter().map(|sku| (sku.as_str(), None)))
             .collect();

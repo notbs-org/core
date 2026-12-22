@@ -438,7 +438,7 @@ paths:
         default: { $ref: '#/components/responses/QuotationFailure' }
     put:
       operationId: updateSalesQuotationDraft
-      description: Requires sales.quotation.draft.write and upstream customer and product read grants. Replaces the offer and resolves fresh snapshots at the expected draft revision.
+      description: Requires sales.quotation.draft.write and upstream customer and product read grants. Replaces the offer of the draft, or of the next version of an issued quotation, and resolves fresh snapshots at the expected revision.
       requestBody:
         required: true
         content:
@@ -472,7 +472,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: issueSalesQuotation
-      description: Requires sales.quotation.issue. Freezes the draft, assigns a number and records the exclusive validity deadline (must be in the future, else 422). Also reads the Master Data company profile with the caller's credentials (master-data.company-profile.read) and records its revision as `letterhead_revision`; without a profile the quotation is issued without letterhead. Does not deliver the quotation; the printable document is available from `/pdf` afterwards.
+      description: Requires sales.quotation.issue. Freezes the draft with its calculation, assigns a number (a later version keeps it and replaces the one before) and records the exclusive validity deadline (must be in the future, else 422). Also reads the Master Data company profile with the caller's credentials (master-data.company-profile.read) and records its revision as `letterhead_revision`; without a profile the quotation is issued without letterhead. Does not deliver the quotation; the printable document is available from `/pdf` afterwards.
       requestBody:
         required: true
         content:
@@ -482,7 +482,7 @@ paths:
         '200': { $ref: '#/components/responses/Quotation' }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '409': { $ref: '#/components/responses/QuotationConflict' }
-        '422': { description: Validity instant is malformed or is not in the future }
+        '422': { description: 'Validity instant is malformed or not in the future, or the offer has no lines' }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/accept:
     parameters:
@@ -491,7 +491,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: acceptSalesQuotation
-      description: Requires sales.quotation.record-decision. Records customer acceptance of the effective issued revision. The same actor repeating the same decision with the same expected revision gets the current quotation again (200).
+      description: Requires sales.quotation.record-decision. Records customer acceptance of the version issued last. A next version that is still a draft is dropped. The same actor repeating the same decision with the same expected revision gets the current quotation again (200).
       requestBody: { $ref: '#/components/requestBodies/QuotationDecision' }
       responses:
         '200': { $ref: '#/components/responses/Quotation' }
@@ -533,6 +533,258 @@ paths:
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '409': { description: 'Stale revision, invalid state, reused order ID or non-matching conversion retry' }
         '422': { description: 'The delivery date is in the past' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    get:
+      operationId: listSalesQuotationVersions
+      description: Requires sales.quotation.read. Every version of the quotation, the newest first. A quotation that was issued once has version 1 only.
+      responses:
+        '200': { description: The versions, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/QuotationVersionSummary' } } } } } } }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+    post:
+      operationId: startSalesQuotationVersion
+      description: >-
+        Requires sales.quotation.draft.write. Starts the next version of an issued, expired or declined quotation as a copy of it, with its
+        calculation. PUT /v1/sales/quotations/{id} then changes the copy, and issue replaces the
+        version before under the same number. Until then that one stays the valid offer. An accepted
+        quotation takes no new version, and only one is written at a time (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [expected_revision], properties: { expected_revision: { type: integer, minimum: 1, maximum: 4294967295 } } }
+      responses:
+        '201': { $ref: '#/components/responses/Quotation' }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
+        '409': { $ref: '#/components/responses/QuotationConflict' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/draft-version/discard:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    post:
+      operationId: discardSalesQuotationVersion
+      description: Requires sales.quotation.draft.write. Drops the next version before it is issued, with its calculation. The version issued last stays as it is.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [expected_revision], properties: { expected_revision: { type: integer, minimum: 1, maximum: 4294967295 } } }
+      responses:
+        '200': { $ref: '#/components/responses/Quotation' }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
+        '409': { $ref: '#/components/responses/QuotationConflict' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/versions/{version}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      operationId: getSalesQuotationVersion
+      description: Requires sales.quotation.read. One version with its offer and what it changed for the customer since the version before. Internal reasons are part of the calculation only.
+      responses:
+        '200': { description: The version, content: { application/json: { schema: { $ref: '#/components/schemas/QuotationVersion' } } } }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/versions/{version}/pdf:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      operationId: getSalesQuotationVersionPdf
+      description: Requires sales.quotation.read. The document of an issued version as the customer got it, also after a later one replaced it. From version 2 on it prints the version and the one it replaces.
+      responses:
+        '200':
+          description: The quotation document
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="SQ-[0-9]+-v[0-9]+\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
+        '409': { description: The version is still a draft }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    get:
+      operationId: getSalesCalculation
+      description: Requires sales.calculation.read. The internal calculation of a version; no other operation, event, document or search shows it or says that it exists. 404 for a quotation without one.
+      parameters:
+        - { name: version, in: query, description: 'Omitted, the version that is written now, else the one issued last.', schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { $ref: '#/components/responses/Calculation' }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+    put:
+      operationId: saveSalesCalculation
+      description: >-
+        Requires sales.calculation.write; new lines are read with the caller's credentials
+        (master-data.article.read; manufacturing.plan.read for bills of materials,
+        manufacturing.bom-revision.draft for drafts of them). Saves the calculation of the version that is written now and computes every
+        figure. A line with a known ID and the same article keeps the prices it was calculated
+        with; recalculate takes the current ones. The offer does not change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [expected_revision, calculation], properties: { expected_revision: { type: integer, minimum: 0, maximum: 4294967295, description: 0 for the first calculation }, calculation: { $ref: '#/components/schemas/CalculationInput' } } }
+      responses:
+        '200': { $ref: '#/components/responses/Calculation' }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        '409': { description: The calculation or quotation was changed meanwhile or this version is already issued }
+        '403':
+          description: Missing grant, or an article or bill of materials that may not be read (sales-calculation-source-forbidden names it in `sku`)
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
+        '422':
+          description: An invalid line, or an article or bill of materials that does not exist (sales-calculation-source-unknown names it in `sku`)
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/price-changes:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    get:
+      operationId: checkSalesCalculationPrices
+      description: Requires sales.calculation.read and read access to the articles and bills of materials. What recalculate would change now, without changing anything.
+      responses:
+        '200': { description: What differs, content: { application/json: { schema: { $ref: '#/components/schemas/CalculationChanges' } } } }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        '403':
+          description: Missing grant, or an article or bill of materials that may not be read (sales-calculation-source-forbidden names it in `sku`)
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
+        '422':
+          description: An invalid line, or an article or bill of materials that does not exist (sales-calculation-source-unknown names it in `sku`)
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/changes:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    get:
+      operationId: getSalesCalculationChanges
+      description: Requires sales.calculation.read. Why the price of a version differs from the version before. 404 when one of the two has no calculation.
+      parameters:
+        - { name: version, in: query, description: 'Omitted, the version that is written now, else the one issued last.', schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { description: What differs, content: { application/json: { schema: { $ref: '#/components/schemas/CalculationChanges' } } } }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/suggestions:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    get:
+      operationId: suggestSalesCalculationLines
+      description: Requires sales.calculation.read. What similar earlier calculations had that this one lacks, and hours the same work took there, each with the quotation it is from. Nothing is estimated and nothing is written.
+      responses:
+        '200': { description: Up to 12 suggestions, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, maxItems: 12, items: { $ref: '#/components/schemas/CalculationSuggestion' } } } } } } }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/recalculate:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    post:
+      operationId: recalculateSalesCalculation
+      description: Requires sales.calculation.write and read access to the articles and bills of materials. Takes the current prices of every line and computes again. Overridden rates stay.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [expected_revision], properties: { expected_revision: { type: integer, minimum: 1, maximum: 4294967295 } } }
+      responses:
+        '200': { $ref: '#/components/responses/Calculation' }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        '409': { description: The calculation or quotation was changed meanwhile or this version is already issued }
+        '403':
+          description: Missing grant, or an article or bill of materials that may not be read (sales-calculation-source-forbidden names it in `sku`)
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
+        '422':
+          description: An invalid line, or an article or bill of materials that does not exist (sales-calculation-source-unknown names it in `sku`)
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/offer:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    post:
+      operationId: writeSalesOfferFromCalculation
+      description: >-
+        Requires sales.calculation.read and sales.quotation.draft.write. Replaces the lines of the version that is written
+        now with one line per package: its title, text and price, one EA of its article or a flat
+        rate. A package without a text keeps the text its line already has. Document discount,
+        delivery date and subject stay. No article price changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [expected_revision, expected_quotation_revision], properties: { expected_revision: { type: integer, minimum: 1, maximum: 4294967295, description: The revision of the calculation }, expected_quotation_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' } } }
+      responses:
+        '200': { $ref: '#/components/responses/Quotation' }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        '409': { description: The calculation or quotation was changed meanwhile or this version is already issued }
+        '422': { description: 'A package has no price (sales-calculation-incomplete), or a line cannot be quoted' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/copy:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    post:
+      operationId: copySalesCalculation
+      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Starts a quotation for any customer with a copy of this calculation, at the prices it was made with. Its offer is empty until it is written from the calculation. An exact retry returns 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [quotation_id, customer_id], properties: { quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new quotation }, customer_id: { $ref: '#/components/schemas/DirectoryUuid' }, version: { type: integer, minimum: 1 } } }
+      responses:
+        '201': { $ref: '#/components/responses/Quotation' }
+        '200': { $ref: '#/components/responses/Quotation' }
+        '404': { description: No such quotation or calculation in the authorized scope }
+        '409': { description: The ID belongs to another quotation }
+        '422': { $ref: '#/components/responses/QuotationRefused' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/pdf:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    get:
+      operationId: getSalesCalculationPdf
+      description: Requires sales.calculation.read. The calculation on paper, marked as internal and without letterhead.
+      parameters:
+        - { name: version, in: query, description: 'Omitted, the version that is written now, else the one issued last.', schema: { type: integer, minimum: 1 } }
+        - { name: language, in: query, schema: { enum: [de, en], default: de } }
+      responses:
+        '200':
+          description: The internal document
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="[A-Za-z0-9-]+-intern\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '404': { description: No such quotation or calculation in the authorized scope }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/pdf:
     parameters:
@@ -1353,6 +1605,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Quotation' }
+    Calculation:
+      description: The internal calculation with every figure
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Calculation' }
     QuotationMissing: { description: No matching quotation in the authorized scope }
     QuotationConflict: { description: Stale revision or lifecycle transition not permitted }
     QuotationExpired: { description: The issued quotation is past valid_until and can no longer be accepted or declined }
@@ -1572,10 +1829,10 @@ components:
           minItems: 1
           items:
             type: object
-            required: [line_id, sku, name, quantity, unit_price, discount_percent, order_discount, net, vat_percent]
+            required: [line_id, name, quantity, unit_price, discount_percent, order_discount, net, vat_percent]
             properties:
               line_id: { $ref: '#/components/schemas/DirectoryUuid' }
-              sku: { type: string }
+              sku: { type: string, description: Absent for a free line. }
               name: { type: string }
               quantity: { $ref: '#/components/schemas/LineQuantity' }
               unit_price: { $ref: '#/components/schemas/QuotationUnitPrice' }
@@ -1691,12 +1948,28 @@ components:
         - $ref: '#/components/schemas/UnitPrice'
         - properties:
             amount: { not: { pattern: '^-' } }
+    LineTitle:
+      description: Trimmed text in one line, without control characters.
+      type: string
+      minLength: 1
+      maxLength: 120
     QuotationLineInput:
       type: object
       additionalProperties: false
-      required: [sku, quantity]
+      required: [quantity]
+      anyOf:
+        - required: [sku]
+        - required: [title, unit_price]
       properties:
-        sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
+        sku:
+          description: >-
+            The article. Omitted for a free line, a service of the project (H or LS) that needs its
+            own title and unit_price. It is billed like a service article, at the standard VAT rate.
+          type: string
+          pattern: '^[A-Z0-9-]{1,32}(?![\s\S])'
+        title:
+          description: Replaces the article's name on this line.
+          $ref: '#/components/schemas/LineTitle'
         product_revision:
           description: >-
             The Manufacturing product revision of the article. Omitted, the line names a Master
@@ -1748,9 +2021,8 @@ components:
       properties:
         customer_id: { $ref: '#/components/schemas/DirectoryUuid' }
         lines:
-          description: 1 to 50 lines in this order. The same article may appear on several lines.
+          description: Up to 50 lines in this order. The same article may appear on several lines. A draft may be empty, to be filled later or written from its calculation; it cannot be issued (422).
           type: array
-          minItems: 1
           maxItems: 50
           items: { $ref: '#/components/schemas/QuotationLineInput' }
         discount_percent:
@@ -1759,6 +2031,11 @@ components:
         delivery_date:
           description: The delivery date the customer asked for, today or later. Printed on the quotation; the order converted from it keeps this date unless the conversion names another or the date has passed.
           $ref: '#/components/schemas/DeliveryDate'
+        subject:
+          description: What the quotation is about, printed below its title. One line without control characters.
+          type: string
+          minLength: 1
+          maxLength: 80
     OfferedArticleVersion:
       description: Master Data release when the goods line was priced. Retained on conversion and quantity changes. Absent for services, Manufacturing revisions and older lines.
       type: object
@@ -1770,10 +2047,10 @@ components:
       example: { article_id: 'bc8d3c28-4953-410f-af87-d06e3cdab042', version_id: 'da79df37-5119-4bf8-a911-bbb2626170e0', label: v1.2 }
     QuotationLine:
       type: object
-      required: [id, sku, name, quantity, unit_price, net]
+      required: [id, name, quantity, unit_price, net]
       properties:
         id: { type: string, format: uuid }
-        sku: { type: string }
+        sku: { type: string, description: Absent for a free line. }
         product_revision: { type: string, description: Absent for a Master Data article sold without a Manufacturing product revision. }
         article_version: { $ref: '#/components/schemas/OfferedArticleVersion' }
         name: { type: string }
@@ -1789,16 +2066,18 @@ components:
         manual_price:
           description: The price was entered for this line instead of taken from the catalog. Absent means false.
           type: boolean
+        own_title:
+          description: The name was entered for this line instead of taken from the article. Absent means false.
+          type: boolean
         text: { $ref: '#/components/schemas/FormattedText' }
     QuotationOffer:
-      description: 'One customer, one currency and 1 to 50 priced lines. Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. Quotations stored with a single line read in this shape with subtotal = total.'
+      description: 'One customer, one currency and up to 50 priced lines (at least one once issued). Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. Quotations stored with a single line read in this shape with subtotal = total.'
       type: object
       required: [customer, lines, currency, subtotal, total]
       properties:
         customer: { $ref: '#/components/schemas/CommercialSnapshot/properties/customer' }
         lines:
           type: array
-          minItems: 1
           maxItems: 50
           items: { $ref: '#/components/schemas/QuotationLine' }
         currency:
@@ -1817,6 +2096,11 @@ components:
         delivery_date:
           description: The delivery date the customer asked for in the quotation; absent when none was given.
           $ref: '#/components/schemas/DeliveryDate'
+        subject:
+          description: What the quotation is about; absent when none was given.
+          type: string
+          minLength: 1
+          maxLength: 80
     CreateQuotation:
       type: object
       additionalProperties: false
@@ -1862,14 +2146,25 @@ components:
         accepted_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
     Quotation:
       type: object
-      required: [id, revision, status, created_at, updated_at, offer]
+      required: [id, revision, status, created_at, updated_at, offer, version]
       properties:
         id: { $ref: '#/components/schemas/DirectoryUuid' }
         revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         status: { enum: [draft, issued, accepted, declined, expired] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-        offer: { $ref: '#/components/schemas/QuotationOffer' }
+        offer: { $ref: '#/components/schemas/QuotationOffer', description: 'The offer of `version`: the first draft, then the version issued last. It is the one that can be accepted and converted.' }
+        version: { type: integer, minimum: 1 }
+        draft:
+          description: The next version while it is written. Absent otherwise.
+          type: object
+          required: [version, offer, created_at, created_by]
+          properties:
+            version: { type: integer, minimum: 2 }
+            offer: { $ref: '#/components/schemas/QuotationOffer' }
+            created_at: { type: string, format: date-time }
+            created_by: { $ref: '#/components/schemas/DirectoryUuid' }
+        replaces: { $ref: '#/components/schemas/ReplacedVersion' }
         quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
         tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags', description: On reads, absent in command responses. }
         issued_at: { type: string, format: date-time }
@@ -1895,6 +2190,259 @@ components:
             converted_at: { type: string, format: date-time }
             converted_by: { $ref: '#/components/schemas/DirectoryUuid' }
             converted_by_name: { $ref: '#/components/schemas/ActorName' }
+    ReplacedVersion:
+      description: The issued version this one replaces; absent for the first version.
+      type: object
+      required: [version, issued_at]
+      properties:
+        version: { type: integer, minimum: 1 }
+        issued_at: { type: string, format: date-time }
+    QuotationVersionSummary:
+      type: object
+      required: [version, status, total]
+      properties:
+        version: { type: integer, minimum: 1 }
+        status: { enum: [draft, issued, accepted, declined, expired, replaced] }
+        total: { $ref: '#/components/schemas/Money' }
+        quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
+        issued_at: { type: string, format: date-time }
+        issued_by: { $ref: '#/components/schemas/DirectoryUuid' }
+        issued_by_name: { $ref: '#/components/schemas/ActorName' }
+        issued_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
+        letterhead_revision: { type: integer, minimum: 1 }
+        valid_until: { type: string, format: date-time }
+        replaces: { $ref: '#/components/schemas/ReplacedVersion' }
+        decision: { $ref: '#/components/schemas/Quotation/properties/decision' }
+    QuotationVersion:
+      allOf:
+        - $ref: '#/components/schemas/QuotationVersionSummary'
+        - type: object
+          required: [offer]
+          properties:
+            offer: { $ref: '#/components/schemas/QuotationOffer' }
+            changes:
+              description: What changed for the customer since the version before. Absent for the first version.
+              type: object
+              required: [lines, total_before, total_after]
+              properties:
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    required: [kind, text_changed]
+                    properties:
+                      kind: { $ref: '#/components/schemas/ChangeKind' }
+                      before: { $ref: '#/components/schemas/ChangedLine' }
+                      after: { $ref: '#/components/schemas/ChangedLine' }
+                      text_changed: { type: boolean, description: The name or the text reads differently. }
+                total_before: { $ref: '#/components/schemas/Money' }
+                total_after: { $ref: '#/components/schemas/Money' }
+    ChangeKind: { type: string, enum: [added, removed, changed] }
+    ChangedLine:
+      type: object
+      required: [name, quantity, net]
+      properties:
+        name: { type: string }
+        quantity: { $ref: '#/components/schemas/LineQuantity' }
+        net: { $ref: '#/components/schemas/Money' }
+    CalculationSettings:
+      type: object
+      additionalProperties: false
+      required: [material_markup_percent, reserve_percent, rounding_step]
+      properties:
+        material_markup_percent: { type: string, pattern: '^[0-9]+(\.[0-9]?[1-9])?(?![\s\S])', description: 'Percent on all material, 0 to 1000, at most two decimals.' }
+        reserve_percent: { type: string, pattern: '^[0-9]+(\.[0-9]?[1-9])?(?![\s\S])', description: 'Percent on the subtotal, 0 to 100, at most two decimals.' }
+        rounding_step: { $ref: '#/components/schemas/Money', description: 'Each package price is a multiple of this EUR amount, rounded to the nearest, half-up; a package worth something costs at least one step. 0.00 keeps the cents.' }
+        allocation: { enum: [hours, value], default: hours, description: 'How the costs of the whole project are split over the packages.' }
+    CalculationCostInput:
+      type: object
+      additionalProperties: false
+      required: [id, kind]
+      properties:
+        id: { $ref: '#/components/schemas/DirectoryUuid', description: Chosen by the client and kept. A known line keeps the prices it was calculated with. }
+        kind:
+          enum: [material, labour, other]
+          description: >-
+            material is an article or a bill of materials at its purchase price; labour is H or LS of
+            a service, its purchase price being the cost rate and its sales price the charge rate;
+            other is an amount without markup, such as travel.
+        title: { $ref: '#/components/schemas/LineTitle', description: Required without sku. }
+        sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])', description: The article; not for other. }
+        bom_revision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])', description: 'With sku, material only: the cost of this bill of materials, released or draft.' }
+        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity', description: 'More than 0 and up to 1,000,000; absent for other.' }
+        cost_rate: { $ref: '#/components/schemas/UnitPrice', description: 'EUR; overrides the purchase price or cost rate.' }
+        charge_rate: { $ref: '#/components/schemas/UnitPrice', description: 'EUR, labour only; overrides the charge rate.' }
+        amount: { $ref: '#/components/schemas/Money', description: 'EUR, required for other and only there.' }
+        note: { type: string, minLength: 1, maxLength: 200, description: 'For colleagues, for example where an estimate is from.' }
+    CalculationInput:
+      type: object
+      additionalProperties: false
+      required: [settings]
+      properties:
+        settings: { $ref: '#/components/schemas/CalculationSettings' }
+        packages:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title]
+            properties:
+              id: { $ref: '#/components/schemas/DirectoryUuid' }
+              title: { $ref: '#/components/schemas/LineTitle', description: What the customer reads as the name of the line. }
+              text: { $ref: '#/components/schemas/FormattedText' }
+              sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])', description: The article the package is sold as; without one it is a flat rate. }
+              costs: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/CalculationCostInput' } }
+        shared:
+          description: Costs of the whole project, split over the packages.
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/CalculationCostInput' }
+    CalculationCost:
+      description: A cost line as entered, with the facts it uses and what it comes to.
+      type: object
+      required: [id, kind, name]
+      properties:
+        id: { $ref: '#/components/schemas/DirectoryUuid' }
+        kind: { enum: [material, labour, other] }
+        title: { type: string }
+        sku: { type: string }
+        bom_revision: { type: string }
+        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+        cost_rate: { $ref: '#/components/schemas/UnitPrice' }
+        charge_rate: { $ref: '#/components/schemas/UnitPrice' }
+        amount: { $ref: '#/components/schemas/Money' }
+        note: { type: string }
+        name: { type: string, description: 'The title, else the name of the article.' }
+        source:
+          description: What the article or bill of materials cost when the line was calculated.
+          type: object
+          required: [name, taken_at]
+          properties:
+            name: { type: string }
+            cost_rate: { $ref: '#/components/schemas/UnitPrice' }
+            charge_rate: { $ref: '#/components/schemas/UnitPrice' }
+            draft: { type: boolean, description: The bill of materials is not released yet. Absent means false. }
+            without_supplier: { type: integer, minimum: 1, description: Parts without a preferred supplier; absent when there are none. }
+            without_price: { type: integer, minimum: 1, description: Parts without a purchase price; absent when there are none. }
+            taken_at: { type: string, format: date-time }
+        cost: { $ref: '#/components/schemas/Money', description: Absent when no cost is known. }
+        value: { $ref: '#/components/schemas/Money', description: 'What it adds to the price before markup, reserve and rounding; absent when not known.' }
+    CalculationFigures:
+      description: >-
+        From cost to price, exact cents. For the total, every amount is computed once from the sums
+        and rounded half-up, then split over the packages by largest remainder, so the packages add
+        up to it. price is before_rounding rounded to the step per package.
+      type: object
+      required: [material, markup, hours, labour, other, shared, subtotal, reserve, before_rounding, price]
+      properties:
+        material: { $ref: '#/components/schemas/Money' }
+        markup: { $ref: '#/components/schemas/Money' }
+        hours: { type: string }
+        labour: { $ref: '#/components/schemas/Money' }
+        other: { $ref: '#/components/schemas/Money' }
+        shared: { $ref: '#/components/schemas/Money', description: "The package's part of the project's costs; in the total, all of them, already contained in the amounts above." }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        reserve: { $ref: '#/components/schemas/Money' }
+        before_rounding: { $ref: '#/components/schemas/Money' }
+        price: { $ref: '#/components/schemas/Money' }
+        cost: { $ref: '#/components/schemas/Money', description: Absent as long as the cost of a line is missing. }
+        margin: { $ref: '#/components/schemas/Money', description: price − cost. }
+        margin_percent: { type: string, description: 'The margin in percent of the price, one decimal.' }
+    Calculation:
+      type: object
+      required: [quotation_id, version, revision, updated_at, updated_by, settings, packages, shared, figures, allocated_by]
+      properties:
+        quotation_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        version: { type: integer, minimum: 1, description: The version of the quotation it belongs to. }
+        revision: { type: integer, minimum: 1 }
+        updated_at: { type: string, format: date-time }
+        updated_by: { $ref: '#/components/schemas/DirectoryUuid' }
+        frozen_at: { type: string, format: date-time, description: When its version was issued; nothing changes it after that. }
+        offer:
+          description: The offer of the same version; absent for a replaced version.
+          type: object
+          required: [total, matches]
+          properties:
+            total: { $ref: '#/components/schemas/Money' }
+            matches: { type: boolean, description: The offer has exactly these packages at these prices. }
+        settings: { $ref: '#/components/schemas/CalculationSettings' }
+        packages:
+          type: array
+          items:
+            type: object
+            required: [id, title, costs, figures]
+            properties:
+              id: { $ref: '#/components/schemas/DirectoryUuid' }
+              title: { type: string }
+              text: { $ref: '#/components/schemas/FormattedText' }
+              sku: { type: string }
+              costs: { type: array, items: { $ref: '#/components/schemas/CalculationCost' } }
+              figures: { $ref: '#/components/schemas/CalculationFigures' }
+        shared: { type: array, items: { $ref: '#/components/schemas/CalculationCost' } }
+        figures: { $ref: '#/components/schemas/CalculationFigures' }
+        allocated_by:
+          enum: [hours, value, equal]
+          description: How the project's costs were split in the end. Without any hours in the packages the value decides, without any value every package gets the same.
+        gaps:
+          description: Lines without a price or cost; absent when there are none. A missing price keeps the offer from being written, a missing cost hides the margin.
+          type: array
+          items:
+            type: object
+            required: [cost_id, name, missing]
+            properties:
+              cost_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              name: { type: string }
+              missing: { enum: [cost, price] }
+    CalculationChanges:
+      type: object
+      required: [costs, before, after]
+      properties:
+        since_version: { type: integer, minimum: 1, description: The version compared with; absent for current prices. }
+        costs:
+          type: array
+          items:
+            type: object
+            required: [cost_id, name, kind]
+            properties:
+              cost_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              package: { type: string, description: Absent for costs of the whole project. }
+              name: { type: string }
+              kind: { $ref: '#/components/schemas/ChangeKind' }
+              before: { $ref: '#/components/schemas/CalculationSide' }
+              after: { $ref: '#/components/schemas/CalculationSide' }
+        settings:
+          type: object
+          required: [before, after]
+          properties:
+            before: { $ref: '#/components/schemas/CalculationSettings' }
+            after: { $ref: '#/components/schemas/CalculationSettings' }
+        before: { $ref: '#/components/schemas/CalculationFigures' }
+        after: { $ref: '#/components/schemas/CalculationFigures' }
+    CalculationSide:
+      type: object
+      properties:
+        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+        cost: { $ref: '#/components/schemas/Money' }
+        value: { $ref: '#/components/schemas/Money' }
+    CalculationSuggestion:
+      description: One line of an earlier calculation, exactly as it is there.
+      type: object
+      required: [kind, cost_kind, name, quotation_id, version, customer]
+      properties:
+        kind: { enum: [missing, hours], description: 'missing: a line this calculation lacks. hours: the same work took other hours there.' }
+        cost_id: { $ref: '#/components/schemas/DirectoryUuid', description: The line of this calculation the hours are about. }
+        package_id: { $ref: '#/components/schemas/DirectoryUuid', description: The package of this calculation; absent for costs of the whole project. }
+        cost_kind: { enum: [material, labour, other] }
+        name: { type: string }
+        sku: { type: string }
+        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+        amount: { $ref: '#/components/schemas/Money' }
+        quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The earlier quotation. }
+        version: { type: integer, minimum: 1 }
+        package: { type: string, description: The package it was part of there. }
+        quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
+        customer: { type: string }
     ActorName:
       description: >-
         The actor's display name as their access token gave it when they did the step (name,
@@ -2172,10 +2720,10 @@ components:
       pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\s\S])'
     OrderLine:
       type: object
-      required: [id, sku, name, quantity, unit_price, net]
+      required: [id, name, quantity, unit_price, net]
       properties:
         id: { type: string, format: uuid }
-        sku: { type: string }
+        sku: { type: string, description: Absent for a free line. }
         product_revision: { type: string, description: Absent for a Master Data article sold without a Manufacturing product revision. }
         article_version: { $ref: '#/components/schemas/OfferedArticleVersion' }
         name: { type: string }
@@ -2190,6 +2738,9 @@ components:
           $ref: '#/components/schemas/LineQuantity'
         manual_price:
           description: The price was entered for this line instead of taken from the catalog. Absent means false.
+          type: boolean
+        own_title:
+          description: The name was entered for this line instead of taken from the article. Absent means false.
           type: boolean
         text: { $ref: '#/components/schemas/FormattedText' }
     CommercialSnapshot:

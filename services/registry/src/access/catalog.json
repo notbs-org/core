@@ -14,6 +14,8 @@
     {"id": "sales.quotation.issue", "area": "sales", "label": "Create and issue quotations", "de": "Angebote erstellen und ausstellen"},
     {"id": "sales.quotation.record-decision", "area": "sales", "label": "Record the customer's decision on a quotation", "de": "Entscheidung des Kunden zu einem Angebot erfassen"},
     {"id": "sales.quotation.convert", "area": "sales", "label": "Turn accepted quotations into orders", "de": "Angenommene Angebote in Aufträge umwandeln"},
+    {"id": "sales.calculation.read", "area": "sales", "label": "View internal calculations with hours, cost and margin", "de": "Interne Kalkulationen mit Stunden, Kosten und Marge ansehen"},
+    {"id": "sales.calculation.write", "area": "sales", "label": "Calculate quotations", "de": "Angebote kalkulieren"},
     {"id": "sales.order.read", "area": "sales", "label": "View sales orders", "de": "Aufträge ansehen"},
     {"id": "sales.invoice.read", "area": "sales", "label": "View customer invoices", "de": "Ausgangsrechnungen ansehen"},
     {"id": "sales.invoice.issue", "area": "sales", "label": "Issue invoices for delivered goods", "de": "Rechnungen für gelieferte Ware ausstellen"},
@@ -176,6 +178,14 @@
       "documents.mail.process",
       "manufacturing.assembly-order.read",
       "procurement.purchase-order.read"
+    ]},
+    {"id": "calculation", "name": "Calculation", "de": "Kalkulation", "permissions": [
+      "sales.calculation.read", "sales.calculation.write",
+      "sales.quotation.read", "sales.quotation.draft.write",
+      "master-data.article.read", "master-data.article-image.read", "master-data.classification.read",
+      "master-data.unit.read", "master-data.partner.read", "master-data.tag.read",
+      "manufacturing.plan.read", "manufacturing.bom-revision.draft",
+      "documents.directory.read", "documents.document.read", "documents.version.read"
     ]},
     {"id": "purchasing", "name": "Purchasing", "de": "Einkauf", "permissions": [
       "procurement.manual-draft.read",

@@ -707,8 +707,15 @@ def check_sales_quotations(sales):
     quotation.validate(example["quotation"])
     offer = example["create_quotation"]["offer"]
     line = offer["lines"][0]
-    for lines in ([], [line] * 51):
-        assert not create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": lines}})
+    assert not create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": [line] * 51}})
+    # A draft may start empty; a free line needs a title and its own price.
+    assert create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": []}})
+    free = {"title": "Synthetic loading cell", "quantity": {"value": "1", "unit": "LS"},
+            "unit_price": {"amount": "55200", "currency": "EUR", "per": {"value": "1", "unit": "LS"}}}
+    assert create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": [free]}})
+    for field in ("title", "unit_price"):
+        broken = {key: value for key, value in free.items() if key != field}
+        assert not create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": [broken]}}), field
     assert create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": [line] * 50}})
     article = {key: line[key] for key in ("sku", "quantity")}
     assert create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": [article]}})

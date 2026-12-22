@@ -47,6 +47,8 @@ pub(crate) struct ChangeLine {
     pub discount_percent: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<FormattedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -130,8 +132,9 @@ impl ChangeLine {
                     && self.unit_price.is_none()
                     && self.discount_percent.is_none()
                     && self.text.is_none()
+                    && self.title.is_none()
             }
-            None => self.sku.is_some(),
+            None => self.sku.is_some() || self.title.is_some(),
         }
     }
 
@@ -140,7 +143,8 @@ impl ChangeLine {
             return None;
         }
         Some(LineInput {
-            sku: self.sku.clone()?,
+            sku: self.sku.clone().unwrap_or_default(),
+            title: self.title.clone(),
             product_revision: self.product_revision.clone(),
             quantity: self.quantity.clone(),
             unit_price: self.unit_price.clone(),
@@ -282,7 +286,7 @@ impl Draft {
                 Some(target) => {
                     reduced.push(ReducedQuantity {
                         line_id: line.id,
-                        sku: Some(line.sku().to_owned()),
+                        sku: line.article().map(str::to_owned),
                         name: Some(line.name().to_owned()),
                         from: line.quantity().clone(),
                         to: target.clone(),
