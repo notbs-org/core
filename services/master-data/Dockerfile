@@ -23,10 +23,7 @@ RUN echo "Debian security refresh: ${SECURITY_REFRESH:-unset}" \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/master-data /usr/local/bin/master-data
 # The synthetic seed; `nabsctl demo-data` copies it out and runs it against the owner APIs.
-COPY tools/seed/seed_master_data.py tools/seed/demo_history.py tools/seed/master_data_words.json \
-     tools/seed/master_data_words_de.json tools/seed/demo_structure.py tools/seed/bookstore.py \
-     tools/seed/demo_tags.py tools/seed/demo_images.py \
-     /opt/nabs/seed/
+COPY tools/seed/*.py tools/seed/*.json /opt/nabs/seed/
 COPY tools/seed/images/ /opt/nabs/seed/images/
 # GET /v1/version reports the build; publish passes both (platform#307).
 ARG NABS_BUILD_COMMIT=
