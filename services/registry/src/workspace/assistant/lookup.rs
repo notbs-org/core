@@ -1236,7 +1236,7 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             let text = match table.rows.first() {
-                Some(row) => prices(row, english),
+                Some(row) => prices(row, sees_purchase_prices(&table), english),
                 None => pick(
                     english,
                     format!("There is no article {sku}."),
@@ -1250,7 +1250,8 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::FollowUp));
             };
             let skus: Vec<String> = previous.texts("sku").into_iter().take(100).collect();
-            let sort = if previous.query.tool == "article_prices" {
+            let sort = if previous.query.tool == "article_prices" && sees_purchase_prices(previous)
+            {
                 "purchase_price"
             } else {
                 "sales_price"
@@ -2170,7 +2171,15 @@ fn quantity(value: &Value) -> String {
     )
 }
 
-fn prices(row: &Map<String, Value>, english: bool) -> String {
+/// Master Data leaves the column out for someone who may not see purchase prices.
+fn sees_purchase_prices(table: &Table) -> bool {
+    table
+        .columns
+        .iter()
+        .any(|column| column.key == "purchase_price")
+}
+
+fn prices(row: &Map<String, Value>, sees_purchase_prices: bool, english: bool) -> String {
     let article = label(row);
     let supplier = row.get("supplier").and_then(Value::as_str);
     let mut text = match (row.get("purchase_price"), supplier) {
@@ -2189,6 +2198,11 @@ fn prices(row: &Map<String, Value>, english: bool) -> String {
                 "{article} kostet beim bevorzugten Lieferanten {}",
                 money(price, false)
             ),
+        ),
+        (None, _) if !sees_purchase_prices => pick(
+            english,
+            format!("You may not see what {article} is bought for"),
+            format!("Was {article} im Einkauf kostet, darfst du nicht sehen"),
         ),
         (None, _) => pick(
             english,
@@ -2519,5 +2533,18 @@ mod tests {
         );
         assert_eq!(table.columns.len(), 3);
         assert_eq!(table.query.tool, "article_stock");
+    }
+
+    #[test]
+    fn a_withheld_purchase_price_is_not_called_missing() {
+        let row = json!({"sku": "NM-1", "name": "Motor", "sales_price":
+            {"amount": "48.50", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}});
+        let row = row.as_object().unwrap();
+        let said = prices(row, false, false);
+        assert!(
+            said.contains("darfst du nicht sehen") && said.contains("Verkaufspreis"),
+            "{said}"
+        );
+        assert!(prices(row, true, false).contains("kein Einkaufspreis hinterlegt"));
     }
 }

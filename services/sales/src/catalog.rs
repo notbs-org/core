@@ -334,6 +334,9 @@ struct Costed {
 struct CostedCommercial {
     #[serde(default)]
     purchase_price: Option<UnitPrice>,
+    /// The person may not see purchase prices, so what the article costs is not known here.
+    #[serde(default)]
+    purchase_price_withheld: bool,
     #[serde(default)]
     sales_price: Option<UnitPrice>,
 }
@@ -342,7 +345,9 @@ struct CostedCommercial {
 #[derive(Deserialize)]
 struct Exploded {
     root: ExplodedRoot,
-    cost: ExplodedCost,
+    /// Left out for someone who may not see purchase prices.
+    #[serde(default)]
+    cost: Option<ExplodedCost>,
 }
 
 #[derive(Deserialize)]
@@ -437,6 +442,14 @@ async fn article_costs(
     if article.sku != sku {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    // Not "no price": the line would silently cost nothing.
+    if article
+        .commercial
+        .as_ref()
+        .is_some_and(|facts| facts.purchase_price_withheld)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let (cost, charge) = article
         .commercial
         .map(|facts| (facts.purchase_price, facts.sales_price))
@@ -475,8 +488,9 @@ async fn exploded(
     if found.root.sku != sku {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    let cost = found.cost.ok_or(StatusCode::FORBIDDEN)?;
     // The cost of exactly this many pieces, so parts bought per 100 are not rounded per piece.
-    let cost_rate = found.cost.total.and_then(|total| {
+    let cost_rate = cost.total.and_then(|total| {
         UnitPrice::new(
             Decimal::new(total.minor_units(), 2).ok()?,
             total.currency(),
@@ -489,8 +503,8 @@ async fn exploded(
         cost_rate: euros(cost_rate),
         charge_rate: None,
         draft: found.root.draft,
-        without_supplier: found.cost.without_supplier,
-        without_price: found.cost.unpriced,
+        without_supplier: cost.without_supplier,
+        without_price: cost.unpriced,
         taken_at: String::new(),
     })
 }

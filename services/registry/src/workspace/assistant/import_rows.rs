@@ -51,6 +51,10 @@ pub(super) fn german(error: &str) -> String {
         let missing: Vec<&str> = missing.split(", ").map(column).collect();
         return format!("es fehlt: {}", missing.join(", "));
     }
+    if error.starts_with("purchase_price: you may not see") {
+        return "Einkaufspreis: Du darfst Einkaufspreise nicht sehen oder ändern; lass die Spalte weg"
+            .to_owned();
+    }
     if let Some((name, _)) = error.split_once(": ") {
         let rule = match name {
             "sku" | "code" => "fehlt oder hat mehr als 32 Buchstaben, Ziffern oder Bindestriche",
@@ -125,6 +129,10 @@ mod tests {
             (
                 "sales_price: a number with a currency",
                 "Verkaufspreis: eine Zahl und die Währung in der Spalte currency; schreib 1250 oder 1250,00, „1.250“ ist nicht eindeutig",
+            ),
+            (
+                "purchase_price: you may not see or change purchase prices; leave this column out",
+                "Einkaufspreis: Du darfst Einkaufspreise nicht sehen oder ändern; lass die Spalte weg",
             ),
             ("The quantity is missing", "Menge fehlt"),
             (

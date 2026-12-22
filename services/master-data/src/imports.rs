@@ -11,7 +11,7 @@ mod articles;
 
 use crate::{
     domain::Scope,
-    http::{authorize, problem, unavailable},
+    http::{SeesPurchasePrices, authorize, problem, unavailable},
     store::Store,
 };
 use axum::{
@@ -315,18 +315,20 @@ fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'stati
 async fn plan(
     store: &Store,
     scope: Scope,
+    sees: SeesPurchasePrices,
     kind: Kind,
     rows: &[Row],
 ) -> mongodb::error::Result<Vec<Report>> {
     match kind {
         Kind::Partners => crate::partners::import::run(store, scope, rows, false).await,
-        Kind::Articles => articles::run(store, scope, rows, false).await,
+        Kind::Articles => articles::run(store, scope, sees, rows, false).await,
     }
 }
 
 async fn check(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -350,7 +352,7 @@ async fn check(
         Ok(parts) => parts,
         Err(detail) => return problem(StatusCode::UNPROCESSABLE_ENTITY, detail),
     };
-    let check = match plan(&store, scope, kind, &rows).await {
+    let check = match plan(&store, scope, sees, kind, &rows).await {
         Ok(check) => check,
         Err(error) => return unavailable("check_import", error),
     };
@@ -445,6 +447,7 @@ async fn find(
 async fn apply(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     Path(id): Path<String>,
 ) -> Response {
     let Some(id) = import_id(&id) else {
@@ -484,7 +487,7 @@ async fn apply(
     };
     let rows = match import.kind {
         Kind::Partners => crate::partners::import::run(&store, scope, &import.rows, true).await,
-        Kind::Articles => articles::run(&store, scope, &import.rows, true).await,
+        Kind::Articles => articles::run(&store, scope, sees, &import.rows, true).await,
     };
     let rows = match rows {
         Ok(rows) => rows,

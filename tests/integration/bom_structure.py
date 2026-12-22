@@ -578,6 +578,13 @@ def reference_checks(call, md):
     assert priced["cost"] == {"priced": 1, "unpriced": 1, "without_supplier": 2}, priced["cost"]
     node = next(n for n in walk(priced["tree"]) if n["sku"] == "MOTOR")
     assert node["cost"] == {"amount": "240.00", "currency": "EUR"} and node["supplier"] == "missing", node
+    # Without the right to purchase prices the tree comes with its suppliers and without a cost.
+    hidden = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&include=costs",
+                    subject=AUTHOR)
+    assert hidden["costs_withheld"] is True and "cost" not in hidden, hidden
+    for part in [*walk(hidden["tree"]), *hidden["materials"]]:
+        assert "cost" not in part and "unit_price" not in part, part
+    assert "costs_withheld" not in priced
     expect(call, 403, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"}, subject=AUTHOR)
     marked = expect(call, 200, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"})
     assert marked["reference"] == {"family": "Machines"}, marked
@@ -590,6 +597,11 @@ def reference_checks(call, md):
     found = {(f["code"], f.get("sku")) for f in report["findings"]}
     assert found == {("quantity_deviation", "MOTOR"), ("no_price", "SCREW-M8"),
                      ("no_supplier", "MOTOR"), ("no_supplier", "SCREW-M8")}, found
+    unpriced = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/C/plausibility", {}, subject=AUTHOR)
+    assert unpriced["costs_withheld"] is True and "cost" not in unpriced, unpriced
+    assert {(f["code"], f.get("sku")) for f in unpriced["findings"]} == found - {("no_price", "SCREW-M8")}, unpriced
+    assert not any(key in f["evidence"] for f in unpriced["findings"]
+                   for key in ("unit_price", "reference_unit_price", "cost", "reference_cost")), unpriced
     motors = next(f for f in report["findings"] if f["code"] == "quantity_deviation")
     assert motors["evidence"]["quantity"] == "4" and motors["evidence"]["reference_quantity"] == "2", motors
     # Without a reference the check says so; nothing was written by reading.

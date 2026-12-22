@@ -141,11 +141,12 @@ fn ratio_far_off(candidate: u64, reference: u64) -> bool {
         || c * u128::from(RATIO_DOWN.1) <= r * u128::from(RATIO_DOWN.0)
 }
 
-/// Findings that need no reference: parts without a price or without a preferred supplier.
-pub(crate) fn general(parts: &[Part]) -> Vec<Finding> {
+/// Findings that need no reference: parts without a price, as far as the person may see
+/// prices, or without a preferred supplier.
+pub(crate) fn general(parts: &[Part], sees_prices: bool) -> Vec<Finding> {
     let mut findings = Vec::new();
     for part in parts {
-        if part.unit_price.is_none() {
+        if sees_prices && part.unit_price.is_none() {
             findings.push(Finding::part(
                 Severity::Warning,
                 "no_price",
@@ -362,6 +363,9 @@ pub(super) struct Report {
     cost: Option<Money>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_cost: Option<Money>,
+    /// The caller may not see purchase prices: costs, and findings about them, are left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    costs_withheld: bool,
     pub(super) findings: Vec<Finding>,
 }
 
@@ -460,13 +464,14 @@ pub(super) async fn check(
         ));
     }
     let drafts = super::may_draft(&app, &headers);
+    let sees = super::sees_purchase_prices(&app, &headers);
     within(async {
         let subject = if drafts {
             revision_or_draft(&app, scope, &key.0, &key.1).await?
         } else {
             released(&app, scope, &key.0, Some(&key.1), None).await?
         };
-        evaluate(&app, scope, &bearer, &subject, command.family, &[])
+        evaluate(&app, scope, (&bearer, sees), &subject, command.family, &[])
             .await
             .map(Json)
     })
@@ -474,11 +479,12 @@ pub(super) async fn check(
 }
 
 /// The findings for `subject`. A draft is explored with its draft subassemblies; `pending`
-/// adds revisions that are not stored yet, for an import's dry run.
+/// adds revisions that are not stored yet, for an import's dry run. The caller is their
+/// credentials and whether they may see purchase prices.
 pub(super) async fn evaluate(
     app: &App,
     scope: Scope,
-    bearer: &axum::http::HeaderValue,
+    (bearer, sees): (&axum::http::HeaderValue, bool),
     subject: &BomDoc,
     family: Option<String>,
     pending: &[BomDoc],
@@ -518,7 +524,7 @@ pub(super) async fn evaluate(
         .enumerate()
         .max_by_key(|(index, parts)| (shared(&ours, parts), std::cmp::Reverse(*index)))
         .map(|(index, _)| index);
-    let mut findings = general(&ours);
+    let mut findings = general(&ours, sees);
     let reference = match closest {
         Some(index) => {
             let against = label(&candidates[index].key());
@@ -552,6 +558,7 @@ pub(super) async fn evaluate(
         cost: total(&ours),
         reference_cost,
         reference,
+        costs_withheld: !sees,
         findings: sorted(findings),
     })
 }
@@ -653,7 +660,12 @@ mod tests {
         lonely.unit_price = None;
         lonely.preferred_supplier = false;
         assert_eq!(
-            codes(&general(&[lonely])),
+            codes(&general(std::slice::from_ref(&lonely), false)),
+            [("no_supplier", "X")],
+            "someone who may not see prices is not told that one is missing"
+        );
+        assert_eq!(
+            codes(&general(&[lonely], true)),
             [("no_price", "X"), ("no_supplier", "X")]
         );
     }

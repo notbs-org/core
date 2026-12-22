@@ -30,8 +30,8 @@ def upload(body, media_type, *, bearer=None, scope=(TENANT, ORGANIZATION), path=
         return response.status, json.loads(raw) if raw else None
 
 
-def apply(import_id):
-    return request(f"/v1/imports/{import_id}/apply", b"{}", timeout=60)
+def apply(import_id, **options):
+    return request(f"/v1/imports/{import_id}/apply", b"{}", timeout=60, **options)
 
 
 def statuses(report):
@@ -168,6 +168,21 @@ def main():
     status, check = upload(xlsx(articles[:3]), XLSX)
     assert statuses(check["check"]) == {2: "unchanged", 3: "changed"}, check
     assert check["check"]["rows"][1]["changes"] == ["name"]
+    # Who may not see purchase prices is told so per row, also for the price that is stored, and
+    # imports the rest without the column; the stored price stays.
+    clerk = {"bearer": token(subject="synthetic-article-clerk")}
+    told = "purchase_price: you may not see or change purchase prices; leave this column out"
+    status, check = upload(xlsx([header, articles[2]]), XLSX, **clerk)
+    assert statuses(check["check"]) == {2: "error"} and check["check"]["rows"][0]["errors"] == [told], check
+    assert statuses(apply(check["id"], **clerk)[2]["result"]) == {2: "error"}
+    status, check = upload(xlsx([["SKU", "Name", "Kind"], [part, "Synthetic linear guide 20 mm", "bought_in_part"]]),
+                           XLSX, **clerk)
+    status, _, applied = apply(check["id"], **clerk)
+    assert statuses(applied["result"]) == {2: "updated"}, applied
+    kept = request(f"/v1/articles:find-by-sku?sku={part}")[2]
+    assert kept["name"].endswith("20 mm") and kept["commercial"]["purchase_price"]["amount"] == "725", kept
+    status, check = upload(xlsx([["SKU", "Name"], [part, "Synthetic linear guide"]]), XLSX)
+    assert apply(check["id"])[0] == 200
     # An export with gaps changes nothing; only "-" clears a price or the supplier.
     gaps = [["SKU", "Name", "Purchase price", "Supplier code"], [part, "Synthetic linear guide", "", ""]]
     status, check = upload(xlsx(gaps), XLSX)

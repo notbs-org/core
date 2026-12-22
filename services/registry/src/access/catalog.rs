@@ -177,6 +177,32 @@ mod tests {
         ] {
             assert!(purchasing.contains(needed), "{needed}");
         }
+        // Sales sees what a machine is made of, but neither drafts nor changes it.
+        let sales = &catalog.predefined("sales").unwrap().permissions;
+        assert!(sales.contains("manufacturing.plan.read"));
+        assert!(
+            !sales
+                .iter()
+                .any(|p| p.starts_with("manufacturing.bom-revision."))
+        );
+        // What articles are bought for is not for everyone who sees the article.
+        for role in [
+            "administrator",
+            "purchasing",
+            "calculation",
+            "sales",
+            "warehouse",
+        ] {
+            assert_eq!(
+                catalog
+                    .predefined(role)
+                    .unwrap()
+                    .permissions
+                    .contains("master-data.purchase-price.read"),
+                !["sales", "warehouse"].contains(&role),
+                "{role}"
+            );
+        }
         // Business wording, not permission IDs.
         assert!(
             catalog

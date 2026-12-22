@@ -293,6 +293,11 @@ pub(crate) fn may_draft(app: &App, headers: &HeaderMap) -> bool {
     authorize(&app.auth, headers, DRAFT).is_ok()
 }
 
+/// Purchase prices and every cost rolled up from them need their own permission of Master Data.
+pub(crate) fn sees_purchase_prices(app: &App, headers: &HeaderMap) -> bool {
+    authorize(&app.auth, headers, "master-data.purchase-price.read").is_ok()
+}
+
 pub(crate) fn valid_note(note: &str) -> bool {
     !note.is_empty() && note.chars().count() <= 500 && !note.chars().any(char::is_control)
 }

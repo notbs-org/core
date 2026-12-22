@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Set Article commercial facts v1",
-  "description": "Replaces the commercial facts of an Article. Omitted prices or supplier are cleared; an omitted minimum_stock is kept and null clears it; an omitted serial_numbered, vat_percent or price break list is kept and a null vat_percent resets it to 19.",
+  "description": "Replaces the commercial facts of an Article. Omitted prices or supplier are cleared; an omitted minimum_stock is kept and null clears it; an omitted serial_numbered, vat_percent or price break list is kept and a null vat_percent resets it to 19. From a caller without master-data.purchase-price.read an omitted or null purchase price is kept, and one that is set is refused with 403.",
   "type": "object",
   "required": ["expected_revision", "kind"],
   "additionalProperties": false,

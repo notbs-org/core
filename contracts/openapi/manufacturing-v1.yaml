@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.16.0
+  version: 1.17.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -195,7 +195,9 @@ paths:
         supplier codes master-data.partner.read (all checked by Master Data). Brings one structure from a CAD or
         PDM system in one call. Articles are matched by SKU and registered through Master Data when missing,
         never twice; of an existing Article only empty purchase price, preferred supplier and kind are filled,
-        and a differing name, price or supplier is reported in conflicts, never overwritten. Every assembly
+        and a differing name, price or supplier is reported in conflicts, never overwritten. Without
+        master-data.purchase-price.read no purchase price is applied or compared; conflicts names each
+        one that was left out. Every assembly
         (a node with components) becomes a draft revision at its revision, else at its CAD revision; drafts
         are created subassemblies first and the top one pins them. An existing revision with the same
         components is used as it is; one with other components answers 409 revision_exists and nothing is
@@ -464,7 +466,8 @@ paths:
         reference (most shared parts): missing_part (error), quantity_deviation (from 1.5 times or two thirds of the
         reference on), replaced_part (a part of the same name before its first figure; warning from 20 % price
         difference), extra_part, cost_deviation (material cost from 10 % off), no_price and no_supplier, or
-        no_reference. Findings are sorted by severity and carry their numbers as evidence and a plain English
+        no_reference. Without master-data.purchase-price.read every price and cost, and the findings about
+        them, are left out and costs_withheld is true. Findings are sorted by severity and carry their numbers as evidence and a plain English
         suggestion. The same structures, prices and references give the same findings.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -536,7 +539,8 @@ paths:
         A caller with manufacturing.bom-revision.draft may name a draft revision too. include=costs (also
         requires master-data.article.read) adds each bought part's purchase price, its cost for the
         quantity (rounded once, commercially) and whether it has a preferred supplier, the cost of each
-        assembly when all its parts are priced in one currency, and a cost summary.
+        assembly when all its parts are priced in one currency, and a cost summary. Prices and costs need
+        master-data.purchase-price.read; without it they are left out and costs_withheld is true.
         Without revision exactly one revision effective on as_of must exist, otherwise 409 ambiguous_revision
         lists the candidates; the newest revision is never chosen silently. Limits: depth 16, 1024 edges.
       parameters:
@@ -1720,6 +1724,10 @@ components:
             priced: { type: integer }
             unpriced: { type: integer }
             without_supplier: { type: integer }
+        costs_withheld:
+          description: With include=costs from a caller without master-data.purchase-price.read. No price and no cost is in the answer.
+          type: boolean
+          const: true
     PlausibilityRevision:
       type: object
       required: [sku, revision, identifier, name]
@@ -1739,6 +1747,7 @@ components:
         references: { type: array, items: { type: string } }
         cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
         reference_cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        costs_withheld: { type: boolean, const: true, description: The caller lacks master-data.purchase-price.read }
         findings:
           type: array
           items:

@@ -8,6 +8,7 @@ use super::{Report, Row, Status, decimal, repeated, whole};
 use crate::{
     article_commercial::{self, Commercial, Facts, Kind, PreferredSupplier, PriceBreak},
     domain::{Article, RegisterArticle, Scope, validate_article_name, validate_sku},
+    http::SeesPurchasePrices,
     store::{InsertError, Store},
 };
 use axum::http::StatusCode;
@@ -30,6 +31,9 @@ pub(crate) const COLUMNS: &[&str] = &[
     "minimum_stock",
     "supplier_article_number",
 ];
+
+const PURCHASE_PRICE_REFUSED: &str =
+    "purchase_price: you may not see or change purchase prices; leave this column out";
 
 /// The marker that clears a price or the preferred supplier.
 pub(crate) const CLEAR: &str = "-";
@@ -151,8 +155,16 @@ fn kind(text: &str) -> Option<Kind> {
 }
 
 /// The row as wanted, with the preferred supplier resolved by its partner code.
-fn wanted(row: &Row, suppliers: &BTreeMap<String, Uuid>) -> Result<Wanted, Vec<String>> {
+fn wanted(
+    row: &Row,
+    suppliers: &BTreeMap<String, Uuid>,
+    SeesPurchasePrices(sees): SeesPurchasePrices,
+) -> Result<Wanted, Vec<String>> {
     let mut errors = Vec::new();
+    // Refused, not compared: "unchanged" would tell the stored price.
+    if !sees && row.get("purchase_price").is_some() {
+        errors.push(PURCHASE_PRICE_REFUSED.to_owned());
+    }
     let sku = key(row);
     if let Err(rule) = validate_sku(&sku) {
         errors.push(format!("sku: {rule}"));
@@ -348,12 +360,14 @@ async fn set_commercial(
     revision: u32,
     facts: Facts,
 ) -> Result<(), String> {
+    // The answer is only read for its status.
+    let sees = SeesPurchasePrices(false);
     let commercial = Commercial {
         facts,
         updated_at: crate::article_management::now(),
         updated_by: scope.actor,
     };
-    match article_commercial::apply(store, scope, id, revision, commercial)
+    match article_commercial::apply(store, scope, id, revision, commercial, sees)
         .await
         .status()
     {
@@ -426,6 +440,7 @@ async fn update(
 pub(crate) async fn run(
     store: &Store,
     scope: Scope,
+    sees: SeesPurchasePrices,
     rows: &[Row],
     write: bool,
 ) -> mongodb::error::Result<Vec<Report>> {
@@ -452,7 +467,7 @@ pub(crate) async fn run(
             reports.push(Report::error(number, &sku, vec![repeat.clone()]));
             continue;
         }
-        let wanted = match wanted(row, &suppliers) {
+        let wanted = match wanted(row, &suppliers, sees) {
             Ok(wanted) => wanted,
             Err(errors) => {
                 reports.push(Report::error(number, &sku, errors));
@@ -522,7 +537,7 @@ mod tests {
     }
 
     fn wanted_of(cells: &[(&str, &str)]) -> Result<Wanted, Vec<String>> {
-        wanted(&row(cells), &suppliers())
+        wanted(&row(cells), &suppliers(), SeesPurchasePrices(true))
     }
 
     fn facts_of(cells: &[(&str, &str)], stored: Option<&Facts>) -> Result<Option<Facts>, String> {

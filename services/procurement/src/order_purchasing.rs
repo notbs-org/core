@@ -277,6 +277,8 @@ pub(super) struct ArticleFacts {
     pub purchase_price: Option<UnitPrice>,
     /// Quantity breaks of the purchase price, ascending; only those Procurement can use.
     pub purchase_price_breaks: Vec<PriceBreak>,
+    /// The caller may not see purchase prices; Master Data left the price out.
+    pub price_withheld: bool,
     pub preferred_supplier: Option<PreferredSupplier>,
     pub minimum_stock: Option<Pieces>,
     /// The company builds it from a released bill of materials instead of buying it.
@@ -425,6 +427,8 @@ pub(super) enum Unresolved {
     NoPreferredSupplier,
     SupplierUnavailable,
     NoPurchasePrice,
+    /// The caller may not see purchase prices, so nothing can be priced for them.
+    PurchasePriceWithheld,
     PriceUnitMismatch,
 }
 
@@ -593,7 +597,11 @@ fn group<'a>(
             .map_or((missing, None), |(pieces, packed)| (pieces, Some(packed)));
         let quantity = ordered.quantity().map_err(|_| Inconsistent)?;
         let Some((price, price_break_from)) = article.price_for(&quantity) else {
-            skip(Unresolved::NoPurchasePrice);
+            skip(if article.price_withheld {
+                Unresolved::PurchasePriceWithheld
+            } else {
+                Unresolved::NoPurchasePrice
+            });
             continue;
         };
         let Ok(net) = line_net(&quantity, &price, Rounding::COMMERCIAL) else {
@@ -935,6 +943,7 @@ pub(super) mod tests {
             discontinued: false,
             version: None,
             purchase_price: price,
+            price_withheld: false,
             purchase_price_breaks: Vec::new(),
             preferred_supplier: supplier.map(|(n, days)| PreferredSupplier {
                 partner_id: Uuid::from_u128(n),

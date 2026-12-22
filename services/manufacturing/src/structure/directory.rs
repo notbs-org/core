@@ -511,7 +511,8 @@ pub(super) async fn detail(
     }
     if let Some(origin) = &document.origin {
         let report = within(super::import::report_of(&app, scope, &origin.import_id)).await?;
-        detail = detail.with_report(report);
+        let sees = super::sees_purchase_prices(&app, &headers);
+        detail = detail.with_report(report.map(|report| super::import::shown(report, sees)));
     }
     Ok(Json(detail))
 }

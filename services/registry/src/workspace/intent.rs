@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 pub(super) const MAX_QUESTION_BYTES: usize = 320;
 pub(super) const MAX_ASSISTANT_QUESTION_BYTES: usize = 600;
 
+/// Seeing and setting what an article is bought for. Master Data checks it; the assistant only
+/// says what is missing.
+pub(super) const PURCHASE_PRICE_READ: &str = "master-data.purchase-price.read";
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Intent {
     Sku(String),

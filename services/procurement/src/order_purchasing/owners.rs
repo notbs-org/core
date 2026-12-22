@@ -335,6 +335,8 @@ struct Commercial {
     #[serde(default)]
     purchase_price: Option<UnitPrice>,
     #[serde(default)]
+    purchase_price_withheld: bool,
+    #[serde(default)]
     purchase_price_breaks: Vec<PriceBreak>,
     #[serde(default)]
     preferred_supplier: Option<PreferredSupplier>,
@@ -406,6 +408,9 @@ fn decode_article(body: &[u8], scope: Scope, sku: &str) -> Result<ArticleFacts, 
         }),
         name: article.name,
         purchase_price,
+        price_withheld: commercial
+            .as_ref()
+            .is_some_and(|facts| facts.purchase_price_withheld),
         purchase_price_breaks,
         preferred_supplier: commercial
             .as_ref()

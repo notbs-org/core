@@ -18,6 +18,7 @@ from fixture_mongo import fixture_replica_databases
 
 TENANT, COMPANY = identity.TENANT, identity.ORGANIZATION
 IMPORTER = "synthetic-cad-import"
+UNPRICED = "synthetic-cad-import-unpriced"
 IMPORTER_NAME = "Synthetic CAD bridge"
 IMPORT = "/v1/manufacturing/boms:import"
 
@@ -31,8 +32,15 @@ def grant_importer():
         "grants": [{"tenant_id": TENANT, "organization_id": COMPANY, "permissions": [
             "manufacturing.plan.read", "manufacturing.bom-revision.draft", "master-data.article.read",
             "master-data.article.register", "master-data.article-commercial.write",
-            "master-data.partner.read",
+            "master-data.partner.read", identity.PURCHASE_PRICE,
         ]}],
+    }
+    # The same access before an administrator gave its role the right to purchase prices.
+    policy["principals"][UNPRICED] = {
+        "actor_id": "6f1d0e62-3b6c-4a55-9b0e-4d0a8a1c7e11",
+        "grants": [{"tenant_id": TENANT, "organization_id": COMPANY, "permissions": [
+            permission for permission in policy["principals"][IMPORTER]["grants"][0]["permissions"]
+            if permission != identity.PURCHASE_PRICE]}],
     }
     path.write_text(json.dumps(policy))
     return path
@@ -116,11 +124,29 @@ def checks(port, md, call):
     assert again["articles"]["created"] == [], again
 
     # Articles were registered once and only empty facts were filled.
-    found = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-BOLT-M8")
+    found = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-BOLT-M8", subject="synthetic-writer")
     assert found["commercial"]["purchase_price"]["amount"] == "0.18", found
     assert found["commercial"]["preferred_supplier"]["lead_time_days"] == 3, found
     kept = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-SERVO")
     assert kept["id"] == servo["id"] and kept["name"] == "Servo 0.4 kW", kept
+
+    # Without the right to purchase prices the import works and says which prices it left out.
+    unpriced = structure()
+    unpriced.update(sku="NM-PACKER-2", revision="A")
+    unpriced["components"][1]["purchase_price"]["amount"] = "98"
+    status, dry = send(port, unpriced, dry_run=True)
+    assert [c["stored"] for c in dry["conflicts"] if c["field"] == "purchase_price"] == ["99 EUR / 1 EA"], dry
+    status, partial = send(port, unpriced, subject=UNPRICED, key="cad-run-2")
+    assert status == 201, partial
+    left_out = [c for c in partial["conflicts"] if c["field"] == "purchase_price"]
+    assert {c["sku"] for c in left_out} == {"NM-BOLT-M8", "NM-SERVO"}, partial
+    assert all("master-data.purchase-price.read" in c["detail"] and "stored" not in c for c in left_out), partial
+    assert partial["plausibility"]["costs_withheld"] is True, partial
+    kept = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-SERVO", subject="synthetic-writer")
+    assert kept["commercial"]["purchase_price"]["amount"] == "99", kept
+    # A report recorded with prices shows none to someone who may not see them.
+    unseen = call.ok(200, "GET", f"{BOMS}/NM-PACKER/C", subject=AUTHOR)["origin"]["report"]
+    assert "plausibility" not in unseen and '"stored": "99' not in json.dumps(unseen), unseen
 
     # The draft shows where it came from and the report.
     detail = call.ok(200, "GET", f"{BOMS}/NM-PACKER/C", subject=AUTHOR)

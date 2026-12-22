@@ -32,6 +32,53 @@ def register_partner(roles, **options):
     return partner["id"]
 
 
+def without_purchase_price(location, path, stored, clerk):
+    """Who may not see purchase prices gets the article without them, on every path, and can
+    neither set, clear nor guess one; the rest of the article stays theirs to edit."""
+    facts = {key: value for key, value in stored["commercial"].items() if key != "purchase_price"}
+    seen = {**stored, "commercial": {**facts, "purchase_price_withheld": True}}
+    by_sku = f"/v1/articles:find-by-sku?sku={stored['sku']}"
+    for bearer in (token(subject="synthetic-reader"), clerk):
+        assert call(location, bearer=bearer)[2] == seen
+        assert call(by_sku, bearer=bearer)[2] == seen
+    edit = {"kind": "bought_in_part", "sales_price": price("19.9"),
+            "preferred_supplier": stored["commercial"]["preferred_supplier"]}
+    revision = stored["revision"]
+    breaks = [{"from": {"value": "10", "unit": "EA"}, "price": price("1")}]
+    for named in ({"purchase_price": price("725", per="100")}, {"purchase_price_breaks": breaks}):
+        status, headers, problem = call(path, {**edit, "expected_revision": revision, **named}, bearer=clerk)
+        assert status == 403 and "master-data.purchase-price.read" in problem["detail"], problem
+        assert headers["Content-Type"] == "application/problem+json"
+    # Left out or sent empty, the stored price stays.
+    for empty in ({}, {"purchase_price": None, "purchase_price_breaks": None}):
+        status, _, edited = call(path, {**edit, "expected_revision": revision, **empty}, bearer=clerk)
+        assert status == 200 and edited["commercial"]["purchase_price_withheld"] is True, edited
+        assert "purchase_price" not in edited["commercial"], edited
+        revision = edited["revision"]
+        kept = call(location)[2]["commercial"]
+        assert kept["purchase_price"] == stored["commercial"]["purchase_price"], kept
+        assert kept["sales_price"] == price("19.9") and "purchase_price_withheld" not in kept, kept
+    # A change the hidden price does not allow says so.
+    status, _, problem = call(path, {"expected_revision": revision, "kind": "service"}, bearer=clerk)
+    assert status == 422 and "purchase price" in problem["detail"], problem
+    status, _, renamed = call(f"{location}/rename", {"expectedRevision": revision, "name": stored["name"] + " B"},
+                              bearer=clerk)
+    assert status == 200 and "purchase_price" not in renamed["commercial"], renamed
+    # The assistant's tools and MCP know neither the column nor the sort key.
+    tools = "/v1/assistant/tools"
+    assert "purchase_price" not in json.dumps(call(tools, bearer=clerk)[2])
+    for tool, arguments in (("article_prices", {"sku": stored["sku"], "quantity": 100}),
+                            ("article_search", {"skus": [stored["sku"]]})):
+        status, _, table = call(f"{tools}/{tool}", arguments, bearer=clerk)
+        assert status == 200 and table["total"] == 1 and "purchase_price" not in json.dumps(table), table
+    assert call(f"{tools}/article_search", {"sort": "purchase_price"}, bearer=clerk)[0] == 422
+    assert call(f"{tools}/article_search", {"sort": "purchase_price"})[0] == 200
+    # Back to what the rest of this test expects.
+    status, _, back = call(path, {"expected_revision": renamed["revision"], "kind": "bought_in_part",
+                                  "sales_price": stored["commercial"]["sales_price"]})
+    assert status == 200 and "purchase_price" not in back["commercial"], back
+
+
 def main():
     wait_until_ready()
     supplier = register_partner(["supplier"])
@@ -86,27 +133,31 @@ def main():
         == {key: value for key, value in command.items() if key != "expected_revision"}
     assert call(location)[2] == changed
     assert call(f"/v1/articles:find-by-sku?sku={part['sku']}")[2] == changed
-    assert call(location, bearer=token(subject="synthetic-reader"))[2] == changed
+    clerk = token(subject="synthetic-article-clerk")
+    without_purchase_price(location, path, changed, clerk)
+    changed = call(location)[2]
 
     # A spare part without a supplier; replacing the facts clears what is omitted.
-    status, _, spare = call(path, {"expected_revision": 2, "kind": "spare_part", "sales_price": price("24")})
+    status, _, spare = call(path, {"expected_revision": changed["revision"], "kind": "spare_part",
+                                   "sales_price": price("24")})
     assert status == 200, spare
-    assert spare["revision"] == 3 and set(spare["commercial"]) == {"kind", "sales_price", "updated_at", "updated_by"}
+    revision = spare["revision"]
+    assert set(spare["commercial"]) == {"kind", "sales_price", "updated_at", "updated_by"}
     assert call(path, command)[0] == 409
 
     # A minimum stock in whole pieces: kept when a later write omits it, cleared by null, and
     # listed for the reorder proposal.
-    status, _, minimum = call(path, {"expected_revision": 3, "kind": "spare_part",
+    status, _, minimum = call(path, {"expected_revision": revision, "kind": "spare_part",
                                      "minimum_stock": {"value": "20", "unit": "EA"}})
     assert status == 200 and minimum["commercial"]["minimum_stock"] == {"value": "20", "unit": "EA"}, minimum
     for wrong in ({"value": "0", "unit": "EA"}, {"value": "2.5", "unit": "EA"}, {"value": "3", "unit": "KG"}):
-        status, _, problem = call(path, {"expected_revision": 4, "kind": "spare_part", "minimum_stock": wrong})
+        status, _, problem = call(path, {"expected_revision": revision + 1, "kind": "spare_part", "minimum_stock": wrong})
         assert status in (400, 422), (wrong, status, problem)
-    status, _, kept = call(path, {"expected_revision": 4, "kind": "spare_part", "sales_price": price("24")})
+    status, _, kept = call(path, {"expected_revision": revision + 1, "kind": "spare_part", "sales_price": price("24")})
     assert status == 200 and kept["commercial"]["minimum_stock"] == {"value": "20", "unit": "EA"}, kept
     status, _, listed = call(f"/v1/articles?minimum_stock=true&sku_prefix={part['sku']}")
     assert status == 200 and [item["sku"] for item in listed["items"]] == [part["sku"]], listed
-    status, _, cleared = call(path, {"expected_revision": 5, "kind": "spare_part", "minimum_stock": None})
+    status, _, cleared = call(path, {"expected_revision": revision + 2, "kind": "spare_part", "minimum_stock": None})
     assert status == 200 and "minimum_stock" not in cleared["commercial"], cleared
     assert call(f"/v1/articles?minimum_stock=true&sku_prefix={part['sku']}")[2]["items"] == []
 

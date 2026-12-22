@@ -16,7 +16,7 @@
 use crate::{
     article_pack_rules::article_id,
     domain::Scope,
-    http::{ArticleView, authorize, problem, unavailable},
+    http::{ArticleView, SeesPurchasePrices, authorize, problem, unavailable},
     partners,
     store::Store,
 };
@@ -282,6 +282,7 @@ struct SetCommercial {
     expected_revision: u32,
     kind: Kind,
     sales_price: Option<UnitPrice>,
+    /// Absent or `null` clears it; from someone who may not see purchase prices it keeps it.
     purchase_price: Option<UnitPrice>,
     preferred_supplier: Option<PreferredSupplier>,
     /// Absent keeps the stored breaks while their price stays; `[]` or `null` clears them.
@@ -308,26 +309,45 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Option::<T>::deserialize(input).map(Some)
 }
 
+/// Whether the command sets a purchase price or its breaks.
+fn names_purchase_price(command: &SetCommercial) -> bool {
+    command.purchase_price.is_some()
+        || command
+            .purchase_price_breaks
+            .iter()
+            .flatten()
+            .any(|breaks| !breaks.is_empty())
+}
+
 async fn set(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     Path(id): Path<String>,
     body: Result<Json<SetCommercial>, JsonRejection>,
 ) -> Response {
     let Some(id) = article_id(&id) else {
         return problem(StatusCode::BAD_REQUEST, "Invalid Article ID");
     };
-    let Json(command) = match body {
+    let Json(mut command) = match body {
         Ok(body) => body,
         Err(rejection) => return problem(rejection.status(), "Invalid JSON request"),
     };
+    let hidden = !sees.0;
+    if hidden && names_purchase_price(&command) {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "Setting a purchase price needs the permission master-data.purchase-price.read",
+        );
+    }
     if command.expected_revision == 0 || command.expected_revision == u32::MAX {
         return problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid expected revision",
         );
     }
-    let stored = if command.minimum_stock.is_none()
+    let stored = if hidden
+        || command.minimum_stock.is_none()
         || command.serial_numbered.is_none()
         || command.vat_percent.is_none()
         || command.sales_price_breaks.is_none()
@@ -341,6 +361,11 @@ async fn set(
     } else {
         None
     };
+    // Whoever may not see the purchase price cannot clear it either: it stays with its breaks.
+    if hidden {
+        command.purchase_price = stored.as_ref().and_then(|f| f.purchase_price.clone());
+        command.purchase_price_breaks = None;
+    }
     // Kept breaks go with a price that is still set; a cleared price clears them.
     let breaks = |sent: Option<Option<Vec<PriceBreak>>>,
                   price: &Option<UnitPrice>,
@@ -375,6 +400,17 @@ async fn set(
             .unwrap_or_else(|| stored.as_ref().and_then(|stored| stored.vat_percent)),
     };
     if let Err(detail) = facts.validate() {
+        let without = Facts {
+            purchase_price: None,
+            purchase_price_breaks: Vec::new(),
+            ..facts
+        };
+        // The person cannot see what stands in the way, so the answer names it.
+        let detail = if hidden && without.validate().is_ok() {
+            "The article has a purchase price that does not fit this change; ask someone who may see purchase prices"
+        } else {
+            detail
+        };
         return problem(StatusCode::UNPROCESSABLE_ENTITY, detail);
     }
     // A service with configured units is counted and priced in its stock unit (H or LS).
@@ -403,7 +439,14 @@ async fn set(
     };
     timeout(
         DEADLINE,
-        apply(&store, scope, id, command.expected_revision, commercial),
+        apply(
+            &store,
+            scope,
+            id,
+            command.expected_revision,
+            commercial,
+            sees,
+        ),
     )
     .await
     .unwrap_or_else(|error| {
@@ -420,6 +463,7 @@ pub(crate) async fn apply(
     id: Uuid,
     expected_revision: u32,
     commercial: Commercial,
+    sees: SeesPurchasePrices,
 ) -> Response {
     const OPERATION: &str = "set_article_commercial";
     if let Some(supplier) = &commercial.facts.preferred_supplier {
@@ -460,7 +504,7 @@ pub(crate) async fn apply(
         .return_document(mongodb::options::ReturnDocument::After)
         .await;
     match updated {
-        Ok(Some(article)) => Json(ArticleView::from(article)).into_response(),
+        Ok(Some(article)) => Json(ArticleView::new(article, sees)).into_response(),
         Ok(None) => match store.get(scope, id).await {
             Ok(Some(_)) => problem(StatusCode::CONFLICT, "Article revision no longer matches"),
             Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),

@@ -243,8 +243,8 @@ impl Refusal {
             CALCULATION_SOURCE_FORBIDDEN,
             "Costs not readable",
             format!(
-                "Reading what {sku} costs needs the permission for articles and, for a bill of \
-                 materials, for manufacturing plans."
+                "Reading what {sku} costs needs the permissions for articles and purchase prices \
+                 and, for a bill of materials, for manufacturing plans."
             ),
             sku,
         )

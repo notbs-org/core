@@ -118,9 +118,29 @@ fn writes(owner: &super::support::Mock) -> Vec<(String, Value)> {
 }
 
 #[tokio::test]
-async fn a_supplier_quotation_becomes_an_article_with_price_supplier_tags_and_its_file() {
+async fn without_the_right_to_purchase_prices_the_price_in_the_file_is_left_out() {
     let owner = serve(owners()).await;
     let gateway = Gateway::start_with_config(&PERMISSIONS, config(&owner), None).await;
+    let goal = json!({"text": "Leg damit einen Artikel an", "mode": "assistant_v1",
+                      "allow_model": false, "document_id": DOCUMENT_ID});
+    let (status, body) = gateway.send(TENANT, &goal).await;
+    assert_eq!(status, 200, "{body}");
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.contains("Einkaufspreise nicht sehen oder setzen"),
+        "{answer}"
+    );
+    let commercial = &body["proposal"]["details"]["commercial"];
+    assert!(commercial.get("purchase_price").is_none(), "{commercial}");
+    assert_eq!(commercial["preferred_supplier"]["lead_time_days"], 21);
+}
+
+#[tokio::test]
+async fn a_supplier_quotation_becomes_an_article_with_price_supplier_tags_and_its_file() {
+    let owner = serve(owners()).await;
+    let mut permissions = PERMISSIONS.to_vec();
+    permissions.push("master-data.purchase-price.read");
+    let gateway = Gateway::start_with_config(&permissions, config(&owner), None).await;
     let goal = json!({"text": "Leg damit einen Artikel an", "mode": "assistant_v1",
                       "allow_model": false, "document_id": DOCUMENT_ID});
     let (status, body) = gateway.send(TENANT, &goal).await;
@@ -243,4 +263,47 @@ async fn records_found_by_words_are_tagged_only_after_confirmation() {
             .contains("„Servo“ ist ein neuer Tag"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn an_inquiry_of_an_unknown_company_becomes_a_draft_without_a_customer() {
+    let owner = serve(|seen| {
+        let (status, answer) = match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET", path) if path == format!("/v1/documents/{DOCUMENT_ID}/text") => (
+                200,
+                json!({"title": "Anfrage", "file_name": "anfrage.txt",
+                       "text": "Neukunde Beispiel AG\n\nAnfrage\nBitte senden Sie uns ein Angebot für:\n5 x NM-1000\n"}),
+            ),
+            ("POST", "/v1/partners:search") => (200, json!({"matches": [], "truncated": false})),
+            ("POST", "/v1/articles:search") => (
+                200,
+                json!({"matches": [{"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Motor"}],
+                       "truncated": false}),
+            ),
+            ("GET", path) if path.starts_with("/v1/articles:find-by-sku") => (
+                200,
+                json!({"id": ARTICLE_ID, "sku": "NM-1000", "name": "Motor", "commercial": {
+                    "sales_price": {"amount": "10", "currency": "EUR",
+                                    "per": {"value": "1", "unit": "EA"}}}}),
+            ),
+            _ => (404, json!({})),
+        };
+        Reply::json(status, &answer)
+    })
+    .await;
+    let mut permissions = PERMISSIONS.to_vec();
+    permissions.push("sales.quotation.draft.write");
+    let config = json!({"master_data": owner.addr, "inventory": owner.addr,
+                        "documents": owner.addr, "sales": owner.addr});
+    let gateway = Gateway::start_with_config(&permissions, config, None).await;
+    let goal = json!({"text": "Mach daraus ein Angebot", "mode": "assistant_v1",
+                      "allow_model": false, "document_id": DOCUMENT_ID});
+    let (status, body) = gateway.send(TENANT, &goal).await;
+    assert_eq!(status, 200, "{body}");
+    let offer = &body["proposal"]["request"]["body"]["offer"];
+    assert_eq!(offer["subject"], "Anfrage Neukunde Beispiel AG", "{body}");
+    assert!(offer.get("customer_id").is_none(), "{offer}");
+    assert_eq!(offer["lines"][0]["sku"], "NM-1000");
+    let answer = body["answer"].as_str().unwrap();
+    assert!(answer.contains("noch ohne Kunden"), "{answer}");
 }

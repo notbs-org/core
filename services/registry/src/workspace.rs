@@ -391,6 +391,12 @@ impl Grants {
         let scope = scope
             .filter(|_| !catalog.is_empty())
             .ok_or(StatusCode::FORBIDDEN)?;
+        if auth
+            .authorize(headers, intent::PURCHASE_PRICE_READ)
+            .is_err()
+        {
+            denied.push(intent::PURCHASE_PRICE_READ);
+        }
         Ok(Self {
             scope,
             catalog,

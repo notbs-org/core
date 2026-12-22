@@ -75,7 +75,7 @@
     {"id": "inventory.measured-run.read", "area": "production", "label": "View measured runs in the warehouse", "de": "Gemessene Läufe im Lager ansehen"},
     {"id": "inventory.measured-run.post", "area": "production", "label": "Post measured runs in the warehouse", "de": "Gemessene Läufe im Lager buchen"},
     {"id": "manufacturing.tag.assign", "area": "production", "label": "Tag bills of material", "de": "Tags an Stücklisten vergeben"},
-    {"id": "manufacturing.plan.read", "area": "production", "label": "View production plans", "de": "Fertigungspläne ansehen"},
+    {"id": "manufacturing.plan.read", "area": "production", "label": "View bills of materials", "de": "Stücklisten ansehen"},
     {"id": "manufacturing.bom-revision.draft", "area": "production", "label": "Draft bills of materials", "de": "Stücklisten entwerfen"},
     {"id": "manufacturing.bom-revision.release", "area": "production", "label": "Release bills of materials", "de": "Stücklisten freigeben"},
     {"id": "manufacturing.stock-run.read", "area": "production", "label": "View stock production runs", "de": "Lagerfertigungsläufe ansehen"},
@@ -118,6 +118,7 @@
     {"id": "master-data.tag.define", "area": "master_data", "label": "Create tags and set their colors", "de": "Tags anlegen und Farben festlegen"},
     {"id": "master-data.tag.assign", "area": "master_data", "label": "Tag articles, customers and suppliers", "de": "Tags an Artikel, Kunden und Lieferanten vergeben"},
     {"id": "master-data.partner.roles.assign", "area": "master_data", "label": "Mark partners as customer or supplier", "de": "Geschäftspartner als Kunde oder Lieferant kennzeichnen"},
+    {"id": "master-data.purchase-price.read", "area": "master_data", "label": "See and set purchase prices and costs", "de": "Einkaufspreise und Kosten sehen und setzen"},
     {"id": "master-data.supplier-catalog.read", "area": "master_data", "label": "View supplier catalogs", "de": "Lieferantenkataloge ansehen"},
     {"id": "master-data.supplier-catalog.import", "area": "master_data", "label": "Import supplier catalogs", "de": "Lieferantenkataloge importieren"},
     {"id": "master-data.import.check", "area": "master_data", "label": "Check master data imports", "de": "Stammdatenimporte prüfen"},
@@ -177,7 +178,7 @@
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
       "documents.metadata.write", "documents.link.write", "documents.mail.read", "documents.mail.send",
       "documents.mail.process",
-      "manufacturing.assembly-order.read",
+      "manufacturing.plan.read", "manufacturing.assembly-order.read",
       "procurement.purchase-order.read"
     ]},
     {"id": "calculation", "name": "Calculation", "de": "Kalkulation", "permissions": [
@@ -185,6 +186,7 @@
       "sales.quotation.read", "sales.quotation.draft.write",
       "master-data.article.read", "master-data.article-image.read", "master-data.classification.read",
       "master-data.unit.read", "master-data.partner.read", "master-data.tag.read",
+      "master-data.purchase-price.read",
       "manufacturing.plan.read", "manufacturing.bom-revision.draft",
       "documents.directory.read", "documents.document.read", "documents.version.read"
     ]},
@@ -202,6 +204,7 @@
       "master-data.article-substitution.read", "master-data.article-unit-roles.read", "master-data.unit.read",
       "master-data.classification.read", "master-data.partner.read", "master-data.partner.register",
       "master-data.partner.details.write", "master-data.partner.addresses.write", "master-data.partner.roles.assign",
+      "master-data.purchase-price.read",
       "master-data.supplier-catalog.read", "master-data.supplier-catalog.import", "master-data.company-profile.read",
       "master-data.tag.read", "master-data.tag.define", "master-data.tag.assign", "documents.tag.assign",
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",

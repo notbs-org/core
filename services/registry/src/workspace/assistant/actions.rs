@@ -319,6 +319,8 @@ pub(in crate::workspace) struct Candidate {
 pub(super) enum Party {
     Name(String),
     Id(Uuid),
+    /// Not known yet; the text is what the quotation is about.
+    Open(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1360,6 +1362,7 @@ async fn partner(run: &mut Run<'_>, party: Party, role: &str) -> Result<Option<V
         _ => ("customers", "Kunden"),
     };
     let row = match party {
+        Party::Open(_) => return Ok(None),
         Party::Name(name) => {
             let (outcome, found) = run
                 .read(Tool::PartnerSearch, json!({"role": role, "query": name}))
@@ -1486,8 +1489,13 @@ pub(super) async fn prepare_quotation(
     party: Party,
     wanted: Vec<Wanted>,
 ) -> Result<(), StatusCode> {
-    let Some(customer) = customer(run, party).await? else {
-        return Ok(());
+    // A draft may wait for its customer when a subject says what it is about.
+    let (customer, subject) = match party {
+        Party::Open(subject) => (None, Some(subject)),
+        party => match customer(run, party).await? {
+            Some(customer) => (Some(customer), None),
+            None => return Ok(()),
+        },
     };
     let mut articles = Vec::with_capacity(wanted.len());
     for line in wanted {
@@ -1546,30 +1554,51 @@ pub(super) async fn prepare_quotation(
         }));
     }
     let total = total.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let who = format!(
-        "{} ({})",
-        text(&customer["name"]).unwrap_or_default(),
-        text(&customer["code"]).unwrap_or_default()
-    );
+    let (who_en, who_de) = match (&customer, &subject) {
+        (Some(customer), _) => {
+            let who = format!(
+                "{} ({})",
+                text(&customer["name"]).unwrap_or_default(),
+                text(&customer["code"]).unwrap_or_default()
+            );
+            (format!("for {who}"), format!("für {who}"))
+        }
+        (None, subject) => {
+            let subject = subject.as_deref().unwrap_or_default();
+            (
+                format!("\"{subject}\" without a customer yet"),
+                format!("„{subject}“ noch ohne Kunden"),
+            )
+        }
+    };
     let (list, german_list) = (said.join("; "), said_german.join("; "));
     let (total_en, total_de) = (
         amount::of(&total, Language::English),
         amount::of(&total, Language::German),
     );
     run.say(
-        format!("Create a draft quotation for {who}: {list}. Total {total_en} at today's catalog prices; Sales prices the draft when it saves it."),
-        format!("Angebotsentwurf für {who} anlegen: {german_list}. Summe {total_de} zu heutigen Katalogpreisen; Sales berechnet die Preise beim Speichern."),
+        format!("Create a draft quotation {who_en}: {list}. Total {total_en} at today's catalog prices; Sales prices the draft when it saves it."),
+        format!("Angebotsentwurf {who_de} anlegen: {german_list}. Summe {total_de} zu heutigen Katalogpreisen; Sales berechnet die Preise beim Speichern."),
     );
-    let customer_id = customer["id"].clone();
+    let mut offer = json!({"lines": body_lines});
+    let mut details = json!({"lines": lines, "total": total});
+    if let Some(customer) = customer {
+        offer["customer_id"] = customer["id"].clone();
+        details["customer"] = customer;
+    }
+    if let Some(subject) = subject {
+        offer["subject"] = json!(subject);
+        details["subject"] = json!(subject);
+    }
     run.prepared = Some(Prepared {
         kind: Kind::SalesQuotation,
         path: "/v1/sales/quotations".to_owned(),
         body: json!({
             "id": Uuid::new_v4(),
-            "offer": {"customer_id": customer_id, "lines": body_lines}
+            "offer": offer
         }),
         summary: String::new(),
-        details: json!({"customer": customer, "lines": lines, "total": total}),
+        details,
     });
     Ok(())
 }

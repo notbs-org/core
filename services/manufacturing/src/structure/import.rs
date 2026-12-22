@@ -628,6 +628,26 @@ pub(super) async fn report_of(app: &App, scope: Scope, id: &str) -> Reply<Option
         .map(|record| Bson::Document(record.report).into_relaxed_extjson()))
 }
 
+/// A stored report as this caller may see it: without the right to purchase prices the article
+/// prices it compared and its plausibility check, which works with them, are left out.
+pub(super) fn shown(mut report: Value, sees_prices: bool) -> Value {
+    if sees_prices {
+        return report;
+    }
+    for conflict in report["conflicts"].as_array_mut().into_iter().flatten() {
+        if conflict["field"] == "purchase_price"
+            && let Some(conflict) = conflict.as_object_mut()
+        {
+            conflict.remove("stored");
+            conflict.remove("imported");
+        }
+    }
+    if let Some(report) = report.as_object_mut() {
+        report.remove("plausibility");
+    }
+    report
+}
+
 fn idempotency_key(headers: &HeaderMap) -> Reply<Option<String>> {
     let mut values = headers.get_all(IDEMPOTENCY_KEY).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
@@ -713,6 +733,7 @@ fn fill(
     stored: Option<&Value>,
     wish: &Wish,
     supplier: Option<Result<Option<Uuid>, StatusCode>>,
+    sees_prices: bool,
 ) -> (Option<Value>, Vec<&'static str>, Vec<Conflict>) {
     let mut filled = Vec::new();
     let mut conflicts = Vec::new();
@@ -746,8 +767,19 @@ fn fill(
     if let Some(facts) = facts.as_object_mut() {
         facts.remove("updated_at");
         facts.remove("updated_by");
+        facts.remove("purchase_price_withheld");
     }
-    if let Some(price) = &wish.price {
+    if wish.price.is_some() && !sees_prices {
+        conflicts.push(conflict(
+            "purchase_price",
+            None,
+            None,
+            format!(
+                "The purchase price of {} was not applied; that needs master-data.purchase-price.read",
+                wish.sku
+            ),
+        ));
+    } else if let Some(price) = &wish.price {
         let stored = &facts["purchase_price"];
         if stored.is_null() {
             facts["purchase_price"] = json!({
@@ -844,6 +876,7 @@ async fn settle(
     scope: Scope,
     wish: Wish,
     supplier: Option<Result<Option<Uuid>, StatusCode>>,
+    sees_prices: bool,
     dry_run: bool,
 ) -> Result<(Settled, Vec<Conflict>), Api> {
     let mut found = article::find_by_sku(&bearer, scope, &wish.sku)
@@ -868,7 +901,7 @@ async fn settle(
     let mut conflicts = Vec::new();
     let Some(article) = found else {
         // A dry run: the Article would be registered with the hints.
-        let (_, filled, conflicts) = fill(None, &wish, supplier);
+        let (_, filled, conflicts) = fill(None, &wish, supplier, sees_prices);
         return Ok((
             Settled::Created(ArticleRef {
                 sku: wish.sku,
@@ -889,7 +922,7 @@ async fn settle(
         });
     }
     let commercial = article.get("commercial").filter(|facts| !facts.is_null());
-    let (facts, mut filled, more) = fill(commercial, &wish, supplier);
+    let (facts, mut filled, more) = fill(commercial, &wish, supplier, sees_prices);
     conflicts.extend(more);
     if let (Some(mut facts), false) = (facts, dry_run) {
         let id = article["id"]
@@ -930,7 +963,7 @@ async fn settle(
 }
 
 async fn articles(
-    bearer: &HeaderValue,
+    (bearer, sees_prices): (&HeaderValue, bool),
     scope: Scope,
     plan: &Plan,
     dry_run: bool,
@@ -959,9 +992,10 @@ async fn articles(
                 .as_ref()
                 .and_then(|hint| suppliers.get(&hint.code).copied());
             let (bearer, wish) = (bearer.clone(), (*wish).clone());
-            tasks.spawn(
-                async move { (index, settle(bearer, scope, wish, supplier, dry_run).await) },
-            );
+            tasks.spawn(async move {
+                let done = settle(bearer, scope, wish, supplier, sees_prices, dry_run).await;
+                (index, done)
+            });
         }
         let mut done = Vec::new();
         while let Some(joined) = tasks.join_next().await {
@@ -1059,6 +1093,7 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
     let scope = named.scope;
     super::require(&app, &headers, ARTICLE_READ)?;
     let bearer = bearer(&headers)?;
+    let sees_prices = super::sees_purchase_prices(&app, &headers);
     let options: Options = query(&uri)?;
     let explicit = idempotency_key(&headers)?;
     let raw: Value = body(request).await?;
@@ -1083,7 +1118,7 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
             let same = serde_json::from_str::<Value>(&record.body).is_ok_and(|body| body == raw);
             if same {
                 let report = Bson::Document(record.report.clone()).into_relaxed_extjson();
-                return Ok((StatusCode::OK, Json(report)).into_response());
+                return Ok((StatusCode::OK, Json(shown(report, sees_prices))).into_response());
             }
             let top_exists = store::get(&app.boms, scope, &top.key.0, &top.key.1)
                 .await?
@@ -1104,7 +1139,7 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
             )
             .with_issues(issues));
         }
-        let (articles, mut conflicts) = articles(&bearer, scope, &plan, options.dry_run).await?;
+        let (articles, mut conflicts) = articles((&bearer, sees_prices), scope, &plan, options.dry_run).await?;
         conflicts.extend(outcomes.iter().filter(|(o, _)| o.outcome == "conflict").map(|(o, _)| {
             Conflict {
                 sku: o.sku.clone(),
@@ -1158,7 +1193,7 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
         let pending: Vec<BomDoc> = if options.dry_run { created } else { Vec::new() };
         let plausibility = match subject {
             Some(subject) => {
-                plausibility::evaluate(&app, scope, &bearer, &subject, None, &pending)
+                plausibility::evaluate(&app, scope, (&bearer, sees_prices), &subject, None, &pending)
                     .await
                     .ok()
             }
@@ -1342,7 +1377,7 @@ mod tests {
             }),
         };
         let partner = Uuid::from_u128(7);
-        let (facts, filled, conflicts) = fill(None, &wish, Some(Ok(Some(partner))));
+        let (facts, filled, conflicts) = fill(None, &wish, Some(Ok(Some(partner))), true);
         let facts = facts.unwrap();
         assert_eq!(filled, ["kind", "purchase_price", "preferred_supplier"]);
         assert!(conflicts.is_empty());
@@ -1354,11 +1389,46 @@ mod tests {
             "preferred_supplier": {"partner_id": partner, "lead_time_days": 3},
             "updated_at": "2026-01-01T00:00:00Z",
         });
-        let (facts, filled, conflicts) = fill(Some(&stored), &wish, Some(Ok(Some(partner))));
+        let (facts, filled, conflicts) = fill(Some(&stored), &wish, Some(Ok(Some(partner))), true);
         assert!(facts.is_none() && filled.is_empty());
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].field, "purchase_price");
-        let (_, _, conflicts) = fill(Some(&stored), &wish, Some(Ok(None)));
+        let (_, _, conflicts) = fill(Some(&stored), &wish, Some(Ok(None)), true);
         assert!(conflicts.iter().any(|c| c.field == "preferred_supplier"));
+    }
+
+    #[test]
+    fn without_the_right_to_purchase_prices_none_is_compared_applied_or_shown() {
+        let wish = Wish {
+            sku: "NM-1".into(),
+            name: "Bolt".into(),
+            leaf: true,
+            supplier: None,
+            price: Some(PriceHint {
+                amount: "0.40".into(),
+                currency: "EUR".into(),
+            }),
+        };
+        let stored = json!({"kind": "goods", "purchase_price_withheld": true});
+        let (facts, filled, conflicts) = fill(Some(&stored), &wish, None, false);
+        assert!(facts.is_none() && filled.is_empty());
+        assert_eq!(conflicts[0].field, "purchase_price");
+        assert!(conflicts[0].stored.is_none());
+
+        let report = json!({
+            "conflicts": [
+                {"field": "purchase_price", "stored": "0.50 EUR / 1 EA", "imported": "0.40 EUR / 1 EA", "detail": "d"},
+                {"field": "name", "stored": "Bolt"},
+            ],
+            "plausibility": {"cost": {"amount": "1.00", "currency": "EUR"}},
+        });
+        assert_eq!(shown(report.clone(), true), report);
+        assert_eq!(
+            shown(report, false),
+            json!({"conflicts": [
+                {"field": "purchase_price", "detail": "d"},
+                {"field": "name", "stored": "Bolt"},
+            ]})
+        );
     }
 }

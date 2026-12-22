@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.34.0
+  version: 2.0.0
   description: Propose and keep purchase orders from sales-order needs, reorder points and stated stock orders as drafts per supplier, issue, cancel and record supplier confirmations; save non-binding manual drafts and supplier quotes; receive supplier invoices. This API does not contact suppliers or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -396,7 +396,8 @@ paths:
         line is what is bought; no bill of materials is exploded. An order line whose article the
         company builds from a released bill of materials (Manufacturing assemblable-articles) is
         not bought: it is in unresolved with the reason assembled. expected_date is today (UTC)
-        plus the longest lead time of the order. Missing parts that cannot be proposed are
+        plus the longest lead time of the order. A caller without master-data.purchase-price.read gets every
+        such part in unresolved with the reason purchase_price_withheld. Missing parts that cannot be proposed are
         listed in unresolved with the reason, never dropped. A read; nothing is written.
       responses:
         '200':
@@ -776,7 +777,8 @@ paths:
     get:
       operationId: getOrderPurchaseOrderPdf
       description: >
-        Requires procurement.purchase-order.read. The printed purchase order (A4 PDF) of an
+        Requires procurement.purchase-order.read and, as it shows prices, master-data.purchase-price.read or a
+        permission that writes purchase orders. The printed purchase order (A4 PDF) of an
         issued or cancelled order: supplier address, number, date, delivery date, lines with
         the ordered article version (NM-PLATE-12 v1.1), quantity, unit price, total and the supplier's article number, and the company's
         address for delivery, with the letterhead of the company profile revision it was issued
@@ -807,7 +809,7 @@ paths:
       operationId: getProcurementTimeline
       description: >
         Requires procurement.purchase-order.read. For order-purchase-order: the purchase
-        order's timeline (drafted, issued with its PDF, every supplier confirmation as source
+        order's timeline (drafted, issued with its PDF and total for those who may see purchase prices, every supplier confirmation as source
         supplier_confirmation, also those a later one replaced, with a warning and late_parts
         when a date is later than expected or it changed lines, cancelled) with a link to its Sales order. For sales-order: Procurement's part of
         the order file, the entries of every purchase order raised for that order (an empty
@@ -2141,7 +2143,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
     PurchaseLineFields:
       type: object
-      required: [name, quantity, unit_price, net, lead_time_days]
+      description: unit_price, net, price_break_from and cheaper_break are left out where the order says prices_withheld.
+      required: [name, quantity, lead_time_days]
       properties:
         name: { type: string, minLength: 1, maxLength: 200 }
         quantity: { $ref: '#/components/schemas/CountQuantity' }
@@ -2211,13 +2214,22 @@ components:
     ProposedPurchaseOrder:
       type: object
       additionalProperties: false
-      required: [supplier, currency, expected_date, total, lines]
+      required: [supplier, currency, expected_date, lines]
       properties:
         supplier: { $ref: '#/components/schemas/OrderPurchaseSupplier' }
         currency: { $ref: '../schemas/business-values-v1.json#/$defs/Currency' }
         expected_date: { type: string, format: date }
         total: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        prices_withheld: { $ref: '#/components/schemas/PricesWithheld' }
         lines: { type: array, minItems: 1, items: { $ref: '#/components/schemas/ProposedPurchaseLine' } }
+    PricesWithheld:
+      description: >
+        Present and true for a caller who may read purchase orders but neither see purchase prices
+        (master-data.purchase-price.read) nor write purchase orders (draft.write, issue or
+        confirmation.write). total and each line's unit_price, net, price_break_from and cheaper_break are
+        left out; the printed order (pdf) answers 403.
+      type: boolean
+      const: true
     ReorderProposal:
       type: object
       additionalProperties: false
@@ -2294,7 +2306,7 @@ components:
             name: { oneOf: [{ type: string }, { type: 'null' }] }
             missing: { $ref: '#/components/schemas/CountQuantity' }
             reason:
-              enum: [unknown_article, discontinued, assembled, incompatible_version, no_preferred_supplier, supplier_unavailable, no_purchase_price, price_unit_mismatch]
+              enum: [unknown_article, discontinued, assembled, incompatible_version, no_preferred_supplier, supplier_unavailable, no_purchase_price, purchase_price_withheld, price_unit_mismatch]
       unevaluatedProperties: false
     SalesOrderPurchaseProposal:
       type: object
@@ -2448,7 +2460,7 @@ components:
       type: object
       additionalProperties: false
       required: [purchase_order_id, purchase_order_number, sales_order_id, revision, state, supplier, currency,
-                 total, expected_date, due_date, due_date_source, overdue, lines, created_at, issued_at, confirmation,
+                 expected_date, due_date, due_date_source, overdue, lines, created_at, issued_at, confirmation,
                  cancellation]
       properties:
         purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
@@ -2467,6 +2479,7 @@ components:
         supplier: { $ref: '#/components/schemas/OrderPurchaseSupplier' }
         currency: { $ref: '../schemas/business-values-v1.json#/$defs/Currency' }
         total: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
+        prices_withheld: { $ref: '#/components/schemas/PricesWithheld' }
         expected_date:
           type: string
           format: date

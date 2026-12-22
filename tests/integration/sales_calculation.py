@@ -145,7 +145,11 @@ def verify(customer, sales):
     assert status == 200 and "draft" not in discarded and sales(calculation + "?version=2")[0] == 404
     assert sales(path + "/versions", {"expected_revision": 5})[0] == 201
 
-    # A new purchase price is noticed and taken only when somebody asks for it.
+    # A new purchase price is noticed and taken only when somebody asks for it. Without the right
+    # to purchase prices nothing is recalculated to "costs nothing"; the refusal says why.
+    status, _, refused = sales(calculation + "/recalculate", {"expected_revision": 1},
+                               bearer=token(subject="synthetic-calculator-without-prices"))
+    assert status == 403 and "purchase prices" in refused["detail"], refused
     assert sales(calculation + "/price-changes")[2]["costs"] == []
     dearer = {"expected_revision": call(f"/v1/articles/{service['id']}")[2]["revision"], "kind": "service",
               "sales_price": price("120", unit="H"), "purchase_price": price("80", unit="H")}

@@ -28,6 +28,13 @@ use uuid::Uuid;
 
 const ARTICLE_READ: &str = "master-data.article.read";
 const ARTICLE_RENAME: &str = "master-data.article.rename";
+/// What an Article is bought for: its purchase price with quantity breaks, for a service its
+/// internal cost rate. Reading or writing it needs this besides the permission of the request.
+pub(crate) const PURCHASE_PRICE_READ: &str = "master-data.purchase-price.read";
+
+/// Whether the caller may see purchase prices, told by [`authorize`] for every request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeesPurchasePrices(pub(crate) bool);
 
 pub(crate) fn router(
     store: Store,
@@ -287,6 +294,10 @@ pub(crate) async fn authorize(
 ) -> Response {
     let mut response = match auth.authorize(request.headers(), permission) {
         Ok(scope) => {
+            let sees = auth
+                .authorize(request.headers(), PURCHASE_PRICE_READ)
+                .is_ok();
+            request.extensions_mut().insert(SeesPurchasePrices(sees));
             request.extensions_mut().insert(scope);
             next.run(request).await
         }
@@ -333,7 +344,7 @@ pub(crate) struct ArticleView {
     sku: String,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    commercial: Option<crate::article_commercial::Commercial>,
+    commercial: Option<CommercialView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     current_version: Option<crate::domain::CurrentVersion>,
     /// Present on reads; command responses leave it out.
@@ -341,8 +352,34 @@ pub(crate) struct ArticleView {
     tags: Option<Vec<String>>,
 }
 
-impl From<Article> for ArticleView {
-    fn from(article: Article) -> Self {
+/// The commercial facts as one caller may see them.
+#[derive(Serialize)]
+struct CommercialView {
+    #[serde(flatten)]
+    commercial: crate::article_commercial::Commercial,
+    /// The caller may not see purchase prices: whether there is one is left out as well.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    purchase_price_withheld: bool,
+}
+
+impl CommercialView {
+    fn new(
+        mut commercial: crate::article_commercial::Commercial,
+        SeesPurchasePrices(sees): SeesPurchasePrices,
+    ) -> Self {
+        if !sees {
+            commercial.facts.purchase_price = None;
+            commercial.facts.purchase_price_breaks = Vec::new();
+        }
+        Self {
+            commercial,
+            purchase_price_withheld: !sees,
+        }
+    }
+}
+
+impl ArticleView {
+    pub(crate) fn new(article: Article, sees: SeesPurchasePrices) -> Self {
         Self {
             id: article.id,
             tenant_id: article.tenant_id,
@@ -353,7 +390,9 @@ impl From<Article> for ArticleView {
             created_at: article.created_at,
             sku: article.sku,
             name: article.name,
-            commercial: article.commercial,
+            commercial: article
+                .commercial
+                .map(|commercial| CommercialView::new(commercial, sees)),
             current_version: article.current_version,
             tags: None,
         }
@@ -442,7 +481,8 @@ async fn register(
                 StatusCode::CREATED,
                 [(header::LOCATION, format!("/v1/articles/{}", article.id))],
                 [("traceparent", traceparent)],
-                Json(ArticleView::from(article)),
+                // A new Article has no commercial facts yet.
+                Json(ArticleView::new(article, SeesPurchasePrices(false))),
             )
                 .into_response()
         }
@@ -454,6 +494,7 @@ async fn register(
 async fn find(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     Path(id): Path<String>,
 ) -> Response {
     let Ok(id) = Uuid::parse_str(&id) else {
@@ -464,7 +505,7 @@ async fn find(
         Ok(None) => return problem(StatusCode::NOT_FOUND, "Article not found"),
         Err(error) => return unavailable("find_article", error),
     };
-    let mut view = ArticleView::from(article);
+    let mut view = ArticleView::new(article, sees);
     match store
         .article_tags()
         .one(scope.tenant, scope.organization, &id.to_string())
@@ -627,6 +668,7 @@ struct SkuQuery {
 async fn find_by_sku(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     query: Result<Query<SkuQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(SkuQuery { sku })) = query else {
@@ -635,7 +677,11 @@ async fn find_by_sku(
     if validate_sku(&sku).is_err() {
         return problem(StatusCode::BAD_REQUEST, "Invalid SKU");
     }
-    article_response(store.find_by_sku(scope, &sku).await, "find_article_by_sku")
+    match store.find_by_sku(scope, &sku).await {
+        Ok(Some(article)) => Json(ArticleView::new(article, sees)).into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),
+        Err(error) => unavailable("find_article_by_sku", error),
+    }
 }
 
 #[derive(Deserialize)]
@@ -664,17 +710,10 @@ async fn find_by_name(
     }
 }
 
-fn article_response(result: mongodb::error::Result<Option<Article>>, operation: &str) -> Response {
-    match result {
-        Ok(Some(article)) => Json(ArticleView::from(article)).into_response(),
-        Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),
-        Err(error) => unavailable(operation, error),
-    }
-}
-
 async fn rename(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     Path(id): Path<String>,
     body: Result<Json<RenameArticle>, JsonRejection>,
 ) -> Response {
@@ -698,7 +737,7 @@ async fn rename(
         .rename(scope, id, command.expected_revision, &command.name)
         .await
     {
-        Ok(Some(article)) => Json(ArticleView::from(article)).into_response(),
+        Ok(Some(article)) => Json(ArticleView::new(article, sees)).into_response(),
         Ok(None) => match store.get(scope, id).await {
             Ok(Some(_)) => problem(StatusCode::CONFLICT, "Article revision no longer matches"),
             Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),

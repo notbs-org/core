@@ -778,7 +778,7 @@ pub(super) async fn prepare_article(
     name: Option<String>,
     attached: Option<Attached>,
 ) -> Result<(), StatusCode> {
-    let facts = attached
+    let mut facts = attached
         .as_ref()
         .map(|attached| article_facts(&attached.text))
         .unwrap_or_default();
@@ -851,6 +851,13 @@ pub(super) async fn prepare_article(
         format!("Register article {sku} \"{name}\" as a draft."),
         format!("Artikel {sku} „{name}“ als Entwurf anlegen."),
     );
+    if facts.price.is_some() && run.denied.contains(&intent::PURCHASE_PRICE_READ) {
+        facts.price = None;
+        run.say(
+            "I leave out the price in the file: you may not see or set purchase prices.".to_owned(),
+            "Den Preis aus der Datei übernehme ich nicht: Du darfst Einkaufspreise nicht sehen oder setzen.".to_owned(),
+        );
+    }
     let commercial = commercial(&facts, supplier.as_ref());
     match (&commercial, &facts.price) {
         (Some(_), _) => {
@@ -1380,18 +1387,29 @@ pub(super) async fn prepare_inquiry(
             break;
         }
     }
-    let Some(customer) = customer else {
-        run.say(
-            "None of the companies named in it is one of our customers. Create the customer first, or create the quotation yourself.".to_owned(),
-            "Keine der darin genannten Firmen ist bei uns als Kunde angelegt. Lege zuerst den Kunden an oder schreib das Angebot selbst.".to_owned(),
-        );
-        return Ok(());
+    let party = match customer {
+        Some(customer) => actions::Party::Id(customer),
+        None => {
+            run.say(
+                "None of the companies named in it is one of our customers. The draft can wait for its customer: choose or create the customer on it before you issue it.".to_owned(),
+                "Keine der darin genannten Firmen ist bei uns als Kunde angelegt. Der Entwurf geht auch ohne: Du wählst den Kunden dort aus oder legst ihn neu an, bevor du das Angebot ausstellst.".to_owned(),
+            );
+            let from = companies(&attached.text)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| attached.file_name.clone());
+            let what = match run.language {
+                Language::German => "Anfrage",
+                Language::English => "Inquiry",
+            };
+            actions::Party::Open(format!("{what} {from}").chars().take(80).collect())
+        }
     };
     let wanted = lines
         .into_iter()
         .map(|(quantity, sku)| actions::Wanted::new(quantity, actions::Item::Text(sku)))
         .collect();
-    actions::prepare_quotation(run, actions::Party::Id(customer), wanted).await?;
+    actions::prepare_quotation(run, party, wanted).await?;
     if let Some(details) = run
         .prepared
         .as_mut()

@@ -6,7 +6,8 @@ with an **API access** (OAuth 2.0 client credentials) instead of a person's acco
 1. An administrator creates a role with what the system may do, for example for a BOM import:
    `manufacturing.plan.read`, `manufacturing.bom-revision.draft`, `master-data.article.read`,
    `master-data.article.register`, `master-data.article-commercial.write` and
-   `master-data.partner.read`. Releasing stays with people.
+   `master-data.partner.read`. To read or set purchase prices, also `master-data.purchase-price.read`;
+   without it the import works and reports the prices it left out. Releasing stays with people.
 2. In *Administration → API accesses* (or `POST /v1/admin/api-accesses`, see
    [Registry API](../contracts/openapi/registry-v1.yaml)) the administrator creates
    the access with a name and that role. The secret is shown once; rotate it when it is lost.

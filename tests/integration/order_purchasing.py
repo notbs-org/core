@@ -291,6 +291,10 @@ def stock_purchasing(spares):
         assert status == 200, proposal
         return [row for row in proposal["articles"] if row["sku"] == sku], proposal
 
+    # Who reads purchase orders without the right to purchase prices is told why nothing is priced.
+    status, _, hidden = call("/v1/procurement/reorder-proposal", subject="synthetic-mb-sales")
+    assert status == 200 and hidden["purchase_orders"] == [], hidden
+    assert {row["reason"] for row in hidden["unresolved"] if row["sku"] == sku} == {"purchase_price_withheld"}, hidden
     [row], proposal = below()
     # Nothing in stock, nothing on order, nobody waiting: buy up to the minimum.
     assert (row["available"]["value"], row["on_order"]["value"], row["reorder"]["value"]) == ("0", "0", "20"), row
@@ -327,6 +331,8 @@ def stock_purchasing(spares):
     status, _, issued = call(f"{path}/{draft['purchase_order_id']}/issue", issue)
     assert status == 200 and issued["state"] == "issued", issued
 
+    without_prices(f"{path}/{issued['purchase_order_id']}", issued)
+
     # Saving the reorder proposal drafts what is still below the minimum, once.
     reorder = {"command_id": str(uuid4())}
     status, _, created = call("/v1/procurement/reorder-purchase-orders", reorder)
@@ -336,6 +342,32 @@ def stock_purchasing(spares):
     assert call("/v1/procurement/reorder-purchase-orders", reorder)[2] == created
     assert below()[0] == []
     article_versions(sku, draft, mine[0])
+
+
+def without_prices(path, order):
+    """Sales and the warehouse read the purchase order, not its prices: on no route."""
+    secret = ("unit_price", "net", "total", "price_break_from", "cheaper_break")
+    number = order["purchase_order_number"]
+    assert call(path)[2]["total"] == order["total"] and "prices_withheld" not in call(path)[2]
+    for subject in ("synthetic-procurement-observer", "synthetic-mb-sales"):
+        status, _, seen = call(path, subject=subject)
+        expected = {key: value for key, value in order.items() if key != "total"}
+        expected["lines"] = [{key: value for key, value in line.items() if key not in secret}
+                             for line in order["lines"]]
+        assert status == 200 and seen == {**expected, "prices_withheld": True, "tags": seen.get("tags")}, seen
+        for other in (f"/v1/procurement/order-purchase-orders/by-number/{number}",
+                      f"/v1/procurement/order-purchase-orders?purchase_order_number={number}"):
+            status, _, body = call(other, subject=subject)
+            text = json.dumps(body)
+            assert status == 200 and '"prices_withheld": true' in text, body
+            assert not any(f'"{field}"' in text for field in secret), body
+        status, _, timeline = call(f"/v1/procurement/timeline/order-purchase-order/{order['purchase_order_id']}",
+                                   subject=subject)
+        assert status == 200 and '"total"' not in json.dumps(timeline), timeline
+        assert all(entry["attachments"] == [] for entry in timeline["entries"]), timeline
+        assert printed(path, subject)[0] == 403
+        status, _, table = call("/v1/assistant/tools/open_po_lines", {}, subject=subject)
+        assert status == 200 and "price" not in json.dumps(table["rows"]), table
 
 
 def article_versions(sku, issued, drafted):

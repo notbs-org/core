@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.20.0
+  version: 0.21.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
@@ -1297,7 +1297,9 @@ paths:
         clears them. Prices are exact, non-negative and per a positive quantity basis; amounts
         are canonical decimal strings. The preferred supplier must be a partner with the supplier role in
         the same company, otherwise 422. getArticle, findArticleBySku and this response return the facts
-        as commercial. An absent or foreign Article produces the same 404. Request bodies are limited to 8192 bytes.
+        as commercial. A caller without master-data.purchase-price.read never gets purchase_price and
+        purchase_price_breaks (purchase_price_withheld says so), cannot set them (403) and does not clear them
+        by leaving them out. An absent or foreign Article produces the same 404. Request bodies are limited to 8192 bytes.
       requestBody:
         required: true
         content:
@@ -2649,7 +2651,9 @@ paths:
         column or an empty cell keeps the stored value, so re-importing an export with gaps
         changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number` or `minimum_stock` clears that value, and the dry
         run names it as `<field>: cleared`. An Article without commercial facts needs a `kind`
-        before prices or a supplier. Decimals may use a decimal comma.
+        before prices or a supplier. Decimals may use a decimal comma. A row with a `purchase_price` from a
+        caller without master-data.purchase-price.read is an error row that says so; without the column the
+        stored price stays.
 
 
         Partners are matched by code and Articles by SKU (both upper-cased), so the same file
@@ -2853,7 +2857,8 @@ paths:
         The assistant's typed read tools of this owner that the caller may run in the requested
         scope (article_search, article_prices). article_search accepts an empty object, optional text,
         name_contains (literal, case insensitive), skus and kind filters, sort (sku, name, sales_price
-        or purchase_price), direction (asc or desc) and limit (1–50). An authenticated caller without
+        or purchase_price), direction (asc or desc) and limit (1–50). Without master-data.purchase-price.read
+        the tools have no purchase price columns and no such sort key. An authenticated caller without
         any of their permissions gets an empty list.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }

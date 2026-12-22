@@ -28,6 +28,8 @@ PURCHASE_READ = "procurement.purchase-order.read"
 PURCHASE_ISSUE = "procurement.purchase-order.issue"
 # Issuing prints the order with the supplier's address and the company letterhead.
 PRINT_READS = ("master-data.partner.read", "master-data.company-profile.read")
+# Purchase prices, internal cost rates and everything rolled up from them.
+PURCHASE_PRICE = "master-data.purchase-price.read"
 PURCHASE_DRAFT_WRITE = "procurement.purchase-order.draft.write"
 CONFIRMATION_WRITE = "procurement.purchase-order.confirmation.write"
 MANUAL_DRAFT_READ = "procurement.manual-draft.read"
@@ -56,7 +58,7 @@ SCOPED_DEMO_SUBJECT = "synthetic-alpha3-demo"
 # tools/seed/seed_master_data.py: one seeding principal per tenant, so isolation is checked with each one's own token.
 SEED_PERMISSIONS = [f"master-data.{resource}.{action}" for resource in ("unit", "partner", "article")
                     for action in ("read", "register")] + [
-    "master-data.partner.roles.assign", "master-data.article-commercial.write",
+    "master-data.partner.roles.assign", "master-data.article-commercial.write", PURCHASE_PRICE,
     "master-data.company-profile.read", "master-data.company-profile.write",
     "master-data.tag.read", "master-data.tag.define", "master-data.tag.assign"]
 SEED_PRINCIPALS = {"synthetic-seed-machine-builder": ("5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b701", TENANT, ORGANIZATION),
@@ -104,7 +106,8 @@ BOOKSTORE_PEOPLE = {
         "inventory.warehouse-stock.read", "inventory.warehouse-stock.place"]),
     BACK_ROOM: ("b0c5f7a2-0002-4e39-8a41-2f7c9e1d3b65", [
         "master-data.article.read", "master-data.partner.read", "master-data.classification.read",
-        "master-data.classification.assign", "master-data.article-commercial.write", "master-data.article.register",
+        "master-data.classification.assign", "master-data.article-commercial.write", PURCHASE_PRICE,
+        "master-data.article.register",
         "master-data.company-profile.read", "inventory.reservation.read", "inventory.purchase-receipt.write",
         "inventory.warehouse.read", "inventory.warehouse-stock.read", "inventory.warehouse-stock.place",
         "procurement.purchase-order.read", "procurement.purchase-order.draft.write",
@@ -184,7 +187,8 @@ def initialize():
                 "permissions": [f"master-data.{resource}.{action}"
                                 for resource in ("article", "unit", "partner")
                                 for action in ("read", "register")] + [
-                    "master-data.article.rename", "master-data.article-commercial.write", *CATALOG_PERMISSIONS,
+                    "master-data.article.rename", "master-data.article-commercial.write", PURCHASE_PRICE,
+                    *CATALOG_PERMISSIONS,
                     "master-data.partner.merge",
                     "master-data.partner.addresses.write", "master-data.partner.roles.assign",
                     "master-data.partner.details.write", "master-data.company-profile.write",
@@ -210,7 +214,7 @@ def initialize():
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
                 "inventory.reservation.read", "master-data.article.read", "master-data.partner.read",
                 "master-data.company-profile.read",
-                PURCHASE_READ, PURCHASE_DRAFT_WRITE, PURCHASE_ISSUE, CONFIRMATION_WRITE,
+                PURCHASE_READ, PURCHASE_DRAFT_WRITE, PURCHASE_ISSUE, CONFIRMATION_WRITE, PURCHASE_PRICE,
             ]},
         ]},
         # Books goods received against issued purchase orders and sees where they went.
@@ -244,7 +248,8 @@ def initialize():
         # The machine builder's office: keeps article prices and suppliers, quotes and takes orders.
         "synthetic-mb-steward": {"actor_id": "1e7c4a90-5b2d-4f63-8a1e-7d9c0b3f5a21", "grants": [
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
-                "master-data.article.read", "master-data.article-commercial.write", "master-data.partner.read",
+                "master-data.article.read", "master-data.article-commercial.write", PURCHASE_PRICE,
+                "master-data.partner.read",
             ]},
         ]},
         "synthetic-mb-sales": {"actor_id": "2f8d5b01-6c3e-4a74-9b2f-8e0d1c4a6b32", "grants": [
@@ -259,6 +264,21 @@ def initialize():
         ]},
         "synthetic-reader": {"actor_id": "254474cf-c105-473e-9843-38dd023d8a39",
                              "grants": [grant(TENANT, ORGANIZATION, "read")]},
+        # Keeps articles without seeing what they are bought for, and imports them.
+        "synthetic-article-clerk": {"actor_id": "254474cf-c105-473e-9843-38dd023d8a40", "grants": [
+            {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
+                "master-data.article.read", "master-data.article.register", "master-data.article.rename",
+                "master-data.article-commercial.write", "master-data.partner.read",
+                "master-data.import.check", "master-data.import.apply",
+            ]},
+        ]},
+        # Calculates, but may not see purchase prices: a role a company put together itself.
+        "synthetic-calculator-without-prices": {"actor_id": "254474cf-c105-473e-9843-38dd023d8a41", "grants": [
+            {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
+                "sales.quotation.read", "sales.quotation.draft.write", "sales.calculation.read",
+                "sales.calculation.write", "master-data.article.read", "manufacturing.plan.read",
+            ]},
+        ]},
         "synthetic-directory-reader": {
             "actor_id": "b16a09d8-6cdc-43e4-8a4c-a057854ab23f",
             "grants": [
@@ -446,7 +466,7 @@ def initialize():
                  ["manufacturing.plan.read", "manufacturing.bom-revision.draft", "master-data.article.read"]),
                 ("synthetic-bom-releaser", "6f1d0e62-3b6c-4a55-9b0e-4d0a8a1c7e03",
                  ["manufacturing.plan.read", "manufacturing.bom-revision.draft",
-                  "manufacturing.bom-revision.release", "master-data.article.read"]),
+                  "manufacturing.bom-revision.release", "master-data.article.read", PURCHASE_PRICE]),
             )
         },
         "synthetic-procurement-observer": {
@@ -510,7 +530,7 @@ def initialize():
             "actor_id": "0b8f3c55-2e4d-4c3a-9a6e-5d1f7e2c8b41",
             "grants": [{"tenant_id": TENANT, "organization_id": OTHER_ORGANIZATION,
                         "permissions": ["master-data.article.read", "master-data.article.register",
-                                        "master-data.article-commercial.write",
+                                        "master-data.article-commercial.write", PURCHASE_PRICE,
                                         "master-data.partner.read", "master-data.partner.register"]}],
         },
         "synthetic-partner-steward": {

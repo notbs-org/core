@@ -68,7 +68,7 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/procurement/sales-orders/{order_id}/purchase-orders", CONFLICT, "procurement-purchase-drafts-changed", "Purchase orders changed meanwhile",
      "The order's purchase orders changed meanwhile, or this command ID was used for another order. Nothing was saved: create the drafts again with a new command ID."),
     ("POST", "/v1/procurement/order-purchase-orders", CONFLICT, "procurement-purchase-order-lines", "Purchase order cannot be drafted",
-     "An article is unknown, discontinued or has no purchase price per piece, the lines use more than one currency, or the partner is not a supplier. Correct the article or supplier in Master Data, or state a unit price, and try again."),
+     "An article is unknown, discontinued or has no purchase price per piece that you may see, the lines use more than one currency, or the partner is not a supplier. Correct the article or supplier in Master Data, or state a unit price, and try again."),
     ("POST", "/v1/procurement/order-purchase-orders/{id}/issue", CONFLICT, "procurement-purchase-order-not-issuable", "Purchase order not issuable",
      "Only a draft purchase order is issued, at its current revision, to a partner that is still a supplier. Reload it: it may be issued or cancelled already."),
     ("POST", "/v1/procurement/order-purchase-orders/{id}/cancellation", CONFLICT, "procurement-purchase-order-not-cancellable", "Purchase order not cancellable",

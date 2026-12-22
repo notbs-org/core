@@ -1,7 +1,8 @@
 //! Purchase prices and preferred suppliers from Master Data, rolled up over an explosion.
 //!
 //! Master Data owns the prices; this only multiplies them with the exploded quantities, exactly
-//! and rounded once per line, and sums them where every part has a price in one currency.
+//! and rounded once per line, and sums them where every part has a price in one currency. Master
+//! Data leaves prices out for someone who may not see them, and so does everything here.
 use super::engine::{Total, TreeNode};
 use crate::bom::article::{owner_scope, peer};
 use axum::http::{HeaderValue, StatusCode};

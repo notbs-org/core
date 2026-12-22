@@ -59,6 +59,10 @@ pub(super) struct Explosion {
     /// With `include=costs`: the material cost of one structure for `quantity` pieces.
     #[serde(skip_serializing_if = "Option::is_none")]
     cost: Option<costs::Summary>,
+    /// With `include=costs`: the caller may not see purchase prices, so every price and cost
+    /// is left out. Who supplies a part still shows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    costs_withheld: bool,
 }
 
 pub(super) async fn explode_revision(
@@ -101,6 +105,7 @@ pub(super) async fn explode_revision(
         Some(_) => return Err(invalid("include must be costs")),
     };
     let drafts = super::may_draft(&app, &headers);
+    let withheld = priced.is_some() && !super::sees_purchase_prices(&app, &headers);
     within(async {
         let root = match (&params.revision, drafts) {
             (Some(revision), true) => revision_or_draft(&app, scope, &params.sku, revision).await?,
@@ -119,7 +124,7 @@ pub(super) async fn explode_revision(
                 let prices = costs::prices(bearer, scope, skus).await?;
                 let total = costs::cost_tree(&mut result.tree, &prices);
                 costs::cost_totals(&mut result.materials, &prices);
-                Some(costs::summary(&result.materials, total))
+                (!withheld).then(|| costs::summary(&result.materials, total))
             }
         };
         Ok(Json(Explosion {
@@ -141,6 +146,7 @@ pub(super) async fn explode_revision(
             materials: materials.then_some(result.materials),
             assemblies: assemblies.then_some(result.assemblies),
             cost,
+            costs_withheld: withheld,
         }))
     })
     .await

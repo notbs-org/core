@@ -77,6 +77,12 @@ fn reason(reason: &str) -> (&'static str, &'static str) {
             "der bevorzugte Lieferant ist kein Lieferant mehr",
         ),
         "no_purchase_price" => ("no purchase price", "kein Einkaufspreis"),
+        "purchase_price_withheld" => (
+            "you may not see its purchase price",
+            "den Einkaufspreis darfst du nicht sehen",
+        ),
+        "assembled" => ("the company builds it itself", "wird selbst gefertigt"),
+        "discontinued" => ("discontinued", "abgekündigt"),
         _ => ("a price not per piece", "ein Preis nicht pro Stück"),
     }
 }

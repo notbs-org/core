@@ -5,7 +5,7 @@ use crate::{
     article_commercial::{Kind, PriceBreak, price_at},
     article_search::Query,
     domain::{Article, Scope},
-    http::{problem, unavailable},
+    http::{PURCHASE_PRICE_READ, problem, unavailable},
     store::Store,
 };
 use axum::{
@@ -150,8 +150,32 @@ fn article_prices() -> Spec {
     }
 }
 
-fn specs() -> [Spec; 2] {
-    [article_search(), article_prices()]
+/// The tools; for someone who may not see purchase prices without every column, sort key and
+/// word about them, so neither a row nor an order of rows tells one.
+fn specs(sees_purchase_prices: bool) -> [Spec; 2] {
+    let mut specs = [article_search(), article_prices()];
+    if !sees_purchase_prices {
+        for spec in &mut specs {
+            spec.columns
+                .retain(|column| !column.key.starts_with("purchase_price"));
+            for param in &mut spec.parameters {
+                param.choices.retain(|choice| choice != "purchase_price");
+            }
+        }
+        specs[1].description = "What an article sells for, with quantity breaks (Staffelpreise), \
+                                and its preferred supplier with lead time and article number. \
+                                The person may not see purchase prices (Einkaufspreise). Give \
+                                quantity for the price that applies to it."
+            .into();
+    }
+    specs
+}
+
+/// Only the cells the spec has a column for.
+fn shown(spec: &Spec, value: Value) -> Map<String, Value> {
+    let mut cells = row(value);
+    cells.retain(|key, _| spec.columns.iter().any(|column| column.key == *key));
+    cells
 }
 
 pub(crate) fn routes(auth: &Auth) -> Router<Store> {
@@ -203,7 +227,8 @@ fn denied(denial: Denial) -> Response {
 /// The tools the caller may run in the requested scope.
 fn catalog(auth: &Auth, headers: &HeaderMap) -> Response {
     let mut tools = Vec::new();
-    for spec in specs() {
+    let sees = auth.authorize(headers, PURCHASE_PRICE_READ).is_ok();
+    for spec in specs(sees) {
         match auth.authorize(headers, &spec.permission) {
             Ok(_) => tools.push(spec),
             Err(Denial::Forbidden) => {}
@@ -214,7 +239,8 @@ fn catalog(auth: &Auth, headers: &HeaderMap) -> Response {
 }
 
 async fn run(auth: &Auth, store: &Store, name: &str, headers: &HeaderMap, body: &[u8]) -> Response {
-    let Some(spec) = specs().into_iter().find(|spec| spec.name == name) else {
+    let sees = auth.authorize(headers, PURCHASE_PRICE_READ).is_ok();
+    let Some(spec) = specs(sees).into_iter().find(|spec| spec.name == name) else {
         return problem(StatusCode::NOT_FOUND, "Unknown assistant tool");
     };
     let scope = match auth.authorize(headers, &spec.permission) {
@@ -438,15 +464,18 @@ async fn search(
                 .get(&article.id.to_string())
                 .filter(|tags| !tags.is_empty())
                 .map(|tags| tags.join(", "));
-            row(json!({
-                "tags": tags,
-                "article_id": article.id,
-                "sku": article.sku,
-                "name": article.name,
-                "kind": facts.map(|f| kind_name(f.kind)),
-                "sales_price": price(facts.and_then(|f| f.sales_price.as_ref())),
-                "purchase_price": price(facts.and_then(|f| f.purchase_price.as_ref())),
-            }))
+            shown(
+                spec,
+                json!({
+                    "tags": tags,
+                    "article_id": article.id,
+                    "sku": article.sku,
+                    "name": article.name,
+                    "kind": facts.map(|f| kind_name(f.kind)),
+                    "sales_price": price(facts.and_then(|f| f.sales_price.as_ref())),
+                    "purchase_price": price(facts.and_then(|f| f.purchase_price.as_ref())),
+                }),
+            )
         })
         .collect();
     Ok(Ok(Table::new(spec, arguments, rows, total)))
@@ -508,7 +537,7 @@ async fn prices(
             let purchase_breaks = facts.map_or(&[][..], |f| &f.purchase_price_breaks);
             let sales_price = facts.and_then(|f| f.sales_price.as_ref());
             let purchase_price = facts.and_then(|f| f.purchase_price.as_ref());
-            row(json!({
+            shown(spec, json!({
                 "sku": article.sku,
                 "name": article.name,
                 "sales_price": price(sales_price),
@@ -588,9 +617,38 @@ mod tests {
 
     #[test]
     fn the_catalog_is_valid() {
-        for spec in specs() {
+        for spec in specs(true).into_iter().chain(specs(false)) {
             assert!(spec.valid(), "{}", spec.name);
         }
+    }
+
+    #[test]
+    fn without_the_permission_no_tool_shows_or_sorts_by_a_purchase_price() {
+        let [search, prices] = specs(false);
+        for spec in [&search, &prices] {
+            let text = serde_json::to_string(spec).unwrap();
+            assert!(!text.contains("purchase_price"), "{text}");
+            assert!(
+                shown(
+                    spec,
+                    json!({"sku": "A", "purchase_price": 1, "purchase_price_breaks": "x",
+                    "purchase_price_at_quantity": 1})
+                )
+                .keys()
+                .eq(["sku"])
+            );
+        }
+        assert!(
+            search
+                .arguments(&json!({"sort": "purchase_price"}))
+                .is_err()
+        );
+        assert!(search.arguments(&json!({"sort": "sales_price"})).is_ok());
+        assert!(
+            specs(true)[0]
+                .arguments(&json!({"sort": "purchase_price"}))
+                .is_ok()
+        );
     }
 
     #[test]

@@ -189,3 +189,19 @@ async fn no_guess_for_missing_dates_conflicting_parties_or_ambiguous_numbers() {
         assert!(result.get("proposal").is_none());
     }
 }
+
+#[tokio::test]
+async fn a_reader_without_purchase_prices_is_told_why_nothing_is_compared() {
+    let mut withheld = order();
+    withheld["prices_withheld"] = json!(true);
+    withheld["lines"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("unit_price");
+    let (gateway, _) = start(TEXT.into(), withheld, &READ).await;
+    let (status, answer) = gateway.ask(QUESTION).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.get("proposal").is_none(), "{answer}");
+    let said = answer["answer"].as_str().unwrap();
+    assert!(said.contains("you may not see purchase prices"), "{said}");
+}

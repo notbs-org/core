@@ -4,7 +4,7 @@ use super::{
     Answer, Catalog, Kind, Outcome, Owners, Prepared, Step,
     process::{Language, Run, one_period},
 };
-use crate::workspace::{Grants, owner::Owner};
+use crate::workspace::{Grants, intent, owner::Owner};
 use axum::http::{HeaderValue, StatusCode};
 use nabs_values::{Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
@@ -498,6 +498,14 @@ async fn order_for(
     let Some([item]) = list["items"].as_array().map(Vec::as_slice) else {
         return Ok(None);
     };
+    if item["prices_withheld"] == true {
+        run.missing_permissions.push(intent::PURCHASE_PRICE_READ);
+        run.say(
+            format!("A confirmation is compared with the prices of {number}, and you may not see purchase prices."),
+            format!("Eine Bestätigung wird mit den Preisen von {number} verglichen, und Einkaufspreise darfst du nicht sehen."),
+        );
+        return Ok(None);
+    }
     let order: Order = serde_json::from_value(item.clone()).map_err(|_| StatusCode::BAD_GATEWAY)?;
     if order.purchase_order_number != number || !list["next_cursor"].is_null() {
         return Ok(None);
@@ -533,6 +541,9 @@ pub(in crate::workspace) async fn review(
         review.language,
     );
     let Some((order, lines, mail)) = lookup(&mut run, &review.number).await? else {
+        if !run.missing_permissions.is_empty() {
+            return Ok(run.finish());
+        }
         run.say(format!("I could not match one of the last 50 incoming messages to {}. Which confirmation is correct? Please check the subject, supplier and each item’s date, quantity and unit price.",review.number),
         format!("Ich konnte keine eindeutige der letzten 50 E-Mails zuordnen. Welche Bestätigung gehört zu {}? Bitte prüfe Betreff, Lieferant und je Artikel Termin, Menge und Einzelpreis.",review.number));
         return Ok(run.finish());
@@ -550,6 +561,7 @@ pub(super) async fn from_mail(
 ) -> Result<(), StatusCode> {
     match order_for(run, number, mail).await? {
         Some((order, lines)) => present(run, &order, &lines, mail_id(mail)),
+        None if !run.missing_permissions.is_empty() => {}
         None => run.say(
             format!("The mail does not list every item of {number} as supplier item | date | quantity | price with the supplier, so I cannot prepare the confirmation. Please record it on the purchase order."),
             format!("Die E-Mail nennt nicht jede Position von {number} als Lieferantenartikel | Termin | Menge | Preis mit dem Lieferanten; ich kann die Bestätigung nicht vorbereiten. Bitte an der Bestellung erfassen."),

@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 pub(super) const DRAFT_PERMISSION: &str = "procurement.purchase-order.draft.write";
 const TAG_PERMISSION: &str = "procurement.tag.assign";
-const CONFIRMATION_PERMISSION: &str = "procurement.purchase-order.confirmation.write";
+pub(super) const CONFIRMATION_PERMISSION: &str = "procurement.purchase-order.confirmation.write";
 const MAX_REFERENCE: usize = 64;
 const MAX_LINES: usize = 50;
 pub(super) const ARTICLE_READ_PERMISSION: &str = "master-data.article.read";
@@ -86,7 +86,7 @@ pub(super) fn routes() -> Router<Api> {
             "/v1/procurement/order-purchase-orders:other-version-lines",
             get(other_version_lines),
         )
-        .route("/v1/procurement/order-purchase-orders/{id}/pdf", get(pdf))
+        .route(super::prices::PDF, get(pdf))
         .route("/v1/procurement/timeline/{kind}/{id}", get(read_timeline))
         .route(
             "/v1/procurement/order-purchase-orders/{id}/issue",
