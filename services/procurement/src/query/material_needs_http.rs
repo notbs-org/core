@@ -73,9 +73,19 @@ impl Wanted {
 /// The net needs of a build and the stock they were computed from.
 pub(super) struct Calculated {
     pub needs: Needs,
+    /// Finished pieces of the asked article that are free, built from this revision or kept
+    /// without one.
+    pub finished: Pieces,
     pub stocks: HashMap<Part, Option<ArticleStock>>,
     /// On draft and issued purchase orders, per SKU.
     pub on_order: HashMap<String, Pieces>,
+}
+
+fn available(stocks: &HashMap<Part, Option<ArticleStock>>, part: &Part) -> i64 {
+    let stock = stocks.get(part).and_then(Option::as_ref);
+    stock.map_or(0, |stock| {
+        stock.warehouses.iter().map(|w| w.available.0).sum()
+    })
 }
 
 pub(super) async fn calculate(
@@ -104,9 +114,16 @@ pub(super) async fn calculate(
     }
     parts.sort();
     parts.dedup();
+    let finished = [None, Some(product_revision)].map(|revision| Part {
+        offered_version: None,
+        sku: sku.to_owned(),
+        product_revision: revision.map(str::to_owned),
+    });
+    let asked: Vec<Part> = parts.iter().chain(&finished).cloned().collect();
     let stocks =
-        owners::article_stocks(&api.inventory, bearer, scope, parts.iter().cloned(), false).await?;
+        owners::article_stocks(&api.inventory, bearer, scope, asked.into_iter(), false).await?;
     before(deadline)?;
+    let finished = Pieces(finished.iter().map(|part| available(&stocks, part)).sum());
     let mut skus: Vec<String> = parts.iter().map(|part| part.sku.clone()).collect();
     skus.dedup();
     let on_order = api.order_purchases.on_order_by_sku(scope, &skus).await?;
@@ -118,7 +135,7 @@ pub(super) async fn calculate(
             .get(&part)
             .and_then(Option::as_ref)
             .map_or(&[][..], |stock| &stock.warehouses);
-        let available: i64 = warehouses.iter().map(|w| w.available.0).sum();
+        let available = available(&stocks, &part);
         let waiting: i64 = warehouses
             .iter()
             .flat_map(|w| &w.orders)
@@ -135,6 +152,7 @@ pub(super) async fn calculate(
     }
     Ok(Calculated {
         needs: net(&root, quantity, &levels).map_err(broken)?,
+        finished,
         stocks,
         on_order,
     })
@@ -145,6 +163,8 @@ struct View {
     sku: String,
     product_revision: String,
     quantity: Pieces,
+    /// Finished pieces that are free now. The needs are those of further pieces.
+    in_stock: Pieces,
     #[serde(flatten)]
     needs: Needs,
     /// The missing bought parts as purchase orders, one per preferred supplier and currency.
@@ -200,6 +220,7 @@ async fn current(
             sku: wanted.sku,
             product_revision: wanted.product_revision,
             quantity: Pieces(wanted.quantity),
+            in_stock: calculated.finished,
             needs: calculated.needs,
             purchase_orders,
             unresolved,

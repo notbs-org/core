@@ -250,6 +250,7 @@ def needs_of_the_next_machine():
     free = {sku: stock(sku)["available"] for sku in (FILTER, FRAME)}
     status, _, needs = workshop(question)
     assert status == 200, (status, needs)
+    assert count(needs["in_stock"]) == stock(MACHINE)["available"], needs
     [build] = needs["builds"]
     parts = {part["sku"]: part for part in build["parts"]}
     wanted = {FILTER: FILTERS_PER_MACHINE, FRAME: FRAMES_PER_MACHINE}

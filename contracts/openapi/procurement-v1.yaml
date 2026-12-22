@@ -2361,11 +2361,12 @@ components:
     MaterialNeeds:
       type: object
       additionalProperties: false
-      required: [sku, product_revision, quantity, builds, purchases, purchase_orders, unresolved]
+      required: [sku, product_revision, quantity, in_stock, builds, purchases, purchase_orders, unresolved]
       properties:
         sku: { $ref: '#/components/schemas/Sku' }
         product_revision: { type: string }
         quantity: { $ref: '#/components/schemas/CountQuantity' }
+        in_stock: { $ref: '#/components/schemas/CountQuantity', description: 'Finished pieces of the asked article that are free now. They do not reduce the needs, which are those of building further pieces.' }
         builds:
           type: array
           minItems: 1
