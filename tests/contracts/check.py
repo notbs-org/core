@@ -613,6 +613,7 @@ def check_sales_values(sales):
     assert not order.is_valid({**example["order"], "total": "7471.50"})
     check_sales_order_changes(sales)
     check_sales_quotations(sales)
+    check_sales_calculation(sales)
     invoice = load(ROOT / "examples/sales/invoice-v1.json")
     api_validator(sales, "IssueInvoice", path=path).validate(invoice["issue"])
     api_validator(sales, "Invoice", path=path).validate(invoice["invoice"])
@@ -696,6 +697,21 @@ def check_sales_order_changes(sales):
     assert not validator("nats-sales-order-confirmed-v1.json").is_valid(events["confirmed-v2"])
     assert not validator("nats-sales-order-confirmed-v2.json").is_valid(
         load(ROOT / "examples/nats/sales-order-confirmed-v1.json"))
+
+
+def check_sales_calculation(sales):
+    path = ROOT / "openapi/sales-v1.yaml"
+    example = load(ROOT / "examples/sales/calculation-v1.json")
+    calculation, changes, version = (example[key] for key in ("calculation", "changes", "version"))
+    api_validator(sales, "Calculation", path=path).validate(calculation)
+    api_validator(sales, "CalculationChanges", path=path).validate(changes)
+    api_validator(sales, "QuotationVersion", path=path).validate(version)
+    # The approved example, and packages that add up to the total.
+    prices = [item["figures"]["price"]["amount"] for item in calculation["packages"]]
+    assert prices == ["55200.00", "27200.00", "10500.00", "16000.00", "28900.00"]
+    assert calculation["figures"]["before_rounding"]["amount"] == "137670.75"
+    # What the customer's version says holds nothing internal.
+    assert not any(word in json.dumps(version) for word in ("margin", "hours", "markup", "calculation", "cost"))
 
 
 def check_sales_quotations(sales):

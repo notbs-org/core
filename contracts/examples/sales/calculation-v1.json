@@ -1,0 +1,1167 @@
+{
+  "calculation": {
+    "quotation_id": "b9cb321b-ca3f-4f8b-ba74-a467411236b3",
+    "version": 1,
+    "revision": 27,
+    "updated_at": "2026-12-22T01:49:04.424824481Z",
+    "updated_by": "5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b704",
+    "frozen_at": "2026-12-22T01:49:05.764611448Z",
+    "settings": {
+      "material_markup_percent": "15",
+      "reserve_percent": "5",
+      "rounding_step": {
+        "amount": "100.00",
+        "currency": "EUR"
+      },
+      "allocation": "hours"
+    },
+    "packages": [
+      {
+        "id": "58abdfb2-5874-4696-9092-59a052506188",
+        "title": "Roboter und Sockel",
+        "text": "**Roboter und Sockel**, betriebsbereit aufgebaut:\n\n- Lieferung und Aufbau\n- Prüfung mit Protokoll\n- Einweisung der Bediener",
+        "costs": [
+          {
+            "id": "2c841281-baf5-4c45-bd98-65c30bcd707e",
+            "kind": "material",
+            "title": "Zukaufteile Roboter und Sockel",
+            "quantity": {
+              "value": "1",
+              "unit": "EA"
+            },
+            "cost_rate": {
+              "amount": "34050",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "EA"
+              }
+            },
+            "name": "Zukaufteile Roboter und Sockel",
+            "cost": {
+              "amount": "34050.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "34050.00",
+              "currency": "EUR"
+            }
+          },
+          {
+            "id": "2ad2a06e-806f-40d5-8ff3-3a483c9adfb2",
+            "kind": "labour",
+            "title": "Montage und Prüfung",
+            "quantity": {
+              "value": "84",
+              "unit": "H"
+            },
+            "cost_rate": {
+              "amount": "75",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "charge_rate": {
+              "amount": "110",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "name": "Montage und Prüfung",
+            "cost": {
+              "amount": "6300.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "9240.00",
+              "currency": "EUR"
+            }
+          }
+        ],
+        "figures": {
+          "material": {
+            "amount": "34050.00",
+            "currency": "EUR"
+          },
+          "markup": {
+            "amount": "5107.50",
+            "currency": "EUR"
+          },
+          "hours": "84",
+          "labour": {
+            "amount": "9240.00",
+            "currency": "EUR"
+          },
+          "other": {
+            "amount": "0.00",
+            "currency": "EUR"
+          },
+          "shared": {
+            "amount": "4153.22",
+            "currency": "EUR"
+          },
+          "subtotal": {
+            "amount": "52550.72",
+            "currency": "EUR"
+          },
+          "reserve": {
+            "amount": "2627.54",
+            "currency": "EUR"
+          },
+          "before_rounding": {
+            "amount": "55178.26",
+            "currency": "EUR"
+          },
+          "price": {
+            "amount": "55200.00",
+            "currency": "EUR"
+          },
+          "cost": {
+            "amount": "43251.53",
+            "currency": "EUR"
+          },
+          "margin": {
+            "amount": "11948.47",
+            "currency": "EUR"
+          },
+          "margin_percent": "21.6"
+        }
+      },
+      {
+        "id": "80c642f1-7836-4ca8-8b7c-98a6cfd94560",
+        "title": "Greifer",
+        "text": "Greifer für **zwei Blechformate** mit Teileüberwachung.",
+        "costs": [
+          {
+            "id": "f6a7dfe9-5226-4a08-be22-8d3f3f2fa5ec",
+            "kind": "material",
+            "title": "Zukaufteile Greifer",
+            "quantity": {
+              "value": "1",
+              "unit": "EA"
+            },
+            "cost_rate": {
+              "amount": "11400",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "EA"
+              }
+            },
+            "name": "Zukaufteile Greifer",
+            "cost": {
+              "amount": "11400.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "11400.00",
+              "currency": "EUR"
+            }
+          },
+          {
+            "id": "eadd83ae-3e37-46c1-9d80-ea209a78db41",
+            "kind": "labour",
+            "title": "Montage und Prüfung",
+            "quantity": {
+              "value": "80",
+              "unit": "H"
+            },
+            "cost_rate": {
+              "amount": "75",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "charge_rate": {
+              "amount": "110",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "name": "Montage und Prüfung",
+            "cost": {
+              "amount": "6000.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "8800.00",
+              "currency": "EUR"
+            }
+          }
+        ],
+        "figures": {
+          "material": {
+            "amount": "11400.00",
+            "currency": "EUR"
+          },
+          "markup": {
+            "amount": "1710.00",
+            "currency": "EUR"
+          },
+          "hours": "80",
+          "labour": {
+            "amount": "8800.00",
+            "currency": "EUR"
+          },
+          "other": {
+            "amount": "0.00",
+            "currency": "EUR"
+          },
+          "shared": {
+            "amount": "3955.44",
+            "currency": "EUR"
+          },
+          "subtotal": {
+            "amount": "25865.44",
+            "currency": "EUR"
+          },
+          "reserve": {
+            "amount": "1293.27",
+            "currency": "EUR"
+          },
+          "before_rounding": {
+            "amount": "27158.71",
+            "currency": "EUR"
+          },
+          "price": {
+            "amount": "27200.00",
+            "currency": "EUR"
+          },
+          "cost": {
+            "amount": "20163.37",
+            "currency": "EUR"
+          },
+          "margin": {
+            "amount": "7036.63",
+            "currency": "EUR"
+          },
+          "margin_percent": "25.9"
+        }
+      },
+      {
+        "id": "e32ed7c1-68fc-413f-8d93-3ab4a85c6a21",
+        "title": "Schutzzaun",
+        "costs": [
+          {
+            "id": "fd376a11-5abe-4e9a-b925-0dadad0aeb28",
+            "kind": "material",
+            "title": "Zukaufteile Schutzzaun",
+            "quantity": {
+              "value": "1",
+              "unit": "EA"
+            },
+            "cost_rate": {
+              "amount": "2000",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "EA"
+              }
+            },
+            "name": "Zukaufteile Schutzzaun",
+            "cost": {
+              "amount": "2000.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "2000.00",
+              "currency": "EUR"
+            }
+          },
+          {
+            "id": "c069c89e-053c-49ff-a7f3-616d27436283",
+            "kind": "labour",
+            "title": "Montage und Prüfung",
+            "quantity": {
+              "value": "48",
+              "unit": "H"
+            },
+            "cost_rate": {
+              "amount": "75",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "charge_rate": {
+              "amount": "110",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "name": "Montage und Prüfung",
+            "cost": {
+              "amount": "3600.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "5280.00",
+              "currency": "EUR"
+            }
+          }
+        ],
+        "figures": {
+          "material": {
+            "amount": "2000.00",
+            "currency": "EUR"
+          },
+          "markup": {
+            "amount": "300.00",
+            "currency": "EUR"
+          },
+          "hours": "48",
+          "labour": {
+            "amount": "5280.00",
+            "currency": "EUR"
+          },
+          "other": {
+            "amount": "0.00",
+            "currency": "EUR"
+          },
+          "shared": {
+            "amount": "2373.27",
+            "currency": "EUR"
+          },
+          "subtotal": {
+            "amount": "9953.27",
+            "currency": "EUR"
+          },
+          "reserve": {
+            "amount": "497.66",
+            "currency": "EUR"
+          },
+          "before_rounding": {
+            "amount": "10450.93",
+            "currency": "EUR"
+          },
+          "price": {
+            "amount": "10500.00",
+            "currency": "EUR"
+          },
+          "cost": {
+            "amount": "7258.02",
+            "currency": "EUR"
+          },
+          "margin": {
+            "amount": "3241.98",
+            "currency": "EUR"
+          },
+          "margin_percent": "30.9"
+        }
+      },
+      {
+        "id": "5d336ca9-44fe-4abf-98b0-bc56b56214cc",
+        "title": "Zuführband",
+        "costs": [
+          {
+            "id": "6593da90-f7e9-4ebc-b032-09dfbd77fae5",
+            "kind": "material",
+            "title": "Zukaufteile Zuführband",
+            "quantity": {
+              "value": "1",
+              "unit": "EA"
+            },
+            "cost_rate": {
+              "amount": "3790",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "EA"
+              }
+            },
+            "name": "Zukaufteile Zuführband",
+            "cost": {
+              "amount": "3790.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "3790.00",
+              "currency": "EUR"
+            }
+          },
+          {
+            "id": "8b99357e-24bd-4ca5-af60-54241c636b08",
+            "kind": "labour",
+            "title": "Montage und Prüfung",
+            "quantity": {
+              "value": "68",
+              "unit": "H"
+            },
+            "cost_rate": {
+              "amount": "75",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "charge_rate": {
+              "amount": "110",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "name": "Montage und Prüfung",
+            "cost": {
+              "amount": "5100.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "7480.00",
+              "currency": "EUR"
+            }
+          }
+        ],
+        "figures": {
+          "material": {
+            "amount": "3790.00",
+            "currency": "EUR"
+          },
+          "markup": {
+            "amount": "568.50",
+            "currency": "EUR"
+          },
+          "hours": "68",
+          "labour": {
+            "amount": "7480.00",
+            "currency": "EUR"
+          },
+          "other": {
+            "amount": "0.00",
+            "currency": "EUR"
+          },
+          "shared": {
+            "amount": "3362.13",
+            "currency": "EUR"
+          },
+          "subtotal": {
+            "amount": "15200.63",
+            "currency": "EUR"
+          },
+          "reserve": {
+            "amount": "760.03",
+            "currency": "EUR"
+          },
+          "before_rounding": {
+            "amount": "15960.66",
+            "currency": "EUR"
+          },
+          "price": {
+            "amount": "16000.00",
+            "currency": "EUR"
+          },
+          "cost": {
+            "amount": "11238.86",
+            "currency": "EUR"
+          },
+          "margin": {
+            "amount": "4761.14",
+            "currency": "EUR"
+          },
+          "margin_percent": "29.8"
+        }
+      },
+      {
+        "id": "b4b56014-964b-4e8f-bb2a-3dfc70fc625d",
+        "title": "Schaltschrank",
+        "costs": [
+          {
+            "id": "ef0b0506-bb1c-47cb-89c8-e4e9c49d7a90",
+            "kind": "material",
+            "title": "Zukaufteile Schaltschrank",
+            "quantity": {
+              "value": "1",
+              "unit": "EA"
+            },
+            "cost_rate": {
+              "amount": "6760",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "EA"
+              }
+            },
+            "name": "Zukaufteile Schaltschrank",
+            "cost": {
+              "amount": "6760.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "6760.00",
+              "currency": "EUR"
+            }
+          },
+          {
+            "id": "a5e23f98-9688-435b-993b-dff49ba9192c",
+            "kind": "labour",
+            "title": "Montage und Prüfung",
+            "quantity": {
+              "value": "124",
+              "unit": "H"
+            },
+            "cost_rate": {
+              "amount": "75",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "charge_rate": {
+              "amount": "110",
+              "currency": "EUR",
+              "per": {
+                "value": "1",
+                "unit": "H"
+              }
+            },
+            "name": "Montage und Prüfung",
+            "cost": {
+              "amount": "9300.00",
+              "currency": "EUR"
+            },
+            "value": {
+              "amount": "13640.00",
+              "currency": "EUR"
+            }
+          }
+        ],
+        "figures": {
+          "material": {
+            "amount": "6760.00",
+            "currency": "EUR"
+          },
+          "markup": {
+            "amount": "1014.00",
+            "currency": "EUR"
+          },
+          "hours": "124",
+          "labour": {
+            "amount": "13640.00",
+            "currency": "EUR"
+          },
+          "other": {
+            "amount": "0.00",
+            "currency": "EUR"
+          },
+          "shared": {
+            "amount": "6130.94",
+            "currency": "EUR"
+          },
+          "subtotal": {
+            "amount": "27544.94",
+            "currency": "EUR"
+          },
+          "reserve": {
+            "amount": "1377.25",
+            "currency": "EUR"
+          },
+          "before_rounding": {
+            "amount": "28922.19",
+            "currency": "EUR"
+          },
+          "price": {
+            "amount": "28900.00",
+            "currency": "EUR"
+          },
+          "cost": {
+            "amount": "20343.22",
+            "currency": "EUR"
+          },
+          "margin": {
+            "amount": "8556.78",
+            "currency": "EUR"
+          },
+          "margin_percent": "29.6"
+        }
+      }
+    ],
+    "shared": [
+      {
+        "id": "9cf3ca64-eed8-455a-8e3c-8e7402c270a2",
+        "kind": "labour",
+        "title": "Projektleitung",
+        "quantity": {
+          "value": "172",
+          "unit": "H"
+        },
+        "cost_rate": {
+          "amount": "75",
+          "currency": "EUR",
+          "per": {
+            "value": "1",
+            "unit": "H"
+          }
+        },
+        "charge_rate": {
+          "amount": "110",
+          "currency": "EUR",
+          "per": {
+            "value": "1",
+            "unit": "H"
+          }
+        },
+        "name": "Projektleitung",
+        "cost": {
+          "amount": "12900.00",
+          "currency": "EUR"
+        },
+        "value": {
+          "amount": "18920.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "id": "58a38e88-ba29-47d7-8153-5a2b204dbae5",
+        "kind": "other",
+        "title": "Reisekosten",
+        "amount": {
+          "amount": "1055.00",
+          "currency": "EUR"
+        },
+        "name": "Reisekosten",
+        "cost": {
+          "amount": "1055.00",
+          "currency": "EUR"
+        },
+        "value": {
+          "amount": "1055.00",
+          "currency": "EUR"
+        }
+      }
+    ],
+    "figures": {
+      "material": {
+        "amount": "58000.00",
+        "currency": "EUR"
+      },
+      "markup": {
+        "amount": "8700.00",
+        "currency": "EUR"
+      },
+      "hours": "576",
+      "labour": {
+        "amount": "63360.00",
+        "currency": "EUR"
+      },
+      "other": {
+        "amount": "1055.00",
+        "currency": "EUR"
+      },
+      "shared": {
+        "amount": "19975.00",
+        "currency": "EUR"
+      },
+      "subtotal": {
+        "amount": "131115.00",
+        "currency": "EUR"
+      },
+      "reserve": {
+        "amount": "6555.75",
+        "currency": "EUR"
+      },
+      "before_rounding": {
+        "amount": "137670.75",
+        "currency": "EUR"
+      },
+      "price": {
+        "amount": "137800.00",
+        "currency": "EUR"
+      },
+      "cost": {
+        "amount": "102255.00",
+        "currency": "EUR"
+      },
+      "margin": {
+        "amount": "35545.00",
+        "currency": "EUR"
+      },
+      "margin_percent": "25.8"
+    },
+    "allocated_by": "hours"
+  },
+  "changes": {
+    "since_version": 1,
+    "costs": [
+      {
+        "cost_id": "7b69d9ee-2439-4a5c-a513-0b3bfffa0aac",
+        "package": "Roboter und Sockel",
+        "name": "Inbetriebnahme",
+        "kind": "added",
+        "after": {
+          "quantity": {
+            "value": "24",
+            "unit": "H"
+          },
+          "cost": {
+            "amount": "1560.00",
+            "currency": "EUR"
+          },
+          "value": {
+            "amount": "2640.00",
+            "currency": "EUR"
+          }
+        }
+      },
+      {
+        "cost_id": "a5e23f98-9688-435b-993b-dff49ba9192c",
+        "package": "Schaltschrank",
+        "name": "Montage und Prüfung",
+        "kind": "changed",
+        "before": {
+          "quantity": {
+            "value": "124",
+            "unit": "H"
+          },
+          "cost": {
+            "amount": "9300.00",
+            "currency": "EUR"
+          },
+          "value": {
+            "amount": "13640.00",
+            "currency": "EUR"
+          }
+        },
+        "after": {
+          "quantity": {
+            "value": "140",
+            "unit": "H"
+          },
+          "cost": {
+            "amount": "10500.00",
+            "currency": "EUR"
+          },
+          "value": {
+            "amount": "15400.00",
+            "currency": "EUR"
+          }
+        }
+      }
+    ],
+    "before": {
+      "material": {
+        "amount": "58000.00",
+        "currency": "EUR"
+      },
+      "markup": {
+        "amount": "8700.00",
+        "currency": "EUR"
+      },
+      "hours": "576",
+      "labour": {
+        "amount": "63360.00",
+        "currency": "EUR"
+      },
+      "other": {
+        "amount": "1055.00",
+        "currency": "EUR"
+      },
+      "shared": {
+        "amount": "19975.00",
+        "currency": "EUR"
+      },
+      "subtotal": {
+        "amount": "131115.00",
+        "currency": "EUR"
+      },
+      "reserve": {
+        "amount": "6555.75",
+        "currency": "EUR"
+      },
+      "before_rounding": {
+        "amount": "137670.75",
+        "currency": "EUR"
+      },
+      "price": {
+        "amount": "137800.00",
+        "currency": "EUR"
+      },
+      "cost": {
+        "amount": "102255.00",
+        "currency": "EUR"
+      },
+      "margin": {
+        "amount": "35545.00",
+        "currency": "EUR"
+      },
+      "margin_percent": "25.8"
+    },
+    "after": {
+      "material": {
+        "amount": "58000.00",
+        "currency": "EUR"
+      },
+      "markup": {
+        "amount": "8700.00",
+        "currency": "EUR"
+      },
+      "hours": "616",
+      "labour": {
+        "amount": "67760.00",
+        "currency": "EUR"
+      },
+      "other": {
+        "amount": "1055.00",
+        "currency": "EUR"
+      },
+      "shared": {
+        "amount": "19975.00",
+        "currency": "EUR"
+      },
+      "subtotal": {
+        "amount": "135515.00",
+        "currency": "EUR"
+      },
+      "reserve": {
+        "amount": "6775.75",
+        "currency": "EUR"
+      },
+      "before_rounding": {
+        "amount": "142290.75",
+        "currency": "EUR"
+      },
+      "price": {
+        "amount": "142200.00",
+        "currency": "EUR"
+      },
+      "cost": {
+        "amount": "105015.00",
+        "currency": "EUR"
+      },
+      "margin": {
+        "amount": "37185.00",
+        "currency": "EUR"
+      },
+      "margin_percent": "26.1"
+    }
+  },
+  "version": {
+    "version": 2,
+    "status": "accepted",
+    "total": {
+      "amount": "142200.00",
+      "currency": "EUR"
+    },
+    "quotation_number": "SQ-00000026",
+    "issued_at": "2026-12-22T01:49:18.591358583Z",
+    "issued_by": "5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b704",
+    "valid_until": "2027-01-12T00:00:00Z",
+    "issued_revision": 7,
+    "letterhead_revision": 1,
+    "replaces": {
+      "version": 1,
+      "issued_at": "2026-12-22T01:49:05.764611448Z"
+    },
+    "decision": {
+      "outcome": "accepted",
+      "decided_at": "2026-12-22T01:49:24.892546863Z",
+      "recorded_by": "5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b704",
+      "revision": 8
+    },
+    "offer": {
+      "customer": {
+        "id": "baaf0cee-d736-4020-9490-7efc08190a28",
+        "revision": 1,
+        "code": "K-10001",
+        "name": "Zarwenko Drucktechnik GmbH & Co KG",
+        "profile": {
+          "contact": "Einkauf <einkauf.k-10001@example.com>",
+          "address": {
+            "street": "Industriezeile 123",
+            "postal_code": "2047",
+            "city": "Beispielsau",
+            "country": "AT"
+          },
+          "delivery_address": {
+            "street": "Industriezeile 123",
+            "postal_code": "2047",
+            "city": "Beispielsau",
+            "country": "AT"
+          },
+          "payment_days": 30,
+          "currency": "EUR",
+          "language": "de"
+        }
+      },
+      "lines": [
+        {
+          "id": "58abdfb2-5874-4696-9092-59a052506188",
+          "name": "Roboter und Sockel",
+          "quantity": {
+            "value": "1",
+            "unit": "LS"
+          },
+          "unit_price": {
+            "amount": "58700",
+            "currency": "EUR",
+            "per": {
+              "value": "1",
+              "unit": "LS"
+            }
+          },
+          "net": {
+            "amount": "58700.00",
+            "currency": "EUR"
+          },
+          "manual_price": true,
+          "text": "**Roboter und Sockel**, betriebsbereit aufgebaut:\n\n- Lieferung und Aufbau\n- Prüfung mit Protokoll\n- Einweisung der Bediener",
+          "own_title": true
+        },
+        {
+          "id": "80c642f1-7836-4ca8-8b7c-98a6cfd94560",
+          "name": "Greifer",
+          "quantity": {
+            "value": "1",
+            "unit": "LS"
+          },
+          "unit_price": {
+            "amount": "26800",
+            "currency": "EUR",
+            "per": {
+              "value": "1",
+              "unit": "LS"
+            }
+          },
+          "net": {
+            "amount": "26800.00",
+            "currency": "EUR"
+          },
+          "manual_price": true,
+          "text": "Greifer für **zwei Blechformate** mit Teileüberwachung.",
+          "own_title": true
+        },
+        {
+          "id": "e32ed7c1-68fc-413f-8d93-3ab4a85c6a21",
+          "name": "Schutzzaun",
+          "quantity": {
+            "value": "1",
+            "unit": "LS"
+          },
+          "unit_price": {
+            "amount": "10200",
+            "currency": "EUR",
+            "per": {
+              "value": "1",
+              "unit": "LS"
+            }
+          },
+          "net": {
+            "amount": "10200.00",
+            "currency": "EUR"
+          },
+          "manual_price": true,
+          "own_title": true
+        },
+        {
+          "id": "5d336ca9-44fe-4abf-98b0-bc56b56214cc",
+          "name": "Zuführband",
+          "quantity": {
+            "value": "1",
+            "unit": "LS"
+          },
+          "unit_price": {
+            "amount": "15600",
+            "currency": "EUR",
+            "per": {
+              "value": "1",
+              "unit": "LS"
+            }
+          },
+          "net": {
+            "amount": "15600.00",
+            "currency": "EUR"
+          },
+          "manual_price": true,
+          "own_title": true
+        },
+        {
+          "id": "b4b56014-964b-4e8f-bb2a-3dfc70fc625d",
+          "name": "Schaltschrank",
+          "quantity": {
+            "value": "1",
+            "unit": "LS"
+          },
+          "unit_price": {
+            "amount": "30900",
+            "currency": "EUR",
+            "per": {
+              "value": "1",
+              "unit": "LS"
+            }
+          },
+          "net": {
+            "amount": "30900.00",
+            "currency": "EUR"
+          },
+          "manual_price": true,
+          "own_title": true
+        }
+      ],
+      "currency": "EUR",
+      "subtotal": {
+        "amount": "142200.00",
+        "currency": "EUR"
+      },
+      "total": {
+        "amount": "142200.00",
+        "currency": "EUR"
+      },
+      "subject": "Maschinenbeladung"
+    },
+    "changes": {
+      "lines": [
+        {
+          "kind": "changed",
+          "before": {
+            "name": "Roboter und Sockel",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "55200.00",
+              "currency": "EUR"
+            }
+          },
+          "after": {
+            "name": "Roboter und Sockel",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "58700.00",
+              "currency": "EUR"
+            }
+          },
+          "text_changed": false
+        },
+        {
+          "kind": "changed",
+          "before": {
+            "name": "Greifer",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "27200.00",
+              "currency": "EUR"
+            }
+          },
+          "after": {
+            "name": "Greifer",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "26800.00",
+              "currency": "EUR"
+            }
+          },
+          "text_changed": false
+        },
+        {
+          "kind": "changed",
+          "before": {
+            "name": "Schutzzaun",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "10500.00",
+              "currency": "EUR"
+            }
+          },
+          "after": {
+            "name": "Schutzzaun",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "10200.00",
+              "currency": "EUR"
+            }
+          },
+          "text_changed": false
+        },
+        {
+          "kind": "changed",
+          "before": {
+            "name": "Zuführband",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "16000.00",
+              "currency": "EUR"
+            }
+          },
+          "after": {
+            "name": "Zuführband",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "15600.00",
+              "currency": "EUR"
+            }
+          },
+          "text_changed": false
+        },
+        {
+          "kind": "changed",
+          "before": {
+            "name": "Schaltschrank",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "28900.00",
+              "currency": "EUR"
+            }
+          },
+          "after": {
+            "name": "Schaltschrank",
+            "quantity": {
+              "value": "1",
+              "unit": "LS"
+            },
+            "net": {
+              "amount": "30900.00",
+              "currency": "EUR"
+            }
+          },
+          "text_changed": false
+        }
+      ],
+      "total_before": {
+        "amount": "137800.00",
+        "currency": "EUR"
+      },
+      "total_after": {
+        "amount": "142200.00",
+        "currency": "EUR"
+      }
+    }
+  }
+}

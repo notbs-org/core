@@ -276,9 +276,12 @@ fn packages(reply: Reply, request: &str, earlier: &[Map<String, Value>]) -> Opti
     })
 }
 
+/// A package by ID, with the numbers its texts may state.
+type Outlined = (String, HashSet<String>);
+
 /// What the model reads about the packages: titles, the names of the work, present texts.
 /// Hours, cost and prices stay out, so no answer can repeat them.
-fn outline(calculation: &Value) -> Option<(Vec<(String, HashSet<String>)>, String)> {
+fn outline(calculation: &Value) -> Option<(Vec<Outlined>, String)> {
     let mut ids = Vec::new();
     let mut listed = Vec::new();
     for (index, package) in calculation["packages"].as_array()?.iter().enumerate() {
@@ -301,7 +304,7 @@ fn outline(calculation: &Value) -> Option<(Vec<(String, HashSet<String>)>, Strin
     Some((ids, Value::from(listed).to_string()))
 }
 
-fn texts(reply: Reply, ids: &[(String, HashSet<String>)]) -> Option<Suggested> {
+fn texts(reply: Reply, ids: &[Outlined]) -> Option<Suggested> {
     let texts: Vec<Text> = reply
         .texts
         .into_iter()

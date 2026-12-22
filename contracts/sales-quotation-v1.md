@@ -1,7 +1,7 @@
 # Sales quotation v1
 
-A seller drafts an offer with 1 to 50 lines in EUR, issues it, prints it as PDF, records the
-customer's decision and converts an accepted offer into a confirmed Sales order with all its lines. Other currencies, partial acceptance and amending issued offers are not supported;
+A seller drafts an offer with up to 50 lines in EUR, by hand or from an internal calculation, issues it, prints it as PDF, records the
+customer's decision and converts an accepted offer into a confirmed Sales order with all its lines. An issued offer changes through a new version. Other currencies and partial acceptance are not supported;
 unsupported input is rejected.
 
 ## HTTP
@@ -17,12 +17,21 @@ Under `/v1/sales/quotations` ([openapi/sales-v1.yaml](openapi/sales-v1.yaml)):
 | `POST /{id}/accept`, `/decline` | `sales.quotation.record-decision` | `{expected_revision}` → `200`; same decision retried → `200` |
 | `GET /v1/sales/quotation-line-texts?sku=` | `sales.quotation.read` | the last texts lines of this article had, at most 10 |
 | `GET /{id}/pdf` | `sales.quotation.read` | `application/pdf` of an issued quotation |
+| `GET /{id}/versions`, `/versions/{n}`, `/versions/{n}/pdf` | `sales.quotation.read` | every version, one with what it changed for the customer, its document |
+| `POST /{id}/versions`, `/draft-version/discard` | `sales.quotation.draft.write` | `{expected_revision}` → the next version as a copy (`201`), or without it (`200`) |
+| `GET /{id}/calculation` and `/price-changes`, `/changes`, `/suggestions`, `/pdf` | `sales.calculation.read` | the internal calculation; see below |
+| `PUT /{id}/calculation`, `POST /{id}/calculation/recalculate` | `sales.calculation.write` | computed and saved |
+| `POST /{id}/calculation/offer` | `sales.calculation.read` + `sales.quotation.draft.write` | writes packages, texts and prices into the draft |
+| `POST /{id}/calculation/copy` | `sales.calculation.read` + `.write` + `sales.quotation.draft.write` | a new quotation with a copy of the calculation |
 | `POST /{id}/conversion` | `sales.quotation.convert` + `sales.order.draft.create` + `sales.order.confirm` | `{expected_revision, command_id, order_id?, delivery_date?}` → `201`; exact retry → `200` |
 
-`offer` is `customer_id`, `lines` (1–50) and an optional document `discount_percent`. Each line has:
+`offer` is `customer_id`, `lines` (up to 50; at least one to issue it), an optional document `discount_percent`
+and an optional `subject`. Each line has:
 
 - `sku` and, for a Manufacturing product, `product_revision`; without one it names a Master Data
   article.
+- `title`, optional: replaces the article's name. A free line has no `sku`, but a `title`, its own
+  `unit_price` and `H` or `LS`; it is delivered and billed like a service article.
 - `quantity`: whole `EA` from 1 to 1000 for goods (`{"value": "3", "unit": "EA"}`); for a service
   article hours (`H`, up to 1000 with at most two decimals, e.g. `"1.5"`) or whole flat rates (`LS`).
 - `unit_price`, optional: EUR per whole `EA`, `H` or `LS`, e.g. per 100 EA. Omitted, the catalog
@@ -44,8 +53,11 @@ Quotations saved with one line before this shape read as a one-line offer.
 - `draft` (editable, fresh snapshots on each edit) → `issued` (frozen; gets a `SQ-00000001`-style
   number from its own series and records issuer and time) → `accepted` or `declined` (terminal).
 - An undecided issued offer reads as `expired` from `valid_until` on (exclusive; computed on read,
-  no background job). Expired and declined offers cannot be converted. To change an issued offer,
-  create a new draft.
+  no background job). Expired and declined offers cannot be converted.
+- To change an issued offer, start its next version: a copy that is edited while the issued one stays
+  valid. Issuing it keeps the number, freezes it with its calculation and replaces the version before,
+  which stays readable with its PDF. Only the version issued last can be accepted and converted;
+  accepting it drops an unissued next version.
 - The PDF is rendered on each read from the issued snapshot, number, issue date and validity, so it
   is the same for every read; drafts have none. It is not stored in Documents.
 - Accept and decline after `valid_until` are rejected with `422`.
@@ -59,6 +71,26 @@ Quotations saved with one line before this shape read as a one-line offer.
   [examples/sales/order-change-v1.json](examples/sales/order-change-v1.json)).
 - Service lines need no stock, purchase or delivery note. Someone marks them done on the order; from
   then on an invoice can bill them, alone or together with delivery notes.
+
+## Calculation
+
+Internal, with grants of its own. No other read, event, document or assistant tool shows it or says that
+it exists, and issuing a version freezes its calculation with it. Packages (the customer's lines) hold
+cost lines: `material` (an article or a bill of materials, released or draft), `labour` (a service
+article: purchase price = cost rate, sales price = charge rate) and `other` (an amount). Prices are taken
+when a line is saved; every rate can be overridden. Changed prices are only a notice until somebody
+recalculates. All amounts are exact cents:
+
+1. Line = quantity × rate, rounded once, half-up; material at cost, labour at its charge rate.
+2. Material markup = percent of all material, split over the packages by material.
+3. `shared` costs of the whole project (with their markup) are split by the hours in the packages, or by
+   value. Without any hours the value decides; without any value every package gets the same.
+4. Reserve = percent of the subtotal, split by the subtotals.
+5. Each package price is rounded to the nearest `rounding_step` (half-up, at least one step; 0 keeps the cents).
+
+Splits use the largest remainder, so parts always add up to their total. A line without a cost hides the
+margin; a line without a price or quantity keeps the offer from being written (`gaps`). See
+[examples/sales/calculation-v1.json](examples/sales/calculation-v1.json).
 
 ## Errors
 
