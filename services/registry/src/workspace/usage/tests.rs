@@ -423,12 +423,26 @@ fn a_failed_month_rollover_write_does_not_forget_the_old_month() {
 }
 
 #[test]
-fn sessions_are_bounded_per_actor_and_refund_known_usage() {
+fn sessions_are_bounded_per_person_and_company_and_refund_known_usage() {
     let sessions = Sessions::new(100);
-    let (alice, bob, session) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+    let session = Uuid::from_u128(3);
+    let alice = Scope {
+        actor: Uuid::from_u128(1),
+        tenant: Uuid::from_u128(4),
+        organization: Uuid::from_u128(5),
+    };
+    let bob = Scope {
+        actor: Uuid::from_u128(2),
+        ..alice
+    };
+    let alice_elsewhere = Scope {
+        organization: Uuid::from_u128(6),
+        ..alice
+    };
     sessions.reserve(alice, session, 80).unwrap();
     assert_eq!(sessions.reserve(alice, session, 21), Err(Denied::Budget));
     sessions.reserve(bob, session, 100).unwrap();
+    sessions.reserve(alice_elsewhere, session, 100).unwrap();
     sessions.refund(alice, session, 50);
     sessions.reserve(alice, session, 70).unwrap();
 }

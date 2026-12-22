@@ -14,6 +14,7 @@
 //!
 //! [`Metered`] applies the ledger at the provider boundary, so intent routing,
 //! assistant chat and any later route are admitted by the same code.
+use nabs_identity::Scope;
 use nabs_model_adapter::v1::{
     CallBudget, ModelDescriptor, ModelProvider, ModelRequest, ProviderError, ProviderResponse,
 };
@@ -624,7 +625,8 @@ impl<P: ModelProvider + Sync> ModelProvider for Metered<P> {
 /// sessions; a full table rejects new sessions instead.
 pub(super) struct Sessions {
     limit: u64,
-    table: Mutex<HashMap<(Uuid, Uuid), Entry>>,
+    /// By tenant, company, person and conversation: companies never share a conversation.
+    table: Mutex<HashMap<[Uuid; 4], Entry>>,
 }
 
 struct Entry {
@@ -640,16 +642,17 @@ impl Sessions {
         }
     }
 
-    pub(super) fn reserve(&self, actor: Uuid, session: Uuid, tokens: u64) -> Result<(), Denied> {
+    pub(super) fn reserve(&self, scope: Scope, session: Uuid, tokens: u64) -> Result<(), Denied> {
+        let key = [scope.tenant, scope.organization, scope.actor, session];
         let mut table = self.table.lock().map_err(|_| Denied::Budget)?;
         let now = std::time::Instant::now();
         if table.len() >= MAX_SESSIONS {
             table.retain(|_, entry| now.duration_since(entry.touched) < SESSION_IDLE);
         }
-        if table.len() >= MAX_SESSIONS && !table.contains_key(&(actor, session)) {
+        if table.len() >= MAX_SESSIONS && !table.contains_key(&key) {
             return Err(Denied::Budget);
         }
-        let entry = table.entry((actor, session)).or_insert(Entry {
+        let entry = table.entry(key).or_insert(Entry {
             tokens: 0,
             touched: now,
         });
@@ -666,9 +669,10 @@ impl Sessions {
         Ok(())
     }
 
-    pub(super) fn refund(&self, actor: Uuid, session: Uuid, tokens: u64) {
+    pub(super) fn refund(&self, scope: Scope, session: Uuid, tokens: u64) {
+        let key = [scope.tenant, scope.organization, scope.actor, session];
         if let Ok(mut table) = self.table.lock()
-            && let Some(entry) = table.get_mut(&(actor, session))
+            && let Some(entry) = table.get_mut(&key)
         {
             entry.tokens = entry.tokens.saturating_sub(tokens);
         }

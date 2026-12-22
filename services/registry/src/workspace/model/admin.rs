@@ -24,7 +24,7 @@ pub(in crate::workspace) struct OperatorModel {
 impl OperatorModel {
     pub(super) fn new(config: &Config, ledger: Result<Arc<Ledger>, ConfigError>) -> Self {
         Self {
-            scope: config.scope,
+            scope: config.scope.clone(),
             endpoint_policy: config.egress,
             profiles: ROLES.map(|role| {
                 ProfileSelection::for_id(config, role, config.routes.get(&role).map(String::as_str))

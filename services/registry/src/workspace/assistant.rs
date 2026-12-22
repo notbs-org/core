@@ -1193,10 +1193,9 @@ impl<P: ModelProvider> Assistant<P> {
             return Err(ModelBudget);
         }
         self.admit_rate()?;
-        let actor = request.scope.actor;
         self.admission
             .sessions
-            .reserve(actor, request.session, tokens)
+            .reserve(request.scope, request.session, tokens)
             .map_err(|_| ModelBudget)?;
         // The ledger reservation happens inside the metered provider, for this and every
         // other route, after the adapter's local checks and before the provider is contacted.
@@ -1253,7 +1252,7 @@ impl<P: ModelProvider> Assistant<P> {
                         // The request limit counts what was used once it is known.
                         usage.request_tokens = usage.request_tokens - tokens + spent;
                         self.admission.sessions.refund(
-                            actor,
+                            request.scope,
                             request.session,
                             tokens.saturating_sub(spent),
                         );

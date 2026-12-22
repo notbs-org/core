@@ -1296,7 +1296,7 @@ paths:
         '401':
           description: Missing or invalid access token.
         '403':
-          description: Principal lacks the explicit grant in this scope or does not match the effective model scope.
+          description: Principal lacks the explicit grant in this scope or its company is not released in the model scope.
         '503':
           description: Status read is temporarily unavailable.
       tags:
@@ -1321,7 +1321,7 @@ paths:
         '401':
           description: Missing or invalid access token.
         '403':
-          description: Missing admin grant or scope does not match the loaded model scope.
+          description: Missing admin grant or the company is not released in the loaded model scope.
         '409':
           description: Editable assistant policy is not enabled in the host file.
         '503':
@@ -1359,7 +1359,7 @@ paths:
         '401':
           description: Missing or invalid access token.
         '403':
-          description: Missing admin or write grant, or scope does not match the loaded model scope.
+          description: Missing admin or write grant, or the company is not released in the loaded model scope.
         '408':
           description: Request body did not complete before the input deadline; no write ran.
         '409':
@@ -1421,7 +1421,7 @@ paths:
         '401':
           description: Missing or invalid access token.
         '403':
-          description: Principal lacks the explicit grant in this scope or does not match the effective model scope.
+          description: Principal lacks the explicit grant in this scope or its company is not released in the model scope.
         '408':
           description: Request body did not complete before the input deadline; no test ran.
         '409':

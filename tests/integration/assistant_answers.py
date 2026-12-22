@@ -430,7 +430,7 @@ def exercise(mongo_uri, directory):
             verify_partner_file(port, seen)
             assert ask(port, FREE_QUESTION, allow_model=True)["reason"] == "model_disabled"
         config["model"] = {
-            "scope": {"tenant": identity.TENANT, "organization": identity.ORGANIZATION},
+            "scope": {"tenant": identity.TENANT, "organizations": [identity.ORGANIZATION]},
             "egress": "loopback_no_upstream", "calls_per_minute": 10,
             "routes": {"assistant": "fixture"},
             "profiles": {"fixture": {"capability": "text", "json_mode": True, "cost": "free", "openai": {

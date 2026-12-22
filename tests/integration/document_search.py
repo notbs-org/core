@@ -370,7 +370,7 @@ def assistant(env, directory, docs_port, owner_port, model_port, seen, sheet):
         "master_data": f"127.0.0.1:{owner_port}", "inventory": f"127.0.0.1:{owner_port}",
         "documents": f"127.0.0.1:{docs_port}",
         "model": {
-            "scope": {"tenant": identity.TENANT, "organization": identity.ORGANIZATION},
+            "scope": {"tenant": identity.TENANT, "organizations": [identity.ORGANIZATION]},
             "egress": "loopback_no_upstream", "calls_per_minute": 10,
             "routes": {"assistant": "fixture"},
             "profiles": {"fixture": {"capability": "text", "json_mode": True, "cost": "free", "openai": {

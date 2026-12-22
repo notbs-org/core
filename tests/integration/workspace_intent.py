@@ -833,7 +833,7 @@ def verify_model_admin(file, config, env):
     with model_provider(connection_test=True) as (model_port, seen, requests):
         openai = {"endpoint": f"127.0.0.1:{model_port}", "model": "synthetic-intent", "max_input_tokens": 1024}
         candidate["model"] = model = {
-            "scope": {"tenant": identity.TENANT, "organization": identity.ORGANIZATION},
+            "scope": {"tenant": identity.TENANT, "organizations": [identity.ORGANIZATION]},
             "egress": "loopback_no_upstream", "calls_per_minute": 10, "assistant": {},
             "routes": {"fast": "metered", "assistant": "mock", "reasoning": "with-secret"},
             "profiles": {
@@ -994,7 +994,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
         second_route = {"assistant": "second", "reasoning": "second"}
         candidate = deepcopy(config)
         candidate["model"] = model = {
-            "scope": {"tenant": identity.TENANT, "organization": identity.ORGANIZATION},
+            "scope": {"tenant": identity.TENANT, "organizations": [identity.ORGANIZATION]},
             "egress": "loopback_no_upstream", "calls_per_minute": 10,
             # Each call reserves its prompt's bound (at most 4096 tokens) plus 4000 output
             # tokens: one reservation always fits the cap, two never do.
@@ -1364,7 +1364,7 @@ def exercise(uris, mongo, internal, directory):
         verify_model_admin(file, config, workspace_env)
         with model_provider() as (model_port, seen, _):
             config["model"] = {
-                "scope": {"tenant": identity.TENANT, "organization": identity.ORGANIZATION},
+                "scope": {"tenant": identity.TENANT, "organizations": [identity.ORGANIZATION]},
                 "egress": "loopback_no_upstream", "calls_per_minute": 7,
                 "routes": {"fast": "fixture"},
                 "profiles": {"fixture": {"capability": "text", "openai": {

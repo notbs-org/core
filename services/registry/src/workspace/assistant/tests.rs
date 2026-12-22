@@ -40,6 +40,8 @@ use identity_fixture::{AUDIENCE, BEARER, ISSUER, JWKS, SUBJECT};
 
 const TENANT: Uuid = Uuid::from_u128(1);
 const ORGANIZATION: Uuid = Uuid::from_u128(2);
+const SECOND_ORGANIZATION: Uuid = Uuid::from_u128(12);
+const UNLISTED_ORGANIZATION: Uuid = Uuid::from_u128(13);
 const ACTOR: Uuid = Uuid::from_u128(3);
 const ARTICLE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
 const PARTNER_ID: &str = "00000000-0000-4000-8000-0000000000b1";
@@ -101,6 +103,7 @@ fn unsupported(usage: Option<(u32, u32)>) -> Reply {
 struct Setup {
     permissions: Vec<&'static str>,
     allowed_tenant: Uuid,
+    allowed_organizations: Vec<Uuid>,
     limits: Value,
     cost: Value,
     monthly: u64,
@@ -121,6 +124,7 @@ impl Setup {
         Self {
             permissions: ALL.to_vec(),
             allowed_tenant: TENANT,
+            allowed_organizations: vec![ORGANIZATION],
             limits: json!({}),
             cost: json!("free"),
             monthly: 1_000_000,
@@ -179,7 +183,7 @@ impl Setup {
             profiles["quick"] = quick;
         }
         let mut model = json!({
-            "scope": {"tenant": self.allowed_tenant, "organization": ORGANIZATION},
+            "scope": {"tenant": self.allowed_tenant, "organizations": self.allowed_organizations},
             "egress": "loopback_no_upstream",
             "calls_per_minute": 60,
             "routes": routes,
@@ -220,6 +224,13 @@ fn auth(permissions: &[&str]) -> Auth {
     let policy = directory.join("policy.json");
     let jwks = directory.join("jwks.json");
     fs::write(&jwks, JWKS).unwrap();
+    let grants = [ORGANIZATION, SECOND_ORGANIZATION, UNLISTED_ORGANIZATION].map(|organization| {
+        json!({
+            "tenant_id": TENANT,
+            "organization_id": organization,
+            "permissions": permissions
+        })
+    });
     fs::write(
         &policy,
         json!({
@@ -228,11 +239,7 @@ fn auth(permissions: &[&str]) -> Auth {
             "principals": {(SUBJECT): {
                 "actor_id": ACTOR,
                 "platform_permissions": ["platform.health.read"],
-                "grants": [{
-                    "tenant_id": TENANT,
-                    "organization_id": ORGANIZATION,
-                    "permissions": permissions
-                }]
+                "grants": grants
             }}
         })
         .to_string(),
@@ -286,8 +293,12 @@ impl Gateway {
     }
 
     async fn send(&self, tenant: Uuid, body: &Value) -> (u16, Value) {
+        self.send_as(tenant, ORGANIZATION, body).await
+    }
+
+    async fn send_as(&self, tenant: Uuid, organization: Uuid, body: &Value) -> (u16, Value) {
         let tenant = tenant.to_string();
-        let organization = ORGANIZATION.to_string();
+        let organization = organization.to_string();
         post(
             self.addr,
             &[
@@ -516,6 +527,39 @@ async fn deterministic_search_stays_usable_when_ai_is_disabled_or_not_permitted(
     let (_, body) = gateway.ask(QUESTION).await;
     assert_eq!(reason(&body), "model_disabled");
     assert_eq!(model.count(), 0);
+}
+
+#[tokio::test]
+async fn listed_companies_share_one_budget_and_keep_their_scope_and_others_have_no_model() {
+    let directory = temp();
+    let mut setup = Setup::new().metered(2 * WORST, &directory);
+    setup.allowed_organizations.push(SECOND_ORGANIZATION);
+    let owner = default_owner().await;
+    // Neither reply reports usage, so each call keeps its worst case charged.
+    let model = scripted(vec![
+        completion(&action("article_search", &json!({"query": "motor"})), None),
+        unsupported(None),
+    ])
+    .await;
+    let gateway = Gateway::start(&setup, Some(&model), &owner).await;
+    let body = json!({"text": QUESTION, "mode": "assistant_v1", "allow_model": true});
+    // The same person may work in this company, but the operator did not list it.
+    let (_, refused) = gateway.send_as(TENANT, UNLISTED_ORGANIZATION, &body).await;
+    assert_eq!(reason(&refused), "model_disabled");
+    assert_eq!(model.count(), 0);
+
+    gateway.send_as(TENANT, SECOND_ORGANIZATION, &body).await;
+    assert_eq!(model.count(), 2);
+    for read in owner.requests() {
+        assert_eq!(
+            read.headers["x-nabs-organization"],
+            SECOND_ORGANIZATION.to_string()
+        );
+    }
+    // The second company used up the month for the first one, too.
+    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "model_budget");
+    assert_eq!(model.count(), 2);
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test]

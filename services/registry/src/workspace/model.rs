@@ -13,7 +13,7 @@ use nabs_model_adapter::v1::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::pending,
     io::Read,
     net::{IpAddr, SocketAddr},
@@ -63,17 +63,18 @@ enum Egress {
     TrustedHttps,
 }
 
-/// The single tenant and organization the operator permits to use a model.
-#[derive(Clone, Copy, Deserialize)]
+/// The companies (organizations of one tenant) the operator permits to use the models. They
+/// share the routes, the rate limits and the budget; every other company has no model.
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AllowedScope {
     tenant: Uuid,
-    organization: Uuid,
+    organizations: BTreeSet<Uuid>,
 }
 
 impl AllowedScope {
     pub(super) fn includes(&self, scope: Scope) -> bool {
-        self.tenant == scope.tenant && self.organization == scope.organization
+        self.tenant == scope.tenant && self.organizations.contains(&scope.organization)
     }
 }
 
@@ -184,7 +185,8 @@ impl Config {
     fn validate_routes(&self) -> Result<(), ConfigError> {
         if !(1..=60).contains(&self.calls_per_minute)
             || self.scope.tenant.is_nil()
-            || self.scope.organization.is_nil()
+            || self.scope.organizations.is_empty()
+            || self.scope.organizations.contains(&Uuid::nil())
         {
             return Err(ConfigError::Policy);
         }
@@ -254,7 +256,7 @@ impl Config {
             fast: provider.map(|provider| {
                 let tokens = provider.as_ref().map(|(_, tokens)| *tokens);
                 Router::new(
-                    self.scope,
+                    self.scope.clone(),
                     provider.map(|(provider, _)| provider),
                     self.calls_per_minute,
                 )
@@ -354,7 +356,7 @@ impl Config {
             .ok_or(ConfigError::MissingProfile)?;
         let deep = self.lane(Role::Reasoning, &settings.limits, &Ok(ledger.clone()))?;
         Ok(Assistant::new(
-            self.scope,
+            self.scope.clone(),
             settings.limits.clone(),
             standard,
             deep,

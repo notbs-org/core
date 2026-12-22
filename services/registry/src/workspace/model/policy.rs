@@ -146,14 +146,14 @@ impl Policy {
             .collect();
         let admission = ledger.as_ref().ok().map(|ledger| {
             Arc::new(Admission::new(
-                config.scope,
+                config.scope.clone(),
                 settings.limits.clone(),
                 ledger.clone(),
                 calls.clone(),
             ))
         });
         Ok(Self {
-            scope: config.scope,
+            scope: config.scope.clone(),
             generation,
             store: Store::new(database),
             profiles,

@@ -1,6 +1,6 @@
 use super::*;
 use nabs_model_adapter::v1::{ModelDescriptor, ProviderError, ProviderOutput, ProviderResponse};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::{advance, sleep};
 
@@ -118,10 +118,42 @@ fn fixture() -> (AllowedScope, Scope) {
     (
         AllowedScope {
             tenant: scope.tenant,
-            organization: scope.organization,
+            organizations: [scope.organization].into(),
         },
         scope,
     )
+}
+
+#[test]
+fn only_listed_companies_of_the_tenant_may_use_a_model() {
+    let (_, scope) = fixture();
+    let second = Uuid::from_u128(4);
+    let model = |organizations: Value| {
+        serde_json::from_value::<Config>(json!({
+            "scope": {"tenant": scope.tenant, "organizations": organizations},
+            "egress": "loopback_no_upstream",
+            "calls_per_minute": 12,
+        }))
+    };
+    let allowed = model(json!([scope.organization, second])).unwrap().scope;
+    let of = |tenant, organization| Scope {
+        tenant,
+        organization,
+        ..scope
+    };
+    assert!(allowed.includes(scope));
+    assert!(allowed.includes(of(scope.tenant, second)));
+    assert!(!allowed.includes(of(scope.tenant, Uuid::from_u128(5))));
+    // A company of another tenant is never included, whatever its ID.
+    assert!(!allowed.includes(of(Uuid::from_u128(9), scope.organization)));
+    // Nobody is released by leaving the list out, empty or with the nil ID.
+    assert!(model(Value::Null).is_err());
+    for organizations in [json!([]), json!([scope.organization, Uuid::nil()])] {
+        assert!(matches!(
+            model(organizations).unwrap().validate_routes(),
+            Err(ConfigError::Policy)
+        ));
+    }
 }
 
 fn fake(result: Result<&'static str, ProviderError>, latency: Duration) -> Fake {
@@ -137,7 +169,7 @@ fn fake(result: Result<&'static str, ProviderError>, latency: Duration) -> Fake 
 fn operator_routes_validate_capability_and_never_promote_nonfast_profiles() {
     let (_, scope) = fixture();
     let value = json!({
-        "scope": {"tenant": scope.tenant, "organization": scope.organization},
+        "scope": {"tenant": scope.tenant, "organizations": [scope.organization]},
         "egress": "loopback_no_upstream",
         "calls_per_minute": 12,
         "routes": {"assistant": "larger", "reasoning": "larger"},
@@ -177,7 +209,7 @@ fn operator_routes_validate_capability_and_never_promote_nonfast_profiles() {
 fn an_embedding_route_or_profile_from_an_earlier_release_is_ignored() {
     let (_, scope) = fixture();
     let mut model = json!({
-        "scope": {"tenant": scope.tenant, "organization": scope.organization},
+        "scope": {"tenant": scope.tenant, "organizations": [scope.organization]},
         "egress": "loopback_no_upstream",
         "calls_per_minute": 12,
         "routes": {"fast": "chat", "embedding": "vectors"},
@@ -220,7 +252,7 @@ fn calls_keep_the_last_success_and_the_last_error_per_route() {
 fn operator_status_lists_assistant_reasoning_and_fast_with_their_recent_calls() {
     let (_, scope) = fixture();
     let built = serde_json::from_value::<Config>(json!({
-        "scope": {"tenant": scope.tenant, "organization": scope.organization},
+        "scope": {"tenant": scope.tenant, "organizations": [scope.organization]},
         "egress": "loopback_no_upstream",
         "calls_per_minute": 12,
         "routes": {"fast": "chat"},
