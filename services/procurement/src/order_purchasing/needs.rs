@@ -1,0 +1,332 @@
+//! What a build still needs, net: a subassembly in stock covers its share of the structure, so
+//! only what is not covered is resolved into its parts. Free stock is used first, then what is
+//! still to come on purchase orders and not promised to waiting orders; the rest is missing.
+//! A pure calculation over the gross structure and one level per article; nothing is reserved.
+use super::{Inconsistent, Part, Pieces};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// One element of the gross structure as Manufacturing publishes it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct Element {
+    pub sku: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    pub name: String,
+    pub pieces_per_parent: i64,
+    #[serde(default)]
+    pub children: Vec<Element>,
+}
+
+impl Element {
+    fn part(&self) -> Part {
+        Part {
+            offered_version: None,
+            sku: self.sku.clone(),
+            product_revision: self.revision.clone(),
+        }
+    }
+
+    /// Every article below and including this element.
+    pub(crate) fn parts(&self, found: &mut Vec<Part>) {
+        found.push(self.part());
+        for child in &self.children {
+            child.parts(found);
+        }
+    }
+}
+
+/// Free pieces of an article now, and those still to come that no order waits for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Level {
+    pub available: i64,
+    pub coming: i64,
+}
+
+/// How the pieces of one article are covered.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Need {
+    #[serde(flatten)]
+    pub part: Part,
+    pub name: String,
+    /// The company builds it from its own bill of materials.
+    pub built: bool,
+    pub needed: Pieces,
+    pub in_stock: Pieces,
+    pub on_order: Pieces,
+    /// Neither in stock nor on order: to build, or to buy.
+    pub missing: Pieces,
+}
+
+/// One assembly to build, with its direct parts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Build {
+    pub sku: String,
+    pub product_revision: String,
+    pub name: String,
+    pub quantity: Pieces,
+    /// Every direct part is in stock: the build can start.
+    pub ready: bool,
+    pub parts: Vec<Need>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Needs {
+    /// What to build, subassemblies before what they go into; the asked assembly is last.
+    pub builds: Vec<Build>,
+    /// The bought parts of these builds, each article once.
+    pub purchases: Vec<Need>,
+}
+
+type Key = (String, Option<String>);
+
+struct Row<'a> {
+    element: &'a Element,
+    /// The longest way down from the root: a part is netted once all of its users are known.
+    depth: usize,
+    /// Pieces each user needs, by the user's position.
+    wanted: Vec<(usize, i64)>,
+}
+
+fn collect<'a>(
+    rows: &mut Vec<Row<'a>>,
+    known: &mut HashMap<Key, usize>,
+    at: &'a Element,
+    depth: usize,
+) {
+    let key = (at.sku.clone(), at.revision.clone());
+    let index = *known.entry(key).or_insert_with(|| {
+        rows.push(Row {
+            element: at,
+            depth,
+            wanted: Vec::new(),
+        });
+        rows.len() - 1
+    });
+    rows[index].depth = rows[index].depth.max(depth);
+    for child in &at.children {
+        collect(rows, known, child, depth + 1);
+    }
+}
+
+/// The net needs of building `quantity` pieces of `root`. The root itself is built, also when
+/// some of it is in stock: that is the question.
+pub(crate) fn net(
+    root: &Element,
+    quantity: i64,
+    levels: &HashMap<Part, Level>,
+) -> Result<Needs, Inconsistent> {
+    let (mut rows, mut known) = (Vec::new(), HashMap::new());
+    collect(&mut rows, &mut known, root, 0);
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|index| rows[*index].depth);
+    rows[0].wanted.push((0, quantity));
+    let mut builds: BTreeMap<usize, Build> = BTreeMap::new();
+    let mut purchases: Vec<Need> = Vec::new();
+    for (step, index) in order.into_iter().enumerate() {
+        let (element, wanted) = (rows[index].element, std::mem::take(&mut rows[index].wanted));
+        let part = element.part();
+        let mut level = match step {
+            0 => Level::default(),
+            _ => *levels.get(&part).ok_or(Inconsistent)?,
+        };
+        let mut total = (0_i64, 0_i64, 0_i64);
+        for (user, needed) in wanted {
+            let in_stock = level.available.clamp(0, needed);
+            level.available -= in_stock;
+            let on_order = level.coming.clamp(0, needed - in_stock);
+            level.coming -= on_order;
+            total.0 = total.0.checked_add(needed).ok_or(Inconsistent)?;
+            total.1 += in_stock;
+            total.2 += on_order;
+            if step > 0 {
+                let build = builds.get_mut(&user).ok_or(Inconsistent)?;
+                build.ready &= in_stock == needed;
+                build
+                    .parts
+                    .push(need(element, &part, (needed, in_stock, on_order)));
+            }
+        }
+        let missing = total.0 - total.1 - total.2;
+        if missing == 0 {
+            if total.0 > 0 && element.revision.is_none() {
+                purchases.push(need(element, &part, total));
+            }
+            continue;
+        }
+        let Some(revision) = &element.revision else {
+            purchases.push(need(element, &part, total));
+            continue;
+        };
+        builds.insert(
+            index,
+            Build {
+                sku: element.sku.clone(),
+                product_revision: revision.clone(),
+                name: element.name.clone(),
+                quantity: Pieces(missing),
+                ready: true,
+                parts: Vec::new(),
+            },
+        );
+        for child in &element.children {
+            let key = (child.sku.clone(), child.revision.clone());
+            let pieces = missing
+                .checked_mul(child.pieces_per_parent)
+                .ok_or(Inconsistent)?;
+            let used = &mut rows[*known.get(&key).ok_or(Inconsistent)?].wanted;
+            match used.iter_mut().find(|(user, _)| *user == index) {
+                Some((_, sum)) => *sum = sum.checked_add(pieces).ok_or(Inconsistent)?,
+                None => used.push((index, pieces)),
+            }
+        }
+    }
+    let mut builds: Vec<(usize, Build)> = builds.into_iter().collect();
+    builds.sort_by_key(|(index, _)| std::cmp::Reverse(rows[*index].depth));
+    purchases.sort_by(|a, b| a.part.cmp(&b.part));
+    Ok(Needs {
+        builds: builds.into_iter().map(|(_, build)| build).collect(),
+        purchases,
+    })
+}
+
+fn need(element: &Element, part: &Part, (needed, in_stock, on_order): (i64, i64, i64)) -> Need {
+    Need {
+        part: part.clone(),
+        name: element.name.clone(),
+        built: element.revision.is_some(),
+        needed: Pieces(needed),
+        in_stock: Pieces(in_stock),
+        on_order: Pieces(on_order),
+        missing: Pieces(needed - in_stock - on_order),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(sku: &str, pieces: i64, children: Vec<Element>) -> Element {
+        Element {
+            sku: sku.into(),
+            revision: (!children.is_empty()).then(|| "A".into()),
+            name: format!("{sku} name"),
+            pieces_per_parent: pieces,
+            children,
+        }
+    }
+
+    /// A machine of a control (with a cabinet inside) and two grippers; screws everywhere.
+    fn machine() -> Element {
+        let screws = |n| element("SCREW", n, vec![]);
+        let cabinet = || element("CABINET", 1, vec![element("PC", 1, vec![]), screws(6)]);
+        let control = element("CONTROL", 1, vec![cabinet(), element("PANEL", 1, vec![])]);
+        let gripper = element("GRIPPER", 2, vec![element("JAW", 2, vec![]), screws(4)]);
+        element("MACHINE", 1, vec![control, gripper, screws(2)])
+    }
+
+    fn levels(known: &[(&str, i64, i64)]) -> HashMap<Part, Level> {
+        let mut parts = Vec::new();
+        machine().parts(&mut parts);
+        parts
+            .into_iter()
+            .map(|part| {
+                let level = known
+                    .iter()
+                    .find(|row| row.0 == part.sku)
+                    .map(|row| Level {
+                        available: row.1,
+                        coming: row.2,
+                    })
+                    .unwrap_or_default();
+                (part, level)
+            })
+            .collect()
+    }
+
+    fn figures(needs: &[Need]) -> Vec<(&str, i64, i64, i64, i64)> {
+        needs
+            .iter()
+            .map(|n| {
+                (
+                    n.part.sku.as_str(),
+                    n.needed.0,
+                    n.in_stock.0,
+                    n.on_order.0,
+                    n.missing.0,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finished_subassemblies_let_the_final_assembly_start() {
+        let stock = levels(&[("CONTROL", 1, 0), ("GRIPPER", 2, 0), ("SCREW", 2, 0)]);
+        let needs = net(&machine(), 1, &stock).unwrap();
+        let [last] = needs.builds.as_slice() else {
+            panic!("only the machine is left to build");
+        };
+        assert!(last.ready && last.sku == "MACHINE");
+        assert_eq!(
+            figures(&last.parts),
+            [
+                ("CONTROL", 1, 1, 0, 0),
+                ("GRIPPER", 2, 2, 0, 0),
+                ("SCREW", 2, 2, 0, 0)
+            ]
+        );
+        // None of the parts already built in is asked for again.
+        assert_eq!(figures(&needs.purchases), [("SCREW", 2, 2, 0, 0)]);
+    }
+
+    #[test]
+    fn only_what_is_not_covered_is_resolved_further() {
+        // One of two grippers is there; screws for the machine come first, the rest is shared.
+        let stock = levels(&[
+            ("GRIPPER", 1, 0),
+            ("CABINET", 1, 0),
+            ("SCREW", 3, 2),
+            ("JAW", 0, 5),
+        ]);
+        let needs = net(&machine(), 1, &stock).unwrap();
+        let builds: Vec<_> = needs
+            .builds
+            .iter()
+            .map(|build| (build.sku.as_str(), build.quantity.0, build.ready))
+            .collect();
+        assert_eq!(builds.last(), Some(&("MACHINE", 1, false)));
+        assert!(builds.contains(&("GRIPPER", 1, false)) && builds.contains(&("CONTROL", 1, false)));
+        assert_eq!(builds.len(), 3);
+        assert_eq!(
+            figures(&needs.purchases),
+            [
+                ("JAW", 2, 0, 2, 0),
+                ("PANEL", 1, 0, 0, 1),
+                ("SCREW", 6, 3, 2, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_warehouse_needs_the_gross_list() {
+        let needs = net(&machine(), 3, &levels(&[])).unwrap();
+        assert_eq!(
+            figures(&needs.purchases),
+            [
+                ("JAW", 12, 0, 0, 12),
+                ("PANEL", 3, 0, 0, 3),
+                ("PC", 3, 0, 0, 3),
+                ("SCREW", 48, 0, 0, 48)
+            ]
+        );
+        let order: Vec<_> = needs
+            .builds
+            .iter()
+            .map(|build| build.sku.as_str())
+            .collect();
+        assert_eq!(order[0], "CABINET");
+        assert_eq!(order[3], "MACHINE");
+        assert!(net(&machine(), i64::MAX, &levels(&[])).is_err());
+        assert!(net(&machine(), 1, &HashMap::new()).is_err());
+    }
+}

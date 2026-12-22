@@ -4,17 +4,19 @@
 //! confirmed dates, and the preferred supplier's lead time from Master Data.
 use super::{
     Api, LOOKUP_TIMEOUT, before, bounded,
+    material_needs_http::{self, Calculated},
     order_purchasing_http::{bearer, body, id, reader, today},
 };
 use crate::{
     Scope,
     order_purchasing::{
-        OrderState, Part, Pieces,
+        ArticleFacts, OrderState, Part, Pieces,
         delivery::{
             Demand, LineDate, Origin, Source, Supply, Undated, assembly, line_date, order_date,
         },
         owners::{self, ArticleStock},
     },
+    partners::Supplier,
     wire::revision,
 };
 use axum::{
@@ -88,6 +90,20 @@ struct LineView {
     /// A component line: the assembly order it feeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     assembly_order_id: Option<Uuid>,
+    /// The company builds the article: the parts that are missing for it, neither in stock nor
+    /// on order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing_parts: Vec<MissingPart>,
+}
+
+/// A bought part that is missing for a build, and why it has no date, if it has none.
+#[derive(Serialize)]
+struct MissingPart {
+    sku: String,
+    product_revision: Option<String>,
+    name: String,
+    missing: Pieces,
+    unknown: Option<Undated>,
 }
 
 #[derive(Serialize)]
@@ -335,6 +351,172 @@ fn assembled_date(
     Ok(sources)
 }
 
+/// The build of `quantity` pieces the company has not started: its source with the date, or the
+/// reason why it has none, and the parts it is short of.
+async fn build_date(
+    api: &Api,
+    bearer: &HeaderValue,
+    scope: Scope,
+    (sku, product_revision, quantity): (&str, &str, i64),
+    rebuy: bool,
+    deadline: Instant,
+) -> Result<(Result<Source, Undated>, Vec<MissingPart>), StatusCode> {
+    let today = today();
+    let lead_time_days = api.assembly_lead_time_days;
+    let build = (sku, product_revision, quantity);
+    let Calculated { needs, stocks, .. } =
+        material_needs_http::calculate(api, bearer, scope, build, deadline).await?;
+    before(deadline)?;
+    let skus: Vec<String> = needs
+        .purchases
+        .iter()
+        .map(|need| need.part.sku.clone())
+        .collect();
+    let facts = owners::articles(bearer, scope, skus.into_iter()).await?;
+    before(deadline)?;
+    let partners: Vec<Uuid> = facts
+        .values()
+        .flatten()
+        .filter_map(|facts| facts.preferred_supplier.as_ref())
+        .map(|supplier| supplier.partner_id)
+        .collect();
+    let suppliers = owners::suppliers(bearer, scope, partners.into_iter()).await?;
+    before(deadline)?;
+    let due = due_dates(api, scope, &stocks).await?;
+    let dated = |part: &Part, need: i64, purchase| {
+        let stock = stocks.get(part).and_then(Option::as_ref);
+        let supply = supply_of(stock, &due, today)?;
+        Ok::<_, StatusCode>(line_date(
+            today,
+            Demand {
+                reserved: 0,
+                need,
+                ahead: waiting_ahead(stock, None),
+                supply: &supply,
+                purchase,
+                rebuy,
+            },
+        ))
+    };
+    let mut missing = Vec::new();
+    let mut days: HashMap<Part, LineDate> = HashMap::new();
+    for need in &needs.purchases {
+        let article = facts.get(&need.part.sku).and_then(Option::as_ref);
+        let day = dated(&need.part, need.needed.0, purchase_of(article, &suppliers))?;
+        if need.missing.0 > 0 {
+            missing.push(MissingPart {
+                sku: need.part.sku.clone(),
+                product_revision: need.part.product_revision.clone(),
+                name: need.name.clone(),
+                missing: need.missing,
+                unknown: day.unknown,
+            });
+        }
+        days.insert(need.part.clone(), day);
+    }
+    let mut last = Err(Undated::Parts);
+    for build in &needs.builds {
+        let mut parts = Vec::with_capacity(build.parts.len());
+        for need in &build.parts {
+            let mut day = match days.get(&need.part) {
+                Some(day) => day.clone(),
+                None => LineDate {
+                    date: Some(today),
+                    unknown: None,
+                    sources: Vec::new(),
+                },
+            };
+            if need.built && need.on_order.0 > 0 {
+                let covered = need.in_stock.0 + need.on_order.0;
+                let ordered = dated(&need.part, covered, Err(Undated::NoLeadTime))?;
+                day.date = day.date.zip(ordered.date).map(|(a, b)| a.max(b));
+                day.sources.extend(ordered.sources);
+            }
+            parts.push((
+                need.part.sku.as_str(),
+                need.part.product_revision.as_deref(),
+                day,
+            ));
+        }
+        let parts: Vec<_> = parts.iter().map(|(a, b, day)| (*a, *b, day)).collect();
+        last = assembly(today, build.quantity.0, Uuid::nil(), lead_time_days, &parts)
+            .map_err(|_| Undated::Parts);
+        // What this build goes into waits for it.
+        let date = match &last {
+            Ok(Source::Assembly { date, .. }) => date.parse().ok(),
+            _ => None,
+        };
+        days.insert(
+            Part {
+                offered_version: None,
+                sku: build.sku.clone(),
+                product_revision: Some(build.product_revision.clone()),
+            },
+            LineDate {
+                date,
+                unknown: date.is_none().then_some(Undated::Parts),
+                sources: Vec::new(),
+            },
+        );
+    }
+    let source = last.map(|source| match source {
+        Source::Assembly {
+            quantity,
+            date,
+            lead_time_days,
+            parts_date,
+            latest_part,
+            ..
+        } => Source::Build {
+            quantity,
+            date,
+            product_revision: product_revision.to_owned(),
+            lead_time_days,
+            parts_date,
+            latest_part,
+        },
+        other => other,
+    });
+    Ok((source, missing))
+}
+
+/// The supplier and lead time an article is bought with today.
+fn purchase_of<'a>(
+    article: Option<&ArticleFacts>,
+    suppliers: &'a HashMap<Uuid, Supplier>,
+) -> Result<(&'a Supplier, u16), Undated> {
+    let preferred = article
+        .ok_or(Undated::UnknownArticle)?
+        .preferred_supplier
+        .as_ref()
+        .ok_or(Undated::NoLeadTime)?;
+    suppliers
+        .get(&preferred.partner_id)
+        .map(|supplier| (supplier, preferred.lead_time_days))
+        .ok_or(Undated::SupplierUnavailable)
+}
+
+/// The dates this service has for the purchase orders that bring these stocks.
+async fn due_dates(
+    api: &Api,
+    scope: Scope,
+    stocks: &HashMap<Part, Option<ArticleStock>>,
+) -> Result<HashMap<(Uuid, Uuid), (String, bool)>, StatusCode> {
+    let mut ids: Vec<Uuid> = stocks
+        .values()
+        .flatten()
+        .flat_map(|stock| &stock.warehouses)
+        .flat_map(|w| &w.purchase_orders)
+        .map(|receipt| receipt.purchase_order_id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    api.order_purchases
+        .due_dates(scope, &ids)
+        .await
+        .map_err(StatusCode::from)
+}
+
 async fn propose(
     api: &Api,
     bearer: &HeaderValue,
@@ -372,20 +554,11 @@ async fn propose(
     )
     .await?;
     before(deadline)?;
-    let mut ids: Vec<Uuid> = stocks
-        .values()
-        .flatten()
-        .flat_map(|stock| &stock.warehouses)
-        .flat_map(|w| &w.purchase_orders)
-        .map(|receipt| receipt.purchase_order_id)
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let due = api
-        .order_purchases
-        .due_dates(scope, &ids)
-        .await
-        .map_err(StatusCode::from)?;
+    let due = due_dates(api, scope, &stocks).await?;
+    let asked: Vec<String> = facts.keys().cloned().collect();
+    // What the company builds itself has no supplier to wait for.
+    let built = api.manufacturing.assembled(bearer, scope, &asked).await?;
+    before(deadline)?;
     let mut supplies = HashMap::new();
     for part in &parts {
         let stock = stocks.get(part).and_then(Option::as_ref);
@@ -407,24 +580,22 @@ async fn propose(
             *before += line.need;
         }
         let article = facts.get(&line.part.sku).and_then(Option::as_ref);
-        let purchase = match article {
-            None => Err(Undated::UnknownArticle),
-            Some(article) => match &article.preferred_supplier {
-                None => Err(Undated::NoLeadTime),
-                Some(preferred) => suppliers
-                    .get(&preferred.partner_id)
-                    .map(|supplier| (supplier, preferred.lead_time_days))
-                    .ok_or(Undated::SupplierUnavailable),
-            },
-        };
+        let purchase = purchase_of(article, &suppliers);
         // Pieces in assembly are dated by their components below.
         let bought = line.need - line.assembled;
-        let purchase = if bought > 0 {
+        let builds = line
+            .part
+            .product_revision
+            .as_ref()
+            .filter(|_| built.contains_key(&line.part.sku))
+            .or_else(|| built.get(&line.part.sku))
+            .filter(|_| line.component_of.is_none());
+        let purchase = if bought > 0 && builds.is_none() {
             purchase
         } else {
             Err(Undated::NoLeadTime)
         };
-        let dated = line_date(
+        let mut dated = line_date(
             today,
             Demand {
                 reserved: line.reserved,
@@ -435,6 +606,39 @@ async fn propose(
                 rebuy,
             },
         );
+        let mut missing_parts = Vec::new();
+        if let Some(revision) = builds.filter(|_| dated.unknown.is_some()) {
+            let in_stock: i64 = dated
+                .sources
+                .iter()
+                .map(|source| match source {
+                    Source::Stock { quantity, .. } => quantity.0,
+                    _ => 0,
+                })
+                .sum();
+            let build = (line.part.sku.as_str(), revision.as_str(), bought - in_stock);
+            match build_date(api, bearer, scope, build, rebuy, deadline).await {
+                Ok((source, missing)) => {
+                    missing_parts = missing;
+                    match source {
+                        Ok(source) => {
+                            if let Source::Build { date, .. } = &source {
+                                dated.date = date.parse().ok();
+                            }
+                            dated.unknown = None;
+                            dated.sources.push(source);
+                        }
+                        Err(reason) => dated.unknown = Some(reason),
+                    }
+                }
+                // Someone who may not read the structure sees that the parts decide.
+                Err(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) => {
+                    dated.unknown = Some(Undated::Parts);
+                }
+                Err(status) => return Err(status),
+            }
+            before(deadline)?;
+        }
         if line.assembled > 0 {
             assembled.push(dates.len());
         }
@@ -448,6 +652,7 @@ async fn propose(
             unknown: dated.unknown,
             sources: dated.sources.clone(),
             assembly_order_id: line.component_of.map(|(order, _)| order),
+            missing_parts,
         });
         dates.push(dated);
     }

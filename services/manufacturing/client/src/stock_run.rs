@@ -46,6 +46,9 @@ pub struct StockRunCompletion {
     pub organization_id: Uuid,
     #[serde(deserialize_with = "run_id")]
     pub recorded_by: Uuid,
+    /// When the run was recorded; older releases did not keep it.
+    #[serde(default)]
+    pub recorded_at: Option<String>,
     #[serde(flatten)]
     pub actuals: StockRunActuals,
     /// Sorted direct input pins followed by the output pin.
@@ -112,7 +115,7 @@ impl StockRunCompletion {
                         .map(|input| &input.sku)
                         .chain(std::iter::once(&self.actuals.sku)),
                 )
-                .all(|(pin, sku)| pin.sku == *sku && pin.unit_roles_revision > 0)
+                .all(|(pin, sku)| pin.sku == *sku && pin.unit_roles_revision >= 0)
     }
 }
 

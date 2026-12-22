@@ -177,11 +177,11 @@ struct CreateReorder {
     supplier_id: Option<Uuid>,
 }
 
-mod optional_canonical_id {
+pub(super) mod optional_canonical_id {
     use serde::{Deserialize, Deserializer, de};
     use uuid::Uuid;
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(in crate::query) fn deserialize<'de, D: Deserializer<'de>>(
         input: D,
     ) -> Result<Option<Uuid>, D::Error> {
         Option::<String>::deserialize(input)?
@@ -194,13 +194,13 @@ mod optional_canonical_id {
 }
 
 #[derive(Serialize)]
-struct CreatedReorder {
-    command_id: Uuid,
-    purchase_orders: Vec<PurchaseOrder>,
-    unresolved: Vec<UnresolvedPart>,
+pub(super) struct CreatedDrafts {
+    pub command_id: Uuid,
+    pub purchase_orders: Vec<PurchaseOrder>,
+    pub unresolved: Vec<UnresolvedPart>,
 }
 
-async fn views(
+pub(super) async fn views(
     api: &Api,
     scope: Scope,
     created: &Created,
@@ -213,7 +213,7 @@ async fn views(
     Ok(orders)
 }
 
-fn created_status(created: &Created) -> StatusCode {
+pub(super) fn created_status(created: &Created) -> StatusCode {
     if created.replay {
         StatusCode::OK
     } else {
@@ -226,7 +226,7 @@ fn created_status(created: &Created) -> StatusCode {
 async fn create_reorder(
     State(api): State<Api>,
     request: Request,
-) -> Result<(StatusCode, Json<CreatedReorder>), StatusCode> {
+) -> Result<(StatusCode, Json<CreatedDrafts>), StatusCode> {
     let headers = request.headers().clone();
     let identity = purchase_identity(&api.auth, &headers, false)?;
     authorize(&api.auth, &headers, DRAFT_PERMISSION)?;
@@ -270,7 +270,7 @@ async fn create_reorder(
         };
         Ok((
             created_status(&created),
-            Json(CreatedReorder {
+            Json(CreatedDrafts {
                 command_id: command.command_id,
                 purchase_orders: views(&api, scope, &created).await?,
                 unresolved: created.unresolved,

@@ -84,9 +84,20 @@ pub(crate) enum Source {
         /// That component, and the purchase order it comes on, if it does.
         latest_part: LatestPart,
     },
+    /// Not started yet: the company builds it when its last part is there, from subassemblies
+    /// and parts in stock, on order or bought today.
+    Build {
+        quantity: Pieces,
+        date: String,
+        product_revision: String,
+        lead_time_days: u16,
+        /// The day the last direct part is there.
+        parts_date: String,
+        latest_part: LatestPart,
+    },
 }
 
-/// The component of an assembly order that is there last.
+/// The part of a build that is there last.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct LatestPart {
     pub sku: String,
@@ -109,6 +120,9 @@ pub(crate) enum Undated {
     /// A component of an assembly order for the line has no date.
     #[serde(rename = "component_undated")]
     Component,
+    /// The company builds it, and a part it needs for that has no date.
+    #[serde(rename = "parts_undated")]
+    Parts,
 }
 
 /// What one line needs and what can serve it.

@@ -142,7 +142,7 @@ impl Completion {
         });
         if self.unit_role_pins.len() != deltas.len()
             || self.unit_role_pins.iter().zip(&deltas).any(|(pin, delta)| {
-                pin.sku != delta.item.sku || pin.article_id.is_nil() || pin.unit_roles_revision < 1
+                pin.sku != delta.item.sku || pin.article_id.is_nil() || pin.unit_roles_revision < 0
             })
         {
             return Err(UNAVAILABLE);

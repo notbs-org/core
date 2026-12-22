@@ -198,14 +198,8 @@ async fn pinned_materials(
             })
             .ok_or_else(invalid_definition)?;
         let roles = article::stock_roles(bearer, scope, article.id)
-            .await
-            .map_err(|status| {
-                if status == StatusCode::UNPROCESSABLE_ENTITY {
-                    invalid_definition()
-                } else {
-                    status.into()
-                }
-            })?;
+            .await?
+            .ok_or_else(invalid_definition)?;
         let increment = Quantity {
             unit: roles.stock.unit,
             value: roles.stock.increment,

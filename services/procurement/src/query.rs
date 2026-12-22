@@ -24,6 +24,7 @@ mod assistant_tools_http;
 mod delivery_date_http;
 mod manual_draft_http;
 mod manual_preview_http;
+mod material_needs_http;
 mod order_purchasing_http;
 mod prices;
 mod refusal;
@@ -261,6 +262,7 @@ pub(super) async fn serve() -> io::Result<()> {
                 mail_intake,
             ))
             .merge(delivery_date_http::routes())
+            .merge(material_needs_http::routes())
             .merge(
                 order_purchasing_http::routes()
                     .merge(stock_purchasing_http::routes())

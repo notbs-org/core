@@ -71,25 +71,29 @@ pub(crate) struct StockUnit {
     pub(crate) increment: String,
 }
 
-/// Read the stock configuration of the exact Article pinned by the BOM.
-/// A BOM expressed in EA is not by itself evidence that this Article stocks in EA.
+/// The stock configuration of the exact Article pinned by the BOM: its revision, or 0 for the
+/// default of an Article nobody configured, which is whole pieces. An Article configured
+/// otherwise is not kept in pieces.
 pub(crate) async fn whole_ea_revision(
     bearer: &HeaderValue,
     scope: Scope,
     article: Uuid,
 ) -> Result<i32, StatusCode> {
-    let roles = stock_roles(bearer, scope, article).await?;
+    let Some(roles) = stock_roles(bearer, scope, article).await? else {
+        return Ok(0);
+    };
     if roles.stock.unit != "EA" || roles.stock.increment != "1" {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     Ok(roles.revision)
 }
 
+/// `None` when nobody configured units for the Article.
 pub(crate) async fn stock_roles(
     bearer: &HeaderValue,
     scope: Scope,
     article: Uuid,
-) -> Result<StockRoles, StatusCode> {
+) -> Result<Option<StockRoles>, StatusCode> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
     let limit = 4096;
     let reply = peer()
@@ -107,13 +111,13 @@ pub(crate) async fn stock_roles(
             &[200],
         )
         .await;
-    let roles: StockRoles =
-        check_no_store_json_response(reply, limit, &[200]).map_err(|error| match error {
-            JsonResponseError::Status(401) => StatusCode::UNAUTHORIZED,
-            JsonResponseError::Status(403) => StatusCode::FORBIDDEN,
-            JsonResponseError::Status(404) => StatusCode::UNPROCESSABLE_ENTITY,
-            _ => unavailable,
-        })?;
+    let roles: StockRoles = match check_no_store_json_response(reply, limit, &[200]) {
+        Ok(roles) => roles,
+        Err(JsonResponseError::Status(404)) => return Ok(None),
+        Err(JsonResponseError::Status(401)) => return Err(StatusCode::UNAUTHORIZED),
+        Err(JsonResponseError::Status(403)) => return Err(StatusCode::FORBIDDEN),
+        Err(_) => return Err(unavailable),
+    };
     if roles.article_id != article
         || roles.tenant_id != scope.tenant
         || roles.organization_id != scope.organization
@@ -121,7 +125,7 @@ pub(crate) async fn stock_roles(
     {
         return Err(unavailable);
     }
-    Ok(roles)
+    Ok(Some(roles))
 }
 
 /// What the Article owner currently says about an Article.

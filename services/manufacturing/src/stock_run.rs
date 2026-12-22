@@ -9,12 +9,12 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, Request, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, Uri},
     routing::get,
 };
 use mongodb::{
     Collection, Database,
-    bson::{Document, doc},
+    bson::{DateTime, Document, doc},
     error::{ErrorKind, WriteFailure},
     options::{CollectionOptions, ReadConcern, WriteConcern},
 };
@@ -23,13 +23,16 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const PATH: &str = "/v1/manufacturing/stock-runs/{run_id}/completion";
+const LIST: &str = "/v1/manufacturing/stock-runs";
 const READ: &str = "manufacturing.stock-run.read";
 const COMPLETE: &str = "manufacturing.stock-run.complete";
 const SCHEMA: i32 = 1;
 const MAX_INPUTS: usize = 32;
 
 pub(crate) fn routes() -> Router<App> {
-    Router::new().route(PATH, get(get_completion).post(complete))
+    Router::new()
+        .route(PATH, get(get_completion).post(complete))
+        .route(LIST, get(recent))
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -92,7 +95,7 @@ async fn unit_role_pins(
         let invalid = || {
             Api::invalid(
                 "stock_unit_not_whole_ea",
-                "Every BOM input and output needs an explicit EA stock unit with increment 1",
+                "An article of this bill of materials is not kept in whole pieces",
             )
         };
         let article_id = article
@@ -115,7 +118,7 @@ async fn unit_role_pins(
 }
 
 impl Actuals {
-    fn normalize(&mut self) -> Reply<u32> {
+    fn normalize(&mut self) -> Reply<()> {
         let planned = pieces(&self.planned_output).filter(|n| *n > 0);
         let good = pieces(&self.good_output).filter(|n| *n > 0);
         let (Some(planned), Some(good), Some(shortfall)) =
@@ -148,10 +151,11 @@ impl Actuals {
         {
             return Err(invalid_actuals());
         }
-        Ok(planned)
+        Ok(())
     }
 
-    fn check_bom(&self, bom: &model::BomDoc, planned: u32) -> Reply<()> {
+    /// The run uses exactly the parts of the bill of materials; how many is what was measured.
+    fn check_bom(&self, bom: &model::BomDoc) -> Reply<()> {
         if bom.status != model::Status::Released || bom.source != model::Source::Authored {
             return Err(Api::not_found("No released authored BOM at this pin"));
         }
@@ -162,15 +166,12 @@ impl Actuals {
         lines.sort_unstable_by(|a, b| a.sku.cmp(&b.sku));
         if self.inputs.len() != lines.len()
             || self.inputs.iter().zip(lines).any(|(input, line)| {
-                line.unit != self.unit
-                    || line.sku != input.sku
-                    || line.revision != input.revision
-                    || line.pieces.checked_mul(planned) != pieces(&input.quantity)
+                line.unit != self.unit || line.sku != input.sku || line.revision != input.revision
             })
         {
             return Err(Api::invalid(
                 "stock_run_inputs_differ",
-                "Measured inputs must match the released direct inputs for the planned batch",
+                "The inputs must be the direct parts of the released bill of materials",
             ));
         }
         Ok(())
@@ -215,6 +216,9 @@ pub(crate) struct Saved {
     key: Key,
     schema_version: i32,
     recorded_by: Uuid,
+    /// Not recorded by older releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded_at: Option<DateTime>,
     actuals: Actuals,
     unit_role_pins: Vec<UnitRolePin>,
 }
@@ -224,6 +228,7 @@ struct Completion {
     #[serde(flatten)]
     key: Key,
     recorded_by: Uuid,
+    recorded_at: Option<String>,
     #[serde(flatten)]
     actuals: Actuals,
     unit_role_pins: Vec<UnitRolePin>,
@@ -251,6 +256,10 @@ impl Saved {
         Ok(Completion {
             key: self.key,
             recorded_by: self.recorded_by,
+            recorded_at: self
+                .recorded_at
+                .map(|at| at.try_to_rfc3339_string().map_err(|_| unavailable()))
+                .transpose()?,
             actuals: self.actuals,
             unit_role_pins: self.unit_role_pins,
         })
@@ -265,6 +274,53 @@ pub(crate) fn records(db: &Database) -> Collection<Saved> {
             .write_concern(WriteConcern::majority())
             .build(),
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Browse {
+    sku: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct Recent {
+    items: Vec<Completion>,
+}
+
+/// The latest runs, newest first; of one article when named.
+async fn recent(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Reply<Json<Recent>> {
+    let scope = structure::require(&app, &headers, READ)?;
+    let browse: Browse = structure::query(&uri)?;
+    let limit = browse.limit.unwrap_or(20);
+    if !(1..=50).contains(&limit) || browse.sku.as_deref().is_some_and(|sku| !valid_sku(sku)) {
+        return Err(Api::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "Expected an article SKU and a limit from 1 to 50",
+        ));
+    }
+    let mut filter = doc! {
+        "_id.tenant_id": scope.tenant.to_string(),
+        "_id.organization_id": scope.organization.to_string(),
+    };
+    if let Some(sku) = browse.sku {
+        filter.insert("actuals.sku", sku);
+    }
+    structure::within(async {
+        let mut rows = app
+            .stock_runs
+            .find(filter)
+            .sort(doc! {"recorded_at": -1, "_id": 1})
+            .limit(limit)
+            .await?;
+        let mut items = Vec::new();
+        while rows.advance().await? {
+            items.push(rows.deserialize_current()?.view()?);
+        }
+        Ok(Json(Recent { items }))
+    })
+    .await
 }
 
 async fn get_completion(
@@ -295,7 +351,7 @@ async fn complete(
     let bearer = structure::bearer(request.headers())?;
     let key = Key::verified(scope, run_id)?;
     let mut actuals: Actuals = structure::body(request).await?;
-    let planned = actuals.normalize()?;
+    actuals.normalize()?;
     structure::within(async {
         let records = &app.stock_runs;
         let selector = key.selector()?;
@@ -305,12 +361,13 @@ async fn complete(
         let bom = structure::store::get(&app.boms, scope, &actuals.sku, &actuals.revision)
             .await?
             .ok_or_else(|| Api::not_found("No released authored BOM at this pin"))?;
-        actuals.check_bom(&bom, planned)?;
+        actuals.check_bom(&bom)?;
         let unit_role_pins = unit_role_pins(&bom, &bearer, scope).await?;
         let saved = Saved {
             key,
             schema_version: SCHEMA,
             recorded_by: scope.actor,
+            recorded_at: Some(DateTime::now()),
             actuals,
             unit_role_pins,
         };

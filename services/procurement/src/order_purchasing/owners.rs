@@ -12,11 +12,7 @@ use nabs_owner_http::hyper_transport::Peer;
 use nabs_values::{Quantity, UnitPrice};
 use serde::Deserialize;
 use serde_json::json;
-use std::{
-    collections::{HashMap, HashSet},
-    env, io,
-    sync::Arc,
-};
+use std::{collections::HashMap, env, io, sync::Arc};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -25,6 +21,8 @@ const MANUFACTURING_SETTING: &str = "NABS_PROCUREMENT_MANUFACTURING_AUTHORITY";
 const MAX_ASSEMBLABLE_BYTES: usize = 128 * 1024;
 /// SKUs Manufacturing answers for in one read.
 const ASSEMBLABLE_PAGE: usize = 50;
+/// A structure has at most 1024 elements.
+const MAX_STRUCTURE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COVERAGE_BYTES: usize = 256 * 1024;
 /// Up to 10 warehouses with 500 waiting lines and 500 purchase order lines each.
 const MAX_ARTICLE_STOCK_BYTES: usize = 4 * 1024 * 1024;
@@ -56,7 +54,47 @@ impl Manufacturing {
         configured(MANUFACTURING_SETTING).map(Self)
     }
 
-    /// The articles among `skus` the company builds from a released bill of materials. None
+    /// The gross structure below one piece of a revision, and its name; `404` without one.
+    pub(crate) async fn structure(
+        &self,
+        bearer: &HeaderValue,
+        scope: Scope,
+        sku: &str,
+        revision: &str,
+    ) -> Result<(String, Vec<super::needs::Element>), StatusCode> {
+        #[derive(Deserialize)]
+        struct Answer {
+            root: Root,
+            tree: Vec<super::needs::Element>,
+        }
+        #[derive(Deserialize)]
+        struct Root {
+            sku: String,
+            revision: String,
+            name: String,
+        }
+        let peer = self.0.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let body = owner_http::get_from(
+            peer,
+            bearer,
+            scope,
+            "/v1/manufacturing/explosions".into(),
+            Some(json!({"sku": sku, "revision": revision, "view": "tree"})),
+            MAX_STRUCTURE_BYTES,
+        )
+        .await
+        .map_err(status)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+        let answer: Answer =
+            serde_json::from_slice(&body).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if (answer.root.sku.as_str(), answer.root.revision.as_str()) != (sku, revision) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Ok((answer.root.name, answer.tree))
+    }
+
+    /// The articles among `skus` the company builds from a released bill of materials, each
+    /// with its newest revision that applies. None
     /// for someone who may not read assembly orders and while Manufacturing does not answer (an
     /// installation may run without it): then they are proposed like any other part, and the
     /// person reviews the proposal.
@@ -65,7 +103,7 @@ impl Manufacturing {
         bearer: &HeaderValue,
         scope: Scope,
         skus: &[String],
-    ) -> Result<HashSet<String>, StatusCode> {
+    ) -> Result<HashMap<String, String>, StatusCode> {
         #[derive(Deserialize)]
         struct Answer {
             items: Vec<Row>,
@@ -74,8 +112,9 @@ impl Manufacturing {
         struct Row {
             sku: String,
             assemblable: bool,
+            revisions: Vec<String>,
         }
-        let mut found = HashSet::new();
+        let mut found = HashMap::new();
         let Some(peer) = &self.0 else {
             return Ok(found);
         };
@@ -90,10 +129,10 @@ impl Manufacturing {
             )
             .await;
             let body = match read {
-                Err(owner_http::Failure::Forbidden) => return Ok(HashSet::new()),
+                Err(owner_http::Failure::Forbidden) => return Ok(HashMap::new()),
                 Err(owner_http::Failure::Unavailable) => {
                     tracing::warn!("Manufacturing did not say which articles are assembled");
-                    return Ok(HashSet::new());
+                    return Ok(HashMap::new());
                 }
                 read => read
                     .map_err(status)?
@@ -106,7 +145,7 @@ impl Manufacturing {
                     .items
                     .into_iter()
                     .filter(|row| row.assemblable)
-                    .map(|row| row.sku),
+                    .filter_map(|row| Some((row.sku, row.revisions.into_iter().next()?))),
             );
         }
         Ok(found)

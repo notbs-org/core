@@ -190,7 +190,12 @@ async fn current_proposal(
         })
         .cloned()
         .collect();
-    for sku in api.manufacturing.assembled(bearer, scope, &sold).await? {
+    for sku in api
+        .manufacturing
+        .assembled(bearer, scope, &sold)
+        .await?
+        .into_keys()
+    {
         if let Some(Some(article)) = facts.get_mut(&sku) {
             article.assembled = true;
         }

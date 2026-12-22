@@ -14,6 +14,7 @@
 pub(super) mod delivery;
 pub(super) mod document;
 pub(super) mod events;
+pub(super) mod needs;
 pub(super) mod owners;
 pub(super) mod store;
 
@@ -742,6 +743,17 @@ pub(super) fn reorder(
         purchase_orders,
         unresolved,
     })
+}
+
+/// Purchase orders for these missing parts, one per preferred supplier and currency.
+pub(super) fn buy(
+    missing: &[(Part, Pieces)],
+    facts: &HashMap<String, Option<ArticleFacts>>,
+    suppliers: &HashMap<Uuid, Supplier>,
+    today: Date,
+) -> Result<(Vec<ProposedOrder>, Vec<UnresolvedPart>), Inconsistent> {
+    let wanted = missing.iter().map(|(part, pieces)| (part, *pieces));
+    group(Purpose::Stock, wanted, facts, suppliers, today)
 }
 
 /// A line of a purchase order a person states: an article, or text without an article.
