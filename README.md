@@ -18,6 +18,8 @@ wholesaler with its own warehouse.
   are on one page, with who did what and when.
 - **One search for everything.** Type a customer, an article or an order number into one box
   and go straight to it.
+- **Calculate, then quote.** Work out a price from material, hours and markup. The customer sees
+  only packages, texts and prices, and changes become a new version under the same number.
 - **An assistant that prepares, you decide.** Ask what is missing for an order. The assistant
   shows the facts and suggests the next step; nothing changes until a permitted person confirms.
 

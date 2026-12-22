@@ -18,8 +18,8 @@ flowchart LR
 | Service | Owns |
 |---|---|
 | master-data | Articles and versions, units, partners, company profile and imports |
-| sales | Quotations, orders, order confirmation, dispatch |
-| procurement | Purchase proposals, supplier quotes, purchase orders |
+| sales | Calculations, quotations and their versions, orders, order confirmation, dispatch, invoices |
+| procurement | Purchase proposals, supplier quotes, purchase orders, supplier invoices |
 | inventory | Warehouse, stock ledger, reservations, goods receipt, shipments |
 | documents | Files and versions, the inbox of files not yet filed, private downloads and company mail |
 | registry | Assistant: questions in natural language, proposals and notifications; users and roles |
@@ -29,11 +29,15 @@ flowchart LR
 
 ## The assistant
 
-The assistant is the main way to use nabs. It turns a question ("What is missing for order 42?",
+The assistant is the main way to use Not Another Business System. It turns a question ("What is missing for order 42?",
 "Which purchase orders are late?") into scoped, read-only calls to the owning services and answers
 with the facts it used. For changes it prepares a command; nothing is written until a permitted
 person confirms it. A language model is optional: deterministic search and direct navigation work
 without one, and the operator chooses a local or remote model.
+
+People can also read with an AI program of their own over MCP, with their own rights and without
+changing anything. It is off until an administrator allows it for the company
+([ADR 0010](adr/0010-mcp-read-access.md)).
 
 ## Documents and the inbox
 
