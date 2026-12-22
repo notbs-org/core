@@ -979,7 +979,7 @@ async fn order_missing(run: &mut Run<'_>, number: &str) -> Result<bool, StatusCo
         _ => {
             run.say(
                 format!("There is no order {number} that you may see."),
-                format!("Es gibt keinen Auftrag {number}, den Sie sehen dürfen."),
+                format!("Es gibt keinen Auftrag {number}, den du sehen darfst."),
             );
             return Ok(false);
         }

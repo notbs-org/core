@@ -127,10 +127,11 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
             200,
             json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM", "revision": 1}),
         ),
-        "/v1/manufacturing/products" => (
+        "/v1/articles:find-by-sku?sku=NM-1000" => (
             200,
-            json!([{"sku": "NM-1000", "name": "Machine NM", "revision": "A", "price_eur": "1200.00"},
-                   {"sku": "NM-2000", "name": "Spare", "revision": "B", "price_eur": "5.00"}]),
+            json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM",
+                   "revision": 1, "commercial": {"kind": "goods", "sales_price": {
+                       "amount": "1200", "currency": "EUR", "per": each(1)}}}),
         ),
         "/v1/sales/invoices/by-number/INV-00000012" => (
             200,
@@ -357,7 +358,7 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
             "Create a quotation for 2 machines for customer Synthetic Works",
             "sales_quotation",
             WRITES[0],
-            "Create a draft quotation for Synthetic Works (CUST-SYN): 2 EA NM-1000 A Machine NM \
+            "Create a draft quotation for Synthetic Works (CUST-SYN): 2 EA NM-1000 Machine NM \
              at EUR 1,200.00 = EUR 2,400.00. Total EUR 2,400.00 at today's catalog prices; Sales \
              prices the draft when it saves it.",
         ),
@@ -576,11 +577,11 @@ async fn the_model_proposes_free_phrasing_with_ids_it_has_read() {
     assert_eq!(body["proposal"]["command"], "sales_quotation", "{body}");
     assert_eq!(
         body["proposal"]["request"]["body"]["offer"]["lines"],
-        json!([{"sku": "NM-1000", "product_revision": "A", "quantity": each(2)}])
+        json!([{"sku": "NM-1000", "quantity": each(2)}])
     );
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
     let system = request["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("propose_shipment") && !system.contains("sales_products"));
+    assert!(system.contains("propose_shipment"));
     assert!(writes(&owner).is_empty());
 
     // A command phrase with no permission to prepare anything never reaches the model.
@@ -1032,7 +1033,7 @@ async fn a_purchase_order_is_mailed_to_the_supplier_only_after_confirmation() {
     assert!(body["proposal"].is_null(), "{body}");
     assert_eq!(
         body["answer"],
-        "Sie dürfen keine Bestellungen per E-Mail senden; es fehlt documents.mail.send."
+        "Du darfst keine Bestellungen per E-Mail senden; es fehlt documents.mail.send."
     );
 }
 
@@ -1109,7 +1110,7 @@ async fn a_quotation_is_mailed_to_the_customer_only_after_confirmation() {
     assert!(body["proposal"].is_null(), "{body}");
     assert_eq!(
         body["answer"],
-        "Sie dürfen keine Angebote per E-Mail senden; es fehlt documents.mail.send."
+        "Du darfst keine Angebote per E-Mail senden; es fehlt documents.mail.send."
     );
 }
 

@@ -370,7 +370,7 @@ pub(super) async fn for_quotation(run: &mut Run<'_>, number: &str) -> Result<(),
         _ => {
             run.say(
                 format!("There is no quotation {number} that you may see."),
-                format!("Es gibt kein Angebot {number}, das Sie sehen dürfen."),
+                format!("Es gibt kein Angebot {number}, das du sehen darfst."),
             );
             return Ok(());
         }
@@ -844,7 +844,7 @@ pub(super) async fn prepare_order(
                 list.join(", ")
             ),
             format!(
-                "Sie dürfen keine Liefertermine von Aufträgen ändern; es fehlt {}.",
+                "Du darfst keine Liefertermine von Aufträgen ändern; es fehlt {}.",
                 list.join(", ")
             ),
         );

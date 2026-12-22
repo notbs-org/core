@@ -16,7 +16,7 @@ use crate::workspace::{
     owner::{Owner, Owners},
 };
 use axum::http::StatusCode;
-use nabs_values::Money;
+use nabs_values::{Money, Quantity, Rounding, UnitPrice, line_net};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -1232,7 +1232,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         let (english, german) = kind.action();
         run.say(
             format!("You may not {english}; you are missing {list}."),
-            format!("Sie dürfen keine {german}; es fehlt {list}."),
+            format!("Du darfst keine {german}; es fehlt {list}."),
         );
         run.missing_permissions = missing;
         return Ok(());
@@ -1455,6 +1455,29 @@ async fn article(run: &mut Run<'_>, item: Item) -> Result<Option<(String, String
     )))
 }
 
+/// A price in EUR for a unit Sales sells in: pieces, hours or a flat rate.
+fn sales_price(value: &Value) -> Option<UnitPrice> {
+    let price: UnitPrice = serde_json::from_value(value.clone()).ok()?;
+    (price.currency.as_str() == "EUR" && matches!(price.per.unit.as_str(), "EA" | "H" | "LS"))
+        .then_some(price)
+}
+
+/// `EUR 12.50`, and `EUR 12.50 / 100` for a price of more than one unit.
+fn shown_price(price: &UnitPrice, language: Language) -> String {
+    // At least cents; a price per hundred may have more.
+    let mut amount = price.amount.to_string();
+    match amount.split_once('.').map(|(_, cents)| cents.len()) {
+        None => amount.push_str(".00"),
+        Some(1) => amount.push('0'),
+        Some(_) => {}
+    }
+    let shown = amount::money(&amount, "EUR", language);
+    match price.per.value.to_string().as_str() {
+        "1" => shown,
+        basis => format!("{shown} / {basis}"),
+    }
+}
+
 pub(super) async fn prepare_quotation(
     run: &mut Run<'_>,
     party: Party,
@@ -1470,77 +1493,53 @@ pub(super) async fn prepare_quotation(
         };
         articles.push((line.quantity, sku, name));
     }
-    let (outcome, catalog) = run.read(Tool::SalesProducts, json!({})).await?;
-    if outcome != Outcome::Found {
-        run.say(
-            "The sales catalog is not available to you.".to_owned(),
-            "Der Verkaufskatalog ist für Sie nicht verfügbar.".to_owned(),
-        );
-        return Ok(());
-    }
-    let products = catalog["items"].as_array().cloned().unwrap_or_default();
     let mut lines = Vec::new();
     let mut body_lines = Vec::new();
     let mut said = Vec::new();
     let mut said_german = Vec::new();
     let mut total: Option<Money> = None;
     for (quantity, sku, name) in articles {
-        let revisions: Vec<&Value> = products
-            .iter()
-            .filter(|product| text(&product["sku"]) == Some(sku.as_str()))
-            .collect();
-        let product = match revisions.as_slice() {
-            [product] => *product,
-            [] => {
-                run.say(
-                    format!("{sku} ({name}) is not in the sales catalog, so it cannot be quoted."),
-                    format!("{sku} ({name}) ist nicht im Verkaufskatalog und kann nicht angeboten werden."),
-                );
-                return Ok(());
-            }
-            several => {
-                let list = several
-                    .iter()
-                    .filter_map(|product| text(&product["revision"]))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                run.say(
-                    format!("{sku} is sold in several product revisions ({list}); choose one in the quotation form."),
-                    format!("{sku} wird in mehreren Produktrevisionen verkauft ({list}); bitte im Angebotsformular wählen."),
-                );
-                return Ok(());
-            }
+        // The sales price Master Data keeps, as Sales reads it when it saves the draft.
+        let (outcome, row) = run.read(Tool::ArticleBySku, json!({"sku": sku})).await?;
+        let price = (outcome == Outcome::Found)
+            .then(|| sales_price(&row["commercial"]["sales_price"]))
+            .flatten();
+        let Some(price) = price else {
+            run.say(
+                format!("{sku} ({name}) has no sales price in EUR yet. Enter it on the article, or prepare the quotation in the form with your own price."),
+                format!("{sku} ({name}) hat noch keinen Verkaufspreis in EUR. Trag ihn am Artikel ein oder schreib das Angebot im Formular mit eigenem Preis."),
+            );
+            return Ok(());
         };
-        let revision = text(&product["revision"]).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let price = text(&product["price_eur"])
-            .and_then(|price| Money::parse(price, "EUR").ok())
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let net = price
-            .minor_units()
-            .checked_mul(i128::from(quantity))
-            .and_then(|minor| Money::from_minor(minor, price.currency()).ok())
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let ordered = Quantity::parse(&quantity.to_string(), price.per.unit.as_str())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let net = line_net(&ordered, &price, Rounding::COMMERCIAL)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let each = |language| shown_price(&price, language);
         total = Some(match total {
             Some(total) => total
                 .checked_add(&net)
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
             None => net,
         });
+        let (unit_en, unit_de) = match price.per.unit.as_str() {
+            "H" => ("h", "h"),
+            "LS" => ("flat rate", "pauschal"),
+            _ => ("EA", "Stück"),
+        };
         said.push(format!(
-            "{quantity} EA {sku} {revision} {name} at {} = {}",
-            amount::of(&price, Language::English),
+            "{quantity} {unit_en} {sku} {name} at {} = {}",
+            each(Language::English),
             amount::of(&net, Language::English)
         ));
         said_german.push(format!(
-            "{quantity} EA {sku} {revision} {name} zu {} = {}",
-            amount::of(&price, Language::German),
+            "{quantity} {unit_de} {sku} {name} zu {} = {}",
+            each(Language::German),
             amount::of(&net, Language::German)
         ));
-        body_lines
-            .push(json!({"sku": sku, "product_revision": revision, "quantity": count(quantity)}));
+        body_lines.push(json!({"sku": sku, "quantity": ordered}));
         lines.push(json!({
-            "sku": sku, "product_revision": revision, "name": name,
-            "quantity": count(quantity), "unit_price": price, "net": net
+            "sku": sku, "name": name, "quantity": ordered, "unit_price": price, "net": net
         }));
     }
     let total = total.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
@@ -1630,7 +1629,7 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         _ => {
             run.say(
                 format!("There is no quotation {number} that you may see."),
-                format!("Es gibt kein Angebot {number}, das Sie sehen dürfen."),
+                format!("Es gibt kein Angebot {number}, das du sehen darfst."),
             );
             return Ok(());
         }
@@ -1740,7 +1739,7 @@ pub(super) async fn order_entry(
         _ => {
             run.say(
                 format!("There is no order {number} that you may see."),
-                format!("Es gibt keinen Auftrag {number}, den Sie sehen dürfen."),
+                format!("Es gibt keinen Auftrag {number}, den du sehen darfst."),
             );
             return Ok(None);
         }
@@ -1911,7 +1910,7 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
         _ => {
             run.say(
                 format!("There is no purchase order {number} that you may see."),
-                format!("Es gibt keine Bestellung {number}, die Sie sehen dürfen."),
+                format!("Es gibt keine Bestellung {number}, die du sehen darfst."),
             );
             return Ok(());
         }
@@ -2207,7 +2206,7 @@ async fn prepare_import(run: &mut Run<'_>, id: Uuid) -> Result<(), StatusCode> {
         _ => {
             run.say(
                 "There is no such uploaded file that you may see; upload it again.".to_owned(),
-                "Diese hochgeladene Datei gibt es nicht für Sie; bitte erneut hochladen."
+                "Diese hochgeladene Datei gibt es für dich nicht; lade sie bitte erneut hoch."
                     .to_owned(),
             );
             return Ok(());
@@ -2499,7 +2498,7 @@ async fn prepare_stock_import(run: &mut Run<'_>, id: Uuid) -> Result<(), StatusC
             run.say(
                 "There is no such uploaded stock file that you may see; upload it again."
                     .to_owned(),
-                "Diese hochgeladene Bestandsdatei gibt es nicht für Sie; bitte erneut hochladen."
+                "Diese hochgeladene Bestandsdatei gibt es für dich nicht; lade sie bitte erneut hoch."
                     .to_owned(),
             );
             return Ok(());

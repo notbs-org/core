@@ -176,7 +176,7 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
         _ => {
             run.say(
                 format!("There is no assembly order {number} that you may see."),
-                format!("Es gibt keinen Montageauftrag {number}, den Sie sehen dürfen."),
+                format!("Es gibt keinen Montageauftrag {number}, den du sehen darfst."),
             );
             return Ok(());
         }

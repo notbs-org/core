@@ -192,7 +192,7 @@ pub(super) async fn prepare_purchase_order(
         _ => {
             run.say(
                 format!("There is no purchase order {number} that you may see."),
-                format!("Es gibt keine Bestellung {number}, die Sie sehen dürfen."),
+                format!("Es gibt keine Bestellung {number}, die du sehen darfst."),
             );
             return Ok(());
         }
@@ -335,7 +335,7 @@ pub(super) async fn prepare(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         _ => {
             run.say(
                 format!("There is no quotation {number} that you may see."),
-                format!("Es gibt kein Angebot {number}, das Sie sehen dürfen."),
+                format!("Es gibt kein Angebot {number}, das du sehen darfst."),
             );
             return Ok(());
         }

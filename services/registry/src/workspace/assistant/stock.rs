@@ -196,7 +196,7 @@ pub(super) async fn answer_reorder(run: &mut Run<'_>) -> Result<(), StatusCode> 
     if say_proposal(run, &proposal) {
         run.say(
             "Say \"Order what needs reordering\" to draft these purchase orders. Asking ordered nothing.".to_owned(),
-            "Sagen Sie \"Bestelle nach, was nachbestellt werden muss\", um diese Bestellungen als Entwurf anzulegen. Die Frage hat nichts bestellt.".to_owned(),
+            "Sag \"Bestelle nach, was nachbestellt werden muss\", um diese Bestellungen als Entwurf anzulegen. Die Frage hat nichts bestellt.".to_owned(),
         );
     }
     Ok(())

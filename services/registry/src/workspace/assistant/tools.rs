@@ -50,7 +50,6 @@ pub(super) enum Tool {
     // Reads that prepare a command; the gateway calls them, the model never selects them.
     QuotationByNumber,
     InvoiceByNumber,
-    SalesProducts,
     PurchaseProposal,
     PurchaseOrderByNumber,
     PurchaseOrderReceipts,
@@ -80,7 +79,7 @@ pub(super) struct Context {
 }
 
 impl Tool {
-    pub(super) const ALL: [Self; 30] = [
+    pub(super) const ALL: [Self; 29] = [
         Self::ArticleSearch,
         Self::ArticleBySku,
         Self::ArticleGet,
@@ -96,7 +95,6 @@ impl Tool {
         Self::SearchDocuments,
         Self::QuotationByNumber,
         Self::InvoiceByNumber,
-        Self::SalesProducts,
         Self::PurchaseProposal,
         Self::PurchaseOrderByNumber,
         Self::PurchaseOrderReceipts,
@@ -130,7 +128,6 @@ impl Tool {
             Self::SearchDocuments => "search_documents",
             Self::QuotationByNumber => "quotation_by_number",
             Self::InvoiceByNumber => "invoice_by_number",
-            Self::SalesProducts => "sales_products",
             Self::PurchaseProposal => "purchase_proposal",
             Self::PurchaseOrderByNumber => "purchase_order_by_number",
             Self::PurchaseOrderReceipts => "purchase_order_receipts",
@@ -154,7 +151,6 @@ impl Tool {
             self,
             Self::QuotationByNumber
                 | Self::InvoiceByNumber
-                | Self::SalesProducts
                 | Self::PurchaseProposal
                 | Self::PurchaseOrderByNumber
                 | Self::PurchaseOrderReceipts
@@ -184,7 +180,6 @@ impl Tool {
             Self::SearchDocuments => Catalog::Documents,
             Self::QuotationByNumber => Catalog::QuotationConversion,
             Self::InvoiceByNumber => Catalog::InvoiceMail,
-            Self::SalesProducts => Catalog::QuotationDraft,
             Self::PurchaseProposal => Catalog::PurchaseDrafts,
             Self::PurchaseOrderByNumber | Self::PurchaseOrderReceipts => Catalog::GoodsReceipt,
             Self::OrderShipments => Catalog::Shipment,
@@ -228,7 +223,7 @@ impl Tool {
             | Self::DeliveryDate
             | Self::OrderDeliveryDate
             | Self::ReorderProposal => Owner::Procurement,
-            Self::SalesProducts | Self::AssemblyOrders | Self::ReleasedBoms => Owner::Manufacturing,
+            Self::AssemblyOrders | Self::ReleasedBoms => Owner::Manufacturing,
             Self::SearchDocuments => Owner::Documents,
         }
     }
@@ -276,7 +271,6 @@ impl Tool {
             }
             Self::QuotationByNumber
             | Self::InvoiceByNumber
-            | Self::SalesProducts
             | Self::PurchaseProposal
             | Self::PurchaseOrderByNumber
             | Self::PurchaseOrderReceipts
@@ -515,7 +509,6 @@ pub(super) fn validate(
         }
         Tool::QuotationByNumber
         | Tool::InvoiceByNumber
-        | Tool::SalesProducts
         | Tool::PurchaseProposal
         | Tool::PurchaseOrderByNumber
         | Tool::PurchaseOrderReceipts
@@ -876,18 +869,6 @@ pub(super) fn sources(invocation: &Invocation, executed: &Executed) -> Vec<Citat
                 })
             })
             .collect(),
-        Tool::SalesProducts => vec![Citation {
-            service: Owner::Manufacturing.service(),
-            resource: "products",
-            id: String::new(),
-            label: None,
-            api: evidence(),
-            ui: None,
-            version: None,
-            page: None,
-            support: None,
-            basis: Basis::CurrentFact,
-        }],
         Tool::PurchaseProposal | Tool::OrderShipments => canonical(&data["sales_order_id"])
             .map(|id| Citation {
                 service: invocation.tool.owner().service(),
@@ -1391,26 +1372,6 @@ pub(super) async fn execute(
                 argument("assembly_order_id")
             );
             return read(owners, Owner::Inventory, evidence, scope, bearer, |_| true).await;
-        }
-        Tool::SalesProducts => {
-            let evidence = "/v1/manufacturing/products".to_owned();
-            let (outcome, data) = match owners
-                .get_items(Owner::Manufacturing, &evidence, scope, bearer)
-                .await
-            {
-                Ok(Some(data)) => (Outcome::Found, data),
-                Ok(None) => (Outcome::NoMatch, Value::Null),
-                Err(StatusCode::FORBIDDEN) => (Outcome::Forbidden, Value::Null),
-                Err(StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY) => {
-                    (Outcome::Rejected, Value::Null)
-                }
-                Err(status) => return Err(status),
-            };
-            return Ok(Executed {
-                evidence,
-                outcome,
-                data,
-            });
         }
     };
     match owners.get(observed, &evidence, scope, bearer).await {
