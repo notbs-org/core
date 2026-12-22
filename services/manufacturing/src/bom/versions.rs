@@ -44,6 +44,22 @@ struct Version {
     state: String,
 }
 
+/// The article release a run built.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Built {
+    article_id: Uuid,
+    version_id: Uuid,
+    label: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotBuilt {
+    /// The article never had this release.
+    Unknown,
+    /// The article has several releases and none was named.
+    Ambiguous,
+}
+
 pub(crate) struct Versions {
     current: Option<Uuid>,
     numbered: BTreeMap<Uuid, (u32, u32)>,
@@ -61,6 +77,24 @@ impl Versions {
         self.released
             .contains(&requirement.version_id)
             .then_some(requirement)
+    }
+
+    /// The release a run built: the one named, else the only one there is.
+    pub(crate) fn built(&self, article_id: Uuid, named: Option<Uuid>) -> Result<Built, NotBuilt> {
+        let version_id = match named {
+            Some(id) => id,
+            None if self.numbered.len() == 1 => {
+                *self.numbered.keys().next().ok_or(NotBuilt::Unknown)?
+            }
+            None if self.numbered.is_empty() => return Err(NotBuilt::Unknown),
+            None => return Err(NotBuilt::Ambiguous),
+        };
+        let (line, order) = self.numbered.get(&version_id).ok_or(NotBuilt::Unknown)?;
+        Ok(Built {
+            article_id,
+            version_id,
+            label: format!("v{line}.{order}"),
+        })
     }
 
     /// Old lines predate versioning. Copying one must not upgrade it to a new major.
@@ -187,6 +221,29 @@ pub(crate) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_names_its_release_once_there_are_several() {
+        let [article, a, b] = [9, 1, 2].map(Uuid::from_u128);
+        let mut versions = Versions {
+            current: Some(a),
+            numbered: BTreeMap::from([(a, (1, 0))]),
+            released: BTreeSet::from([a]),
+        };
+        let label = |built: Result<Built, NotBuilt>| built.map(|built| built.label);
+        assert_eq!(label(versions.built(article, None)), Ok("v1.0".into()));
+        assert_eq!(
+            label(versions.built(article, Some(b))),
+            Err(NotBuilt::Unknown)
+        );
+        versions.numbered.insert(b, (2, 0));
+        assert_eq!(
+            label(versions.built(article, None)),
+            Err(NotBuilt::Ambiguous)
+        );
+        // A discontinued release may still have been built.
+        assert_eq!(label(versions.built(article, Some(b))), Ok("v2.0".into()));
+    }
 
     #[test]
     fn older_requirements_never_cross_a_major_and_retired_releases_cannot_be_chosen() {

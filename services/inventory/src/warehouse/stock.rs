@@ -11,9 +11,9 @@ use crate::{
     legacy_stock,
     order_receipt::{
         self, ArticleVersion,
-        stock::{Lot, Pool, adopt_holds},
+        stock::{DRAWN, Drawn, Hold, Lot, Pool, adopt_holds},
     },
-    preview, sales_order, stock_admission,
+    preview, stock_admission,
     stock_identity::CatalogStock,
 };
 use futures_util::TryStreamExt;
@@ -477,68 +477,8 @@ pub(super) async fn shelve(
     Ok(Ok(()))
 }
 
-/// Pieces an order drew from a material revision, noted on the stock they went to until they
-/// leave the warehouse or go back.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Drawn {
-    revision: String,
-    /// The release recorded with the pieces before and after, if any.
-    was: Option<ArticleVersion>,
-    counts_as: Option<ArticleVersion>,
-    quantity: i32,
-}
-
-const DRAWN: &str = "drawn";
-
-fn drawn(row: &Document) -> Result<Vec<Drawn>> {
-    row.get(DRAWN).map_or(Ok(Vec::new()), |stored| {
-        bson::from_bson(stored.clone()).map_err(Error::custom)
-    })
-}
-
-async fn note_drawn(
-    db: &Database,
-    session: &mut ClientSession,
-    pool: &Document,
-    drawn: &[Drawn],
-) -> Result<()> {
-    let change = if drawn.is_empty() {
-        doc! {"$unset": {DRAWN: ""}}
-    } else {
-        doc! {"$set": {DRAWN: bson::to_bson(drawn).map_err(Error::custom)?}}
-    };
-    store::balances(db)
-        .update_one(doc! {"_id": pool}, change)
-        .session(session)
-        .await?;
-    Ok(())
-}
-
-/// Pieces left the warehouse: they count as drawn ones first, so that a bought piece never goes
-/// "back" to a revision it was not built from.
-pub(crate) async fn drawn_left(
-    db: &Database,
-    session: &mut ClientSession,
-    before: &Document,
-    mut gone: i32,
-) -> Result<()> {
-    if gone <= 0 || !before.contains_key(DRAWN) {
-        return Ok(());
-    }
-    let mut notes = drawn(before)?;
-    for note in &mut notes {
-        let taken = note.quantity.min(gone);
-        note.quantity -= taken;
-        gone -= taken;
-    }
-    notes.retain(|note| note.quantity > 0);
-    let pool = before.get_document("_id").map_err(Error::custom)?;
-    note_drawn(db, session, pool, &notes).await
-}
-
-/// Set on a pool whose pieces were built while the article had more than its first release, or
-/// while that could not be checked: nobody knows which release they are.
+/// Set on a pool whose pieces were built without naming a release while the article had more than
+/// its first one, or while that could not be checked: nobody knows which release they are.
 const RELEASE_OPEN: &str = "releaseOpen";
 
 /// Notes before built pieces come in whether the article's first release is its only one.
@@ -555,6 +495,43 @@ pub(super) async fn note_release(
         .session(session)
         .await?;
     Ok(())
+}
+
+/// The release to book built pieces under: the one they were reported as. Stock of the article
+/// without a release becomes `initial`, its first one, so that they can lie beside it. `None`
+/// while unknown pieces from before lie there: they would otherwise claim a release, too.
+pub(super) async fn built_as(
+    db: &Database,
+    session: &mut ClientSession,
+    built: &Document,
+    version: Option<&ArticleVersion>,
+    initial: Option<&ArticleVersion>,
+) -> Result<Option<ArticleVersion>> {
+    let Some(version) = version else {
+        return Ok(None);
+    };
+    let mut sold = built.clone();
+    sold.insert("productRevision", Bson::Null);
+    let mut known = Some(version.clone());
+    for id in [&sold, built] {
+        let Some(row) = pool_row(db, session, id, false).await? else {
+            continue;
+        };
+        let mut pool = Pool::read(&row)?;
+        if !pool.unversioned() {
+            continue;
+        }
+        let open = row.get_bool(RELEASE_OPEN).unwrap_or(false);
+        match initial.filter(|_| !open) {
+            Some(initial) if pool.adopt(initial) => {
+                pool.save(session, db, &row).await?;
+                adopt_holds(db, id, &initial.document(), session).await?;
+            }
+            _ if id == built => known = None,
+            _ => {}
+        }
+    }
+    Ok(known)
 }
 
 /// The release under which pieces of `recorded` release may serve an order that offers
@@ -622,16 +599,17 @@ async fn pass(
 /// Built pieces are kept under the revision they were built from. A Sales order line that names
 /// no revision takes them, too: what it still waits for moves from the article's revisions into
 /// the stock the line is served from, and stays where it lies. Only pieces whose release is
-/// known to fit the line are taken.
+/// known to fit the line are taken. Returns what was drawn, for the line's reservation.
 pub(crate) async fn draw_built(
     db: &Database,
     session: &mut ClientSession,
     sold: &Document,
     mut wanted: i32,
     offered: Option<&ArticleVersion>,
-) -> Result<()> {
+) -> Result<Vec<Drawn>> {
+    let mut drawn = Vec::new();
     if wanted <= 0 || !matches!(sold.get("productRevision"), Some(Bson::Null)) {
-        return Ok(());
+        return Ok(drawn);
     }
     let mut filter = sold.clone();
     filter.remove("productRevision");
@@ -659,7 +637,7 @@ pub(crate) async fn draw_built(
             .collect();
         for was in releases {
             if wanted == 0 {
-                return Ok(());
+                return Ok(drawn);
             }
             let source = pool_row(db, session, pool, false)
                 .await?
@@ -699,44 +677,34 @@ pub(crate) async fn draw_built(
                 quantity,
             )
             .await?;
-            let mut notes = drawn(&target)?;
-            match notes.iter_mut().find(|note| {
-                note.revision == revision && note.was == was && note.counts_as == counts_as
-            }) {
-                Some(note) => note.quantity += quantity,
-                None => notes.push(Drawn {
-                    revision: revision.to_owned(),
-                    was,
-                    counts_as,
-                    quantity,
-                }),
-            }
-            note_drawn(db, session, sold, &notes).await?;
+            drawn.push(Drawn {
+                revision: revision.to_owned(),
+                was,
+                counts_as,
+                quantity,
+            });
             wanted -= quantity;
         }
     }
-    Ok(())
+    Ok(drawn)
 }
 
-/// After an order gave pieces back and no other order took them: those built from a revision
-/// return to it, so production finds them again. They stay where they lie.
+/// Pieces an order gave back that were built from a revision return to it, so production finds
+/// them again. They stay where they lie. Returns the stock they went to.
 pub(crate) async fn return_built(
     db: &Database,
     session: &mut ClientSession,
     sold: &Document,
-) -> Result<()> {
-    let Some(row) = pool_row(db, session, sold, false).await? else {
-        return Ok(());
-    };
-    let mut notes = drawn(&row)?;
-    for index in 0..notes.len() {
-        let note = notes[index].clone();
+    drawn: Vec<Drawn>,
+) -> Result<Vec<Document>> {
+    let mut homes = Vec::new();
+    for note in drawn {
         let source = pool_row(db, session, sold, false)
             .await?
             .ok_or_else(inconsistent)?;
         let mut taken = Pool::read(&source)?;
         // Stock without a release may have become the first one since.
-        let counts_as = note.counts_as.clone().or_else(|| {
+        let counts_as = note.counts_as.or_else(|| {
             let first = |v: &&ArticleVersion| v.label == order_receipt::stock::INITIAL;
             let mut releases = taken.layers().iter().filter_map(|l| l.version.as_ref());
             releases.find(first).cloned()
@@ -772,16 +740,53 @@ pub(crate) async fn return_built(
             quantity,
         )
         .await?;
-        notes[index].quantity -= quantity;
-        let left: Vec<Drawn> = notes.iter().filter(|n| n.quantity > 0).cloned().collect();
-        note_drawn(db, session, sold, &left).await?;
-        // Work that waits for this revision takes them first.
-        if let Some(row) = pool_row(db, session, &home, false).await? {
-            let (scope, _) = scope_of(&home)?;
-            let company = (scope.tenant, scope.organization);
-            let stock = Pool::read(&row)?;
-            order_receipt::serve(session, db, company, &row, stock).await?;
+        if !homes.contains(&home) {
+            homes.push(home);
         }
+    }
+    Ok(homes)
+}
+
+/// Notes on a reservation that some of its pieces were drawn from a revision.
+pub(crate) async fn note_drawn(
+    db: &Database,
+    session: &mut ClientSession,
+    line: &Document,
+    drawn: Vec<Drawn>,
+) -> Result<()> {
+    if drawn.is_empty() {
+        return Ok(());
+    }
+    let rows = preview::reservations(db);
+    let row = rows
+        .find_one(doc! {"_id": line})
+        .session(&mut *session)
+        .await?
+        .ok_or_else(inconsistent)?;
+    let mut hold = Hold::read(&row)?;
+    hold.draw(drawn);
+    rows.update_one(doc! {"_id": line}, hold.update(Document::new())?)
+        .session(session)
+        .await?;
+    Ok(())
+}
+
+/// Hands free pieces of a revision out: Sales order lines waiting for the article first, then
+/// work that waits for the revision.
+pub(crate) async fn serve_built(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+) -> Result<()> {
+    serve_sold(db, session, pool).await?;
+    serve(db, session, pool).await
+}
+
+async fn serve(db: &Database, session: &mut ClientSession, pool: &Document) -> Result<()> {
+    if let Some(row) = pool_row(db, session, pool, false).await? {
+        let (scope, _) = scope_of(pool)?;
+        let stock = Pool::read(&row)?;
+        order_receipt::serve(session, db, (scope.tenant, scope.organization), &row, stock).await?;
     }
     Ok(())
 }
@@ -797,25 +802,68 @@ pub(super) async fn serve_sold(
     }
     let mut sold = pool.clone();
     sold.insert("productRevision", Bson::Null);
+    let (scope, _) = scope_of(pool)?;
+    let company = (scope.tenant, scope.organization);
+    // Each in its turn: what is drawn for a line is what that line gets.
+    for (line, row) in order_receipt::in_turn(session, db, company, &sold).await? {
+        let offered = ArticleVersion::read(&row, "offeredVersion")?;
+        let short = line.outstanding;
+        let drawn = draw_built(db, session, &sold, short, offered.as_ref()).await?;
+        if !drawn.is_empty() {
+            serve(db, session, &sold).await?;
+            let id = row.get_document("_id").map_err(Error::custom)?;
+            note_drawn(db, session, id, drawn).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A release before this one noted drawn pieces on the stock they went to. The notes move to
+/// the reservations that hold the pieces.
+pub(super) async fn move_notes(
+    db: &Database,
+    session: &mut ClientSession,
+    sold: &Document,
+) -> Result<()> {
+    let Some(row) = pool_row(db, session, sold, false).await? else {
+        return Ok(());
+    };
+    let Some(stored) = row.get(DRAWN) else {
+        return Ok(());
+    };
+    let mut notes: Vec<Drawn> = bson::from_bson(stored.clone()).map_err(Error::custom)?;
     let rows: Vec<Document> = preview::reservations(db)
-        .find(order_receipt::waiting_filter(&sold, true))
+        .find(order_receipt::waiting_filter(sold, false))
         .session(&mut *session)
         .await?
         .stream(&mut *session)
         .try_collect()
         .await?;
-    let mut waiting = false;
-    for row in rows.iter().filter(|row| sales_order::plain_or_shipped(row)) {
-        let short = row.get_i32("outstanding").map_err(Error::custom)?;
-        let offered = ArticleVersion::read(row, "offeredVersion")?;
-        draw_built(db, session, &sold, short, offered.as_ref()).await?;
-        waiting = true;
+    for row in rows {
+        let takes = ArticleVersion::taken_by(&row)?;
+        let mut left = Hold::read(&row)?.reserved;
+        let mut held = Vec::new();
+        for note in notes
+            .iter_mut()
+            .filter(|note| takes(note.counts_as.as_ref()))
+        {
+            let quantity = note.quantity.min(left);
+            if quantity > 0 {
+                note.quantity -= quantity;
+                left -= quantity;
+                held.push(Drawn {
+                    quantity,
+                    ..note.clone()
+                });
+            }
+        }
+        let id = row.get_document("_id").map_err(Error::custom)?;
+        note_drawn(db, session, id, held).await?;
     }
-    if waiting && let Some(row) = pool_row(db, session, &sold, false).await? {
-        let stock = Pool::read(&row)?;
-        let (scope, _) = scope_of(pool)?;
-        order_receipt::serve(session, db, (scope.tenant, scope.organization), &row, stock).await?;
-    }
+    store::balances(db)
+        .update_one(doc! {"_id": sold}, doc! {"$unset": {DRAWN: ""}})
+        .session(session)
+        .await?;
     Ok(())
 }
 

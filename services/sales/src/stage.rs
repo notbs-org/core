@@ -109,6 +109,8 @@ pub(crate) enum Source {
     Assemble,
     /// The purchase proposal cannot buy it: the article has no preferred supplier or price.
     NoSupplier,
+    /// The person asking may not see purchase prices; someone who buys orders it.
+    Buyer,
 }
 
 /// An open assembly order and when it can be finished, as Procurement dates it.
@@ -216,7 +218,7 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                 format!(" ({others} more parts missing)")
             };
             // The step names what is possible: assemble the line, set the article's supplier,
-            // or order it from the purchase proposal.
+            // leave it to purchasing or order it from the purchase proposal.
             let (key, what) = match supply.first_missing {
                 Source::Assemble => (
                     "sales-order.next.assemble-part",
@@ -227,6 +229,10 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                     format!(
                         "Set the preferred supplier and purchase price of {sku}: the purchase proposal cannot order the {missing} missing yet"
                     ),
+                ),
+                Source::Buyer => (
+                    "sales-order.next.ask-buyer",
+                    "Someone from purchasing can order the missing parts".to_owned(),
                 ),
                 Source::Buy => (
                     "sales-order.next.order-part",
@@ -795,6 +801,7 @@ async fn fetch_from<T: serde::de::DeserializeOwned>(
 #[derive(Deserialize)]
 struct UnresolvedPart {
     sku: String,
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -843,10 +850,11 @@ async fn source(
         scope,
     )
     .await;
-    if proposal.is_some_and(|proposal| proposal.unresolved.iter().any(|part| part.sku == sku)) {
-        Source::NoSupplier
-    } else {
-        Source::Buy
+    let unresolved = proposal.map_or_else(Vec::new, |proposal| proposal.unresolved);
+    match unresolved.iter().find(|part| part.sku == sku) {
+        Some(part) if part.reason == "purchase_price_withheld" => Source::Buyer,
+        Some(_) => Source::NoSupplier,
+        None => Source::Buy,
     }
 }
 
@@ -1411,6 +1419,9 @@ mod tests {
         supply.first_missing = Source::NoSupplier;
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(next(&card).0, "sales-order.next.set-supplier");
+        supply.first_missing = Source::Buyer;
+        let card = derive(&order, &[], Some(&supply), today()).unwrap();
+        assert_eq!(next(&card).0, "sales-order.next.ask-buyer");
         supply.first_missing = Source::Assemble;
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(next(&card).0, "sales-order.next.assemble-part");

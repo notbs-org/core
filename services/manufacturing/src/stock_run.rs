@@ -3,7 +3,10 @@
 
 use crate::{
     App,
-    bom::{article, valid_revision, valid_sku},
+    bom::{
+        article, valid_revision, valid_sku,
+        versions::{self, Built, NotBuilt},
+    },
     structure::{self, Api, Reply, model},
 };
 use axum::{
@@ -48,6 +51,9 @@ struct Actuals {
     good_output: String,
     unexplained_shortfall: String,
     inputs: Vec<Input>,
+    /// The release that was built; needed once the article has more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    article_version_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -115,6 +121,34 @@ async fn unit_role_pins(
         });
     }
     Ok(pins)
+}
+
+/// The release the run built. Without the right to read articles nobody named one, and the run
+/// is recorded without it.
+async fn article_version(
+    pins: &[UnitRolePin],
+    named: Option<Uuid>,
+    bearer: &axum::http::HeaderValue,
+    scope: Scope,
+) -> Reply<Option<Built>> {
+    let article = pins.last().ok_or_else(unavailable)?.article_id;
+    let versions = match versions::read(bearer, scope, article).await {
+        Ok(versions) => versions,
+        Err(StatusCode::FORBIDDEN) if named.is_none() => return Ok(None),
+        Err(status) => return Err(status.into()),
+    };
+    match versions.built(article, named) {
+        Ok(built) => Ok(Some(built)),
+        Err(NotBuilt::Unknown) if named.is_none() => Ok(None),
+        Err(NotBuilt::Unknown) => Err(Api::invalid(
+            "article_version_unknown",
+            "The article has no such released version",
+        )),
+        Err(NotBuilt::Ambiguous) => Err(Api::invalid(
+            "article_version_required",
+            "The article has several released versions; name the one that was built",
+        )),
+    }
 }
 
 impl Actuals {
@@ -221,6 +255,9 @@ pub(crate) struct Saved {
     recorded_at: Option<DateTime>,
     actuals: Actuals,
     unit_role_pins: Vec<UnitRolePin>,
+    /// Not recorded by older releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    article_version: Option<Built>,
 }
 
 #[derive(Serialize)]
@@ -232,6 +269,8 @@ struct Completion {
     #[serde(flatten)]
     actuals: Actuals,
     unit_role_pins: Vec<UnitRolePin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    article_version: Option<Built>,
 }
 
 fn unavailable() -> Api {
@@ -262,6 +301,7 @@ impl Saved {
                 .transpose()?,
             actuals: self.actuals,
             unit_role_pins: self.unit_role_pins,
+            article_version: self.article_version,
         })
     }
 }
@@ -363,6 +403,8 @@ async fn complete(
             .ok_or_else(|| Api::not_found("No released authored BOM at this pin"))?;
         actuals.check_bom(&bom)?;
         let unit_role_pins = unit_role_pins(&bom, &bearer, scope).await?;
+        let article_version =
+            article_version(&unit_role_pins, actuals.article_version_id, &bearer, scope).await?;
         let saved = Saved {
             key,
             schema_version: SCHEMA,
@@ -370,6 +412,7 @@ async fn complete(
             recorded_at: Some(DateTime::now()),
             actuals,
             unit_role_pins,
+            article_version,
         };
         match records.insert_one(&saved).await {
             Ok(_) => Ok((StatusCode::CREATED, Json(saved.view()?))),

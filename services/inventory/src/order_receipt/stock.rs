@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod holds;
-pub(crate) use holds::Hold;
+pub(crate) use holds::{DRAWN, Drawn, Hold};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -135,7 +135,15 @@ impl Pool {
     }
 
     pub(crate) fn compatible(&self, offered: Option<&ArticleVersion>) -> (Option<i32>, i32) {
-        self.sum(|layer| ArticleVersion::satisfies(layer.version.as_ref(), offered))
+        self.taken_by(|version| ArticleVersion::satisfies(version, offered))
+    }
+
+    /// The pieces of the releases a demand takes, see [`ArticleVersion::taken_by`].
+    pub(crate) fn taken_by(
+        &self,
+        takes: impl Fn(Option<&ArticleVersion>) -> bool,
+    ) -> (Option<i32>, i32) {
+        self.sum(|layer| takes(layer.version.as_ref()))
     }
 
     /// Stock kept before article versions holds pieces of no recorded release.

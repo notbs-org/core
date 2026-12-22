@@ -67,6 +67,21 @@ pub(super) struct Figure {
     pub(super) of: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) percent: Option<u64>,
+    /// Month by month, oldest first; empty where the records do not say how it developed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) history: Vec<Month>,
+}
+
+/// What came in during one month: how many records and their sums per currency.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub(super) struct Month {
+    /// `YYYY-MM`.
+    pub(super) month: String,
+    pub(super) count: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) amounts: Vec<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) of: Option<u64>,
 }
 
 /// Something that needs a person, most severe first: the record, what is wrong and what to do.
@@ -252,6 +267,116 @@ fn day_start(date: &str) -> String {
 
 fn year_of(at: &str) -> Option<i32> {
     at.get(..4)?.parse().ok()
+}
+
+// --- History (pure) -------------------------------------------------------------------------
+
+/// The twelve months up to and including this one, oldest first.
+fn last_months(today: Date) -> Vec<String> {
+    let now = today.year() * 12 + i32::from(u8::from(today.month())) - 1;
+    (now - 11..=now)
+        .map(|month| {
+            format!(
+                "{:04}-{:02}",
+                month.div_euclid(12),
+                month.rem_euclid(12) + 1
+            )
+        })
+        .collect()
+}
+
+/// The months of a year that have begun.
+fn months_of(year: i32, today: Date) -> Vec<String> {
+    let last = if year == today.year() {
+        u8::from(today.month())
+    } else {
+        12
+    };
+    (1..=last)
+        .map(|month| format!("{year:04}-{month:02}"))
+        .collect()
+}
+
+/// Counts and sums dated records per month; a month without records counts zero.
+fn by_month(months: Vec<String>, records: &[(String, Option<Money>)]) -> Vec<Month> {
+    months
+        .into_iter()
+        .map(|month| {
+            let mut count = 0;
+            let mut sums = Sums::default();
+            for (at, amount) in records {
+                if at.starts_with(&month) {
+                    count += 1;
+                    if let Some(amount) = amount {
+                        sums.add(*amount);
+                    }
+                }
+            }
+            Month {
+                month,
+                count,
+                amounts: sums.list(),
+                of: None,
+            }
+        })
+        .collect()
+}
+
+/// Gives a figure its history. A list read only up to `MAX_PAGES` starts after the month of its
+/// oldest record, so no month shows less than there was.
+fn history(
+    key: &str,
+    items: &[Value],
+    today: Date,
+    record: impl Fn(&Value) -> Option<(String, Option<Money>)>,
+    parts: &mut Parts,
+) {
+    let records: Vec<_> = items.iter().filter_map(record).collect();
+    let cut = (items.len() >= usize::from(MAX_PAGES) * usize::from(PAGE))
+        .then(|| records.iter().filter_map(|(at, _)| at.get(..7)).min())
+        .flatten();
+    for figure in &mut parts.figures {
+        if figure.key == key {
+            let mut months = figure
+                .year
+                .map_or_else(|| last_months(today), |year| months_of(year, today));
+            months.retain(|month| cut.is_none_or(|cut| month.as_str() > cut));
+            figure.history = by_month(months, &records);
+        }
+    }
+}
+
+fn invoiced(invoice: &Value) -> Option<(String, Option<Money>)> {
+    Some((text(invoice, "/issued_at")?, money(&invoice["net"])))
+}
+
+fn ordered(item: &Value) -> Option<(String, Option<Money>)> {
+    let order = &item["order"];
+    let status = text(order, "/status")?;
+    (status == "confirmed").then_some(())?;
+    Some((text(order, "/confirmed_at")?, money(&order["total"])))
+}
+
+fn quoted(quotation: &Value) -> Option<(String, Option<Money>)> {
+    Some((
+        text(quotation, "/issued_at")?,
+        money(&quotation["offer"]["total"]),
+    ))
+}
+
+fn purchased(order: &Value) -> Option<(String, Option<Money>)> {
+    (text(order, "/state")? != "cancelled").then_some(())?;
+    Some((text(order, "/issued_at")?, money(&order["total"])))
+}
+
+fn billed(invoice: &Value) -> Option<(String, Option<Money>)> {
+    let amount = text(invoice, "/invoice/totals/due").and_then(|amount| {
+        invoice_money(
+            &amount,
+            &text(invoice, "/invoice/currency").unwrap_or_default(),
+        )
+    });
+    Some((text(invoice, "/invoice/issue_date")?, amount))
 }
 
 // --- Customer parts (pure) ------------------------------------------------------------------
@@ -795,9 +920,10 @@ pub(super) fn received(items: &[Value]) -> Vec<(Uuid, String)> {
 
 /// On time means the last receipt of a received purchase order came on or before its due date.
 /// `receipts` are Inventory's timelines of those orders, as `(due date, timeline)`.
-pub(super) fn reliability(receipts: &[(String, Value)], parts: &mut Parts) {
+pub(super) fn reliability(receipts: &[(String, Value)], today: Date, parts: &mut Parts) {
     let mut delivered = 0;
     let mut on_time = 0;
+    let mut days = Vec::new();
     for (due, timeline) in receipts {
         let mut last: Option<String> = None;
         for receipt in timeline
@@ -842,6 +968,7 @@ pub(super) fn reliability(receipts: &[(String, Value)], parts: &mut Parts) {
             if last <= *due {
                 on_time += 1;
             }
+            days.push((last <= *due, last));
         }
     }
     parts.figures.push(Figure {
@@ -849,6 +976,21 @@ pub(super) fn reliability(receipts: &[(String, Value)], parts: &mut Parts) {
         count: Some(on_time),
         of: Some(delivered),
         percent: (delivered > 0).then(|| (on_time * 100 + delivered / 2) / delivered),
+        history: last_months(today)
+            .into_iter()
+            .map(|month| {
+                let came: Vec<_> = days
+                    .iter()
+                    .filter(|(_, day)| day.starts_with(&month))
+                    .collect();
+                Month {
+                    count: came.iter().filter(|(on_time, _)| *on_time).count() as u64,
+                    of: Some(came.len() as u64),
+                    month,
+                    ..Month::default()
+                }
+            })
+            .collect(),
         ..Figure::default()
     });
 }
@@ -1203,7 +1345,10 @@ pub(super) async fn collect(
             ),
         );
         match orders {
-            Ok(items) => self::orders(&items, &mut parts),
+            Ok(items) => {
+                self::orders(&items, &mut parts);
+                history("open_orders", &items, today, ordered, &mut parts);
+            }
             Err(failed) => parts.omit("orders", failed.into()),
         }
         match board {
@@ -1212,11 +1357,17 @@ pub(super) async fn collect(
             Err(failed) => parts.omit("orders", failed.into()),
         }
         match quotations {
-            Ok(items) => self::quotations(&items, &mut parts),
+            Ok(items) => {
+                self::quotations(&items, &mut parts);
+                history("open_quotations", &items, today, quoted, &mut parts);
+            }
             Err(failed) => parts.omit("quotations", failed.into()),
         }
         match invoices {
-            Ok(items) => self::invoices(&items, today, &mut parts),
+            Ok(items) => {
+                self::invoices(&items, today, &mut parts);
+                history("revenue", &items, today, invoiced, &mut parts);
+            }
             Err(failed) => parts.omit("invoices", failed.into()),
         }
     }
@@ -1242,6 +1393,7 @@ pub(super) async fn collect(
         match orders {
             Ok(items) => {
                 purchase_orders(&items, &mut parts);
+                history("open_purchase_orders", &items, today, purchased, &mut parts);
                 let delayed = delayed_orders(&items);
                 let read =
                     join_all(delayed.iter().map(|order| {
@@ -1283,13 +1435,16 @@ pub(super) async fn collect(
                     .iter()
                     .any(|known| known.section == "goods_receipts")
                 {
-                    reliability(&receipts, &mut parts);
+                    reliability(&receipts, today, &mut parts);
                 }
             }
             Err(failed) => parts.omit("purchase_orders", failed.into()),
         }
         match invoices {
-            Ok(items) => supplier_invoices(&items, &mut parts),
+            Ok(items) => {
+                supplier_invoices(&items, &mut parts);
+                history("open_supplier_invoices", &items, today, billed, &mut parts);
+            }
             Err(failed) => parts.omit("supplier_invoices", failed.into()),
         }
     }

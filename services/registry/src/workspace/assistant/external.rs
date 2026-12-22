@@ -19,7 +19,8 @@ const MAX_DATA_BYTES: usize = 32 * 1024;
 /// The tools a program may be offered. A new tool of an owner or of Registry stays inside until it
 /// is named here, together with what the person agrees to: the consent text (platform), the
 /// page "Own AI programs" (ui) and ADR 0010. Left out on purpose: reads about
-/// colleagues (`active_users`), the installation's AI budget (`ai_spend`) and everything about
+/// colleagues (`active_users`), the installation's AI budget (`ai_spend`), whole tables as files
+/// (`table_export`) and everything about
 /// internal calculations, so that hours, costs, markup and margin stay in the house.
 const OFFERED: [&str; 33] = [
     // Articles, prices, stock and production
@@ -265,6 +266,7 @@ mod tests {
             offered("brand_new_tool"),
             offered("active_users"),
             offered("ai_spend"),
+            offered("table_export"),
         ];
         let names: Vec<String> = readable(&typed, &[], &owners())
             .iter()

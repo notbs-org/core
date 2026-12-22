@@ -92,6 +92,23 @@ pub(crate) async fn migrate(db: &Database) -> Result<usize> {
             );
         }
     };
+    let noted = store::balances(db)
+        .distinct("_id", doc! {order_receipt::stock::DRAWN: {"$exists": true}})
+        .await?;
+    for pool in noted.iter().filter_map(Bson::as_document) {
+        let moved = stock_admission::transaction(db, (db, pool), |session, (db, pool)| {
+            stock::move_notes(db, session, pool).boxed()
+        });
+        if let Err(error) = moved.await {
+            if unreachable(db, &error).await {
+                return Err(error);
+            }
+            tracing::error!(
+                cause = cause(&error),
+                "Inventory cannot move the notes of a stock"
+            );
+        }
+    }
     let id = |row: &Document| row.get_document("_id").cloned().map_err(Error::custom);
     let old = doc! {"_id.locationId": {"$exists": true}, "schemaVersion": OLD};
     let mut rows = store::balances(db)

@@ -108,7 +108,7 @@ impl Sample {
         let [receipts, inventory_sales] = self.consumers.map(|metrics| metrics.map(|m| m.counters));
         (
             Observation {
-                service: "jetstream",
+                service: "jetstream".into(),
                 readiness: self.readiness,
             },
             Counters {

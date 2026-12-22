@@ -647,7 +647,8 @@ mod tests {
     #[test]
     fn reliability_answers_with_the_share_on_time() {
         let mut parts = Parts::default();
-        partner_file::reliability(&[], &mut parts);
+        let today = time::Date::from_calendar_date(2026, time::Month::December, 20).unwrap();
+        partner_file::reliability(&[], today, &mut parts);
         let text = answer(&table(&parts), "L-20001", true, false);
         assert_eq!(
             text,

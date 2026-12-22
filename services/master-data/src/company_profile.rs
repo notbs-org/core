@@ -530,9 +530,10 @@ async fn fetch_logo(
             image_format::Invalid::Busy => {
                 (StatusCode::SERVICE_UNAVAILABLE, "Image processing is busy")
             }
+            image_format::Invalid::Svg(detail) => (StatusCode::UNPROCESSABLE_ENTITY, detail),
             _ => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "The logo must be a PNG or JPEG image",
+                "The logo must be a PNG, JPEG or SVG image",
             ),
         })?;
     let sha256 = Sha256::digest(&logo.png)

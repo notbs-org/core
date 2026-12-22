@@ -24,6 +24,7 @@ paths:
                 properties:
                   observed_at_unix_ms: { type: integer, minimum: 0 }
                   application_checks:
+                    description: The readiness of every service the installation runs, then of JetStream (jetstream).
                     type: array
                     items:
                       type: object
@@ -1045,8 +1046,26 @@ components:
       type: object
       additionalProperties: false
       required: [deployment_id, services, history, release, available_release, whats_new,
-                 components, builds]
+                 components, host, builds]
       properties:
+        host:
+          description: >
+            What the host agent measures on the machine; null when the agent does not tell, and a
+            single value is null when it could not be read. last_backup_at_unix_ms is when the
+            newest complete backup in the installation's own folder was made, not whether it was
+            copied elsewhere.
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [disk_free_bytes, disk_total_bytes, memory_available_bytes,
+                         memory_total_bytes, last_backup_at_unix_ms]
+              properties:
+                disk_free_bytes: { type: [integer, 'null'], minimum: 0 }
+                disk_total_bytes: { type: [integer, 'null'], minimum: 0 }
+                memory_available_bytes: { type: [integer, 'null'], minimum: 0 }
+                memory_total_bytes: { type: [integer, 'null'], minimum: 0 }
+                last_backup_at_unix_ms: { type: [integer, 'null'], minimum: 0 }
+            - type: 'null'
         release: { $ref: '#/components/schemas/NullableRelease' }
         available_release: { $ref: '#/components/schemas/NullableRelease' }
         whats_new:

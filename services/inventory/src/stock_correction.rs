@@ -317,7 +317,7 @@ impl Stock {
                     .filter(|value| *value >= 0)
                     .ok_or_else(|| reject(Rejected::Inconsistent))
             };
-            let offered = ArticleVersion::read(row, "offeredVersion")?;
+            let takes = ArticleVersion::taken_by(row)?;
             let reserved = pool.held(row)?.quantity(version.as_ref());
             lines.push(Line {
                 waiting: Waiting {
@@ -332,8 +332,7 @@ impl Stock {
                     outstanding: amount("outstanding")?,
                 },
                 reserved,
-                plain: sales_order::plain_or_shipped(row)
-                    && ArticleVersion::satisfies(version.as_ref(), offered.as_ref()),
+                plain: sales_order::plain_or_shipped(row) && takes(version.as_ref()),
             });
         }
         Ok(Self {

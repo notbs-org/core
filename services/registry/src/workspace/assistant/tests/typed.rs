@@ -909,3 +909,88 @@ async fn preparing_the_export_names_the_period_and_the_downloads_or_how_to_start
     assert_eq!(answer["kind"], "clarification", "{answer}");
     assert_eq!(source.count(), 4);
 }
+
+#[tokio::test]
+async fn an_export_names_its_scope_and_size_and_only_the_count_is_read() {
+    let source = serve(|request| {
+        let path = request.path.as_str();
+        if path.starts_with("/v1/manufacturing/explosions?sku=MCH-1002") {
+            let revision = ["A", "B"]
+                .into_iter()
+                .find(|revision| path.contains(&format!("revision={revision}")));
+            match revision {
+                Some(revision) => Reply::json(200, &json!({"root": {"revision": revision}})),
+                None => Reply::json(409, &json!({})),
+            }
+        } else if path.starts_with("/v1/manufacturing/boms?sku=MCH-1002") {
+            Reply::json(
+                200,
+                &json!({"items": [{"revision": "A"}, {"revision": "B"}]}),
+            )
+        } else if path.starts_with("/v1/manufacturing/explosions?sku=MCH-1001") {
+            Reply::json(200, &json!({"root": {"sku": "MCH-1001", "revision": "B"}}))
+        } else if path.ends_with("&count=true") {
+            Reply::rows(if path.contains("open=true") { 14 } else { 3 })
+        } else {
+            Reply::json(404, &json!({}))
+        }
+    })
+    .await;
+    let seller = [
+        "sales.order.read",
+        "procurement.purchase-order.read",
+        "manufacturing.plan.read",
+    ];
+    let gateway = Gateway::start_with_config(&seller, config(&source), None).await;
+    let answer = ask(&gateway, "Exportiere alle offenen Aufträge als Excel", None).await;
+    assert_eq!(
+        answer["answer"],
+        "Aufträge, nur offene: 14 Zeilen als Excel. Lade die Datei hier herunter.",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["result"]["rows"][0]["file"],
+        "/v1/sales/order-directory/combined/export?open=true&format=xlsx"
+    );
+    let answer = ask(
+        &gateway,
+        "Gib mir die fehlenden Teile für 2 MCH-1001 als CSV",
+        None,
+    )
+    .await;
+    assert_eq!(
+        answer["answer"],
+        "Fehlende Teile für 2 × MCH-1001/B: 3 Zeilen als CSV. Lade die Datei hier herunter.",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["result"]["rows"][0]["file"],
+        "/v1/procurement/material-needs/export?sku=MCH-1001&product_revision=B&quantity=2&format=csv"
+    );
+    // Several valid revisions are one file each, to choose from.
+    let answer = ask(&gateway, "Exportiere die Stückliste von MCH-1002", None).await;
+    assert_eq!(
+        answer["answer"],
+        "Stückliste MCH-1002: Es gibt mehrere gültige Revisionen: MCH-1002/A (3 Zeilen), MCH-1002/B (3 Zeilen). Wähle die Excel-Datei.",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["result"]["rows"][1]["file"],
+        "/v1/manufacturing/explosions/export?sku=MCH-1002&revision=B&quantity=1&view=full&format=xlsx"
+    );
+    let exports: Vec<String> = source
+        .requests()
+        .into_iter()
+        .map(|read| read.path)
+        .filter(|path| path.contains("/export"))
+        .collect();
+    assert!(exports.iter().all(|path| path.ends_with("&count=true")));
+    assert_eq!(exports.len(), 4);
+
+    // Who may not read a list is not offered its export, and nothing is read.
+    let reads = source.count();
+    let answer = ask(&gateway, "Exportiere alle Rechnungen", None).await;
+    assert_ne!(answer["kind"], "answer", "{answer}");
+    let more = &source.requests()[reads..];
+    assert!(!more.iter().any(|read| read.path.contains("/export")));
+}

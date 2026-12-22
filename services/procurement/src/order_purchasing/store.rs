@@ -614,9 +614,8 @@ pub(crate) struct Amendment {
 fn revised_lines(
     record: &Record,
     confirmation: &SupplierConfirmation,
-) -> Result<(Vec<Line>, Money, bool), Failure> {
+) -> Result<(Vec<Line>, Money), Failure> {
     let mut lines = record.lines.clone();
-    let mut changed_count = false;
     for (i, change) in confirmation.amendments.iter().enumerate() {
         let line = lines
             .iter_mut()
@@ -638,11 +637,8 @@ fn revised_lines(
         {
             return Err(Failure::Invalid);
         }
-        if line.line.quantity != change.quantity {
-            if line.received.0 > 0 {
-                return Err(Failure::Conflict);
-            }
-            changed_count = true;
+        if line.line.quantity != change.quantity && line.received.0 > 0 {
+            return Err(Failure::Conflict);
         }
         // The supplier's confirmed price replaces the proposal; its quantity-break notes no
         // longer describe it.
@@ -661,7 +657,7 @@ fn revised_lines(
     }
     let total = Money::sum(record.currency, lines.iter().map(|l| &l.line.net))
         .map_err(|_| Failure::Invalid)?;
-    Ok((lines, total, changed_count))
+    Ok((lines, total))
 }
 
 pub(crate) enum Change {
@@ -1697,10 +1693,9 @@ impl Store {
                         },
                     );
                 }
+                let issued = record.issued.as_ref().ok_or(rule(Failure::Conflict))?;
+                let (lines, total) = revised_lines(&record, confirmation).map_err(rule)?;
                 if !confirmation.amendments.is_empty() {
-                    let issued = record.issued.as_ref().ok_or(rule(Failure::Conflict))?;
-                    let (lines, total, changed_count) =
-                        revised_lines(&record, confirmation).map_err(rule)?;
                     if issued.original_lines.is_empty() {
                         set.insert(
                             "issued.originalLines",
@@ -1715,23 +1710,25 @@ impl Store {
                         "total",
                         bson::to_bson(&total).map_err(|_| rule(Failure::Unavailable))?,
                     );
-                    if changed_count {
-                        let event = events::amended(
-                            *scope,
-                            *actor_id,
-                            events::PurchaseOrderIssued {
-                                purchase_order_id: record.purchase_order_id,
-                                purchase_order_number: issued.number.clone(),
-                                revision,
-                                sales_order_id: record.sales_order_id,
-                                supplier_id: record.supplier.id,
-                                expected_date: latest.to_string(),
-                                lines: lines.iter().filter_map(events::IssuedLine::of).collect(),
-                            },
-                        )
-                        .map_err(|_| rule(Failure::Invalid))?;
-                        push.insert("events", outbox(event).map_err(rule)?);
-                    }
+                }
+                // Inventory expects the article lines on the confirmed date from now on.
+                let lines: Vec<_> = lines.iter().filter_map(events::IssuedLine::of).collect();
+                if !lines.is_empty() {
+                    let event = events::amended(
+                        *scope,
+                        *actor_id,
+                        events::PurchaseOrderIssued {
+                            purchase_order_id: record.purchase_order_id,
+                            purchase_order_number: issued.number.clone(),
+                            revision,
+                            sales_order_id: record.sales_order_id,
+                            supplier_id: record.supplier.id,
+                            expected_date: latest.to_string(),
+                            lines,
+                        },
+                    )
+                    .map_err(|_| rule(Failure::Invalid))?;
+                    push.insert("events", outbox(event).map_err(rule)?);
                 }
                 update.insert("$set", set);
                 if !push.is_empty() {
@@ -2309,15 +2306,14 @@ mod tests {
                 .unwrap(),
             }],
         };
-        let (lines, total, notify) = revised_lines(&order, &change).unwrap();
-        assert!(notify);
+        let (lines, total) = revised_lines(&order, &change).unwrap();
         assert_eq!(lines[0].line.quantity, Pieces(3));
         assert_eq!(total, Money::parse("21.68", "EUR").unwrap());
         assert_eq!(order.lines[0].line.quantity, Pieces(5));
         order.lines[0].received = Pieces(1);
         assert_eq!(revised_lines(&order, &change), Err(Failure::Conflict));
         change.amendments[0].quantity = Pieces(5);
-        assert!(!revised_lines(&order, &change).unwrap().2);
+        assert!(revised_lines(&order, &change).is_ok());
         change.amendments.push(change.amendments[0].clone());
         assert_eq!(revised_lines(&order, &change), Err(Failure::Invalid));
         change.amendments.pop();

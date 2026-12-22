@@ -171,12 +171,22 @@ fn delivery_reliability_compares_the_last_receipt_with_the_due_date() {
             ("2026-11-10".to_owned(), on_time),
             ("2026-11-10".to_owned(), late),
         ],
+        today(),
         &mut parts,
     );
     let reliable = figure(&parts, "delivery_reliability");
     assert_eq!(
         (reliable.count, reliable.of, reliable.percent),
         (Some(1), Some(2), Some(50))
+    );
+    assert_eq!(reliable.history.len(), 12);
+    assert_eq!(
+        (
+            &*reliable.history[10].month,
+            reliable.history[10].count,
+            reliable.history[10].of
+        ),
+        ("2026-11", 1, Some(2))
     );
     assert_eq!(parts.entries.len(), 3);
     assert_eq!(parts.entries[1].title.params["state"], "partly_received");
@@ -417,4 +427,52 @@ fn open_purchase_orders_tell_ordered_from_outstanding_and_name_announced_delays(
         parts.exceptions[0].title.key,
         "partner-file.purchase-delayed"
     );
+}
+
+#[test]
+fn a_figure_tells_how_it_developed_month_by_month() {
+    let invoice = |issued: &str, net| json!({"invoice_id": A, "issued_at": issued, "net": eur(net), "status": "paid"});
+    let mut items = vec![
+        invoice("2026-12-02T10:00:00Z", "10.00"),
+        invoice("2026-10-02T10:00:00Z", "20.00"),
+        invoice("2026-10-01T10:00:00Z", "5.00"),
+        invoice("2025-12-31T10:00:00Z", "7.00"),
+    ];
+    let mut parts = Parts::default();
+    invoices(&items, today(), &mut parts);
+    history("revenue", &items, today(), invoiced, &mut parts);
+    let months = |figure: &Figure| -> Vec<(String, u64, String)> {
+        figure
+            .history
+            .iter()
+            .map(|month| {
+                let sum = month.amounts.first().map(ToString::to_string);
+                (month.month.clone(), month.count, sum.unwrap_or_default())
+            })
+            .collect()
+    };
+    let this_year = months(&parts.figures[0]);
+    assert_eq!(this_year.len(), 12);
+    assert_eq!(
+        this_year[9],
+        ("2026-10".to_owned(), 2, "25.00 EUR".to_owned())
+    );
+    assert_eq!(this_year[10], ("2026-11".to_owned(), 0, String::new()));
+    assert_eq!(months(&parts.figures[1])[11].2, "7.00 EUR");
+    // Past open items cannot be told from the invoices.
+    assert!(figure(&parts, "open_items").history.is_empty());
+
+    // A list that was not read to its end says nothing about its oldest month and before.
+    items.resize(300, invoice("2026-10-02T10:00:00Z", "1.00"));
+    items.remove(3);
+    items.push(invoice("2026-10-02T10:00:00Z", "1.00"));
+    history("revenue", &items, today(), invoiced, &mut parts);
+    let first = &parts.figures[0].history[0];
+    assert_eq!((&*first.month, first.count), ("2026-11", 0));
+    assert!(parts.figures[1].history.is_empty());
+
+    let january = Date::from_calendar_date(2027, time::Month::January, 3).unwrap();
+    let months = last_months(january);
+    assert_eq!((&*months[0], &*months[11]), ("2026-02", "2027-01"));
+    assert_eq!(months_of(2027, january), ["2027-01"]);
 }

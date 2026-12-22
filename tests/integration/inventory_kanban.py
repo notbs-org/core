@@ -224,6 +224,8 @@ def exercise_posting(port, point, terms, first, second):
     hold(port, source, "200")
 
     setup(port, point, terms, expected=1, active=False, status=200)
+    paused = request(port, f"{REQUESTS}?point_id={point}", 200, subject=READER)[1]["rows"]
+    assert paused and all(row["point_active"] is False for row in paused)
     snapshots = observe_snapshots(port, terms, 2)
     signal(port, first, 200)
     signal(port, first | {"request_id": new_id(), "expected_point_revision": 2}, 409)
@@ -332,7 +334,7 @@ def prove_kanban(inventory, env, mongo, db):
             assert signal(port, winner, 200)[1] == completed
             assert fulfill(port, winner["request_id"], snapshots, 200)[1] == completed
             assert request(port, f"{REQUESTS}?status=completed&point_id={point}", 200, subject=READER)[1]["rows"] == [
-                completed,
+                completed | {"point_active": True},
             ]
             local_completed = fulfill(port, local_id, local_snapshots, 200)[1]
             assert local_completed["status"] == "completed" and local_completed["terms"] == local_terms

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.25.1
+  version: 4.26.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -91,6 +91,23 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '503': {description: Storage unavailable}
+  /v1/sales/invoices/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportSalesInvoices
+      description: >-
+        The invoices of `GET /v1/sales/invoices` as a file. Takes the filters of the list, without limit and cursor, and holds every matching row. `q` finds a text in number or customer.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/sales/invoices/open-items:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -378,6 +395,23 @@ paths:
                       - $ref: '#/components/schemas/DirectoryUuid'
                       - type: 'null'
         default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportSalesQuotations
+      description: >-
+        The quotations of `GET /v1/sales/quotations` as a file. Takes the filters of the list, without limit and cursor, and holds every matching row. `q` finds a text in number, customer, subject and lines, `status` keeps one status, `valid_through_until` keeps issued ones valid at most until that day.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/sales/quotation-line-texts:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -614,6 +648,24 @@ paths:
         '200': { description: The version, content: { application/json: { schema: { $ref: '#/components/schemas/QuotationVersion' } } } }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/versions/{version}/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+    get:
+      operationId: exportSalesQuotationVersion
+      description: >-
+        One version of a quotation with its lines and sums, as the customer reads it. Nothing internal is in it.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/sales/quotations/{id}/versions/{version}/pdf:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -671,6 +723,23 @@ paths:
         '409': { description: The ID belongs to another quotation }
         '422': { $ref: '#/components/responses/QuotationRefused' }
         default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/calculations/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportSalesCalculations
+      description: >-
+        The calculations of `GET /v1/sales/calculations` as a file, named internal. Takes the filters of the list, without limit and cursor, and holds every matching row.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/sales/calculations/{id}/discard:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -727,6 +796,24 @@ paths:
           description: An invalid line, or an article or bill of materials that does not exist (sales-calculation-source-unknown names it in `sku`)
           content: { application/problem+json: { schema: { $ref: '#/components/schemas/LineProblem' } } }
         default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/quotations/{id}/calculation/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+      - { name: version, in: query, schema: { type: integer, minimum: 1 } }
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+    get:
+      operationId: exportSalesCalculation
+      description: >-
+        The internal calculation of a version: packages, cost lines, surcharges and totals, headed as internal. Needs sales.calculation.read like the calculation itself.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/sales/quotations/{id}/calculation/price-changes:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1329,7 +1416,8 @@ paths:
         is possible: assemble an order line Manufacturing can assemble
         (sales-order.next.assemble-part, manufacturing.assembly-order.read), set the preferred
         supplier of a part Procurement's purchase proposal cannot buy
-        (sales-order.next.set-supplier), else order it (sales-order.next.order-part), send a
+        (sales-order.next.set-supplier), leave it to purchasing when the caller may not see
+        purchase prices (sales-order.next.ask-buyer), else order it (sales-order.next.order-part), send a
         drafted purchase order (supplier), ask the supplier of a purchase order due after the
         delivery date or overdue (purchase_order, supplier, supply_date, due_date), propose
         the ready date of a late assembly as the new delivery date (sales-order.next.propose-date:
@@ -1576,6 +1664,23 @@ paths:
                 properties:
                   code: { const: ambiguous_order_number }
         '503': { description: Storage unavailable }
+  /v1/sales/order-directory/combined/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportSalesOrders
+      description: >-
+        The orders of `GET /v1/sales/order-directory/combined` as a file. Takes the filters of the list, without limit and cursor, and holds every matching row. `open=true` keeps confirmed orders that are not fully delivered.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/sales/quotations:tag:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1682,6 +1787,14 @@ components:
   securitySchemes:
     AccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
   parameters:
+    ExportFormat: { name: format, in: query, schema: { type: string, enum: [xlsx, csv], default: xlsx } }
+    ExportLanguage:
+      name: language
+      in: query
+      description: Of headings, words and, in CSV, separators, decimals and dates (de - semicolon and decimal comma).
+      schema: { type: string, enum: [de, en], default: de }
+    ExportCount: { name: count, in: query, description: Answer only how many rows the file would have (204), schema: { type: boolean, default: false } }
+    ExportColumns: { name: columns, in: query, description: 'The wanted columns of the list, separated by commas; the numbers that name a record are always there. Unknown ones are ignored.', schema: { type: string } }
     Tenant: { name: X-Nabs-Tenant, in: header, required: true, schema: { type: string, format: uuid } }
     Organization: { name: X-Nabs-Organization, in: header, required: true, schema: { type: string, format: uuid } }
     QuotationId: { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
@@ -1692,6 +1805,25 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/QuotationDecisionCommand' }
   responses:
+    TableFile:
+      description: >
+        The file, as an attachment. In CSV, a text that a spreadsheet program would run as a formula
+        has an apostrophe in front; numbers stay numbers. Who exported which table with how many
+        rows is written to the service's log.
+      headers:
+        Content-Disposition: { required: true, schema: { type: string } }
+        Nabs-Rows: { required: true, description: How many rows the file has, schema: { type: integer, minimum: 0 } }
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+      content:
+        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+          schema: { type: string, format: binary }
+        text/csv:
+          schema: { type: string }
+    TableRows:
+      description: With `count=true`, no file but its number of rows
+      headers:
+        Nabs-Rows: { required: true, schema: { type: integer, minimum: 0 } }
+    TableTooLarge: { description: 'Problem `urn:nabs:problem:export-too-large`: more than 10000 rows' }
     Invoice:
       description: Issued invoice as saved, including on an exact replay.
       content:
@@ -2493,6 +2625,7 @@ components:
       required: [quotation_id, version, revision, updated_at, updated_by, settings, packages, shared, figures, allocated_by]
       properties:
         quotation_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        quotation_number: { $ref: '#/components/schemas/QuotationNumber', description: Absent until a version was issued. }
         version: { type: integer, minimum: 1, description: The version of the quotation it belongs to. }
         revision: { type: integer, minimum: 1 }
         updated_at: { type: string, format: date-time }

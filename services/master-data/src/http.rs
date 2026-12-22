@@ -354,7 +354,7 @@ pub(crate) struct ArticleView {
 
 /// The commercial facts as one caller may see them.
 #[derive(Serialize)]
-struct CommercialView {
+pub(crate) struct CommercialView {
     #[serde(flatten)]
     commercial: crate::article_commercial::Commercial,
     /// The caller may not see purchase prices: whether there is one is left out as well.
@@ -363,7 +363,7 @@ struct CommercialView {
 }
 
 impl CommercialView {
-    fn new(
+    pub(crate) fn new(
         mut commercial: crate::article_commercial::Commercial,
         SeesPurchasePrices(sees): SeesPurchasePrices,
     ) -> Self {

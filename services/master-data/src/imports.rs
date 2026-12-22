@@ -84,11 +84,36 @@ impl Kind {
         }
     }
 
+    /// The template column a heading means: its name, or the heading of an export in German or
+    /// English.
+    fn column(self, heading: &str) -> Option<&'static str> {
+        let heading = name(heading);
+        self.columns()
+            .iter()
+            .copied()
+            .find(|column| *column == heading)
+            .or_else(|| {
+                let labels = match self {
+                    Self::Partners => crate::export::PARTNER_LABELS,
+                    Self::Articles => crate::export::ARTICLE_LABELS,
+                };
+                labels
+                    .iter()
+                    .find(|(_, label)| [label.en, label.de].iter().any(|l| name(l) == heading))
+                    .map(|(column, _)| *column)
+            })
+    }
+
     /// `sku` makes an Article file, `code` a partner file.
     fn of(header: &[String]) -> Option<Self> {
-        if header.iter().any(|column| column == "sku") {
+        let has = |kind: Self, key| {
+            header
+                .iter()
+                .any(|heading| kind.column(heading) == Some(key))
+        };
+        if has(Self::Articles, "sku") {
             Some(Self::Articles)
-        } else if header.iter().any(|column| column == "code") {
+        } else if has(Self::Partners, "code") {
             Some(Self::Partners)
         } else {
             None
@@ -271,23 +296,25 @@ pub(crate) async fn ensure_index(database: &Database) -> mongodb::error::Result<
         .map(drop)
 }
 
+/// A heading as it is compared: lower case, spaces and hyphens as underscores.
+fn name(heading: &str) -> String {
+    heading.trim().to_lowercase().replace([' ', '-'], "_")
+}
+
 /// The known columns and rows of a file, or why it cannot be imported at all.
 fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'static str> {
-    let header: Vec<String> = table
-        .header
-        .iter()
-        .map(|column| column.trim().to_lowercase().replace([' ', '-'], "_"))
-        .collect();
-    let kind = Kind::of(&header).ok_or(
+    let kind = Kind::of(&table.header).ok_or(
         "The header row must name the template columns: code, name, roles, … for partners or sku, name, kind, … for Articles",
     )?;
-    let mut known = BTreeMap::new();
+    let mut known: BTreeMap<usize, &str> = BTreeMap::new();
     let mut ignored = Vec::new();
-    for (index, column) in header.iter().enumerate() {
-        if kind.columns().contains(&column.as_str()) && !known.values().any(|c| c == column) {
-            known.insert(index, column.clone());
-        } else if !column.is_empty() {
-            ignored.push(table.header[index].clone());
+    for (index, heading) in table.header.iter().enumerate() {
+        match kind.column(heading) {
+            Some(column) if !known.values().any(|known| *known == column) => {
+                known.insert(index, column);
+            }
+            _ if heading.trim().is_empty() => {}
+            _ => ignored.push(heading.clone()),
         }
     }
     if table.rows.is_empty() {
@@ -305,7 +332,7 @@ fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'stati
                 .into_iter()
                 .enumerate()
                 .filter(|(_, value)| !value.is_empty())
-                .filter_map(|(index, value)| Some((known.get(&index)?.clone(), value)))
+                .filter_map(|(index, value)| Some(((*known.get(&index)?).to_owned(), value)))
                 .collect(),
         })
         .collect();

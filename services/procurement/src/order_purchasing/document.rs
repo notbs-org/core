@@ -11,7 +11,7 @@ use crate::partners::Supplier;
 use nabs_letter::{
     BOLD, Document, LEFT, Language, Letter, Letterhead, REGULAR, RIGHT, Recipient, fit,
 };
-use nabs_values::{Money, UnitPrice};
+use nabs_values::{Money, Quantity, UnitPrice};
 
 const ROW: f32 = 26.0;
 const POSITION: f32 = LEFT;
@@ -53,6 +53,8 @@ pub(crate) struct PrintLine {
     /// The supplier's own article number.
     pub supplier_number: Option<String>,
     pub quantity: String,
+    /// The same quantity in the unit it is bought in: packs and the pieces in each.
+    pub packed: Option<(Quantity, String)>,
     /// The unit price as a decimal, e.g. `184.49`.
     pub unit_price: String,
     /// `100 EA` for a price per more than one unit.
@@ -173,6 +175,26 @@ fn quantity(language: Language, text: &str) -> String {
     format!("{} {name}", value.replace('.', ","))
 }
 
+/// `2 Kartons à 12 Stk.`, `2 CASE of 12 EA`.
+fn pack(language: Language, packs: &Quantity, pieces: &str) -> String {
+    let one = packs.value.to_string() == "1";
+    let several = match packs.unit.as_str() {
+        "SET" => "Sätze",
+        "PACK" => "Packungen",
+        "BOX" => "Schachteln",
+        "CASE" => "Kartons",
+        "ROLL" => "Rollen",
+        "PAL" => "Paletten",
+        _ => "",
+    };
+    let packs = match language {
+        Language::German if !one && !several.is_empty() => format!("{} {several}", packs.value),
+        _ => quantity(language, &packs.to_string()),
+    };
+    let of = language.say("of", "à");
+    format!("{packs} {of} {}", quantity(language, pieces))
+}
+
 fn row(pages: &mut Document, language: Language, position: usize, line: &PrintLine) {
     let mut references = line.references.clone();
     if let Some(number) = &line.supplier_number {
@@ -207,6 +229,10 @@ fn row(pages: &mut Document, language: Language, position: usize, line: &PrintLi
             quantity(language, basis)
         );
         pages.right(REGULAR, 7.5, UNIT_PRICE, y - 10.0, &basis);
+    }
+    if let Some((packs, pieces)) = &line.packed {
+        let pack = pack(language, packs, pieces);
+        pages.right(REGULAR, 7.5, QUANTITY, y - 10.0, &pack);
     }
     pages.grey(false);
     pages.right(
@@ -332,6 +358,10 @@ pub(crate) fn render(order: &PurchaseOrder, letterhead: Option<&Letterhead>) -> 
                         .collect(),
                     supplier_number: line.supplier_article_number.clone(),
                     quantity: format!("{} EA", line.quantity.0),
+                    packed: line.packed.as_ref().map(|packed| {
+                        let pieces = format!("{} EA", packed.pieces_per_unit.0);
+                        (packed.quantity.clone(), pieces)
+                    }),
                     unit_price: line.unit_price.amount.to_string(),
                     basis: basis(&line.unit_price),
                     net: line.net,
@@ -358,6 +388,19 @@ mod tests {
             assert_eq!(quantity(Language::German, text), german);
             assert_eq!(quantity(Language::English, text), text);
         }
+    }
+
+    #[test]
+    fn a_line_names_the_packs_it_is_bought_in() {
+        let packs = |text: &str, unit: &str| Quantity::parse(text, unit).unwrap();
+        let german = |packs| pack(Language::German, &packs, "12 EA");
+        assert_eq!(german(packs("2", "CASE")), "2 Kartons à 12 Stk.");
+        assert_eq!(german(packs("1", "CASE")), "1 Karton à 12 Stk.");
+        assert_eq!(german(packs("3", "BAG")), "3 Beutel à 12 Stk.");
+        assert_eq!(
+            pack(Language::English, &packs("2", "CASE"), "12 EA"),
+            "2 CASE of 12 EA"
+        );
     }
 
     #[test]

@@ -134,8 +134,11 @@ def main():
     assert call(path + "/supplier-confirmation", confirm)[2] == confirmed
     assert call(path + "/supplier-confirmation", {**confirm, "command_id": str(uuid4())})[0] == 409
 
-    # The issued order reaches Inventory through its durable event.
-    expected = eventually(lambda: expected_in_inventory(draft["purchase_order_id"]), "issued order in Inventory")
+    # The issued order and then the supplier's date reach Inventory through durable events.
+    def dated_in_inventory():
+        found = expected_in_inventory(draft["purchase_order_id"])
+        return found if found and found["expected_date"] == line_date else None
+    expected = eventually(dated_in_inventory, "confirmed date in Inventory")
     assert expected["purchase_order_number"] == issued["purchase_order_number"]
     assert expected["lines"][0]["article_version"] == po_line["article_version"]
     assert expected["sales_order_id"] == later["id"] and expected["receipts"] == []
@@ -183,6 +186,7 @@ def main():
     assert order_ids.index(sooner["id"]) < order_ids.index(later["id"]), order_ids
     [purchase] = [row for row in warehouse["purchase_orders"] if row["purchase_order_id"] == draft["purchase_order_id"]]
     assert (purchase["received"], purchase["open"]) == (each(3), each(2)), purchase
+    assert purchase["expected_date"] == line_date, purchase
     assert inventory("/v1/inventory/article-stock?sku=NM-NOT-STOCKED&product_revision=A")[0] == 404
     # Without a known revision: every revision of the article, each exactly as above.
     status, _, revisions = inventory(f"/v1/inventory/article-stock/revisions?sku={SKU}")

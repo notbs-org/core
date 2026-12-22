@@ -35,6 +35,11 @@ impl Reply {
         }
     }
 
+    /// How many rows an export would have.
+    pub(super) fn rows(count: u32) -> Self {
+        Self::json(204, &json!(count))
+    }
+
     pub(super) fn after(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
@@ -78,12 +83,19 @@ pub(super) async fn serve(handler: impl Fn(&Seen) -> Reply + Send + Sync + 'stat
                 }
                 let reply = handler(&request);
                 tokio::time::sleep(reply.delay).await;
-                let response = format!(
-                    "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    reply.status,
-                    reply.body.len(),
-                    reply.body
-                );
+                let response = if reply.status == 204 {
+                    format!(
+                        "HTTP/1.1 204 X\r\nnabs-rows: {}\r\nconnection: close\r\n\r\n",
+                        reply.body
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        reply.status,
+                        reply.body.len(),
+                        reply.body
+                    )
+                };
                 let _ = socket.write_all(response.as_bytes()).await;
                 let _ = socket.shutdown().await;
             });

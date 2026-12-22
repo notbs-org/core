@@ -1,5 +1,6 @@
 mod assembly;
 mod bom;
+mod export;
 mod measured_run;
 mod products;
 mod settings;
@@ -115,7 +116,7 @@ async fn serve(database: Database) -> io::Result<()> {
         ))
         .layer(DefaultBodyLimit::max(4096))
         .with_state(App {
-            auth,
+            auth: auth.clone(),
             catalogs,
             boms,
             claims,
@@ -126,6 +127,7 @@ async fn serve(database: Database) -> io::Result<()> {
             settings,
             bom_tags,
         });
+    let router = nabs_table_export::with_exports(router, &auth, &[], export::RECORDS);
 
     // Keep hostname resolution and the existing fallback for non-Unicode values.
     let bind = env::var("NABS_BIND").unwrap_or_else(|_| "127.0.0.1:8090".into());

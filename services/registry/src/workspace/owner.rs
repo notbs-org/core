@@ -13,6 +13,8 @@ use tokio::{net::TcpStream, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 const OWNER_TIMEOUT: Duration = Duration::from_secs(6);
+/// An owner reads the whole list to count it.
+const COUNT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OWNER_BYTES: usize = 256 * 1024;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const QUOTE_PREVIEW: &str = "/v1/procurement/supplier-quote-draft-preview/policy-versioned";
@@ -291,6 +293,42 @@ impl Owners {
                 | StatusCode::UNPROCESSABLE_ENTITY),
             ) => Err(status),
             Err(_) => Err(UNAVAILABLE),
+        }
+    }
+
+    /// How many rows an export would have; `None` when it is too large for one file. The owner
+    /// answers without the file.
+    pub(super) async fn rows(
+        &self,
+        owner: Owner,
+        path: &str,
+        scope: Scope,
+        bearer: &HeaderValue,
+    ) -> Result<Option<u64>, StatusCode> {
+        let target = self.address(owner).ok_or(UNAVAILABLE)?;
+        let request = scoped(target, Request::get(path), Bytes::new(), scope, bearer)?;
+        let count = async {
+            let stream = TcpStream::connect(target).await.ok()?;
+            let (mut client, connection) = http1::Builder::new()
+                .handshake(TokioIo::new(stream))
+                .await
+                .ok()?;
+            let mut connection_task = JoinSet::new();
+            connection_task.spawn(connection);
+            client.send_request(request).await.ok()
+        };
+        let response = timeout(COUNT_TIMEOUT, count).await.ok().flatten();
+        let response = response.ok_or(UNAVAILABLE)?;
+        match response.status() {
+            StatusCode::NO_CONTENT => response
+                .headers()
+                .get("nabs-rows")
+                .and_then(|rows| rows.to_str().ok()?.parse().ok())
+                .map(Some)
+                .ok_or(UNAVAILABLE),
+            StatusCode::UNPROCESSABLE_ENTITY => Ok(None),
+            status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => Err(status),
+            _ => Err(UNAVAILABLE),
         }
     }
 

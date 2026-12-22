@@ -198,6 +198,22 @@ struct ReleaseList {
     whats_new: Vec<ReleaseNotes>,
     #[serde(default)]
     components: Vec<Component>,
+    /// Space, memory and the last backup of the host. Asked for on its own, so that agent and
+    /// Diagnostics of different releases understand each other.
+    #[serde(skip)]
+    host: Option<HostFigures>,
+}
+
+/// What the host agent measures on the machine. A value it could not read is absent.
+#[derive(Clone, Default, Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct HostFigures {
+    disk_free_bytes: Option<u64>,
+    disk_total_bytes: Option<u64>,
+    memory_available_bytes: Option<u64>,
+    memory_total_bytes: Option<u64>,
+    /// When the newest complete backup in the installation's folder was made.
+    last_backup_at_unix_ms: Option<u64>,
 }
 
 impl ReleaseList {
@@ -745,6 +761,7 @@ struct Releases {
     available_release: Option<String>,
     whats_new: Vec<ReleaseNotes>,
     components: Vec<Component>,
+    host: Option<HostFigures>,
     /// What every reachable service reports on `GET /v1/version`, Diagnostics first.
     builds: Vec<nabs_service_runtime::version::Version>,
 }
@@ -760,6 +777,7 @@ async fn releases(State(boundary): State<Arc<Boundary>>) -> Response {
             available_release: list.available_release,
             whats_new: list.whats_new,
             components: list.components,
+            host: list.host,
             builds,
         })
         .into_response(),

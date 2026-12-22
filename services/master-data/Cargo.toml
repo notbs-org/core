@@ -10,6 +10,7 @@ license.workspace = true
 nabs-article-code.workspace = true
 nabs-assistant-tools.workspace = true
 nabs-spreadsheet.workspace = true
+nabs-table-export.workspace = true
 axum = "=0.8.9"
 base64 = "=0.22.1"
 nabs-identity.workspace = true
@@ -26,6 +27,7 @@ hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 mongodb = "=3.10.2"
 num-bigint = "=0.4.8"
+resvg = { version = "=0.51.0", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "=0.11.1"

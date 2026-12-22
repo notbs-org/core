@@ -319,8 +319,10 @@ def verify_partner_file(port, seen):
     before = len(seen)
     file = call(port, (200,), path, method="GET")[1]
     assert file["partner"] == SUPPLIER, file
-    assert {"key": "open_purchase_orders", "count": 1, "overdue": 1,
-            "amounts": [{"amount": "4800.00", "currency": "EUR"}]} in file["figures"], file
+    [figure] = [figure for figure in file["figures"] if figure["key"] == "open_purchase_orders"]
+    assert len(figure.pop("history")) == 12, file
+    assert figure == {"key": "open_purchase_orders", "count": 1, "overdue": 1,
+                      "amounts": [{"amount": "4800.00", "currency": "EUR"}]}, file
     assert [(item["title"]["key"], item["record"]["number"], item["due"]) for item in file["exceptions"]] == [
         ("partner-file.purchase-overdue", "PO-00000007", "2026-11-25")], file
     assert [entry["title"]["key"] for entry in file["entries"]] == ["partner-file.purchase-order"], file

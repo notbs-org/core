@@ -51,6 +51,7 @@ paths:
           application/pdf: { schema: { type: string, format: binary } }
           image/png: { schema: { type: string, format: binary } }
           image/jpeg: { schema: { type: string, format: binary } }
+          image/svg+xml: { schema: { type: string, format: binary } }
           text/plain: { schema: { type: string, format: binary } }
           text/csv: { schema: { type: string, format: binary } }
           application/json: { schema: { type: string, format: binary } }
@@ -1411,10 +1412,13 @@ components:
         with top-level Outlook mail (IPM.Note) properties, capped at 4 MiB or
         the configured file limit, whichever is smaller. Message bodies and
         attachments are opaque; the service preserves the original bytes.
+        `image/svg+xml` must be a self-contained drawing: scripts, event handlers,
+        XML entities, embedded HTML and references to other files are refused.
       enum:
         - application/pdf
         - image/png
         - image/jpeg
+        - image/svg+xml
         - text/plain
         - text/csv
         - application/json

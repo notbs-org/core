@@ -11,6 +11,7 @@ services:
       NATS_URL: nats://nats:4222
       # Fixed JetStream metadata reads and Article Relay heartbeat/interval observation only.
       NATS_PASSWORD: ${DEV_NATS_DIAGNOSTICS_PASSWORD:?Generate a local diagnostics password}
+      NABS_VERSION_TARGETS: master-data=master-data:8080,manufacturing=manufacturing:8090
     volumes:
       - type: bind
         source: ${NABS_IDENTITY_DIR:-./.dev-auth}/identity-policy.json

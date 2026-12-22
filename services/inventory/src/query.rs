@@ -227,9 +227,10 @@ pub(super) async fn serve() -> io::Result<()> {
         ))
         .with_state(Inventory {
             db,
-            auth,
+            auth: auth.clone(),
             stock_warehouse: preview::Warehouse::load().ok(),
         });
+    let router = nabs_table_export::with_exports(router, &auth, crate::export::LISTS, &[]);
     // Keep hostnames as well as numeric bind addresses.
     let bind =
         config::parse_or("NABS_BIND", String::from("127.0.0.1:8093")).map_err(io::Error::other)?;

@@ -842,7 +842,7 @@ async fn upload(
     }
     let image = match image_format::process(body.to_vec()).await {
         Ok(image) if image.format == declared => image,
-        Ok(_) | Err(Invalid::Unsupported) => {
+        Ok(_) | Err(Invalid::Unsupported | Invalid::Svg(_)) => {
             return problem(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "Image content does not match a supported declared type",

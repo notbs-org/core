@@ -169,6 +169,9 @@ struct OfferState {
 #[derive(Serialize)]
 pub(crate) struct CalculationView {
     quotation_id: Uuid,
+    /// Absent until a version was issued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quotation_number: Option<String>,
     version: u32,
     revision: u32,
     updated_at: String,
@@ -220,6 +223,7 @@ fn view(quotation: &SavedQuotation, saved: SavedCalculation) -> CalculationView 
         });
     CalculationView {
         quotation_id: saved.quotation_id,
+        quotation_number: quotation.number().map(str::to_owned),
         version: saved.version,
         revision: saved.revision,
         updated_at: saved.updated_at,

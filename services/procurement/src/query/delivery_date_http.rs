@@ -588,8 +588,7 @@ async fn propose(
             .product_revision
             .as_ref()
             .filter(|_| built.contains_key(&line.part.sku))
-            .or_else(|| built.get(&line.part.sku))
-            .filter(|_| line.component_of.is_none());
+            .or_else(|| built.get(&line.part.sku));
         let purchase = if bought > 0 && builds.is_none() {
             purchase
         } else {

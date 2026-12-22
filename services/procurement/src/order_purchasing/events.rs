@@ -1,10 +1,11 @@
 //! Events of purchase orders raised for Sales orders.
 //!
 //! Procurement publishes `purchase-order.issued.v1` (the issued order with its lines, so that
-//! Inventory expects the goods) and `purchase-order.cancelled.v1` (the remainder will not
-//! come). Each event is appended to the order's outbox in the same write as the change; the
-//! relay publishes them in order with the persisted message ID and marks one sent only after
-//! the broker acknowledged it. Inventory's `purchase-receipt.recorded.v1` reports what was
+//! Inventory expects the goods), `purchase-order.amended.v1` (the same order as the supplier
+//! confirmed it, with the confirmed date) and `purchase-order.cancelled.v1` (the remainder
+//! will not come). Each event is appended to the order's outbox in the same write as the
+//! change; the relay publishes them in order with the persisted message ID and marks one sent
+//! only after the broker acknowledged it. Inventory's `purchase-receipt.recorded.v1` reports what was
 //! received per line as a running total, so applying it again or late changes nothing.
 use super::{
     Pieces,

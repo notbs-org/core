@@ -11,6 +11,8 @@ use nabs_service_runtime::version::{PATH, Version};
 use tokio::{net::TcpStream, time::timeout};
 
 const CONFIG: &str = "NABS_VERSION_TARGETS";
+/// The Compose profiles the installation runs; unset or empty: every module.
+const PROFILES: &str = "NABS_PROFILES";
 const LIMIT: usize = 32;
 const MAX_BODY: usize = 4096;
 
@@ -29,17 +31,46 @@ impl Targets {
     pub(super) fn from_env() -> Self {
         let parsed = std::env::var(CONFIG)
             .ok()
-            .and_then(|text| Self::parse(&text));
+            .and_then(|text| Self::parse(&text))
+            .map(|targets| targets.selected(std::env::var(PROFILES).ok().as_deref()));
         if parsed.is_none() && std::env::var_os(CONFIG).is_some() {
             tracing::warn!("{CONFIG} is invalid; reporting only the Diagnostics build");
         }
         parsed.unwrap_or_default()
     }
 
+    /// Name, host and port of every service of the deployment.
+    pub(super) fn all(&self) -> impl Iterator<Item = (&str, &str, u16)> {
+        self.0
+            .iter()
+            .map(|target| (target.service.as_str(), target.host.as_str(), target.port))
+    }
+
     /// Where the deployment says a service listens.
     pub(super) fn address(&self, service: &str) -> Option<(&str, u16)> {
         let target = self.0.iter().find(|target| target.service == service)?;
         Some((&target.host, target.port))
+    }
+
+    /// A module the company did not choose is not a fault: leave it out.
+    fn selected(mut self, profiles: Option<&str>) -> Self {
+        let profiles: Vec<&str> = profiles
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|profile| !profile.is_empty())
+            .collect();
+        if !profiles.is_empty() {
+            self.0.retain(|target| {
+                let profile = match target.service.as_str() {
+                    "procurement" => "purchasing",
+                    name @ ("sales" | "inventory" | "manufacturing") => name,
+                    _ => return true,
+                };
+                profiles.contains(&profile)
+            });
+        }
+        self
     }
 
     pub(super) fn parse(text: &str) -> Option<Self> {
@@ -131,6 +162,24 @@ mod tests {
         ] {
             assert_eq!(Targets::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_module_that_was_not_chosen_is_left_out() {
+        let names = |profiles| {
+            let all = "registry=registry:8096,sales=sales:8092,procurement=procurement:8094";
+            let targets = Targets::parse(all).unwrap().selected(profiles);
+            targets
+                .all()
+                .map(|(name, ..)| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(None), ["registry", "sales", "procurement"]);
+        assert_eq!(names(Some("")), ["registry", "sales", "procurement"]);
+        assert_eq!(
+            names(Some("purchasing,diagnostics")),
+            ["registry", "procurement"]
+        );
     }
 
     #[tokio::test]

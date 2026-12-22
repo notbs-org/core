@@ -10,6 +10,7 @@ publish = false
 nabs-article-code.workspace = true
 nabs-assistant-tools.workspace = true
 nabs-spreadsheet.workspace = true
+nabs-table-export.workspace = true
 axum = "=0.8.9"
 nabs-identity.workspace = true
 nabs-messaging.workspace = true

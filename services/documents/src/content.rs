@@ -10,10 +10,12 @@ pub(crate) const PDF: &str = "application/pdf";
 pub(crate) const EML: &str = "message/rfc822";
 pub(crate) const MSG: &str = "application/vnd.ms-outlook";
 pub(crate) const MAX_MSG_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const MEDIA_TYPES: [&str; 8] = [
+pub(crate) const SVG: &str = "image/svg+xml";
+pub(crate) const MEDIA_TYPES: [&str; 9] = [
     PDF,
     "image/png",
     "image/jpeg",
+    SVG,
     "text/plain",
     "text/csv",
     "application/json",
@@ -44,6 +46,7 @@ pub(crate) fn validate(media_type: &str, bytes: &[u8]) -> Result<(), &'static st
         PDF => pdf(bytes),
         "image/png" => png(bytes),
         "image/jpeg" => jpeg(bytes),
+        SVG => svg(bytes),
         "text/plain" | "text/csv" => text(bytes),
         "application/json" => serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
             .map(drop)
@@ -295,6 +298,100 @@ fn jpeg(bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// SVG is XML that can run scripts and load other files. Only a self-contained drawing passes:
+/// links stay inside the file, and embedded pictures are raster images. Metadata that drawing
+/// programs add in their own namespaces does nothing and stays allowed.
+fn svg(bytes: &[u8]) -> Result<(), &'static str> {
+    const INVALID: &str = "The content is not a structurally valid SVG";
+    const ACTIVE: &str = "The SVG contains scripts or refers to other files";
+    const NAMESPACE: &str = "http://www.w3.org/2000/svg";
+    const XHTML: &str = "http://www.w3.org/1999/xhtml";
+    const MAX_NODES: u32 = 100_000;
+    let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains("<!ENTITY") {
+        return Err("The SVG declares XML entities");
+    }
+    // Drawing programs write the plain SVG 1.1 DOCTYPE; the parser never loads it.
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        nodes_limit: MAX_NODES,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).map_err(|_| INVALID)?;
+    if !document.root_element().has_tag_name((NAMESPACE, "svg")) {
+        return Err(INVALID);
+    }
+    for node in document.descendants() {
+        if node
+            .pi()
+            .is_some_and(|instruction| instruction.target == "xml-stylesheet")
+        {
+            return Err(ACTIVE);
+        }
+        if !node.is_element() {
+            continue;
+        }
+        let tag = node.tag_name();
+        let name = tag.name().to_ascii_lowercase();
+        if tag.namespace() == Some(XHTML)
+            || matches!(
+                name.as_str(),
+                "script" | "foreignobject" | "handler" | "listener"
+            )
+            || (name == "style" && !local_css(&css_of(node)))
+        {
+            return Err(ACTIVE);
+        }
+        for attribute in node.attributes() {
+            let key = attribute.name().to_ascii_lowercase();
+            let value = attribute.value().trim();
+            let local = match (attribute.namespace(), key.as_str()) {
+                (_, "href") => value.starts_with('#') || embedded_picture(value),
+                (Some(roxmltree::NS_XML_URI), "base") => false,
+                // Drawing programs keep their own notes, such as file paths, in a namespace.
+                (Some(_), _) => true,
+                // An animation could otherwise put an address into a link.
+                (None, "attributename") => !value.to_ascii_lowercase().ends_with("href"),
+                (None, _) => !key.starts_with("on") && local_css(value),
+            };
+            if !local {
+                return Err(ACTIVE);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The whole style sheet of a `style` element: comments can split it into several parts.
+fn css_of(style: roxmltree::Node) -> String {
+    style.descendants().filter_map(|part| part.text()).collect()
+}
+
+fn embedded_picture(value: &str) -> bool {
+    ["data:image/png", "data:image/jpeg", "data:image/jpg"]
+        .iter()
+        .any(|kind| {
+            value
+                .get(..kind.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(kind))
+                && value[kind.len()..].starts_with([';', ','])
+        })
+}
+
+/// Every `url(...)` names a part of the same file or an embedded picture, and nothing is
+/// imported. A backslash could spell either word differently, so none is accepted.
+fn local_css(css: &str) -> bool {
+    let css = css.to_ascii_lowercase();
+    if css.contains("@import") || css.contains('\\') {
+        return false;
+    }
+    css.split("url(").skip(1).all(|rest| {
+        let target = rest.trim_start().trim_start_matches(['"', '\'']);
+        target.starts_with('#') || embedded_picture(target)
+    })
+}
+
 fn text(bytes: &[u8]) -> Result<(), &'static str> {
     match std::str::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => Ok(()),
@@ -384,6 +481,84 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn accepts_svg_drawings_as_drawing_programs_write_them() {
+        let drawing = r##"<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with a drawing program -->
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     viewBox="0 0 100 40" inkscape:version="1.4 (synthetic)"
+     inkscape:export-filename="C:\drawings (1)\logo.png">
+  <metadata><rdf:RDF><rdf:Description rdf:resource="http://purl.org/dc/dcmitype/StillImage"/></rdf:RDF></metadata>
+  <style>.mark { fill: url(#blend); } .name { fill: #0b5cad }</style>
+  <defs><linearGradient id="blend"><stop offset="0" stop-color="#0b5cad"/></linearGradient>
+  <path id="mark" d="M0 0h20v20H0z"/></defs>
+  <use xlink:href="#mark" class="mark"/><rect style="fill:url('#blend')" width="9" height="9"/>
+  <image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/>
+</svg>"##;
+        assert_eq!(validate(SVG, drawing.as_bytes()), Ok(()));
+        let marked = format!("\u{feff}{}", drawing.replace("\n", "\r\n"));
+        assert_eq!(validate(SVG, marked.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn rejects_svg_with_scripts_other_files_or_entities() {
+        let svg = |inner: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{inner}</svg>"#
+            )
+        };
+        assert_eq!(validate(SVG, svg("<path d='M0 0h1'/>").as_bytes()), Ok(()));
+        for inner in [
+            "<script>alert(1)</script>",
+            "<x:script xmlns:x='http://www.w3.org/1999/xhtml'/>",
+            "<foreignObject/>",
+            "<x:img xmlns:x='http://www.w3.org/1999/xhtml'/>",
+            "<g onload='alert(1)'/>",
+            "<a href='https://example.com/'/>",
+            "<a xlink:href=' javascript:alert(1)'/>",
+            "<use href='other.svg#mark'/>",
+            "<image href='file:///etc/hostname'/>",
+            "<image href='data:image/svg+xml,&lt;svg/&gt;'/>",
+            "<a><set attributeName='xlink:href' to='javascript:alert(1)'/></a>",
+            "<style>@import 'other.css';</style>",
+            "<style>path { fill: red }<!-- --><![CDATA[@import 'other.css';]]></style>",
+            r"<style>@\69mport 'other.css';</style>",
+            "<g xml:base='https://example.com/'/>",
+            "<style>path { fill: URL( \"https://example.com/a.svg#b\") }</style>",
+            r"<style>path { fill: u\72l(https://example.com/a.svg#b) }</style>",
+            "<path fill='url(https://example.com/a.svg#b)'/>",
+            "<path style='filter:url(//example.com/a.svg#b)'/>",
+        ] {
+            assert_eq!(
+                validate(SVG, svg(inner).as_bytes()),
+                Err("The SVG contains scripts or refers to other files"),
+                "{inner}"
+            );
+        }
+        let styled = format!(
+            "<?xml-stylesheet href='https://example.com/a.css'?>{}",
+            svg("")
+        );
+        assert!(validate(SVG, styled.as_bytes()).is_err());
+        let entities = format!(
+            "<!DOCTYPE svg [<!ENTITY a 'b'>]>{}",
+            svg("<title>&a;</title>")
+        );
+        assert!(validate(SVG, entities.as_bytes()).is_err());
+        for invalid in ["", "<svg", "<svg/>", "<html/>", "not xml", &svg("<g>")] {
+            assert!(validate(SVG, invalid.as_bytes()).is_err(), "{invalid}");
+        }
+        assert!(validate(SVG, b"<svg xmlns='http://www.w3.org/2000/svg'>\xFF</svg>").is_err());
+        assert!(validate(SVG, svg(&"<g/>".repeat(100_001)).as_bytes()).is_err());
+        // Deep nesting ends in an answer, not in an exhausted stack.
+        let deep = 40_000;
+        let nested = format!("{}{}", "<g>".repeat(deep), "</g>".repeat(deep));
+        let _ = validate(SVG, svg(&nested).as_bytes());
     }
 
     #[test]

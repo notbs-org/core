@@ -2,6 +2,11 @@
 [licenses]
 allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "ISC", "Unicode-3.0", "CC0-1.0", "CDLA-Permissive-2.0", "Zlib"]
 
+# BSD-2-Clause, needed by tiny-skia (Master Data draws SVG company logos).
+[[licenses.exceptions]]
+crate = "arrayref"
+allow = ["BSD-2-Clause"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

@@ -4,7 +4,11 @@
 use super::{Reject, http::bounded_with, journal, stock, store};
 use crate::values::count_unit;
 use crate::{
-    item, order_receipt::releases, owner_http, preview, query::Inventory, stock_admission,
+    item,
+    order_receipt::{ArticleVersion, releases, stock::INITIAL},
+    owner_http, preview,
+    query::Inventory,
+    stock_admission,
 };
 use axum::{
     Extension, Json, Router,
@@ -17,7 +21,7 @@ use axum::{
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Collection, Database,
-    bson::{DateTime, Document, doc},
+    bson::{self, DateTime, Document, doc},
     error::{Error, Result},
     options::{CollectionOptions, ReadConcern, WriteConcern},
 };
@@ -76,6 +80,15 @@ struct Completion {
     good_output: String,
     inputs: Vec<Input>,
     unit_role_pins: Vec<UnitRolePin>,
+    /// Not recorded by an older Manufacturing.
+    article_version: Option<BuiltVersion>,
+}
+
+#[derive(Deserialize)]
+struct BuiltVersion {
+    article_id: Uuid,
+    version_id: Uuid,
+    label: String,
 }
 
 #[derive(Deserialize)]
@@ -97,7 +110,10 @@ struct Batch {
     warehouse: Uuid,
     location: Uuid,
     deltas: Vec<Delta>,
-    /// The built article has its first release and no other.
+    /// The release that was built, and the article's first one.
+    version: Option<ArticleVersion>,
+    initial: Option<ArticleVersion>,
+    /// The built article has its first release and no other; asked when no release is named.
     only_first: bool,
 }
 
@@ -151,10 +167,24 @@ impl Completion {
         {
             return Err(UNAVAILABLE);
         }
+        let output = self.unit_role_pins.last().ok_or(UNAVAILABLE)?.article_id;
+        let version = self.article_version.map(|version| ArticleVersion {
+            article_id: version.article_id,
+            version_id: version.version_id,
+            label: version.label,
+        });
+        if version
+            .as_ref()
+            .is_some_and(|version| !version.valid() || version.article_id != output)
+        {
+            return Err(UNAVAILABLE);
+        }
         Ok(Batch {
             warehouse: self.warehouse_id,
             location: self.location_id,
             deltas,
+            initial: version.clone().filter(|v| v.label == INITIAL),
+            version,
             only_first: false,
         })
     }
@@ -385,12 +415,27 @@ async fn post_run(
         .find(|pin| pin.sku == completion.sku)
         .map(|pin| pin.article_id)
         .ok_or(UNAVAILABLE)?;
+    let sku = completion.sku.clone();
     let mut batch = completion.batch(scope, run)?;
     let owner = OwnerScope {
         tenant_id: scope.tenant,
         organization_id: scope.organization,
     };
-    batch.only_first = releases::only_first(&headers, owner, output).await;
+    if batch.version.is_none() {
+        batch.only_first = releases::only_first(&headers, owner, output).await;
+    } else if batch.initial.is_none() {
+        let company = (scope.tenant, scope.organization);
+        // Who may not read articles still posts; the release stays unknown where it matters.
+        let found = match releases::initial(&headers, company, &[sku]).await {
+            Err(StatusCode::FORBIDDEN) => Default::default(),
+            found => found?,
+        };
+        batch.initial = found
+            .into_values()
+            .next()
+            .map(|version| bson::from_document(version).map_err(|_| UNAVAILABLE))
+            .transpose()?;
+    }
     bounded_with(post_batch(db, scope, run, key, batch), refused).await
 }
 
@@ -475,8 +520,12 @@ async fn apply(
                 });
             }
         } else if missing.is_empty() {
-            let output = [(None, delta.quantity)];
-            stock::note_release(db, session, &pool, batch.only_first).await?;
+            let (version, initial) = (batch.version.as_ref(), batch.initial.as_ref());
+            let version = stock::built_as(db, session, &pool, version, initial).await?;
+            if version.is_none() {
+                stock::note_release(db, session, &pool, batch.only_first).await?;
+            }
+            let output = [(version, delta.quantity)];
             stock::gain(db, session, &pool, batch.location, &output).await?;
         }
         if !missing.is_empty() {

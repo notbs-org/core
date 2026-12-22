@@ -24,6 +24,9 @@ pub struct StockRunActuals {
     /// Explicit good-output variance in EA, including zero.
     pub unexplained_shortfall: MeasuredPieces,
     pub inputs: Vec<StockRunInput>,
+    /// The released article version that was built; needed once the article has several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub article_version_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

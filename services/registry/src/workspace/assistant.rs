@@ -12,6 +12,7 @@ mod assembly;
 pub(super) mod confirmation;
 mod conversation;
 mod delivery;
+mod export;
 mod external;
 pub(super) mod from_mail;
 mod import_rows;
@@ -909,7 +910,11 @@ impl<P: ModelProvider> Assistant<P> {
             warehouse: request.warehouse,
             keywords_only: false,
         };
-        let (typed, offered) = select(request.typed, request.granted, &context, owners);
+        let (mut typed, offered) = select(request.typed, request.granted, &context, owners);
+        // Every question pays for the description of every tool; this one is only for files.
+        if !export::asked(request.question) {
+            typed.retain(|tool| tool.spec.name != export::TOOL);
+        }
         let commands: Vec<Kind> = Kind::ALL
             .into_iter()
             .filter(|kind| request.granted.contains(&kind.catalog()) && kind.served(owners))

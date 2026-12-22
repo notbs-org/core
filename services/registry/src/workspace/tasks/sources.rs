@@ -8,6 +8,7 @@ use nabs_identity::Scope;
 use nabs_record_file::{RecordRef, Severity, Title, task::WorkItem};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 /// What has to be done, which role's area does it by default, and the permission that does it.
@@ -23,6 +24,13 @@ pub(super) const MAIL: Kind = Kind {
     area: "administrator",
     act: "documents.mail.process",
     text: "New mail: {subject}",
+};
+/// The company's mail does not arrive: customers and suppliers wait without anyone noticing.
+pub(super) const MAILBOX_FAILING: Kind = Kind {
+    id: "mailbox-failing",
+    area: "administrator",
+    act: "documents.mail.process",
+    text: "Mail from {mailbox} is not arriving",
 };
 pub(super) const QUOTATION_ISSUE: Kind = Kind {
     id: "quotation-issue",
@@ -156,6 +164,7 @@ pub(super) const ASSISTANT_REQUEST: Kind = Kind {
 
 pub(super) const KINDS: &[&Kind] = &[
     &MAIL,
+    &MAILBOX_FAILING,
     &QUOTATION_ISSUE,
     &QUOTATION_CUSTOMER,
     &QUOTATION_CONVERT,
@@ -197,6 +206,12 @@ pub(super) const SOURCES: &[Source] = &[
         owner: Owner::Documents,
         read: "documents.mail.process",
         kinds: &[&MAIL, &CONFIRMATION_MAIL],
+    },
+    Source {
+        name: "mailboxes",
+        owner: Owner::Documents,
+        read: "documents.mail.read",
+        kinds: &[&MAILBOX_FAILING],
     },
     Source {
         name: "quotations",
@@ -443,6 +458,55 @@ pub(super) fn mail(page: &Value, now: &Now) -> Option<Found> {
     Some(Found {
         complete: new <= open.len() as u64,
         open,
+        partial: false,
+        events: Vec::new(),
+    })
+}
+
+/// How long a mailbox may fail before someone has to look; shorter outages pass by themselves.
+const MAILBOX_PATIENCE: time::Duration = time::Duration::minutes(10);
+
+/// One item for the company while any of its enabled mailboxes cannot be read.
+pub(super) fn mailboxes(status: &Value, scope: Scope, now: &Now) -> Option<Found> {
+    let time = |value: &str| OffsetDateTime::parse(value, &Rfc3339).ok();
+    let at = time(&now.at)?;
+    let failing: Vec<&Value> = status
+        .get("mailboxes")?
+        .as_array()?
+        .iter()
+        .filter(|mailbox| {
+            mailbox.get("enabled").and_then(Value::as_bool) == Some(true)
+                && text(mailbox, "/last_error").is_some()
+                && text(mailbox, "/last_success_at")
+                    .and_then(|last| time(&last))
+                    .is_none_or(|last| at - last >= MAILBOX_PATIENCE)
+        })
+        .collect();
+    let names: Vec<String> = failing
+        .iter()
+        .filter_map(|mailbox| text(mailbox, "/name").or_else(|| text(mailbox, "/imap/user")))
+        .collect();
+    let open = (!failing.is_empty()).then(|| {
+        Draft {
+            kind: &MAILBOX_FAILING,
+            record: RecordRef::new("mailbox", scope.organization, None),
+            area: None,
+            params: vec![("mailbox", names.join(", "))],
+            detail: None,
+            refs: Vec::new(),
+            due: None,
+            severity: Severity::Problem,
+            // The last time everything still worked.
+            since: failing
+                .iter()
+                .filter_map(|mailbox| text(mailbox, "/last_success_at"))
+                .min(),
+        }
+        .open(now)
+    });
+    Some(Found {
+        open: open.into_iter().collect(),
+        complete: true,
         partial: false,
         events: Vec::new(),
     })
@@ -1086,6 +1150,10 @@ pub(super) async fn read_source(
             )
             .await?;
             mail(&page, now).ok_or(Failed::Unavailable)
+        }
+        "mailboxes" => {
+            let status = read(o, source.owner, "/v1/documents/mailbox", s, b).await?;
+            mailboxes(&status, s, now).ok_or(Failed::Unavailable)
         }
         "quotations" => {
             let (issue, convert, answer) = tokio::join!(

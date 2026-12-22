@@ -131,6 +131,11 @@ impl Host for TestHost {
                     id: "nats".into(),
                     version: "2.12.15".into(),
                 }],
+                host: Some(HostFigures {
+                    disk_free_bytes: Some(83_000_000_000),
+                    disk_total_bytes: Some(220_000_000_000),
+                    ..HostFigures::default()
+                }),
             })
         }
         .boxed()
@@ -807,6 +812,8 @@ async fn releases_need_the_service_read_permission_and_a_host() {
         body["components"],
         json!([{"id": "nats", "version": "2.12.15"}])
     );
+    assert_eq!(body["host"]["disk_free_bytes"], 83_000_000_000_u64);
+    assert_eq!(body["host"]["last_backup_at_unix_ms"], json!(null));
     assert_eq!(body["builds"][0]["service"], "diagnostics");
     let restarter = router(auth(&[PERMISSION], &[]), TestHost::new().boundary());
     assert_eq!(get_json(restarter, RELEASES).await.0, StatusCode::FORBIDDEN);

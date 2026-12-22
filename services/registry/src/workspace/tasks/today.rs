@@ -105,6 +105,8 @@ impl View {
 /// date today or tomorrow raise it, so the order is by impact, not by date only.
 pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
     let base: u32 = match item.kind.as_str() {
+        // Nobody hears of a customer or supplier who writes until this works again.
+        "mailbox-failing" => 950,
         "sales-order-blocked" => 900,
         "sales-invoice-overdue" => 800,
         "purchase-order-overdue" => 750,

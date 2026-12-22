@@ -262,6 +262,21 @@ def exercise_company_logo(call, md, profile):
                   subject=AUTHOR)
     assert again["logo"] == saved["logo"]
 
+    # An SVG is drawn as a PNG as large as the print box; one with live text would lose it.
+    def svg(name, inner):
+        data = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">{inner}</svg>'.encode()
+        _, stored = call.upload(data, document={"title": name, "references": refs},
+                                media="image/svg+xml", name=f"{name}.svg")
+        return {"document_id": stored["document"]["document_id"], "version": 1}
+
+    shape = '<rect width="40" height="20" fill="#0b5cad"/>'
+    body["expected_revision"] = again["revision"]
+    refused = md.ok(422, "PUT", "/v1/company-profile",
+                    {**body, "logo": svg("text", shape + "<text>Muster</text>")}, subject=AUTHOR)
+    assert "convert text to outlines" in refused["detail"], refused
+    drawn = md.ok(200, "PUT", "/v1/company-profile", {**body, "logo": svg("drawing", shape)}, subject=AUTHOR)
+    assert (drawn["logo"]["media_type"], drawn["logo"]["width"], drawn["logo"]["height"]) == ("image/png", 960, 480)
+
 
 def main():
     databases = {name: name for name in ("master_data", "documents", "sales", "procurement")}

@@ -6,12 +6,14 @@
 //! Decoding runs on the blocking pool behind a small semaphore: a burst of
 //! uploads cannot hold more than `MAX_CONCURRENT_DECODES` decoded bitmaps.
 //! GIF and SVG are rejected: SVG can carry active content and GIF animation
-//! adds no value.
+//! adds no value. Only a company logo may be an SVG, because just its drawn
+//! pixels are kept.
 use image::{
     DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
     metadata::Orientation,
 };
+use resvg::{tiny_skia, usvg};
 use std::{
     io::Cursor,
     sync::{Arc, LazyLock},
@@ -89,6 +91,8 @@ pub(crate) enum Invalid {
     Unsupported,
     Corrupt,
     Dimensions,
+    /// Why an SVG logo cannot be drawn, for the person who chose it.
+    Svg(&'static str),
     Busy,
 }
 
@@ -166,8 +170,11 @@ pub(crate) async fn logo(bytes: Vec<u8>) -> Result<Logo, Invalid> {
 }
 
 fn normalized_logo(bytes: &[u8]) -> Result<Logo, Invalid> {
-    let (_, mut picture) = decoded(bytes)?;
     let (box_width, box_height) = LOGO_BOX;
+    let mut picture = match image::guess_format(bytes) {
+        Ok(_) => decoded(bytes)?.1,
+        Err(_) => drawn(bytes)?,
+    };
     if picture.width() > box_width || picture.height() > box_height {
         picture = picture.resize(box_width, box_height, image::imageops::FilterType::Lanczos3);
     }
@@ -183,6 +190,117 @@ fn normalized_logo(bytes: &[u8]) -> Result<Logo, Invalid> {
         )
         .map_err(|_| Invalid::Corrupt)?;
     Ok(Logo { width, height, png })
+}
+
+/// Draws an SVG as large as [`LOGO_BOX`] allows. There are no fonts and no image decoders here:
+/// the result must not depend on the server, so text and embedded pictures are refused rather
+/// than left out without a word. Nothing is read from outside `bytes`.
+fn drawn(bytes: &[u8]) -> Result<DynamicImage, Invalid> {
+    const MAX_BYTES: usize = 512 * 1024;
+    const MAX_NODES: u32 = 20_000;
+    const MAX_DEPTH: u32 = 32;
+    /// Every drawn part can cover the whole box; this many take about ten seconds at worst.
+    const MAX_DRAWN: usize = 5_000;
+    const COMPLEX: Invalid =
+        Invalid::Svg("The SVG logo is too large or too detailed; simplify it or use a PNG");
+    let text = std::str::from_utf8(bytes).map_err(|_| Invalid::Unsupported)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains("<!ENTITY") {
+        return Err(Invalid::Corrupt);
+    }
+    if bytes.len() > MAX_BYTES {
+        return Err(COMPLEX);
+    }
+    let options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        nodes_limit: MAX_NODES,
+        ..Default::default()
+    };
+    let document = usvg::roxmltree::Document::parse_with_options(text, options).map_err(
+        |error| match error {
+            usvg::roxmltree::Error::NodesLimitReached => COMPLEX,
+            _ => Invalid::Unsupported,
+        },
+    )?;
+    if document.root_element().tag_name().name() != "svg" {
+        return Err(Invalid::Unsupported);
+    }
+    let not_drawn = |node: usvg::roxmltree::Node| match node.tag_name().name() {
+        "image" | "feImage" => true,
+        "text" => node
+            .descendants()
+            .any(|part| part.is_text() && !part.text().unwrap_or_default().trim().is_empty()),
+        _ => false,
+    };
+    if document.descendants().any(not_drawn) {
+        return Err(Invalid::Svg(
+            "The SVG logo contains text or embedded pictures; convert text to outlines or use a PNG",
+        ));
+    }
+    let options = usvg::Options {
+        max_depth: MAX_DEPTH,
+        ..usvg::Options::default()
+    };
+    // Pictures are refused above; the default resolver would read files of this server.
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = usvg::Tree::from_xmltree(&document, &options, &resolvers).map_err(|_| COMPLEX)?;
+    if !fits(tree.root(), &mut { MAX_DRAWN }) {
+        return Err(COMPLEX);
+    }
+    let (box_width, box_height) = LOGO_BOX;
+    let size = tree.size();
+    let scale = (box_width as f32 / size.width()).min(box_height as f32 / size.height());
+    let side = |length: f32, longest: u32| ((length * scale).round() as u32).clamp(1, longest);
+    let (width, height) = (
+        side(size.width(), box_width),
+        side(size.height(), box_height),
+    );
+    let mut canvas = tiny_skia::Pixmap::new(width, height).ok_or(Invalid::Dimensions)?;
+    let transform = tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut canvas.as_mut());
+    let mut rgba = Vec::with_capacity(canvas.data().len());
+    for pixel in canvas.pixels() {
+        let color = pixel.demultiply();
+        rgba.extend([color.red(), color.green(), color.blue(), color.alpha()]);
+    }
+    // An empty drawing would print as a missing logo.
+    if rgba.iter().skip(3).step_by(4).all(|&alpha| alpha == 0) {
+        return Err(Invalid::Svg("The SVG logo has nothing visible in it"));
+    }
+    image::RgbaImage::from_raw(width, height, rgba)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or(Invalid::Corrupt)
+}
+
+/// Whether `group` draws at most `left` parts. Patterns, masks and clip paths count each time
+/// they are used, because they are drawn each time. A filter step works on whole areas and
+/// counts as a hundred parts.
+fn fits(group: &usvg::Group, left: &mut usize) -> bool {
+    group.children().iter().all(|node| {
+        let steps: usize = match node {
+            usvg::Node::Group(group) => group
+                .filters()
+                .iter()
+                .map(|filter| filter.nodes().len())
+                .sum(),
+            _ => 0,
+        };
+        let Some(rest) = left.checked_sub(1 + 100 * steps) else {
+            return false;
+        };
+        *left = rest;
+        let mut within = match node {
+            usvg::Node::Group(group) => fits(group, left),
+            _ => true,
+        };
+        node.subroots(|subroot| within = within && fits(subroot, left));
+        within
+    })
 }
 
 fn decoded(bytes: &[u8]) -> Result<(Format, DynamicImage), Invalid> {
@@ -313,9 +431,116 @@ mod tests {
         assert_eq!((first.width, first.height), (300, 100));
         assert_eq!(logo(small).await.unwrap(), first, "deterministic");
         assert_eq!(
-            logo(b"<svg/>".to_vec()).await.unwrap_err(),
+            logo(b"MZ\x90\x00".to_vec()).await.unwrap_err(),
             Invalid::Unsupported
         );
+    }
+
+    fn svg(attributes: &str, inner: &str) -> Vec<u8> {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}>{inner}</svg>"#)
+            .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn draws_an_svg_logo_as_large_as_the_print_box() {
+        let mark = "<rect width='50' height='20' fill='#0b5cad'/>\
+                    <circle cx='75' cy='10' r='10' fill='#ff0000' fill-opacity='0.5'/>";
+        let drawn = logo(svg("viewBox='0 0 100 20'", mark)).await.unwrap();
+        assert_eq!((drawn.width, drawn.height), (1200, 240));
+        let pixels = image::load_from_memory(&drawn.png).unwrap().to_rgba8();
+        assert_eq!(pixels.get_pixel(300, 120).0, [0x0b, 0x5c, 0xad, 255]);
+        let half = pixels.get_pixel(900, 120).0;
+        assert_eq!(
+            (half[0], half[1], half[2]),
+            (255, 0, 0),
+            "not premultiplied"
+        );
+        assert!((127..=128).contains(&half[3]), "{half:?}");
+        assert_eq!(
+            pixels.get_pixel(1199, 0).0[3],
+            0,
+            "the background stays clear"
+        );
+        // The same file always gives the same pixels, and a tall one fits the box as well.
+        let again = logo(svg("viewBox='0 0 100 20'", mark)).await.unwrap();
+        assert_eq!(again, drawn);
+        let tall = logo(svg("width='10mm' height='80mm'", mark)).await.unwrap();
+        assert_eq!((tall.width, tall.height), (60, 480));
+    }
+
+    #[tokio::test]
+    async fn refuses_svg_logos_that_would_lose_something() {
+        for inner in [
+            "<path d='M0 0h9v9z'/><text>Muster GmbH</text>",
+            "<text><tspan>Muster</tspan></text>",
+            "<image href='data:image/png;base64,iVBORw0KGgo=' width='9' height='9'/>",
+            "<filter id='a'><feImage href='/etc/hostname'/></filter>",
+        ] {
+            let refused = logo(svg("viewBox='0 0 9 9'", inner)).await.unwrap_err();
+            let Invalid::Svg(detail) = refused else {
+                panic!("{inner}: {refused:?}");
+            };
+            assert!(detail.contains("convert text to outlines"), "{inner}");
+        }
+        // Drawing programs leave empty text elements behind.
+        let empty = svg("viewBox='0 0 9 9'", "<path d='M0 0h9v9z'/><text> </text>");
+        assert!(logo(empty).await.is_ok());
+        let nothing = svg("viewBox='0 0 9 9'", "");
+        assert_eq!(
+            logo(nothing).await.unwrap_err(),
+            Invalid::Svg("The SVG logo has nothing visible in it")
+        );
+        for other in ["<html/>", "<svg", "Muster GmbH"] {
+            let refused = logo(other.into()).await.unwrap_err();
+            assert_eq!(refused, Invalid::Unsupported, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_svg_logo_cannot_exhaust_the_service() {
+        // Each level draws the one before ten times.
+        let nested = |levels: u32| {
+            let mut inner = String::from("<defs><path id='a0' d='M0 0h9v9z'/>");
+            for level in 1..=levels {
+                let uses = format!("<use href='#a{}'/>", level - 1).repeat(10);
+                inner.push_str(&format!("<g id='a{level}'>{uses}</g>"));
+            }
+            inner + &format!("</defs><use href='#a{levels}'/>")
+        };
+        assert!(logo(svg("viewBox='0 0 9 9'", &nested(2))).await.is_ok());
+        // A pattern of many parts counts for every shape it fills.
+        let pattern = format!(
+            "<pattern id='p' width='1' height='1'>{}</pattern>{}",
+            "<path d='M0 0h9v9z'/>".repeat(100),
+            "<path fill='url(#p)' d='M0 0h9v9z'/>".repeat(100)
+        );
+        let deep = format!(
+            "{}<path d='M0 0h9v9z'/>{}",
+            "<g opacity='.9'>".repeat(9_000),
+            "</g>".repeat(9_000)
+        );
+        let filters = format!(
+            "<filter id='f'><feTurbulence baseFrequency='.1'/></filter>{}",
+            "<path filter='url(#f)' d='M0 0h9v9z'/>".repeat(60)
+        );
+        let long = format!("<path d='{}'/>", "M0 0h9v9z".repeat(60_000));
+        for (name, inner) in [
+            ("ten thousand shapes", nested(4)),
+            ("a billion shapes", nested(9)),
+            ("pattern", pattern),
+            ("deep", deep),
+            ("filters", filters),
+            ("nodes", "<g/>".repeat(20_001)),
+            ("long", long),
+        ] {
+            let refused = logo(svg("viewBox='0 0 9 9'", &inner)).await.unwrap_err();
+            assert!(
+                matches!(refused, Invalid::Svg(detail) if detail.contains("simplify")),
+                "{name}: {refused:?}"
+            );
+        }
+        let entities = "<!DOCTYPE svg [<!ENTITY a 'b'>]><svg xmlns='http://www.w3.org/2000/svg'/>";
+        assert_eq!(logo(entities.into()).await.unwrap_err(), Invalid::Corrupt);
     }
 
     #[tokio::test]

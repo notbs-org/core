@@ -199,6 +199,11 @@ struct Item {
     management: crate::article_management::Summary,
     primary_image: Option<crate::article_images::PrimaryImage>,
     tags: Vec<String>,
+    /// Only for an export, which holds what an import can read back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commercial: Option<crate::http::CommercialView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supplier_code: Option<String>,
 }
 
 fn invalid(detail: &'static str) -> Response {
@@ -209,6 +214,8 @@ async fn catalog(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
     Extension(auth): Extension<Auth>,
+    Extension(sees): Extension<crate::http::SeesPurchasePrices>,
+    exporting: Option<Extension<nabs_table_export::Exporting>>,
     headers: HeaderMap,
     body: Result<Json<Request>, JsonRejection>,
 ) -> Response {
@@ -286,7 +293,11 @@ async fn catalog(
             }
             None => browse(&store, scope, sort, limit, after.as_ref(), filter, lookup).await,
         }?;
-        with_primary_images(&store, scope, page).await
+        let mut page = with_primary_images(&store, scope, page).await?;
+        if let (Ok(page), true) = (&mut page, exporting.is_some()) {
+            with_commercial(&store, scope, sees, &mut page.items).await?;
+        }
+        Ok(page)
     })
     .await
     .unwrap_or_else(|error| Err(mongodb::error::Error::custom(error)));
@@ -295,6 +306,42 @@ async fn catalog(
         Ok(Err(detail)) => invalid(detail),
         Err(error) => unavailable("article_catalog", error),
     }
+}
+
+/// Adds the commercial facts and the code of the preferred supplier with two extra queries.
+async fn with_commercial(
+    store: &Store,
+    scope: Scope,
+    sees: crate::http::SeesPurchasePrices,
+    items: &mut [Item],
+) -> mongodb::error::Result<()> {
+    let ids: Vec<String> = items.iter().map(|item| item.id.to_string()).collect();
+    let mut filter = Store::scope_selector(scope);
+    filter.insert("_id", doc! { "$in": ids });
+    let mut cursor = store.articles().find(filter).await?;
+    let mut found = std::collections::BTreeMap::new();
+    while cursor.advance().await? {
+        let article = cursor.deserialize_current()?;
+        if let Some(commercial) = article.commercial {
+            found.insert(article.id, commercial);
+        }
+    }
+    let suppliers: Vec<Uuid> = found
+        .values()
+        .filter_map(|commercial| Some(commercial.facts.preferred_supplier.as_ref()?.partner_id))
+        .collect();
+    let codes = crate::partners::codes(store, scope, &suppliers).await?;
+    for item in items {
+        if let Some(commercial) = found.remove(&item.id) {
+            item.supplier_code = commercial
+                .facts
+                .preferred_supplier
+                .as_ref()
+                .and_then(|supplier| codes.get(&supplier.partner_id).cloned());
+            item.commercial = Some(crate::http::CommercialView::new(commercial, sees));
+        }
+    }
+    Ok(())
 }
 
 /// Adds each item's primary image with one extra query for the whole page.
@@ -332,6 +379,8 @@ async fn with_primary_images(
             name: hit.article.name,
             revision: hit.article.revision,
             management: hit.management.unwrap_or_default().summary(),
+            commercial: None,
+            supplier_code: None,
         })
         .collect();
     Ok(Ok(Page {
