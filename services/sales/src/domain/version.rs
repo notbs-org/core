@@ -1,6 +1,6 @@
 //! What changed for the customer between two versions of a quotation: lines, texts and prices.
 //! Why it changed (hours, cost, markup) is the calculation's business and not said here.
-use super::{Line, Offer};
+use super::{Line, QuotedOffer};
 use nabs_values::{Money, Quantity};
 use serde::Serialize;
 
@@ -53,7 +53,7 @@ fn same(before: &Line, after: &Line) -> bool {
 }
 
 /// The offer with the IDs of the lines it had before, so an edited line can still be followed.
-pub(crate) fn keep_ids(before: &Offer, after: Offer) -> Offer {
+pub(crate) fn keep_ids(before: &QuotedOffer, after: QuotedOffer) -> QuotedOffer {
     let mut left: Vec<&Line> = before.lines().iter().collect();
     let ids: Vec<_> = after
         .lines()
@@ -66,7 +66,7 @@ pub(crate) fn keep_ids(before: &Offer, after: Offer) -> Offer {
     after.with_line_ids(ids)
 }
 
-pub(crate) fn changes(before: &Offer, after: &Offer) -> OfferChanges {
+pub(crate) fn changes(before: &QuotedOffer, after: &QuotedOffer) -> OfferChanges {
     let mut left: Vec<&Line> = before.lines().iter().collect();
     let mut found: Vec<Option<&Line>> = after
         .lines()
@@ -127,7 +127,7 @@ mod tests {
     use serde_json::{Value, json};
     use uuid::Uuid;
 
-    fn offer(lines: &[(&str, &str, Option<&str>)]) -> Offer {
+    fn offer(lines: &[(&str, &str, Option<&str>)]) -> QuotedOffer {
         let customer = serde_json::from_value(json!({
             "id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10", "revision": 1, "code": "CUS-SYNTH",
             "name": "Synthetic Customer", "profile": {
@@ -149,7 +149,7 @@ mod tests {
         )
         .unwrap();
         assert!(input.is_valid());
-        Offer::new(&input, customer, &[]).unwrap()
+        QuotedOffer::new(&input, Some(customer), &[]).unwrap()
     }
 
     #[test]

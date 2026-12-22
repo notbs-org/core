@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.23.0
+  version: 4.24.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -339,7 +339,7 @@ paths:
         default: { $ref: '#/components/responses/QuotationFailure' }
     get:
       operationId: listSalesQuotations
-      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list. customer_id selects one customer's quotations and combines with the other filters.
+      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list. customer_id selects one customer's quotations and combines with the other filters. Quotations that are still only a calculation are left out; GET /v1/sales/calculations lists them.
       parameters:
         - in: query
           name: customer_id
@@ -401,10 +401,11 @@ paths:
                     maxItems: 10
                     items:
                       type: object
-                      required: [text, customer, used_at, quotation_id]
+                      required: [text, used_at, quotation_id]
                       properties:
                         text: { $ref: '#/components/schemas/FormattedText' }
-                        customer: { type: string, description: Name of the quotation's customer }
+                        customer: { type: string, description: Name of the quotation's customer; absent while it has none }
+                        subject: { type: string, description: What the quotation is about }
                         used_at: { type: string, format: date-time }
                         quotation_id: { $ref: '#/components/schemas/DirectoryUuid' }
                         quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
@@ -465,6 +466,25 @@ paths:
         '403': { description: Missing a required scoped grant }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '503': { description: Storage unavailable }
+  /v1/sales/quotations/{id}/customer:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    put:
+      operationId: setSalesQuotationCustomer
+      description: Requires sales.quotation.draft.write and upstream customer read grants. Names or changes the customer of a draft at the expected revision. Lines, texts, prices, the subject and the calculation stay exactly as they are. The next version of an issued quotation keeps its customer (422).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetQuotationCustomer' }
+      responses:
+        '200': { $ref: '#/components/responses/Quotation' }
+        '404': { $ref: '#/components/responses/QuotationMissing' }
+        '409': { $ref: '#/components/responses/QuotationConflict' }
+        '422': { $ref: '#/components/responses/QuotationRefused' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/issue:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -482,7 +502,7 @@ paths:
         '200': { $ref: '#/components/responses/Quotation' }
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '409': { $ref: '#/components/responses/QuotationConflict' }
-        '422': { description: 'Validity instant is malformed or not in the future, or the offer has no lines' }
+        '422': { description: 'The customer is missing (sales-quotation-customer-missing) or has no address yet (sales-customer-address-missing), or the validity instant is malformed or not in the future, or the offer has no lines (sales-quotation-valid-until)' }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/accept:
     parameters:
@@ -615,6 +635,60 @@ paths:
         '404': { $ref: '#/components/responses/QuotationMissing' }
         '409': { description: The version is still a draft }
         default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/calculations:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listSalesCalculations
+      description: Requires sales.calculation.read. The internal calculations, one per quotation in its latest version, with what they come to and where the quotation stands. It is the only list with these figures, and the only one with calculations no offer was written from yet.
+      parameters:
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 25 } }
+        - { in: query, name: text, description: 'Part of the subject, the name or code of the customer, or the quotation number; case ignored.', schema: { type: string, maxLength: 80 } }
+        - { in: query, name: status, schema: { $ref: '#/components/schemas/CalculationStatus' } }
+        - { in: query, name: without_customer, description: Only those whose customer is still open., schema: { type: boolean, default: false } }
+        - { in: query, name: sort, schema: { type: string, enum: [updated, subject, customer, price, margin, status], default: updated } }
+        - { in: query, name: descending, description: 'Default true for updated, price and margin, else false.', schema: { type: boolean } }
+      responses:
+        '200':
+          description: A page of calculations and how many match
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CalculationPage' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+    post:
+      operationId: createSalesCalculation
+      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Starts a calculation together with the quotation it belongs to; the customer may still be open, then the subject is required. Until an offer is written from it (POST /v1/sales/quotations/{id}/calculation/offer) or lines are saved, the quotation is `calculation_only`. Lists of quotations leave it out and other reads answer 404 to a caller without sales.calculation.read. An exact retry returns 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCalculation' }
+      responses:
+        '201': { $ref: '#/components/responses/Quotation' }
+        '200': { $ref: '#/components/responses/Quotation' }
+        '409': { description: The ID belongs to another quotation }
+        '422': { $ref: '#/components/responses/QuotationRefused' }
+        default: { $ref: '#/components/responses/QuotationFailure' }
+  /v1/sales/calculations/{id}/discard:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/QuotationId'
+    post:
+      operationId: discardSalesCalculation
+      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Deletes the calculation and its quotation for good. Only while the quotation was never issued and both are at the given revisions (409, sales-calculation-not-discardable).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [expected_revision, expected_quotation_revision], properties: { expected_revision: { type: integer, minimum: 1, maximum: 4294967295, description: The revision of the calculation }, expected_quotation_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' } } }
+      responses:
+        '204': { description: Deleted }
+        '404': { description: No such quotation in the authorized scope }
+        '409': { description: The quotation was issued or one of the two was changed meanwhile }
+        default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/calculation:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -622,7 +696,7 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     get:
       operationId: getSalesCalculation
-      description: Requires sales.calculation.read. The internal calculation of a version; no other operation, event, document or search shows it or says that it exists. 404 for a quotation without one.
+      description: Requires sales.calculation.read. The internal calculation of a version; no operation, event, document or search without this permission shows it or says that it exists. 404 for a quotation without one.
       parameters:
         - { name: version, in: query, description: 'Omitted, the version that is written now, else the one issued last.', schema: { type: integer, minimum: 1 } }
       responses:
@@ -751,12 +825,12 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: copySalesCalculation
-      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Starts a quotation for any customer with a copy of this calculation, at the prices it was made with. Its offer is empty until it is written from the calculation. An exact retry returns 200.
+      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Starts a quotation for any customer, or for none yet, with a copy of this calculation, at the prices it was made with. Its offer is empty until it is written from the calculation. An exact retry returns 200.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, additionalProperties: false, required: [quotation_id, customer_id], properties: { quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new quotation }, customer_id: { $ref: '#/components/schemas/DirectoryUuid' }, version: { type: integer, minimum: 1 } } }
+            schema: { type: object, additionalProperties: false, required: [quotation_id], properties: { quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new quotation }, customer_id: { $ref: '#/components/schemas/DirectoryUuid', description: Left out while the customer is open }, subject: { $ref: '#/components/schemas/QuotationOfferInput/properties/subject', description: 'Replaces the subject of the copied quotation; needed when neither has a customer or subject' }, version: { type: integer, minimum: 1 } } }
       responses:
         '201': { $ref: '#/components/responses/Quotation' }
         '200': { $ref: '#/components/responses/Quotation' }
@@ -915,7 +989,7 @@ paths:
         '409': { description: Conflicting order ID }
         '413': { description: Command body exceeds the preview limit }
         '415': { description: Unsupported command media type }
-        '422': { description: Unknown or ineligible customer/product revision or invalid quantity }
+        '422': { description: 'Unknown or ineligible customer/product revision or invalid quantity, or the customer has no address yet (sales-customer-address-missing)' }
         '503': { description: Storage or owning service unavailable }
     get:
       operationId: listSalesOrderDrafts
@@ -1624,6 +1698,8 @@ components:
         unit) or sales-line-article-unknown, and names the article in `sku`. When the customer
         bills in a currency other than EUR, the type ends in sales-customer-currency-unsupported
         and the problem names the customer's code in `customer` and its currency in `currency`.
+        sales-quotation-unnamed: neither a customer nor a subject says which quotation it is.
+        sales-quotation-customer-kept: the next version of an issued quotation is for the same customer.
       content:
         application/problem+json:
           schema:
@@ -2020,9 +2096,11 @@ components:
     QuotationOfferInput:
       type: object
       additionalProperties: false
-      required: [customer_id, lines]
+      required: [lines]
       properties:
-        customer_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        customer_id:
+          description: The customer. A quotation may leave it out while it is estimated and name it before it is issued, but then needs a subject (422, sales-quotation-unnamed). The next version of an issued quotation keeps its customer (422, sales-quotation-customer-kept). An order always needs it.
+          $ref: '#/components/schemas/DirectoryUuid'
         lines:
           description: Up to 50 lines in this order. The same article may appear on several lines. A draft may be empty, to be filled later or written from its calculation; it cannot be issued (422).
           type: array
@@ -2035,7 +2113,7 @@ components:
           description: The delivery date the customer asked for, today or later. Printed on the quotation; the order converted from it keeps this date unless the conversion names another or the date has passed.
           $ref: '#/components/schemas/DeliveryDate'
         subject:
-          description: What the quotation is about, printed below its title. One line without control characters.
+          description: What the quotation is about, printed below its title. One line without control characters. Required while there is no customer.
           type: string
           minLength: 1
           maxLength: 80
@@ -2074,11 +2152,22 @@ components:
           type: boolean
         text: { $ref: '#/components/schemas/FormattedText' }
     QuotationOffer:
-      description: 'One customer, one currency and up to 50 priced lines (at least one once issued). Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. Quotations stored with a single line read in this shape with subtotal = total.'
+      description: 'The customer, one currency and up to 50 priced lines (at least one once issued). Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. Quotations stored with a single line read in this shape with subtotal = total.'
       type: object
-      required: [customer, lines, currency, subtotal, total]
+      required: [lines, currency, subtotal, total]
       properties:
-        customer: { $ref: '#/components/schemas/CommercialSnapshot/properties/customer' }
+        customer:
+          description: Absent on a draft whose customer is still open; its subject names it then. Every issued version has one.
+          type: object
+          required: [id, revision, code, name]
+          properties:
+            id: { type: string, format: uuid }
+            revision: { type: integer, minimum: 1 }
+            code: { type: string }
+            name: { type: string }
+            profile:
+              description: Absent on a draft for a customer without an address yet. Issuing the quotation needs it.
+              $ref: '../schemas/partner-profile-v1.json'
         lines:
           type: array
           maxItems: 50
@@ -2118,6 +2207,13 @@ components:
       properties:
         expected_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
         offer: { $ref: '#/components/schemas/QuotationOfferInput' }
+    SetQuotationCustomer:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, customer_id]
+      properties:
+        expected_revision: { $ref: '#/components/schemas/ExpectedQuotationRevision' }
+        customer_id: { $ref: '#/components/schemas/DirectoryUuid' }
     IssueQuotation:
       type: object
       additionalProperties: false
@@ -2158,6 +2254,7 @@ components:
         updated_at: { type: string, format: date-time }
         offer: { $ref: '#/components/schemas/QuotationOffer', description: 'The offer of `version`: the first draft, then the version issued last. It is the one that can be accepted and converted.' }
         version: { type: integer, minimum: 1 }
+        calculation_only: { type: boolean, description: 'No offer was written from its calculation yet; only shown to who may read calculations. Absent means false.' }
         draft:
           description: The next version while it is written. Absent otherwise.
           type: object
@@ -2361,6 +2458,7 @@ components:
         revision: { type: integer, minimum: 1 }
         updated_at: { type: string, format: date-time }
         updated_by: { $ref: '#/components/schemas/DirectoryUuid' }
+        updated_by_name: { $ref: '#/components/schemas/ActorName' }
         frozen_at: { type: string, format: date-time, description: When its version was issued; nothing changes it after that. }
         offer:
           description: The offer of the same version; absent for a replaced version.
@@ -2428,10 +2526,50 @@ components:
         quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
         cost: { $ref: '#/components/schemas/Money' }
         value: { $ref: '#/components/schemas/Money' }
+    CalculationStatus:
+      description: 'in_work: no offer was written from it yet, or it is the next version of an issued quotation. offered: the offer is written and waits to be issued. The others are the status of the quotation.'
+      enum: [in_work, offered, issued, accepted, declined, expired]
+    CalculationPage:
+      type: object
+      required: [items, total]
+      properties:
+        total: { type: integer, minimum: 0, description: How many calculations match. }
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [quotation_id, quotation_revision, version, revision, status, price, discardable, updated_at, updated_by]
+            properties:
+              quotation_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              quotation_revision: { type: integer, minimum: 1 }
+              version: { type: integer, minimum: 1 }
+              revision: { type: integer, minimum: 1, description: The revision of the calculation. }
+              status: { $ref: '#/components/schemas/CalculationStatus' }
+              subject: { type: string }
+              customer: { type: object, required: [id, code, name], properties: { id: { $ref: '#/components/schemas/DirectoryUuid' }, code: { type: string }, name: { type: string } }, description: Absent while the customer is open. }
+              quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
+              price: { $ref: '#/components/schemas/Money' }
+              margin: { description: Absent while a cost is unknown., allOf: [{ $ref: '../schemas/business-values-v1.json#/$defs/Money' }] }
+              margin_percent: { type: string }
+              discardable: { type: boolean, description: The quotation was never issued. }
+              updated_at: { type: string, format: date-time }
+              updated_by: { type: string, description: The actor's ID. }
+              updated_by_name: { $ref: '#/components/schemas/ActorName' }
+    CreateCalculation:
+      type: object
+      additionalProperties: false
+      required: [quotation_id, calculation]
+      properties:
+        quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new quotation. }
+        customer_id: { $ref: '#/components/schemas/DirectoryUuid', description: Left out while the customer is open. }
+        subject: { $ref: '#/components/schemas/QuotationOfferInput/properties/subject' }
+        delivery_date: { $ref: '#/components/schemas/DeliveryDate' }
+        calculation: { $ref: '#/components/schemas/CalculationInput' }
     CalculationSuggestion:
       description: One line of an earlier calculation, exactly as it is there.
       type: object
-      required: [kind, cost_kind, name, quotation_id, version, customer]
+      required: [kind, cost_kind, name, quotation_id, version]
       properties:
         kind: { enum: [missing, hours], description: 'missing: a line this calculation lacks. hours: the same work took other hours there.' }
         cost_id: { $ref: '#/components/schemas/DirectoryUuid', description: The line of this calculation the hours are about. }
@@ -2447,7 +2585,8 @@ components:
         version: { type: integer, minimum: 1 }
         package: { type: string, description: The package it was part of there. }
         quotation_number: { $ref: '#/components/schemas/QuotationNumber' }
-        customer: { type: string }
+        customer: { type: string, description: Absent while the earlier quotation has no customer; its subject names it then. }
+        subject: { type: string, description: What the earlier quotation is about. }
     ActorName:
       description: >-
         The actor's display name as their access token gave it when they did the step (name,
@@ -2508,8 +2647,9 @@ components:
       properties:
         id: { type: string, format: uuid }
         offer:
-          description: At least one line; the delivery date must not lie in the past.
+          description: A customer and at least one line; the delivery date must not lie in the past.
           $ref: '#/components/schemas/QuotationOfferInput'
+          required: [customer_id]
     CreateDraft:
       type: object
       additionalProperties: false

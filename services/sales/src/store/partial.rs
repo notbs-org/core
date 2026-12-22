@@ -238,7 +238,10 @@ async fn create(
         .map(|line| (line.sku.as_str(), Some(line.product_revision.as_str())))
         .collect();
     let (customer, products) =
-        catalog::snapshots(&headers, scope, input.customer_id, &wanted).await?;
+        catalog::snapshots(&headers, scope, Some(input.customer_id), &wanted).await?;
+    let customer = customer
+        .and_then(|customer| customer.sold())
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let mut lines = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
         let product = products

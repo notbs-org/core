@@ -14,6 +14,7 @@ from sales_confirmation import COMPOSE
 from smoke import mongo_eval
 
 QUOTES = "/v1/sales/quotations"
+CALCULATIONS = "/v1/sales/calculations"
 ORIGIN = "http://127.0.0.1:8092"
 # The approved example: material and direct hours of five packages.
 PACKAGES = [("Robot and base", "34050", "84"), ("Gripper", "11400", "80"), ("Safety fence", "2000", "48"),
@@ -200,6 +201,7 @@ def verify(customer, sales):
     assert b"(INTERN - nicht an den Kunden geben)" in internal_pdf and b"35.545,00" in internal_pdf
 
     copy_and_memory(quotation, number, customer, sales)
+    without_customer(quotation, customer, sales, quoter)
     no_leak(quotation, number, sales, quoter, current)
     accept_and_bill(path, sales, replaced)
 
@@ -233,6 +235,133 @@ def copy_and_memory(quotation, number, customer, sales):
     assert status == 200 and len(table["rows"]) == 5 and "margin" in table["rows"][0], table
     status, _, table = sales("/v1/assistant/tools/calculation_changes", {"quotation_number": number})
     assert status == 200 and any(row["item"] == "Travel" for row in table["rows"]), table
+
+
+def without_customer(source, customer, sales, quoter):
+    """A project is estimated before anybody knows whose it is; the customer comes before it is issued."""
+    def refused(answer, code):
+        assert answer[0] == 422 and answer[2]["type"].endswith(f"/{code}"), answer
+
+    refused(sales(QUOTES, {"id": str(uuid4()), "offer": {"lines": []}}), "sales-quotation-unnamed")
+    quotation = str(uuid4())
+    path = f"{QUOTES}/{quotation}"
+    package = {"id": str(uuid4()), "title": "Gripper", "text": "With **two** jaws", "costs": [
+        {"id": str(uuid4()), "kind": "other", "title": "Bought-in gripper", "amount": eur("900.00")}]}
+    lines = {"settings": {"material_markup_percent": "0", "reserve_percent": "10", "rounding_step": eur("1.00")},
+             "packages": [package], "shared": []}
+    begin = {"quotation_id": quotation, "subject": "Open estimate", "calculation": lines}
+    refused(sales(CALCULATIONS, {**begin, "quotation_id": str(uuid4()), "subject": None}), "sales-quotation-unnamed")
+    assert sales(CALCULATIONS, begin, bearer=quoter)[0] == 403
+    status, _, draft = sales(CALCULATIONS, begin)
+    assert status == 201 and draft["calculation_only"] and "customer" not in draft["offer"], draft
+    assert sales(CALCULATIONS, begin)[0] == 200
+    assert sales(path + "/calculation")[2]["figures"]["price"] == eur("990.00")
+
+    # Until an offer is written it is a calculation only: listed there, and unknown to who may not calculate.
+    def listed(query=""):
+        return sales(f"{CALCULATIONS}?{query}")[2]["items"]
+
+    def quoted(bearer):
+        pages = [sales(f"{QUOTES}?{query}limit=50", bearer=bearer)[2]["items"] for query in ("", "pending=issue&")]
+        return [any(item["id"] == quotation for item in page) for page in pages]
+
+    row = next(item for item in listed("text=open+ESTIMATE") if item["quotation_id"] == quotation)
+    assert row["status"] == "in_work" and row["discardable"] and "customer" not in row, row
+    assert (row["price"], row["margin"], row["margin_percent"]) == (eur("990.00"), eur("90.00"), "9.1"), row
+    assert row["updated_by"], row
+    assert quoted(token()) == quoted(quoter) == [False, False]
+    assert sales(path)[0] == 200
+    for hidden in ("", "/versions", "/versions/1", "/document-attach-check", "/pdf"):
+        assert sales(path + hidden, bearer=quoter)[0] == 404, hidden
+    assert sales(f"/v1/sales/timeline/sales-quotation/{quotation}", bearer=quoter)[0] == 404
+    assert sales(path + "/customer", {"expected_revision": 1, "customer_id": customer}, method="PUT",
+                 bearer=quoter)[0] == 404
+    assert sales(CALCULATIONS, bearer=quoter)[0] == 403
+    assert all("customer" not in item for item in listed("without_customer=true"))
+    assert not listed("text=.*") and not listed("status=accepted&text=open+estimate")
+    assert sales(CALCULATIONS + "?limit=51")[0] == sales(CALCULATIONS + "?sort=cost")[0] == 400
+    prices = [float(item["price"]["amount"]) for item in listed("sort=price")]
+    assert len(prices) > 2 and prices == sorted(prices, reverse=True)
+    pages = [listed(f"sort=subject&limit=1&offset={offset}")[0]["quotation_id"] for offset in range(3)]
+    assert len(set(pages)) == 3
+    number = sales(f"{QUOTES}/{source}")[2]["quotation_number"]
+    assert [(item["quotation_id"], item["status"], item["version"]) for item in listed(f"text={number}")] == [
+        (source, "issued", 2)]
+
+    status, _, offered = sales(path + "/calculation/offer", {"expected_revision": 1, "expected_quotation_revision": 1})
+    assert status == 200 and "customer" not in offered["offer"] and "calculation_only" not in offered, offered
+    assert quoted(quoter) == [True, True] and sales(path, bearer=quoter)[0] == 200
+    assert listed("text=open+estimate")[0]["status"] == "offered"
+    # Every reader copes with it, and it is named by its subject.
+    assert not any(item["id"] == quotation for item in sales(f"{QUOTES}?customer_id={customer}&limit=50")[2]["items"])
+    entry = sales(f"/v1/sales/timeline/sales-quotation/{quotation}")[2]["entries"][0]
+    assert entry["title"]["key"] == "sales-quotation.created-without-customer", entry
+    assert b"(Noch nicht festgelegt)" in document(path + "/calculation/pdf")[2]
+    rows = sales("/v1/assistant/tools/similar_calculations", {"text": "gripper"})[2]["rows"]
+    assert any(row.get("subject") == "Open estimate" and "customer" not in row for row in rows), rows
+    refused(sales(path + "/issue", {"expected_revision": 2, "valid_until": valid_until()}),
+            "sales-quotation-customer-missing")
+
+    # A copy can wait for its customer too, under a subject of its own.
+    copied = str(uuid4())
+    status, _, copy = sales(f"{QUOTES}/{source}/calculation/copy", {"quotation_id": copied, "subject": "Second cell"})
+    assert status == 201 and copy["offer"]["subject"] == "Second cell" and "customer" not in copy["offer"], copy
+    # Nobody has seen it yet: it can go again, at the revisions that were read.
+    discard = f"{CALCULATIONS}/{copied}/discard"
+    revisions = {"expected_revision": 1, "expected_quotation_revision": 1}
+    assert sales(discard, revisions, bearer=quoter)[0] == 403
+    assert sales(discard, {**revisions, "expected_revision": 2})[0] == 409
+    assert sales(f"{QUOTES}/{copied}/calculation")[0] == 200
+    assert sales(discard, revisions)[0] == 204
+    assert sales(f"{QUOTES}/{copied}")[0] == 404 and not listed("text=second+cell")
+
+    # A new customer may have a name and a number only; the address is asked for when issuing.
+    code = f"NEW-{uuid4().hex[:8].upper()}"
+    status, _, fresh = call("/v1/partners:register", {"code": code, "name": "New Works", "roles": ["customer"]})
+    assert status == 201 and "profile" not in fresh, fresh
+    early = str(uuid4())
+    line = {"title": "Study", "quantity": {"value": "1", "unit": "LS"}, "unit_price": price("500", unit="LS")}
+    status, _, draft = sales(QUOTES, {"id": early, "offer": {"customer_id": fresh["id"], "lines": [line]}})
+    assert status == 201 and "profile" not in draft["offer"]["customer"], draft
+    issue = {"expected_revision": 1, "valid_until": valid_until()}
+    answer = sales(f"{QUOTES}/{early}/issue", issue)
+    refused(answer, "sales-customer-address-missing")
+    assert (answer[2]["customer"], answer[2]["customer_id"]) == (code, fresh["id"]), answer
+    refused(sales("/v1/sales/orders", {"id": str(uuid4()), "offer": {"customer_id": fresh["id"], "lines": [line]}}),
+            "sales-customer-address-missing")
+    known = call(f"/v1/partners/{customer}")[2]["profile"]
+    partner = f"/v1/partners/{fresh['id']}"
+    assert call(f"{partner}/set-addresses", {"expected_revision": 1, "addresses": {
+        "billing": known["address"], "delivery": known["delivery_address"]}})[0] == 204
+    assert call(f"{partner}/update-details", {"expected_revision": 2, "name": "New Works", "profile_details": {
+        key: value for key, value in known.items() if "address" not in key}})[0] == 204
+    status, _, issued = sales(f"{QUOTES}/{early}/issue", issue)
+    assert status == 200 and issued["offer"]["customer"]["profile"] == known, issued
+
+    # Naming the customer changes nothing else.
+    name = {"expected_revision": 2, "customer_id": customer}
+    observer = token(subject="synthetic-quotation-observer")
+    assert sales(path + "/customer", name, method="PUT", bearer=observer)[0] == 403
+    assert sales(path + "/customer", {**name, "customer_id": str(uuid4())}, method="PUT")[0] in (404, 422)
+    status, _, named = sales(path + "/customer", name, method="PUT")
+    assert status == 200 and named["offer"]["customer"]["id"] == customer, named
+    assert {**named["offer"], "customer": None} == {**offered["offer"], "customer": None}
+    assert sales(path + "/customer", name, method="PUT")[0] == 409
+    assert sales(path + "/calculation")[2]["offer"]["matches"] is True
+    status, _, issued = sales(path + "/issue", {"expected_revision": 3, "valid_until": valid_until()})
+    assert status == 200 and issued["quotation_number"], issued
+    assert sales(f"{CALCULATIONS}/{quotation}/discard", {
+        "expected_revision": 1, "expected_quotation_revision": 4})[0] == 409
+    assert sales(path + "/customer", {**name, "expected_revision": 4}, method="PUT")[0] == 409
+    # The next version is for the same customer.
+    assert sales(path + "/versions", {"expected_revision": 4})[0] == 201
+    refused(sales(path + "/customer", {"expected_revision": 5, "customer_id": str(uuid4())}, method="PUT"),
+            "sales-quotation-customer-kept")
+    refused(sales(path, {"expected_revision": 5, "offer": {"lines": [], "subject": "Open estimate"}}, method="PUT"),
+            "sales-quotation-customer-kept")
+    order = {"id": str(uuid4()), "offer": {"subject": "No customer", "lines": [
+        {"title": "Robot", "quantity": {"value": "1", "unit": "LS"}, "unit_price": price("10", unit="LS")}]}}
+    assert sales("/v1/sales/orders", order)[0] == 422
 
 
 def no_leak(quotation, number, sales, quoter, current):

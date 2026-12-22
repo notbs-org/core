@@ -1,7 +1,7 @@
 use crate::order::{present, timestamp, validate_offer};
 use crate::{
-    Currency, CustomerSnapshot, LineSnapshot, Money, Pieces, QuotationNumber, Scope,
-    ValidationError, decode_id,
+    Currency, LineSnapshot, Money, Pieces, Profile, QuotationNumber, Scope, ValidationError,
+    decode_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, num::NonZeroU32};
@@ -23,7 +23,10 @@ impl OfferInput {
     }
 
     pub(crate) fn matches(&self, offer: &OfferSnapshot) -> bool {
-        offer.customer.id == self.customer_id
+        offer
+            .customer
+            .as_ref()
+            .is_some_and(|customer| customer.id == self.customer_id)
             && offer.line.sku == self.sku
             && offer.line.product_revision == self.product_revision
             && offer.line.pieces == self.pieces
@@ -76,9 +79,31 @@ pub struct QuotationSource {
     pub accepted_revision: NonZeroU32,
 }
 
+/// The customer of a quotation; a draft may be for one without an address yet.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct QuotedCustomer {
+    #[serde(deserialize_with = "decode_id")]
+    pub id: Uuid,
+    pub revision: NonZeroU32,
+    pub code: String,
+    pub name: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub profile: Option<Profile>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OfferSnapshot {
-    pub customer: CustomerSnapshot,
+    /// Absent on a draft whose customer is still open.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub customer: Option<QuotedCustomer>,
     pub line: LineSnapshot,
     pub currency: Currency,
     pub total: Money,
@@ -169,6 +194,15 @@ pub struct Quotation {
 
 impl Quotation {
     pub(crate) fn consistent(&self) -> bool {
+        // Only a draft can wait for its customer.
+        let addressed = self
+            .offer
+            .customer
+            .as_ref()
+            .is_some_and(|customer| customer.profile.is_some());
+        if !addressed && self.state != QuotationState::Draft {
+            return false;
+        }
         match &self.state {
             QuotationState::Draft => true,
             QuotationState::Issued(issuance) | QuotationState::Expired(issuance) => {

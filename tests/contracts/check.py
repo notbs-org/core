@@ -757,7 +757,13 @@ def check_sales_quotations(sales):
                     {**price, "per": {"value": "0", "unit": "EA"}}, "1.00"):
         lines = [{**line, "unit_price": invalid}]
         assert not create.is_valid({**example["create_quotation"], "offer": {**offer, "lines": lines}})
+    # A draft may wait for its customer; an order may not.
+    unnamed = {key: value for key, value in offer.items() if key != "customer_id"}
+    create.validate({**example["create_quotation"], "offer": {**unnamed, "subject": "Press line"}})
+    assert not api_validator(sales, "CreateOrder", path=path).is_valid(
+        {**example["create_quotation"], "offer": unnamed})
     viewed = example["quotation"]
+    quotation.validate({**viewed, "offer": {key: value for key, value in viewed["offer"].items() if key != "customer"}})
     for field in ("subtotal", "total", "lines", "currency"):
         broken = {key: value for key, value in viewed["offer"].items() if key != field}
         assert not quotation.is_valid({**viewed, "offer": broken}), field

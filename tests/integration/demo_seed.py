@@ -57,7 +57,7 @@ def check(profile, summary):
                        ("stock_corrections", 1), ("classes", 3), ("classified_articles", 12),
                        ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 23),
                        ("bom_references", 2), ("bom_imports", 1),
-                       ("versions_spare_parts_only", 1), ("quotations_to_convert", 1), ("calculations", 2), ("quotation_versions_open", 1),
+                       ("versions_spare_parts_only", 1), ("quotations_to_convert", 1), ("calculations", 3), ("quotation_versions_open", 1),
                        ("goods_receipts_partial", 2)):
         assert history.get(key, 0) >= least, (profile, key, history)
     attention = read(PROCUREMENT, "/v1/procurement/order-purchase-orders/attention-today")
@@ -80,6 +80,9 @@ def check(profile, summary):
     assert sorted(item["status"] for item in receivable["items"]) == ["open", "open", "partly_paid"], receivable
     assert len({item["due_date"] for item in receivable["items"]}) == 3, "open items due on different days"
     # The order board suggests a next step of each kind the data allows without back-dating.
+    calculations = read(SALES, "/v1/sales/calculations")
+    assert calculations["total"] == 3 and len({(item["status"], "customer" in item)
+                                               for item in calculations["items"]}) == 3, calculations
     board = read(SALES, "/v1/sales/board/sales-order")
     steps = {(card.get("next_step") or {}).get("key", "").rsplit(".", 1)[-1] for card in board["items"]}
     # Orders from quotations are confirmed at once, so no card waits for confirmation.

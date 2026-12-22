@@ -1,7 +1,7 @@
 //! The internal calculation on paper. It carries no letterhead and says on every page's head
 //! and in its title that it is not for the customer.
 use super::{
-    Offer,
+    QuotedOffer,
     calculation::{Allocation, Calculation, Cost, Missing},
     document::Language,
 };
@@ -18,7 +18,7 @@ pub(crate) struct Heading<'a> {
     pub number: Option<&'a str>,
     pub version: u32,
     pub updated_at: &'a str,
-    pub offer: &'a Offer,
+    pub offer: &'a QuotedOffer,
     pub german: bool,
 }
 
@@ -46,8 +46,14 @@ fn letter(heading: &Heading, language: Language) -> Letter {
         )),
         recipient: Recipient {
             label: say("Customer", "Kunde"),
-            name: customer.name().to_owned(),
-            lines: vec![customer.code().to_owned()],
+            name: customer.map_or_else(
+                || say("Not chosen yet", "Noch nicht festgelegt"),
+                |customer| customer.name().to_owned(),
+            ),
+            lines: customer
+                .map(|customer| customer.code().to_owned())
+                .into_iter()
+                .collect(),
         },
         language: if heading.german {
             nabs_letter::Language::German
@@ -301,7 +307,7 @@ mod tests {
             "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10", "lines": [],
             "subject": "Synthetic loading cell"}))
         .unwrap();
-        let offer = Offer::new(&input, customer, &[]).unwrap();
+        let offer = QuotedOffer::new(&input, Some(customer), &[]).unwrap();
         let print = |german| {
             let heading = Heading {
                 number: Some("SQ-00000001"),

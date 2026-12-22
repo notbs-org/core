@@ -84,6 +84,7 @@ PROJECTS = {
             ("Conveyor", None, "3790", 52, 16),
             ("Control cabinet", "Cabinet with operating panel, wired and tested.", "6760", 92, 32)],
             [("Project management", 92), ("Programming", 80)], [("Travel", "1055.00")]),
+        "estimate": "Unloading a lathe, first estimate",
         "parts": "Bought-in parts for {package}", "changed": 48,
     },
     "de": {
@@ -99,6 +100,7 @@ PROJECTS = {
             ("Zuführband", None, "3790", 52, 16),
             ("Schaltschrank", "Schrank mit Bedienpanel, verdrahtet und geprüft.", "6760", 92, 32)],
             [("Projektleitung", 92), ("Programmierung", 80)], [("Reisekosten", "1055.00")]),
+        "estimate": "Entladung einer Drehmaschine, erste Schätzung",
         "parts": "Zukaufteile für {package}", "changed": 48,
     },
 }
@@ -594,7 +596,12 @@ class History:
 
     def projects(self, roles):
         customers, services = roles["customers"], roles["services"]
-        self.calculated("earlier", customers[17], services)
+        earlier, _ = self.calculated("earlier", customers[17], services)
+        # An estimate for a project whose customer is not settled yet.
+        self.sales.call("POST", f"/v1/sales/quotations/{earlier['id']}/calculation/copy", {
+            "quotation_id": self.uuid("quotation", "estimate"),
+            "subject": PROJECTS[self.language]["estimate"]}, expect=(201,))
+        self.count("calculations")
         issued, calculation = self.calculated("project", customers[19], services)
         # The customer wants a larger control cabinet: the second version is being written.
         path = f"/v1/sales/quotations/{issued['id']}"

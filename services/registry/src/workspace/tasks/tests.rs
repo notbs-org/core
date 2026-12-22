@@ -438,6 +438,21 @@ fn quotations_invoices_and_proposals() {
     let mut converted = quotation;
     converted["conversion"] = json!({"order_id": Uuid::from_u128(8).to_string()});
     assert!(sources::quotations(&[converted], true, &now()).is_empty());
+    let drafts = [
+        json!({"id": Uuid::from_u128(9).to_string(), "status": "draft",
+               "offer": {"customer": {"name": "Synthetic Customer"}, "subject": "Press line"}}),
+        json!({"id": Uuid::from_u128(10).to_string(), "status": "draft",
+               "offer": {"subject": "Press line"}}),
+    ];
+    let open = sources::quotations(&drafts, false, &now());
+    let titles: Vec<_> = open.iter().map(|open| &*open.item.title.text).collect();
+    assert_eq!(
+        titles,
+        [
+            "Finish and send the quotation for Synthetic Customer",
+            "Choose the customer for quotation Press line"
+        ]
+    );
     let invoices = sources::supplier_invoices(
         &[
             json!({"id": Uuid::from_u128(1).to_string(), "status": "exception", "overdue": false, "invoice": {"number": "R-1", "seller": {"name": "Synthetic Parts"}, "due_date": "2026-03-30"}}),

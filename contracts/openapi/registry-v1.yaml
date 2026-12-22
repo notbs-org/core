@@ -2622,11 +2622,12 @@ components:
         source:
           description: The earlier calculation the quantity or amount is repeated from.
           type: object
-          required: [quotation_id, customer, item]
+          required: [quotation_id, item]
           properties:
             quotation_id: {type: string, format: uuid}
             quotation_number: {type: string}
-            customer: {type: string}
+            customer: {type: string, description: Absent while that quotation has no customer; its subject names it then.}
+            subject: {type: string}
             item: {type: string}
     McpAccess:
       type: object

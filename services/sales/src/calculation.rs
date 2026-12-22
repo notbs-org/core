@@ -4,17 +4,21 @@
 use crate::{
     Sales, catalog, command_rejection,
     domain::{
-        EACH, LineInput, Offer, OfferInput,
+        EACH, LineInput, OfferInput, Prospect, QuotedOffer,
         calculation::{
             Calculation, CalculationChanges, CalculationInput, CostInput, Package, Source, changes,
         },
         calculation_document,
         similar::{Suggestion, suggestions},
     },
+    named_scope,
     quotation::{self, Quotation, check_id, check_revision, found, pdf_headers},
     refusal::Refusal,
     scope, storage,
-    store::{SavedQuotation, calculation::SavedCalculation},
+    store::{
+        SavedQuotation,
+        calculation::{Listed, QuotationName, SavedCalculation, Sort, Stage, Wanted},
+    },
 };
 use axum::{
     Json, Router,
@@ -25,7 +29,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use nabs_identity::Scope;
+use nabs_identity::{NamedScope, Scope};
 use nabs_values::{Decimal, Money, Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -38,10 +42,14 @@ const WRITE: &str = "sales.calculation.write";
 const BODY_LIMIT: usize = 512 * 1024;
 /// The calculations saved last that are searched for similar work.
 pub(crate) const SIMILAR_AMONG: i64 = 200;
+/// How far a list can be paged; a search narrows it before.
+const MAX_OFFSET: u32 = 10_000;
 
 pub(crate) fn router() -> Router<Sales> {
     const PATH: &str = "/v1/sales/quotations/{id}/calculation";
     Router::new()
+        .route("/v1/sales/calculations", get(list).post(create))
+        .route("/v1/sales/calculations/{id}/discard", post(discard))
         .route(PATH, get(detail).put(save))
         .route(&format!("{PATH}/price-changes"), get(price_changes))
         .route(&format!("{PATH}/changes"), get(version_changes))
@@ -84,6 +92,44 @@ struct SaveCalculation {
     calculation: CalculationInput,
 }
 
+/// A calculation to start with: its quotation is made with it and shows once an offer is
+/// written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateCalculation {
+    /// The new quotation, chosen by the client.
+    quotation_id: Uuid,
+    #[serde(default)]
+    customer_id: Option<Uuid>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    delivery_date: Option<String>,
+    calculation: CalculationInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListQuery {
+    #[serde(default)]
+    offset: u32,
+    limit: Option<u32>,
+    /// Part of the subject, the customer's name or code, or the quotation number.
+    text: Option<String>,
+    status: Option<Stage>,
+    #[serde(default)]
+    without_customer: bool,
+    #[serde(default)]
+    sort: Sort,
+    descending: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct Page {
+    items: Vec<Listed>,
+    total: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recalculate {
@@ -103,7 +149,12 @@ struct WriteOffer {
 struct CopyCalculation {
     /// The new quotation, chosen by the client.
     quotation_id: Uuid,
-    customer_id: Uuid,
+    /// Absent while the customer is open.
+    #[serde(default)]
+    customer_id: Option<Uuid>,
+    /// Replaces the subject of the quotation it is copied from.
+    #[serde(default)]
+    subject: Option<String>,
     #[serde(default)]
     version: Option<u32>,
 }
@@ -123,6 +174,8 @@ pub(crate) struct CalculationView {
     updated_at: String,
     updated_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    updated_by_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     frozen_at: Option<String>,
     /// The offer of the same version; absent for a version that was replaced.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,7 +194,7 @@ struct Changes {
 }
 
 /// The offer says what the calculation does: one line per package, in order, at its price.
-fn matches(offer: &Offer, calculation: &Calculation) -> bool {
+fn matches(offer: &QuotedOffer, calculation: &Calculation) -> bool {
     offer.discount().is_none()
         && offer.lines().len() == calculation.packages.len()
         && offer
@@ -171,6 +224,7 @@ fn view(quotation: &SavedQuotation, saved: SavedCalculation) -> CalculationView 
         revision: saved.revision,
         updated_at: saved.updated_at,
         updated_by: saved.updated_by,
+        updated_by_name: saved.updated_by_name,
         frozen_at: saved.frozen_at,
         offer,
         calculation: saved.state,
@@ -207,6 +261,125 @@ fn now() -> Result<String, StatusCode> {
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
+/// The calculations of the company, one per quotation in its latest version.
+async fn list(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    query: Result<Query<ListQuery>, QueryRejection>,
+) -> Result<Json<Page>, StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let limit = query.limit.unwrap_or(25);
+    let text = query.text.map(|text| text.trim().to_owned());
+    if !(1..=50).contains(&limit)
+        || query.offset > MAX_OFFSET
+        || text.as_ref().is_some_and(|text| text.chars().count() > 80)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // The newest and the largest come first unless asked otherwise.
+    let largest = matches!(query.sort, Sort::Updated | Sort::Price | Sort::Margin);
+    let wanted = Wanted {
+        text: text.filter(|text| !text.is_empty()),
+        status: query.status,
+        without_customer: query.without_customer,
+        sort: query.sort,
+        descending: query.descending.unwrap_or(largest),
+        offset: query.offset,
+        limit,
+    };
+    let (items, total) = app
+        .orders
+        .calculation_page(scope, &wanted)
+        .await
+        .map_err(storage)?;
+    Ok(Json(Page { items, total }))
+}
+
+/// Starts a calculation before anything is offered, also before its customer is known.
+async fn create(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    input: Result<Json<CreateCalculation>, JsonRejection>,
+) -> Result<(StatusCode, Json<Quotation>), Refusal> {
+    let by = named_scope(&app.auth, &headers, WRITE)?;
+    scope(&app.auth, &headers, READ)?;
+    scope(&app.auth, &headers, quotation::WRITE_DRAFT)?;
+    let Json(command) = input.map_err(command_rejection)?;
+    check_id(command.quotation_id)?;
+    let input = command.calculation;
+    if !input.valid() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+    }
+    let lines = input.costs().filter(|line| line.sku.is_some()).collect();
+    let sources = catalog::cost_sources(&headers, by.scope, lines, &now()?).await?;
+    let state = Calculation::new(&input, &sources).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let offer = OfferInput {
+        customer_id: command.customer_id,
+        lines: Vec::new(),
+        discount_percent: None,
+        delivery_date: command.delivery_date,
+        subject: command.subject,
+    };
+    begin(&app, &headers, &by, (command.quotation_id, offer), state).await
+}
+
+/// Saves a quotation without lines and its calculation. An exact retry finds both in place.
+async fn begin(
+    app: &Sales,
+    headers: &HeaderMap,
+    by: &NamedScope,
+    (id, input): (Uuid, OfferInput),
+    state: Calculation,
+) -> Result<(StatusCode, Json<Quotation>), Refusal> {
+    let offer = quotation::price(&input, headers, by.scope).await?;
+    let created = app
+        .orders
+        .insert_quotation(by.scope, id, (&input, offer), true)
+        .await
+        .map_err(storage)?;
+    let (status, quotation) = match created {
+        Some(quotation) => (StatusCode::CREATED, quotation),
+        None => found(app, by.scope, id)
+            .await?
+            .create_retry(by.scope, &input)
+            .map(|original| (StatusCode::OK, original))
+            .ok_or(StatusCode::CONFLICT)?,
+    };
+    app.orders
+        .save_calculation((by.scope, by.actor_name.as_deref()), (id, 1), 0, state)
+        .await
+        .map_err(storage)?;
+    Ok((status, Json(quotation)))
+}
+
+/// Deletes a calculation whose quotation was never issued, and the quotation with it.
+async fn discard(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    input: Result<Json<WriteOffer>, JsonRejection>,
+) -> Result<StatusCode, StatusCode> {
+    let selected = scope(&app.auth, &headers, WRITE)?;
+    scope(&app.auth, &headers, READ)?;
+    scope(&app.auth, &headers, quotation::WRITE_DRAFT)?;
+    let Json(input) = input.map_err(command_rejection)?;
+    check_revision(input.expected_revision)?;
+    check_revision(input.expected_quotation_revision)?;
+    found(&app, selected, id).await?;
+    let revisions = (input.expected_quotation_revision, input.expected_revision);
+    let discarded = app
+        .orders
+        .discard_calculation(selected, id, revisions.0, revisions.1)
+        .await
+        .map_err(storage)?;
+    if discarded {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::CONFLICT)
+    }
+}
+
 async fn detail(
     State(app): State<Sales>,
     headers: HeaderMap,
@@ -229,7 +402,7 @@ async fn save(
     Path(id): Path<Uuid>,
     input: Result<Json<SaveCalculation>, JsonRejection>,
 ) -> Result<Json<CalculationView>, Refusal> {
-    let scope = scope(&app.auth, &headers, WRITE)?;
+    let NamedScope { scope, actor_name } = named_scope(&app.auth, &headers, WRITE)?;
     let Json(command) = input.map_err(command_rejection)?;
     let input = command.calculation;
     if !input.valid() {
@@ -264,7 +437,12 @@ async fn save(
     let state = Calculation::new(&input, &sources).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let saved = app
         .orders
-        .save_calculation(scope, (id, version), command.expected_revision, state)
+        .save_calculation(
+            (scope, actor_name.as_deref()),
+            (id, version),
+            command.expected_revision,
+            state,
+        )
         .await
         .map_err(storage)?
         .ok_or(StatusCode::CONFLICT)?;
@@ -307,10 +485,8 @@ async fn price_changes(
 struct Named {
     #[serde(flatten)]
     suggestion: Suggestion,
-    /// Absent when the earlier quotation was never issued.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    quotation_number: Option<String>,
-    customer: String,
+    #[serde(flatten)]
+    name: QuotationName,
 }
 
 #[derive(Serialize)]
@@ -345,12 +521,8 @@ async fn suggest(
     let items = found
         .into_iter()
         .filter_map(|suggestion| {
-            let (quotation_number, customer) = names.get(&suggestion.quotation_id)?.clone();
-            Some(Named {
-                suggestion,
-                quotation_number,
-                customer,
-            })
+            let name = names.get(&suggestion.quotation_id)?.clone();
+            Some(Named { suggestion, name })
         })
         .collect();
     Ok(Json(Suggestions { items }))
@@ -381,7 +553,7 @@ async fn recalculate(
     Path(id): Path<Uuid>,
     input: Result<Json<Recalculate>, JsonRejection>,
 ) -> Result<Json<CalculationView>, Refusal> {
-    let scope = scope(&app.auth, &headers, WRITE)?;
+    let NamedScope { scope, actor_name } = named_scope(&app.auth, &headers, WRITE)?;
     let Json(input) = input.map_err(command_rejection)?;
     check_revision(input.expected_revision)?;
     let quotation = found(&app, scope, id).await?;
@@ -393,7 +565,12 @@ async fn recalculate(
     let state = refreshed(&headers, scope, &saved.state).await?;
     let saved = app
         .orders
-        .save_calculation(scope, (id, version), input.expected_revision, state)
+        .save_calculation(
+            (scope, actor_name.as_deref()),
+            (id, version),
+            input.expected_revision,
+            state,
+        )
         .await
         .map_err(storage)?
         .ok_or(StatusCode::CONFLICT)?;
@@ -407,7 +584,7 @@ fn cents(amount: &Money) -> Option<Decimal> {
 
 /// The offer line of a package: one piece of its article, else a flat rate, at the calculated
 /// price. The text the customer already reads stays where the package has none of its own.
-fn line(package: &Package, offer: &Offer, unit: &str) -> Option<LineInput> {
+fn line(package: &Package, offer: &QuotedOffer, unit: &str) -> Option<LineInput> {
     let one = Quantity::parse("1", unit).ok()?;
     let price = package.figures.price;
     let text = package.text.clone().or_else(|| {
@@ -457,8 +634,8 @@ async fn write_offer(
         .iter()
         .filter_map(|package| Some((package.sku.as_deref()?, None)))
         .collect();
-    let (customer, products) =
-        catalog::snapshots(&headers, selected, offer.customer().id(), &skus).await?;
+    let customer = offer.customer().map(Prospect::id);
+    let (customer, products) = catalog::snapshots(&headers, selected, customer, &skus).await?;
     let lines = packages
         .iter()
         .map(|package| {
@@ -470,7 +647,7 @@ async fn write_offer(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let written = Offer::new(&offer.reworded(lines), customer, &products)?
+    let written = QuotedOffer::new(&offer.reworded(lines), customer, &products)?
         .with_line_ids(packages.iter().map(|package| package.id));
     Ok(app
         .orders
@@ -480,7 +657,7 @@ async fn write_offer(
         .response()?)
 }
 
-/// Starts a quotation for any customer from this calculation. The offer stays empty until it
+/// Starts a quotation for any customer, or none yet, from this calculation. The offer stays empty until it
 /// is written from the copy.
 async fn copy(
     State(app): State<Sales>,
@@ -488,16 +665,16 @@ async fn copy(
     Path(id): Path<Uuid>,
     input: Result<Json<CopyCalculation>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Quotation>), Refusal> {
-    let selected = scope(&app.auth, &headers, WRITE)?;
+    let by = named_scope(&app.auth, &headers, WRITE)?;
+    let selected = by.scope;
     scope(&app.auth, &headers, READ)?;
     scope(&app.auth, &headers, quotation::WRITE_DRAFT)?;
     let Json(command) = input.map_err(command_rejection)?;
     check_id(command.quotation_id)?;
-    check_id(command.customer_id)?;
     let source = found(&app, selected, id).await?;
     let version = wanted(&source, command.version)?;
     let saved = load(&app, selected, &source, version).await?;
-    let subject = source
+    let known = source
         .working()
         .map_or(source.offer(), |(_, offer)| offer)
         .subject()
@@ -507,32 +684,14 @@ async fn copy(
         lines: Vec::new(),
         discount_percent: None,
         delivery_date: None,
-        subject,
+        subject: command.subject.or(known),
     };
-    let offer = quotation::price(&offer_input, &headers, selected).await?;
     let state = saved
         .state
         .renewed()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let created = app
-        .orders
-        .insert_quotation(selected, command.quotation_id, &offer_input, offer)
-        .await
-        .map_err(storage)?;
-    let (status, quotation) = match created {
-        Some(quotation) => (StatusCode::CREATED, quotation),
-        None => found(&app, selected, command.quotation_id)
-            .await?
-            .create_retry(selected, &offer_input)
-            .map(|original| (StatusCode::OK, original))
-            .ok_or(StatusCode::CONFLICT)?,
-    };
-    // A retry finds the calculation in place and leaves it as it is.
-    app.orders
-        .save_calculation(selected, (command.quotation_id, 1), 0, state)
-        .await
-        .map_err(storage)?;
-    Ok((status, Json(quotation)))
+    let new = (command.quotation_id, offer_input);
+    begin(&app, &headers, &by, new, state).await
 }
 
 /// The calculation on paper, marked as internal.

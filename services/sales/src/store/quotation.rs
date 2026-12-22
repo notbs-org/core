@@ -1,8 +1,8 @@
 use super::{SavedOrder, Sequence, Store, duplicate_key, order_filter, scoped};
 use crate::{
     domain::{
-        Draft, Heading, Letterhead, Offer, OfferInput, QuotationSource, Replaced, render_document,
-        valid_delivery_date,
+        Draft, Heading, Letterhead, OfferInput, Prospect, QuotationSource, QuotedOffer, Replaced,
+        render_document, valid_delivery_date,
     },
     quotation::{
         Change, Conversion, ConversionView, ConvertQuotation, CustomerDecision, Decision,
@@ -53,10 +53,14 @@ pub(crate) struct SavedQuotation {
     created_at: String,
     updated_at: String,
     revision: u32,
+    /// Started as a calculation and no offer was written from it yet: only who may calculate
+    /// knows of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    calculation_only: bool,
     original_input: OfferInput,
-    original_offer: Offer,
+    original_offer: QuotedOffer,
     /// The offer of `version`: the draft before the first issue, then the version issued last.
-    offer: Offer,
+    offer: QuotedOffer,
     #[serde(default = "first_version")]
     version: u32,
     /// The next version while it is written; the version issued last stays the valid offer.
@@ -95,32 +99,34 @@ pub(crate) struct ArchivedVersion {
     #[serde(with = "uuid::serde::hyphenated")]
     quotation_id: Uuid,
     pub version: u32,
-    pub offer: Offer,
+    pub offer: QuotedOffer,
     pub issuance: Issuance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<CustomerDecision>,
 }
 
 impl ArchivedVersion {
-    pub(crate) fn document(&self, letterhead: Option<&Letterhead>) -> Vec<u8> {
+    pub(crate) fn document(&self, letterhead: Option<&Letterhead>) -> Option<Vec<u8>> {
         print(&self.issuance, &self.offer, self.version, letterhead)
     }
 }
 
+/// Every issued version has its customer; without one there is nothing to print.
 fn print(
     issuance: &Issuance,
-    offer: &Offer,
+    offer: &QuotedOffer,
     version: u32,
     letterhead: Option<&Letterhead>,
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
+    let offer = offer.sold()?;
     let heading = Heading::quotation(
         &issuance.quotation_number,
         &issuance.issued_at,
         &issuance.valid_until,
-        offer,
+        &offer,
         (version, issuance.replaces.as_ref()),
     );
-    render_document(&heading, offer, letterhead)
+    Some(render_document(&heading, &offer, letterhead))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -144,7 +150,7 @@ impl SavedQuotation {
     }
 
     /// The version that is written now and its offer: the first draft, or the next version.
-    pub(crate) fn working(&self) -> Option<(u32, &Offer)> {
+    pub(crate) fn working(&self) -> Option<(u32, &QuotedOffer)> {
         match (&self.draft, &self.issuance) {
             (Some(draft), _) => Some((draft.version, &draft.offer)),
             (None, None) => Some((self.version, &self.offer)),
@@ -156,11 +162,20 @@ impl SavedQuotation {
         self.id
     }
 
+    pub(crate) fn calculation_only(&self) -> bool {
+        self.calculation_only
+    }
+
     pub(crate) fn version(&self) -> u32 {
         self.version
     }
 
-    pub(crate) fn offer(&self) -> &Offer {
+    /// A later version keeps the customer the first was issued to.
+    pub(crate) fn may_address(&self, customer: Option<Uuid>) -> bool {
+        self.draft.is_none() || self.offer.customer().map(Prospect::id) == customer
+    }
+
+    pub(crate) fn offer(&self) -> &QuotedOffer {
         &self.offer
     }
 
@@ -233,6 +248,7 @@ impl SavedQuotation {
             revision: self.revision,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            calculation_only: self.calculation_only,
             offer: self.offer,
             version: self.version,
             draft: self.draft,
@@ -256,18 +272,30 @@ impl SavedQuotation {
         let number = self.issuance.as_ref().map(|i| i.quotation_number.clone());
         let record = RecordRef::new(QUOTATION, self.id, number.as_deref());
         let mut timeline = Timeline::new(record.clone());
-        timeline.entries.push(
-            Entry::new(
-                &record,
-                "created",
-                &self.created_at,
-                Source::User,
+        let customer = self.offer.customer().map(Prospect::name);
+        let (key, text) = match customer {
+            Some(name) => (
                 "sales-quotation.created",
-                format!("Quotation drafted for {}", self.offer.customer().name()),
-            )
-            .by(Some(&self.created_by), None)
-            .param("customer", self.offer.customer().name()),
-        );
+                format!("Quotation drafted for {name}"),
+            ),
+            None => (
+                "sales-quotation.created-without-customer",
+                "Quotation drafted, customer still open".to_owned(),
+            ),
+        };
+        let mut created = Entry::new(
+            &record,
+            "created",
+            &self.created_at,
+            Source::User,
+            key,
+            text,
+        )
+        .by(Some(&self.created_by), None);
+        if let Some(name) = customer {
+            created = created.param("customer", name);
+        }
+        timeline.entries.push(created);
         let issued = self
             .history
             .iter()
@@ -400,7 +428,7 @@ impl SavedQuotation {
         let issuance = self.issuance.as_ref()?;
         Some((
             &issuance.quotation_number,
-            print(issuance, &self.offer, self.version, letterhead),
+            print(issuance, &self.offer, self.version, letterhead)?,
         ))
     }
 
@@ -421,6 +449,7 @@ impl SavedQuotation {
                 status: Status::Draft,
                 updated_at: self.created_at.clone(),
                 created_at: self.created_at,
+                calculation_only: self.calculation_only,
                 offer: self.original_offer,
                 version: 1,
                 draft: None,
@@ -543,8 +572,8 @@ impl Store {
         &self,
         scope: Scope,
         id: Uuid,
-        input: &OfferInput,
-        offer: Offer,
+        (input, offer): (&OfferInput, QuotedOffer),
+        calculation_only: bool,
     ) -> Result<Option<Quotation>, Error> {
         let now = OffsetDateTime::now_utc();
         let recorded_at = timestamp(now)?;
@@ -557,6 +586,7 @@ impl Store {
             created_at: recorded_at.clone(),
             updated_at: recorded_at,
             revision: 1,
+            calculation_only,
             original_input: input.clone(),
             original_offer: offer.clone(),
             offer,
@@ -612,6 +642,8 @@ impl Store {
         ids: Option<Vec<String>>,
     ) -> Result<(Vec<Quotation>, Option<Uuid>), Error> {
         let mut filter = scoped(scope);
+        // What is still only a calculation is listed with the calculations.
+        filter.insert("calculation_only", doc! { "$ne": true });
         let mut by_id = Document::new();
         if let Some(ids) = ids {
             by_id.insert("$in", ids);
@@ -697,7 +729,8 @@ impl Store {
                 }
                 used.push(UsedText {
                     text: text.clone(),
-                    customer: saved.offer.customer().name().to_owned(),
+                    customer: saved.offer.customer().map(|c| c.name().to_owned()),
+                    subject: saved.offer.subject().map(str::to_owned),
                     used_at: saved.updated_at.clone(),
                     quotation_id: saved.id,
                     quotation_number: saved.issuance.as_ref().map(|i| i.quotation_number.clone()),
@@ -712,7 +745,7 @@ impl Store {
         scope: Scope,
         id: Uuid,
         revision: u32,
-        offer: Offer,
+        offer: QuotedOffer,
     ) -> Result<Change<Quotation>, Error> {
         let now = OffsetDateTime::now_utc();
         // The revision tells whether the first draft or the next version is written.
@@ -723,9 +756,15 @@ impl Store {
             Some(_) => "offer",
         };
         let fields = doc! { (field): document(&offer)? };
+        // With its first lines a calculation has become a quotation.
+        let dropped = if offer.lines().is_empty() {
+            Document::new()
+        } else {
+            doc! { "calculation_only": "" }
+        };
         self.change_quotation(
             revision_filter(scope, id, revision),
-            (fields, Document::new()),
+            (fields, dropped),
             revision,
             now,
         )
@@ -793,6 +832,40 @@ impl Store {
             self.drop_calculation(scope, id, draft.version).await?;
         }
         Ok(changed)
+    }
+
+    /// Deletes a quotation that was never issued, with its calculation. It has no number, so
+    /// nothing is missing in the series.
+    pub(crate) async fn discard_calculation(
+        &self,
+        scope: Scope,
+        id: Uuid,
+        quotation_revision: u32,
+        calculation_revision: u32,
+    ) -> Result<bool, Error> {
+        let mut never_issued = revision_filter(scope, id, quotation_revision);
+        never_issued.insert("issuance", doc! { "$exists": false });
+        let mut session = self.db.client().start_session().await?;
+        session
+            .start_transaction()
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .await?;
+        let calculation = self
+            .delete_calculation(&mut session, scope, id, calculation_revision)
+            .await?;
+        let quotation = self
+            .quotations
+            .delete_one(never_issued)
+            .session(&mut session)
+            .await?;
+        // Nothing goes when one of them changed meanwhile.
+        if !calculation || quotation.deleted_count != 1 {
+            session.abort_transaction().await?;
+            return Ok(false);
+        }
+        session.commit_transaction().await?;
+        Ok(true)
     }
 
     /// A replaced version as it was issued.
@@ -912,7 +985,7 @@ impl Store {
         }
         if saved
             .working()
-            .is_none_or(|(_, offer)| offer.lines().is_empty())
+            .is_none_or(|(_, offer)| offer.lines().is_empty() || offer.sold().is_none())
         {
             return Ok(Change::Rejected);
         }
@@ -1140,9 +1213,13 @@ impl Store {
                 .map(str::to_owned)
         });
         // Every line, price, discount and total comes from the accepted snapshot.
+        let offer = saved
+            .offer
+            .sold()
+            .ok_or_else(|| Error::custom("Accepted quotation has no customer"))?;
         let order = Draft::from_quotation(
             input.order_id(),
-            &saved.offer,
+            &offer,
             conversion.converted_at.clone(),
             QuotationSource {
                 id,
@@ -1204,7 +1281,8 @@ mod tests {
         .unwrap();
         let product =
             Product::revision_of("NM-1000".into(), "A".into(), "Module".into(), "0.07").unwrap();
-        let offer = Offer::new(&input, bson::from_document(customer).unwrap(), &[product])
+        let customer: Prospect = bson::from_document(customer).unwrap();
+        let offer = QuotedOffer::new(&input, Some(customer), &[product])
             .unwrap_or_else(|_| panic!("offer"));
         let offer = bson::to_bson(&offer).unwrap();
         let saved = doc! {

@@ -110,7 +110,11 @@ struct Source {
     quotation_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     quotation_number: Option<String>,
-    customer: String,
+    /// Absent when that quotation still has none; its subject names it then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    customer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
     item: String,
 }
 
@@ -209,12 +213,9 @@ fn cost(reply: ReplyCost, earlier: &[Map<String, Value>], known: &HashSet<String
         } else {
             "amount"
         };
-        if let (Some(found), Some(quotation_id), Some(item), Some(customer)) = (
-            row.get(key),
-            text("quotation_id"),
-            text("item"),
-            text("customer"),
-        ) {
+        if let (Some(found), Some(quotation_id), Some(item)) =
+            (row.get(key), text("quotation_id"), text("item"))
+        {
             if kind == "labour" {
                 cost.quantity = Some(found.clone());
                 cost.sku = text("sku");
@@ -224,7 +225,8 @@ fn cost(reply: ReplyCost, earlier: &[Map<String, Value>], known: &HashSet<String
             cost.source = Some(Source {
                 quotation_id,
                 quotation_number: text("quotation_number"),
-                customer,
+                customer: text("customer"),
+                subject: text("subject"),
                 item,
             });
         }
@@ -465,7 +467,7 @@ mod tests {
             {"item": "Montage", "package": "Greifer", "sku": "SRV-MONTAGE", "quantity": {"value": "40", "unit": "H"},
              "quotation_number": "SQ-00000004", "customer": "Synthetic Customer", "quotation_id": "q-4"},
             {"item": "Transport", "amount": {"amount": "890.00", "currency": "EUR"},
-             "customer": "Synthetic Customer", "quotation_id": "q-4"},
+             "subject": "Press line", "quotation_id": "q-5"},
         ]))
         .unwrap()
     }
@@ -503,6 +505,12 @@ mod tests {
         assert_eq!(
             found.shared[0].amount,
             Some(json!({"amount": "890.00", "currency": "EUR"}))
+        );
+        // An earlier quotation without a customer is named by its subject.
+        let source = found.shared[0].source.as_ref().unwrap();
+        assert_eq!(
+            (source.customer.as_deref(), source.subject.as_deref()),
+            (None, Some("Press line"))
         );
         assert_eq!(found.shared[1].amount, None);
         assert!(packages(Reply::default(), request, &earlier()).is_none());

@@ -1,8 +1,8 @@
 use crate::{
     PageQuery, Sales, catalog, command_rejection,
     domain::{
-        Offer, OfferChanges, OfferInput, OrderView, Replaced, keep_ids, offer_changes, parse_date,
-        valid_delivery_date,
+        OfferChanges, OfferInput, OrderView, QuotedOffer, Replaced, keep_ids, offer_changes,
+        parse_date, valid_delivery_date,
     },
     named_scope,
     refusal::Refusal,
@@ -13,7 +13,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use nabs_identity::{NamedScope, Scope};
 use nabs_values::{FormattedText, Money};
@@ -36,6 +36,7 @@ pub(crate) fn router() -> Router<Sales> {
             "/v1/sales/quotations/{id}/document-attach-check",
             get(check_document_attachment),
         )
+        .route("/v1/sales/quotations/{id}/customer", put(set_customer))
         .route("/v1/sales/quotations/{id}/issue", post(issue))
         .route("/v1/sales/quotations/{id}/accept", post(accept))
         .route("/v1/sales/quotations/{id}/decline", post(decline))
@@ -62,9 +63,12 @@ pub(crate) async fn price(
     input: &OfferInput,
     headers: &HeaderMap,
     scope: Scope,
-) -> Result<Offer, Refusal> {
+) -> Result<QuotedOffer, Refusal> {
     if !input.is_valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+    }
+    if input.customer_id.is_none() && input.subject.is_none() {
+        return Err(Refusal::unnamed());
     }
     if let Some(date) = input.delivery_date.as_deref() {
         if parse_date(date).is_none() {
@@ -82,7 +86,7 @@ pub(crate) async fn price(
         .collect();
     let (customer, products) =
         catalog::snapshots(headers, scope, input.customer_id, &wanted).await?;
-    Offer::new(input, customer, &products).map_err(Refusal::from)
+    QuotedOffer::new(input, customer, &products).map_err(Refusal::from)
 }
 
 #[derive(Deserialize)]
@@ -97,6 +101,13 @@ struct CreateQuotation {
 struct UpdateQuotation {
     expected_revision: u32,
     offer: OfferInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetCustomer {
+    expected_revision: u32,
+    customer_id: Uuid,
 }
 
 #[derive(Deserialize)]
@@ -175,7 +186,7 @@ pub(crate) struct Issuance {
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct DraftVersion {
     pub version: u32,
-    pub offer: Offer,
+    pub offer: QuotedOffer,
     pub created_at: String,
     pub created_by: String,
 }
@@ -225,7 +236,7 @@ struct Versions {
 struct VersionView {
     #[serde(flatten)]
     summary: VersionSummary,
-    offer: Offer,
+    offer: QuotedOffer,
     /// Against the version before; absent for the first.
     #[serde(skip_serializing_if = "Option::is_none")]
     changes: Option<OfferChanges>,
@@ -258,8 +269,11 @@ pub(crate) struct Quotation {
     pub status: Status,
     pub created_at: String,
     pub updated_at: String,
+    /// No offer was written from its calculation yet; only shown to who may calculate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub calculation_only: bool,
     /// The offer of `version`: the first draft, then the version issued last.
-    pub offer: Offer,
+    pub offer: QuotedOffer,
     pub version: u32,
     /// The next version while it is written.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -343,7 +357,7 @@ async fn create(
     let offer = price(&input.offer, &headers, scope).await?;
     let saved = app
         .orders
-        .insert_quotation(scope, input.id, &input.offer, offer)
+        .insert_quotation(scope, input.id, (&input.offer, offer), false)
         .await
         .map_err(storage)?;
     match saved {
@@ -366,13 +380,7 @@ async fn detail(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Quotation>, StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
-    check_id(id)?;
-    let saved = app
-        .orders
-        .get_quotation(scope, id)
-        .await
-        .map_err(storage)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let saved = readable(&app, &headers, scope, id).await?;
     let mut quotation = saved.view(OffsetDateTime::now_utc()).map_err(storage)?;
     quotation.tags = Some(
         app.orders
@@ -409,13 +417,8 @@ async fn check_document_attachment(
 ) -> Result<StatusCode, StatusCode> {
     let verified = scope(&app.auth, &headers, READ)?;
     scope(&app.auth, &headers, WRITE_DRAFT)?;
-    check_id(id)?;
-    app.orders
-        .get_quotation(verified, id)
-        .await
-        .map_err(storage)?
-        .map(|_| StatusCode::NO_CONTENT)
-        .ok_or(StatusCode::NOT_FOUND)
+    readable(&app, &headers, verified, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -523,7 +526,11 @@ struct LineTextsQuery {
 #[derive(Serialize)]
 pub(crate) struct UsedText {
     pub text: FormattedText,
-    pub customer: String,
+    /// Absent while the customer is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     pub used_at: String,
     pub quotation_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -593,16 +600,13 @@ async fn update(
 ) -> Result<Json<Quotation>, Refusal> {
     let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
     let Json(input) = input.map_err(command_rejection)?;
-    check_id(id)?;
     check_revision(input.expected_revision)?;
-    let saved = app
-        .orders
-        .get_quotation(scope, id)
-        .await
-        .map_err(storage)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let saved = readable(&app, &headers, scope, id).await?;
     if !saved.can_edit(input.expected_revision) {
         return Err(StatusCode::CONFLICT.into());
+    }
+    if !saved.may_address(input.offer.customer_id) {
+        return Err(Refusal::customer_kept());
     }
     let mut offer = price(&input.offer, &headers, scope).await?;
     if let Some((_, before)) = saved.working() {
@@ -616,12 +620,42 @@ async fn update(
         .response()?)
 }
 
+/// Names or changes the customer of a draft. Lines, texts, prices and the calculation stay
+/// exactly as they are.
+async fn set_customer(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    input: Result<Json<SetCustomer>, JsonRejection>,
+) -> Result<Json<Quotation>, Refusal> {
+    let scope = scope(&app.auth, &headers, WRITE_DRAFT)?;
+    let Json(input) = input.map_err(command_rejection)?;
+    check_revision(input.expected_revision)?;
+    check_id(input.customer_id)?;
+    let saved = readable(&app, &headers, scope, id).await?;
+    let offer = match saved.working() {
+        Some((_, offer)) if saved.can_edit(input.expected_revision) => offer.clone(),
+        _ => return Err(StatusCode::CONFLICT.into()),
+    };
+    if !saved.may_address(Some(input.customer_id)) {
+        return Err(Refusal::customer_kept());
+    }
+    let customer = catalog::customer(&headers, scope, input.customer_id).await?;
+    let offer = offer.addressed_to(customer);
+    Ok(app
+        .orders
+        .update_quotation(scope, id, input.expected_revision, offer)
+        .await
+        .map_err(storage)?
+        .response()?)
+}
+
 async fn issue(
     State(app): State<Sales>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     input: Result<Json<IssueQuotation>, JsonRejection>,
-) -> Result<Json<Quotation>, StatusCode> {
+) -> Result<Json<Quotation>, Refusal> {
     let NamedScope { scope, actor_name } = named_scope(&app.auth, &headers, ISSUE)?;
     let Json(input) = input.map_err(command_rejection)?;
     check_id(id)?;
@@ -631,20 +665,42 @@ async fn issue(
         .checked_to_offset(UtcOffset::UTC)
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     if valid_until <= OffsetDateTime::now_utc() || valid_until.format(&Rfc3339).is_err() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+    }
+    let saved = readable(&app, &headers, scope, id).await?;
+    let mut revision = input.expected_revision;
+    if saved.can_edit(revision)
+        && let Some((_, offer)) = saved.working()
+        && offer.sold().is_none()
+    {
+        // The address may have been entered since the customer was chosen.
+        let chosen = offer.customer().ok_or_else(Refusal::customer_missing)?;
+        let customer = catalog::customer(&headers, scope, chosen.id()).await?;
+        if customer.sold().is_none() {
+            return Err(Refusal::address_missing(Some(&customer)));
+        }
+        let offer = offer.clone().addressed_to(customer);
+        let Json(renewed) = app
+            .orders
+            .update_quotation(scope, id, revision, offer)
+            .await
+            .map_err(storage)?
+            .response()?;
+        revision = renewed.revision;
     }
     let letterhead = crate::letterhead::current(&headers, scope, &app.orders).await?;
-    app.orders
+    Ok(app
+        .orders
         .issue_quotation(
             scope,
             id,
-            input.expected_revision,
+            revision,
             valid_until,
             (letterhead, actor_name.as_deref()),
         )
         .await
         .map_err(storage)?
-        .response()
+        .response()?)
 }
 
 async fn accept(
@@ -740,13 +796,7 @@ async fn pdf(
     Path(id): Path<Uuid>,
 ) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
-    check_id(id)?;
-    let saved = app
-        .orders
-        .get_quotation(scope, id)
-        .await
-        .map_err(storage)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let saved = readable(&app, &headers, scope, id).await?;
     let letterhead = app
         .orders
         .printed_letterhead(scope, saved.letterhead_revision())
@@ -790,11 +840,26 @@ async fn versions(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Versions>, StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
-    let items = found(&app, scope, id)
+    let items = readable(&app, &headers, scope, id)
         .await?
         .versions(OffsetDateTime::now_utc())
         .map_err(storage)?;
     Ok(Json(Versions { items }))
+}
+
+/// The quotation for who may read quotations. While it is only a calculation it does not exist
+/// for anybody who may not calculate.
+pub(crate) async fn readable(
+    app: &Sales,
+    headers: &HeaderMap,
+    verified: Scope,
+    id: Uuid,
+) -> Result<SavedQuotation, StatusCode> {
+    let saved = found(app, verified, id).await?;
+    if saved.calculation_only() && scope(&app.auth, headers, crate::calculation::READ).is_err() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(saved)
 }
 
 /// The offer of a version, whether it is replaced, current or still a draft.
@@ -803,7 +868,7 @@ pub(crate) async fn offer_of(
     scope: Scope,
     saved: &SavedQuotation,
     version: u32,
-) -> Result<Offer, StatusCode> {
+) -> Result<QuotedOffer, StatusCode> {
     if version == saved.version() {
         return Ok(saved.offer().clone());
     }
@@ -824,7 +889,7 @@ async fn version(
     Path((id, version)): Path<(Uuid, u32)>,
 ) -> Result<Json<VersionView>, StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
-    let saved = found(&app, scope, id).await?;
+    let saved = readable(&app, &headers, scope, id).await?;
     let summary = saved
         .versions(OffsetDateTime::now_utc())
         .map_err(storage)?
@@ -853,7 +918,7 @@ async fn version_pdf(
     Path((id, version)): Path<(Uuid, u32)>,
 ) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
     let scope = scope(&app.auth, &headers, READ)?;
-    let saved = found(&app, scope, id).await?;
+    let saved = readable(&app, &headers, scope, id).await?;
     let letterhead = async |revision| {
         app.orders
             .printed_letterhead(scope, revision)
@@ -883,7 +948,9 @@ async fn version_pdf(
     let number = &archived.issuance.quotation_number;
     Ok((
         pdf_headers(&format!("{number}-v{version}"))?,
-        archived.document(letterhead.as_ref()),
+        archived
+            .document(letterhead.as_ref())
+            .ok_or(StatusCode::CONFLICT)?,
     ))
 }
 

@@ -13,12 +13,16 @@ Under `/v1/sales/quotations` ([openapi/sales-v1.yaml](openapi/sales-v1.yaml)):
 | `POST` (collection) | `sales.quotation.draft.write` | `{id, offer}` → `201`; exact retry → `200` |
 | `GET`, `GET /{id}` | `sales.quotation.read` | page (`limit` 1–50, `after`) or quotation |
 | `PUT /{id}` | `sales.quotation.draft.write` | `{expected_revision, offer}` → `200` |
+| `PUT /{id}/customer` | `sales.quotation.draft.write` | `{expected_revision, customer_id}` → `200`; everything else in the draft stays |
 | `POST /{id}/issue` | `sales.quotation.issue` | `{expected_revision, valid_until}` → `200` |
 | `POST /{id}/accept`, `/decline` | `sales.quotation.record-decision` | `{expected_revision}` → `200`; same decision retried → `200` |
 | `GET /v1/sales/quotation-line-texts?sku=` | `sales.quotation.read` | the last texts lines of this article had, at most 10 |
 | `GET /{id}/pdf` | `sales.quotation.read` | `application/pdf` of an issued quotation |
 | `GET /{id}/versions`, `/versions/{n}`, `/versions/{n}/pdf` | `sales.quotation.read` | every version, one with what it changed for the customer, its document |
 | `POST /{id}/versions`, `/draft-version/discard` | `sales.quotation.draft.write` | `{expected_revision}` → the next version as a copy (`201`), or without it (`200`) |
+| `GET /v1/sales/calculations` | `sales.calculation.read` | the calculations with price, margin and status; `offset`, `limit`, `text`, `status`, `without_customer`, `sort` |
+| `POST /v1/sales/calculations` | `sales.calculation.read` + `.write` + `sales.quotation.draft.write` | a calculation with its new quotation, also without a customer |
+| `POST /v1/sales/calculations/{id}/discard` | `sales.calculation.read` + `.write` + `sales.quotation.draft.write` | deletes both while never issued → `204` |
 | `GET /{id}/calculation` and `/price-changes`, `/changes`, `/suggestions`, `/pdf` | `sales.calculation.read` | the internal calculation; see below |
 | `PUT /{id}/calculation`, `POST /{id}/calculation/recalculate` | `sales.calculation.write` | computed and saved |
 | `POST /{id}/calculation/offer` | `sales.calculation.read` + `sales.quotation.draft.write` | writes packages, texts and prices into the draft |
@@ -26,7 +30,10 @@ Under `/v1/sales/quotations` ([openapi/sales-v1.yaml](openapi/sales-v1.yaml)):
 | `POST /{id}/conversion` | `sales.quotation.convert` + `sales.order.draft.create` + `sales.order.confirm` | `{expected_revision, command_id, order_id?, delivery_date?}` → `201`; exact retry → `200` |
 
 `offer` is `customer_id`, `lines` (up to 50; at least one to issue it), an optional document `discount_percent`
-and an optional `subject`. Each line has:
+and an optional `subject`. A draft may leave `customer_id` out until it is issued; then the `subject` is
+required and names it, and `customer` is absent from every response. A customer
+may also be new, with a name and a number only; issuing needs the address
+(`422` `sales-customer-address-missing`). Each line has:
 
 - `sku` and, for a Manufacturing product, `product_revision`; without one it names a Master Data
   article.
@@ -50,6 +57,8 @@ Quotations saved with one line before this shape read as a one-line offer.
 
 ## Lifecycle
 
+- A draft can be estimated before its customer is settled. Issuing it without one is refused
+  (`422` `sales-quotation-customer-missing`); the next version of an issued quotation keeps its customer.
 - `draft` (editable, fresh snapshots on each edit) → `issued` (frozen; gets a `SQ-00000001`-style
   number from its own series and records issuer and time) → `accepted` or `declined` (terminal).
 - An undecided issued offer reads as `expired` from `valid_until` on (exclusive; computed on read,
@@ -91,6 +100,10 @@ recalculates. All amounts are exact cents:
 Splits use the largest remainder, so parts always add up to their total. A line without a cost hides the
 margin; a line without a price or quantity keeps the offer from being written (`gaps`). See
 [examples/sales/calculation-v1.json](examples/sales/calculation-v1.json).
+
+A calculation always belongs to one quotation. Started on its own or as a copy, the quotation is
+`calculation_only` until an offer is written from it (or lines are saved): quotation lists leave it out,
+and to a caller without `sales.calculation.read` it does not exist (`404`).
 
 ## Errors
 

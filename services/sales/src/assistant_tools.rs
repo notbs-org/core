@@ -182,6 +182,7 @@ fn calculation_tools() -> [Spec; 3] {
                 Column::new("amount", "Amount", ColumnType::Money),
                 Column::new("quotation_number", "Quotation", ColumnType::Text),
                 Column::new("customer", "Customer", ColumnType::Text),
+                Column::new("subject", "Subject", ColumnType::Text),
                 Column::new("quotation_id", "Quotation ID", ColumnType::Id),
             ],
         },
@@ -303,15 +304,19 @@ async fn calculation_rows(
             .into_iter()
             .filter_map(|fit| {
                 let id = fit.earlier.quotation_id;
-                let (number, customer) = names.get(&id)?;
+                let name = names.get(&id)?;
                 Some(cells([
                     ("item", Some(fit.cost.name.clone().into())),
                     ("package", fit.package.map(Into::into)),
                     ("sku", fit.cost.input.sku.clone().map(Into::into)),
                     ("quantity", fit.cost.input.quantity.as_ref().map(count)),
                     ("amount", fit.cost.input.amount.as_ref().map(amount)),
-                    ("quotation_number", number.clone().map(Into::into)),
-                    ("customer", Some(customer.clone().into())),
+                    (
+                        "quotation_number",
+                        name.quotation_number.clone().map(Into::into),
+                    ),
+                    ("customer", name.customer.clone().map(Into::into)),
+                    ("subject", name.subject.clone().map(Into::into)),
                     ("quotation_id", Some(id.to_string().into())),
                 ]))
             })
@@ -431,15 +436,15 @@ async fn sales_table(
         for item in items {
             let issued = item.issuance.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             let total = item.offer.total_amount();
-            rows.push(Map::from_iter([
-                ("quotation_number".into(), issued.quotation_number.into()),
-                ("customer".into(), item.offer.customer().name().into()),
+            rows.push(cells([
+                ("quotation_number", Some(issued.quotation_number.into())),
                 (
-                    "total".into(),
-                    money(&total.amount(), &total.currency().to_string()),
+                    "customer",
+                    item.offer.customer().map(|customer| customer.name().into()),
                 ),
-                ("valid_until".into(), issued.valid_until.into()),
-                ("quotation_id".into(), item.id.to_string().into()),
+                ("total", Some(amount(total))),
+                ("valid_until", Some(issued.valid_until.into())),
+                ("quotation_id", Some(item.id.to_string().into())),
             ]));
         }
         (rows, count)

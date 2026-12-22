@@ -6,7 +6,7 @@
 //! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
 //! A line with its own price can name an article without a sales price.
 use crate::domain::calculation::{CostInput, Source};
-use crate::domain::{ArticleVersion, Customer, EACH, PriceBreak, Product};
+use crate::domain::{ArticleVersion, EACH, PriceBreak, Product, Prospect};
 use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -44,27 +44,41 @@ fn bearer(headers: &HeaderMap) -> Result<&HeaderValue, StatusCode> {
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
-/// The customer and the sellable articles among `wanted`, with their current sales prices.
+/// The customer, when there is one yet, and the sellable articles among `wanted`, with their
+/// current sales prices.
 pub(crate) async fn snapshots(
     headers: &HeaderMap,
     scope: Scope,
-    customer_id: Uuid,
+    customer_id: Option<Uuid>,
     wanted: &[Wanted<'_>],
-) -> Result<(Customer, Vec<Product>), Refusal> {
+) -> Result<(Option<Prospect>, Vec<Product>), Refusal> {
+    let of_customer = async {
+        match customer_id {
+            Some(id) => customer(headers, scope, id).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let of_articles = async { Ok(products(headers, scope, wanted).await?) };
+    tokio::try_join!(of_customer, of_articles)
+}
+
+/// The customer as Sales can quote and sell to now.
+pub(crate) async fn customer(
+    headers: &HeaderMap,
+    scope: Scope,
+    customer_id: Uuid,
+) -> Result<Prospect, Refusal> {
     let bearer = bearer(headers)?;
     let scope = owner_scope(scope);
-    let (partner, products) = tokio::try_join!(
-        get::<Partner>(MASTER_DATA, partner_path(customer_id), None, bearer, scope),
-        sellable(bearer, scope, wanted),
-    )?;
+    let path = partner_path(customer_id);
+    let partner = get::<Partner>(MASTER_DATA, path, None, bearer, scope).await?;
     if partner.tenant_id != scope.tenant_id
         || partner.organization_id != scope.organization_id
         || partner.schema_version != 1
     {
         return Err(StatusCode::SERVICE_UNAVAILABLE.into());
     }
-    let customer = Customer::from_partner(partner, customer_id)?;
-    Ok((customer, products))
+    Ok(Prospect::from_partner(partner, customer_id)?)
 }
 
 /// The sellable articles among `wanted`, with their current sales prices.

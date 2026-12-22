@@ -30,6 +30,13 @@ pub(super) const QUOTATION_ISSUE: Kind = Kind {
     act: "sales.quotation.issue",
     text: "Finish and send the quotation for {customer}",
 };
+/// A draft that was started before its customer was settled.
+pub(super) const QUOTATION_CUSTOMER: Kind = Kind {
+    id: "quotation-customer",
+    area: "sales",
+    act: "sales.quotation.draft.write",
+    text: "Choose the customer for quotation {subject}",
+};
 pub(super) const QUOTATION_CONVERT: Kind = Kind {
     id: "quotation-convert",
     area: "sales",
@@ -150,6 +157,7 @@ pub(super) const ASSISTANT_REQUEST: Kind = Kind {
 pub(super) const KINDS: &[&Kind] = &[
     &MAIL,
     &QUOTATION_ISSUE,
+    &QUOTATION_CUSTOMER,
     &QUOTATION_CONVERT,
     &ORDER_CONFIRM,
     &ORDER_BLOCKED,
@@ -194,7 +202,12 @@ pub(super) const SOURCES: &[Source] = &[
         name: "quotations",
         owner: Owner::Sales,
         read: "sales.quotation.read",
-        kinds: &[&QUOTATION_ISSUE, &QUOTATION_CONVERT, &QUOTATION_FOLLOW_UP],
+        kinds: &[
+            &QUOTATION_ISSUE,
+            &QUOTATION_CUSTOMER,
+            &QUOTATION_CONVERT,
+            &QUOTATION_FOLLOW_UP,
+        ],
     },
     Source {
         name: "orders",
@@ -480,7 +493,7 @@ pub(super) fn quotations(items: &[Value], convert: bool, now: &Now) -> Vec<Open>
         .iter()
         .filter_map(|quotation| {
             let quotation_id = id(quotation, "/id")?;
-            let customer = text(quotation, "/offer/customer/name").unwrap_or_default();
+            let customer = text(quotation, "/offer/customer/name");
             let number = text(quotation, "/quotation_number");
             let status = quotation.get("status")?.as_str()?;
             let draft = if convert {
@@ -493,7 +506,7 @@ pub(super) fn quotations(items: &[Value], convert: bool, now: &Now) -> Vec<Open>
                     area: None,
                     params: vec![
                         ("quotation", number.clone().unwrap_or_default()),
-                        ("customer", customer),
+                        ("customer", customer.unwrap_or_default()),
                     ],
                     detail: None,
                     refs: Vec::new(),
@@ -505,11 +518,18 @@ pub(super) fn quotations(items: &[Value], convert: bool, now: &Now) -> Vec<Open>
                 if status != "draft" {
                     return None;
                 }
+                let (kind, named) = match customer {
+                    Some(name) => (&QUOTATION_ISSUE, ("customer", name)),
+                    None => {
+                        let subject = text(quotation, "/offer/subject").unwrap_or_default();
+                        (&QUOTATION_CUSTOMER, ("subject", subject))
+                    }
+                };
                 Draft {
-                    kind: &QUOTATION_ISSUE,
+                    kind,
                     record: RecordRef::new("sales-quotation", quotation_id, None),
                     area: None,
-                    params: vec![("customer", customer)],
+                    params: vec![named],
                     detail: None,
                     refs: Vec::new(),
                     due: None,

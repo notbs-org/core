@@ -106,6 +106,9 @@ async fn create(
         return Ok(retry(old, scope, &input)?);
     }
     let offer = quotation::price(&input.offer(), &headers, scope).await?;
+    let offer = offer
+        .sold()
+        .ok_or_else(|| refusal::Refusal::address_missing(offer.customer()))?;
     let created_at = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;

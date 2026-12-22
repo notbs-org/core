@@ -63,11 +63,8 @@ async fn own(
         }
         QUOTATION => {
             let scope = scope(&app.auth, &headers, quotation::READ)?;
-            app.orders
-                .get_quotation(scope, id)
-                .await
-                .map_err(storage)?
-                .ok_or(StatusCode::NOT_FOUND)?
+            quotation::readable(&app, &headers, scope, id)
+                .await?
                 .timeline()
         }
         INVOICE => {

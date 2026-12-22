@@ -1,7 +1,7 @@
 //! Why a command of the order flow was refused, in words a screen can show. A refusal the
 //! handler answered with a bare status gets a problem whose `type` ends in a stable code and
 //! whose `detail` says what to change; every other response passes unchanged.
-use crate::domain::{NotQuotable, OfferError};
+use crate::domain::{NotQuotable, OfferError, Prospect};
 use axum::{
     Json,
     body::HttpBody,
@@ -160,6 +160,67 @@ impl Refusal {
         ))
     }
 
+    /// A refusal about the quotation itself.
+    fn invalid(code: &str, title: &str, detail: &str) -> Self {
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        let body = serde_json::json!({
+            "type": format!("{PROBLEMS}{code}"),
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
+        });
+        let kind = [(header::CONTENT_TYPE, "application/problem+json")];
+        Self(Box::new((status, kind, Json(body)).into_response()))
+    }
+
+    /// Nothing says which quotation it is.
+    pub(crate) fn unnamed() -> Self {
+        Self::invalid(
+            QUOTATION_UNNAMED,
+            "Quotation without a customer and a subject",
+            "Name the customer or give the quotation a subject, so that it can be found again.",
+        )
+    }
+
+    /// Only a draft can be without a customer.
+    pub(crate) fn customer_missing() -> Self {
+        Self::invalid(
+            CUSTOMER_MISSING,
+            "Customer missing",
+            "Choose the customer before issuing the quotation.",
+        )
+    }
+
+    /// The customer has a name and a number, but no address to print; `customer` and
+    /// `customer_id` name it for a client that leads there.
+    pub(crate) fn address_missing(customer: Option<&Prospect>) -> Self {
+        let Some(customer) = customer else {
+            return Self::customer_missing();
+        };
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        let body = serde_json::json!({
+            "type": format!("{PROBLEMS}{ADDRESS_MISSING}"),
+            "title": "Customer without an address",
+            "status": status.as_u16(),
+            "detail": format!("{} has no address yet. Enter address and terms at the customer \
+                before issuing a quotation or creating an order.", customer.code()),
+            "customer": customer.code(),
+            "customer_id": customer.id(),
+        });
+        let kind = [(header::CONTENT_TYPE, "application/problem+json")];
+        Self(Box::new((status, kind, Json(body)).into_response()))
+    }
+
+    /// The next version of an issued quotation is for the same customer.
+    pub(crate) fn customer_kept() -> Self {
+        Self::invalid(
+            CUSTOMER_KEPT,
+            "Customer cannot change",
+            "A new version keeps the customer the quotation was issued to. Create a new \
+             quotation for another customer.",
+        )
+    }
+
     /// A cost line names an article or a bill of materials nobody knows.
     pub(crate) fn unknown_source(sku: &str, revision: Option<&str>) -> Self {
         let detail = match revision {
@@ -192,6 +253,10 @@ impl Refusal {
 
 /// The code of a refusal for a customer whose profile currency is not EUR.
 const CUSTOMER_CURRENCY: &str = "sales-customer-currency-unsupported";
+const QUOTATION_UNNAMED: &str = "sales-quotation-unnamed";
+const CUSTOMER_MISSING: &str = "sales-quotation-customer-missing";
+const ADDRESS_MISSING: &str = "sales-customer-address-missing";
+const CUSTOMER_KEPT: &str = "sales-quotation-customer-kept";
 const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
 const LINE_UNIT: &str = "sales-line-unit";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
@@ -221,6 +286,10 @@ const REASONS: &[Reason] = &[
     ("PUT", "/v1/sales/quotations/{id}", CONFLICT, "sales-quotation-not-editable", "Quotation not editable",
      "Only a draft can be changed, and only at its current revision. Reload it; an issued version is not changed, start a new one instead."),
     ("PUT", "/v1/sales/quotations/{id}", INVALID, "sales-quotation-lines", "Lines cannot be quoted", QUOTATION_LINES),
+    ("PUT", "/v1/sales/quotations/{id}/customer", CONFLICT, "sales-quotation-not-editable", "Quotation not editable",
+     "Only a draft can be changed, and only at its current revision. Reload it; an issued version is not changed."),
+    ("PUT", "/v1/sales/quotations/{id}/customer", INVALID, "sales-quotation-lines", "Customer cannot be quoted",
+     "The customer must be an active customer billing in EUR."),
     ("POST", "/v1/sales/quotations/{id}/issue", CONFLICT, "sales-quotation-not-issuable", "Quotation not issuable",
      "The quotation is no longer a draft or was changed meanwhile. Reload it and issue its current revision."),
     ("POST", "/v1/sales/quotations/{id}/issue", INVALID, "sales-quotation-valid-until", "Validity in the past",
@@ -238,6 +307,12 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/quotations/{id}/calculation/offer", CONFLICT, "sales-calculation-changed", "Offer not written", CALCULATION_CHANGED),
     ("POST", "/v1/sales/quotations/{id}/calculation/offer", INVALID, "sales-calculation-incomplete", "Calculation incomplete",
      "Every package needs a price before the offer can be written. Enter the missing quantities, charge rates and purchase prices."),
+    ("POST", "/v1/sales/calculations", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
+     "This quotation ID already belongs to another quotation. Start the calculation with a new ID."),
+    ("POST", "/v1/sales/calculations", INVALID, "sales-calculation-invalid", "Calculation not valid",
+     "The customer must be an active customer billing in EUR, and every line, percentage and the rounding step must be valid."),
+    ("POST", "/v1/sales/calculations/{id}/discard", CONFLICT, "sales-calculation-not-discardable", "Calculation not deleted",
+     "Only a calculation whose quotation was never issued can be deleted, and only as it was last read. Reload it."),
     ("POST", "/v1/sales/quotations/{id}/calculation/copy", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
      "This quotation ID already belongs to another quotation. Copy the calculation with a new ID."),
     ("POST", "/v1/sales/quotations/{id}/calculation/copy", INVALID, "sales-quotation-lines", "Customer cannot be quoted",
@@ -333,6 +408,10 @@ mod tests {
         );
         assert!(CONTRACT.contains(CUSTOMER_CURRENCY));
         for code in [
+            QUOTATION_UNNAMED,
+            CUSTOMER_MISSING,
+            CUSTOMER_KEPT,
+            ADDRESS_MISSING,
             LINE_PRICE_MISSING,
             LINE_UNIT,
             LINE_ARTICLE_UNKNOWN,

@@ -1,4 +1,4 @@
-//! A commercial offer: one customer, 1 to [`MAX_LINES`] priced lines, optional discounts and one
+//! A commercial offer: its customer, 1 to [`MAX_LINES`] priced lines, optional discounts and one
 //! currency. Quotations and orders share it; an order is a copy of the accepted offer.
 //!
 //! Discounts are exact percentages with at most two fractional digits. A line net is
@@ -7,7 +7,7 @@
 //! amount is `subtotal × discount / 100`, rounded once, half-up; `total = subtotal − discount`.
 //! Saved offers keep their amounts; they are never recalculated on read.
 use super::{
-    Customer, FLAT_RATE, HOURS, Line, Product, sales_values, valid_line_quantity,
+    Customer, FLAT_RATE, HOURS, Line, Product, Prospect, sales_values, valid_line_quantity,
     valid_product_revision, valid_sku, valid_title,
 };
 use nabs_values::{
@@ -25,8 +25,13 @@ const PERCENT_SCALE: u8 = 2;
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OfferInput {
-    #[serde(with = "uuid::serde::hyphenated")]
-    pub customer_id: Uuid,
+    /// Absent while a quotation is estimated before its customer is settled.
+    #[serde(
+        default,
+        with = "uuid::serde::hyphenated::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub customer_id: Option<Uuid>,
     pub lines: Vec<LineInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discount_percent: Option<Decimal>,
@@ -85,7 +90,7 @@ fn valid_subject(subject: &str) -> bool {
 
 impl OfferInput {
     pub(crate) fn is_valid(&self) -> bool {
-        !self.customer_id.is_nil()
+        self.customer_id.is_none_or(|id| !id.is_nil())
             // A draft may start empty, to be filled from its calculation.
             && self.lines.len() <= MAX_LINES
             && self.subject.as_deref().is_none_or(valid_subject)
@@ -159,12 +164,32 @@ pub(crate) struct Discount {
     amount: Money,
 }
 
-/// One customer, 1 to [`MAX_LINES`] priced lines in one currency, the sum of the line nets,
+/// Who an offer is for. An order always has its customer with an address; a quotation has one
+/// at the latest when it is issued.
+pub(crate) trait Buyer: Clone {
+    fn open(&self) -> bool {
+        false
+    }
+}
+
+impl Buyer for Customer {}
+
+impl Buyer for Option<Prospect> {
+    fn open(&self) -> bool {
+        self.is_none()
+    }
+}
+
+/// The offer of a quotation, whose customer may still be open.
+pub(crate) type QuotedOffer = Offer<Option<Prospect>>;
+
+/// Its customer, 1 to [`MAX_LINES`] priced lines in one currency, the sum of the line nets,
 /// an optional document discount and the total.
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(try_from = "StoredOffer")]
-pub(crate) struct Offer {
-    customer: Customer,
+#[serde(try_from = "StoredOffer<C>")]
+pub(crate) struct Offer<C: Buyer = Customer> {
+    #[serde(skip_serializing_if = "Buyer::open")]
+    customer: C,
     lines: Vec<Line>,
     currency: Currency,
     subtotal: Money,
@@ -181,8 +206,8 @@ pub(crate) struct Offer {
 
 /// What MongoDB holds, checked before it becomes an [`Offer`].
 #[derive(Deserialize)]
-struct StoredOffer {
-    customer: Customer,
+struct StoredOffer<C> {
+    customer: C,
     lines: Vec<Line>,
     currency: Currency,
     subtotal: Money,
@@ -195,10 +220,10 @@ struct StoredOffer {
     subject: Option<String>,
 }
 
-impl TryFrom<StoredOffer> for Offer {
+impl<C: Buyer> TryFrom<StoredOffer<C>> for Offer<C> {
     type Error = ValueError;
 
-    fn try_from(saved: StoredOffer) -> Result<Self, ValueError> {
+    fn try_from(saved: StoredOffer<C>) -> Result<Self, ValueError> {
         if saved.currency != Currency::EUR {
             return Err(ValueError::Syntax("currency"));
         }
@@ -236,11 +261,63 @@ impl From<ValueError> for OfferError {
     }
 }
 
+impl QuotedOffer {
+    /// The input that writes this offer again, line by line at its own price.
+    pub(crate) fn reworded(&self, lines: Vec<LineInput>) -> OfferInput {
+        OfferInput {
+            customer_id: self.customer.as_ref().map(Prospect::id),
+            lines,
+            discount_percent: self.discount.as_ref().map(|discount| discount.percent),
+            delivery_date: self.delivery_date.clone(),
+            subject: self.subject.clone(),
+        }
+    }
+
+    /// The same offer for this customer.
+    pub(crate) fn addressed_to(self, customer: Prospect) -> Self {
+        Self {
+            customer: Some(customer),
+            ..self
+        }
+    }
+
+    /// The offer as it can be printed or ordered; `None` while the customer or
+    /// the address is missing.
+    pub(crate) fn sold(&self) -> Option<Offer> {
+        Some(Offer {
+            customer: self.customer.as_ref()?.sold()?,
+            lines: self.lines.clone(),
+            currency: self.currency,
+            subtotal: self.subtotal,
+            discount: self.discount.clone(),
+            total: self.total,
+            delivery_date: self.delivery_date.clone(),
+            subject: self.subject.clone(),
+        })
+    }
+
+    pub(crate) fn customer(&self) -> Option<&Prospect> {
+        self.customer.as_ref()
+    }
+}
+
 impl Offer {
+    pub(crate) fn customer(&self) -> &Customer {
+        &self.customer
+    }
+
+    /// A single catalog-priced line without discounts.
+    #[cfg(test)]
+    pub(crate) fn single(customer: Customer, line: Line) -> Result<Self, ValueError> {
+        Self::total(customer, vec![line], None)
+    }
+}
+
+impl<C: Buyer> Offer<C> {
     /// Prices every line from the catalog snapshot unless the line overrides the price.
     pub(crate) fn new(
         input: &OfferInput,
-        customer: Customer,
+        customer: C,
         products: &[Product],
     ) -> Result<Self, OfferError> {
         let lines = input
@@ -263,25 +340,8 @@ impl Offer {
         self
     }
 
-    /// The input that writes this offer again, line by line at its own price.
-    pub(crate) fn reworded(&self, lines: Vec<LineInput>) -> OfferInput {
-        OfferInput {
-            customer_id: self.customer.id(),
-            lines,
-            discount_percent: self.discount.as_ref().map(|discount| discount.percent),
-            delivery_date: self.delivery_date.clone(),
-            subject: self.subject.clone(),
-        }
-    }
-
-    /// A single catalog-priced line without discounts.
-    #[cfg(test)]
-    pub(crate) fn single(customer: Customer, line: Line) -> Result<Self, ValueError> {
-        Self::total(customer, vec![line], None)
-    }
-
     pub(super) fn total(
-        customer: Customer,
+        customer: C,
         lines: Vec<Line>,
         percent: Option<Decimal>,
     ) -> Result<Self, ValueError> {
@@ -338,10 +398,6 @@ impl Offer {
     /// Leaves the line texts out: pages of many documents stay small, a single read has them.
     pub(crate) fn drop_texts(&mut self) {
         self.lines.iter_mut().for_each(Line::drop_text);
-    }
-
-    pub(crate) fn customer(&self) -> &Customer {
-        &self.customer
     }
 
     /// The delivery date the customer asked for in the quotation, `YYYY-MM-DD`.
@@ -891,6 +947,32 @@ mod tests {
         assert_eq!(&priced, expected);
         let stored: Offer = serde_json::from_value(expected.clone()).unwrap();
         assert_eq!(&serde_json::to_value(stored).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_quotation_can_wait_for_its_customer_but_an_order_cannot() {
+        let one = json!({"value": "1", "unit": "LS"});
+        let open = input(json!({"subject": "Press line", "lines": [
+            {"title": "Robot", "quantity": one,
+             "unit_price": {"amount": "55200", "currency": "EUR", "per": one}}]}));
+        assert!(open.is_valid());
+        let offer = QuotedOffer::new(&open, None, &[]).unwrap();
+        let view = serde_json::to_value(&offer).unwrap();
+        assert!(view.get("customer").is_none());
+        let stored: QuotedOffer = serde_json::from_value(view.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&stored).unwrap(), view);
+        assert!(serde_json::from_value::<Offer>(view.clone()).is_err());
+        assert!(stored.sold().is_none());
+        assert_eq!(stored.reworded(open.lines.clone()), open);
+        // The customer is all that changes.
+        let addressed = stored.addressed_to(serde_json::from_value(json!(customer())).unwrap());
+        let mut named = serde_json::to_value(&addressed).unwrap();
+        assert_eq!(
+            serde_json::to_value(addressed.sold().unwrap()).unwrap(),
+            named
+        );
+        named.as_object_mut().unwrap().remove("customer");
+        assert_eq!(named, view);
     }
 
     #[test]

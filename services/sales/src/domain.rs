@@ -34,7 +34,7 @@ pub(crate) fn letterhead_fixture() -> Letterhead {
     letterhead.logo = Some(letterhead::tests::logo());
     letterhead
 }
-pub(crate) use offer::{LineInput, MAX_LINES, Offer, OfferError, OfferInput};
+pub(crate) use offer::{LineInput, MAX_LINES, Offer, OfferError, OfferInput, QuotedOffer};
 pub(crate) use shipment::{
     DeliveryNote, Fulfillment, Serial, ServiceDone, ServiceStatus, Shipment, ShipmentStatus,
     ShippedLine, delivery_note, fulfillment,
@@ -138,8 +138,12 @@ impl CreateDraft {
     pub(crate) fn is_valid(&self) -> bool {
         !self.id().is_nil()
             && match self {
-                // An order sells something; only a quotation may start empty.
-                Self::Offer(input) => !input.offer.lines.is_empty() && input.offer.is_valid(),
+                // An order sells something to somebody; only a quotation may start without.
+                Self::Offer(input) => {
+                    !input.offer.lines.is_empty()
+                        && input.offer.customer_id.is_some()
+                        && input.offer.is_valid()
+                }
                 Self::Product(input) => {
                     !input.customer_id.is_nil()
                         && valid_sku(&input.sku)
@@ -154,7 +158,7 @@ impl CreateDraft {
         match self {
             Self::Offer(input) => input.offer.clone(),
             Self::Product(input) => OfferInput {
-                customer_id: input.customer_id,
+                customer_id: Some(input.customer_id),
                 lines: vec![LineInput {
                     sku: input.sku.clone(),
                     title: None,
@@ -235,13 +239,50 @@ impl Customer {
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
+}
 
-    /// The customer Sales can quote and sell to: an active customer with a profile in EUR.
+/// The customer of a quotation. A new one may have only a number and a name; the address is
+/// needed when the quotation is issued.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Prospect {
+    #[serde(with = "uuid::serde::hyphenated")]
+    id: Uuid,
+    revision: u32,
+    code: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<Profile>,
+}
+
+impl Prospect {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub(crate) fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The customer as a document or an order needs it; `None` without an address.
+    pub(crate) fn sold(&self) -> Option<Customer> {
+        Some(Customer {
+            id: self.id,
+            revision: self.revision,
+            code: self.code.clone(),
+            name: self.name.clone(),
+            profile: self.profile.clone()?,
+        })
+    }
+
+    /// The customer Sales can quote to: an active customer who bills in EUR.
     pub(crate) fn from_partner(
         partner: nabs_partner_catalog::Partner,
         expected: Uuid,
     ) -> Result<Self, NotQuotable> {
-        let profile = partner.profile.ok_or(NotQuotable::Customer)?;
         if !(partner.id == expected
             && partner.revision > 0
             && partner
@@ -250,10 +291,12 @@ impl Customer {
         {
             return Err(NotQuotable::Customer);
         }
-        if profile.details.currency != "EUR" {
+        if let Some(profile) = &partner.profile
+            && profile.details.currency != "EUR"
+        {
             return Err(NotQuotable::Currency {
                 customer: partner.code,
-                currency: profile.details.currency,
+                currency: profile.details.currency.clone(),
             });
         }
         Ok(Self {
@@ -261,14 +304,14 @@ impl Customer {
             revision: partner.revision,
             code: partner.code,
             name: partner.name,
-            profile: Profile {
+            profile: partner.profile.map(|profile| Profile {
                 contact: profile.details.contact,
                 address: profile.address.into(),
                 delivery_address: profile.delivery_address.into(),
                 payment_days: profile.details.payment_days,
                 currency: profile.details.currency,
                 language: profile.details.language,
-            },
+            }),
         })
     }
 }
@@ -276,7 +319,7 @@ impl Customer {
 /// Why a partner cannot be quoted or sold to.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NotQuotable {
-    /// Not an active customer with a profile.
+    /// Not an active customer.
     Customer,
     /// The customer bills in a currency other than EUR.
     Currency { customer: String, currency: String },

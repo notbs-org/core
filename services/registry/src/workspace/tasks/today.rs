@@ -72,6 +72,7 @@ impl View {
                         | "quotation-follow-up"
                         | "quotation-convert"
                         | "quotation-issue"
+                        | "quotation-customer"
                         | "sales-order-confirm"
                         | "sales-invoice-overdue"
                         | "partner-duplicate"
@@ -119,7 +120,7 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         "quotation-follow-up" => 400,
         "reorder" => 380,
         "supplier-invoice-check" => 350,
-        "quotation-issue" => 300,
+        "quotation-issue" | "quotation-customer" => 300,
         "mail-new" => 250,
         _ => 200,
     };

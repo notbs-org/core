@@ -10,6 +10,7 @@ use mongodb::{
     options::{IndexOptions, ReturnDocument},
 };
 use nabs_identity::Scope;
+use nabs_values::{Decimal, Money};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -29,9 +30,98 @@ pub(crate) struct SavedCalculation {
     pub state: Calculation,
     pub updated_at: String,
     pub updated_by: String,
+    /// The actor's display name from the token at the time, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_name: Option<String>,
     /// When its version of the quotation was issued: nothing changes it after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_at: Option<String>,
+}
+
+/// Where a calculation stands, by its quotation.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Stage {
+    /// No offer was written from it yet, or it is the next version of an issued quotation.
+    InWork,
+    /// The offer is written and waits to be issued.
+    Offered,
+    Issued,
+    Accepted,
+    Declined,
+    Expired,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Sort {
+    #[default]
+    Updated,
+    Subject,
+    Customer,
+    Price,
+    Margin,
+    Status,
+}
+
+/// Which calculations a list shows.
+pub(crate) struct Wanted {
+    pub text: Option<String>,
+    pub status: Option<Stage>,
+    pub without_customer: bool,
+    pub sort: Sort,
+    pub descending: bool,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ListedCustomer {
+    #[serde(with = "uuid::serde::hyphenated")]
+    id: Uuid,
+    code: String,
+    name: String,
+}
+
+/// A calculation in the list: what names it, what it comes to and where it stands.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Listed {
+    #[serde(with = "uuid::serde::hyphenated")]
+    quotation_id: Uuid,
+    quotation_revision: u32,
+    version: u32,
+    revision: u32,
+    status: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    customer: Option<ListedCustomer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quotation_number: Option<String>,
+    price: Money,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    margin: Option<Money>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    margin_percent: Option<Decimal>,
+    /// The quotation was never issued: both can be deleted.
+    discardable: bool,
+    updated_at: String,
+    updated_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_by_name: Option<String>,
+}
+
+/// The number, customer and subject of a quotation, as far as it has them.
+#[derive(Clone, Serialize)]
+pub(crate) struct QuotationName {
+    /// Absent when it was never issued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quotation_number: Option<String>,
+    /// Absent while the customer is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 pub(super) async fn open(db: &Database) -> Result<(), Error> {
@@ -79,7 +169,7 @@ impl Store {
     /// made from, 0 for the first; `None` when somebody else saved meanwhile or it is frozen.
     pub(crate) async fn save_calculation(
         &self,
-        scope: Scope,
+        (scope, actor_name): (Scope, Option<&str>),
         (quotation, version): (Uuid, u32),
         revision: u32,
         state: Calculation,
@@ -95,6 +185,7 @@ impl Store {
                 state,
                 updated_at: now,
                 updated_by: scope.actor.to_string(),
+                updated_by_name: actor_name.map(str::to_owned),
                 frozen_at: None,
             };
             return match collection(&self.db).insert_one(&saved).await {
@@ -114,6 +205,7 @@ impl Store {
                     "revision": i64::from(revision) + 1,
                     "updated_at": now,
                     "updated_by": scope.actor.to_string(),
+                    "updated_by_name": actor_name,
                 } },
             )
             .return_document(ReturnDocument::After)
@@ -136,6 +228,7 @@ impl Store {
         copy.frozen_at = None;
         copy.updated_at = timestamp(now)?;
         copy.updated_by = scope.actor.to_string();
+        copy.updated_by_name = None;
         // One left behind by a start that did not get through is replaced.
         collection(&self.db)
             .replace_one(key(scope, quotation, to), &copy)
@@ -154,6 +247,144 @@ impl Store {
         key.insert("frozen_at", doc! { "$exists": false });
         collection(&self.db).delete_one(key).await?;
         Ok(())
+    }
+
+    /// Deletes the calculation of a quotation that was never issued, at this revision.
+    pub(super) async fn delete_calculation(
+        &self,
+        session: &mut ClientSession,
+        scope: Scope,
+        quotation: Uuid,
+        revision: u32,
+    ) -> Result<bool, Error> {
+        let mut key = key(scope, quotation, 1);
+        key.insert("revision", i64::from(revision));
+        let deleted = collection(&self.db)
+            .delete_one(key)
+            .session(session)
+            .await?;
+        Ok(deleted.deleted_count == 1)
+    }
+
+    /// A page of the calculations, one per quotation in its latest version, and how many match.
+    pub(crate) async fn calculation_page(
+        &self,
+        scope: Scope,
+        wanted: &Wanted,
+    ) -> Result<(Vec<Listed>, u64), Error> {
+        let missing = |field: &str| doc! { "$eq": [{ "$type": field }, "missing"] };
+        // What is written now decides, else the version issued last.
+        let status = doc! { "$switch": { "branches": [
+            { "case": { "$eq": ["$quotation.calculation_only", true] }, "then": "in_work" },
+            { "case": { "$and": [missing("$quotation.issuance"), { "$eq": ["$offer.lines", []] }] },
+              "then": "in_work" },
+            { "case": missing("$quotation.issuance"), "then": "offered" },
+            { "case": { "$not": [missing("$quotation.draft")] }, "then": "in_work" },
+            { "case": { "$not": [missing("$quotation.decision")] },
+              "then": "$quotation.decision.outcome" },
+            { "case": { "$lte": [{ "$toDate": "$quotation.issuance.valid_until" }, "$$NOW"] },
+              "then": "expired" },
+        ], "default": "issued" } };
+        let mut filter = Document::new();
+        if let Some(status) = wanted.status {
+            filter.insert("status", bson::to_bson(&status).map_err(Error::custom)?);
+        }
+        if wanted.without_customer {
+            filter.insert("customer", doc! { "$exists": false });
+        }
+        if let Some(text) = &wanted.text {
+            // Every sign counts as itself, not as a pattern.
+            let mut pattern = String::new();
+            for sign in text.chars() {
+                if sign.is_ascii_punctuation() {
+                    pattern.push('\\');
+                }
+                pattern.push(sign);
+            }
+            let contains = doc! { "$regex": pattern, "$options": "i" };
+            let fields = [
+                "subject",
+                "customer.name",
+                "customer.code",
+                "quotation_number",
+            ];
+            filter.insert(
+                "$or",
+                fields
+                    .map(|field| doc! { field: contains.clone() })
+                    .to_vec(),
+            );
+        }
+        let by = match wanted.sort {
+            Sort::Updated => doc! { "$toDate": "$updated_at" },
+            Sort::Subject => doc! { "$toLower": "$subject" },
+            Sort::Customer => doc! { "$toLower": "$customer.name" },
+            Sort::Price => doc! { "$toDecimal": "$price.amount" },
+            Sort::Margin => doc! { "$toDecimal": "$margin.amount" },
+            Sort::Status => doc! { "$toString": "$status" },
+        };
+        let direction = if wanted.descending { -1 } else { 1 };
+        let mut quotation = scoped(scope);
+        quotation.insert("$expr", doc! { "$eq": ["$id", "$$id"] });
+        let pipeline = vec![
+            doc! { "$match": scoped(scope) },
+            // The lines stay behind: a list needs what they come to.
+            doc! { "$project": {
+                "quotation_id": 1, "version": 1, "revision": 1, "updated_at": 1, "updated_by": 1,
+                "updated_by_name": 1, "price": "$state.figures.price",
+                "margin": "$state.figures.margin",
+                "margin_percent": "$state.figures.margin_percent",
+            } },
+            doc! { "$sort": { "version": -1 } },
+            doc! { "$group": { "_id": "$quotation_id", "latest": { "$first": "$$ROOT" } } },
+            doc! { "$replaceRoot": { "newRoot": "$latest" } },
+            doc! { "$lookup": {
+                "from": "quotations", "let": { "id": "$quotation_id" }, "as": "quotation",
+                "pipeline": [
+                    { "$match": quotation },
+                    { "$project": { "original_offer": 0, "original_input": 0, "history": 0 } },
+                ],
+            } },
+            doc! { "$unwind": "$quotation" },
+            doc! { "$set": {
+                "offer": { "$ifNull": ["$quotation.draft.offer", "$quotation.offer"] },
+            } },
+            doc! { "$set": {
+                "status": status,
+                "subject": "$offer.subject",
+                "customer": "$offer.customer",
+                "quotation_number": "$quotation.issuance.quotation_number",
+                "quotation_revision": "$quotation.revision",
+                "discardable": missing("$quotation.issuance"),
+            } },
+            doc! { "$unset": ["quotation", "offer"] },
+            doc! { "$match": filter },
+            doc! { "$set": { "by": by } },
+            doc! { "$facet": {
+                "items": [
+                    { "$sort": { "by": direction, "quotation_id": 1 } },
+                    { "$skip": i64::from(wanted.offset) },
+                    { "$limit": i64::from(wanted.limit) },
+                ],
+                "total": [{ "$count": "count" }],
+            } },
+        ];
+        #[derive(Deserialize)]
+        struct Count {
+            count: i64,
+        }
+        #[derive(Deserialize)]
+        struct Found {
+            items: Vec<Listed>,
+            total: Vec<Count>,
+        }
+        let mut cursor = collection(&self.db).aggregate(pipeline).await?;
+        let Some(found) = cursor.try_next().await? else {
+            return Ok((Vec::new(), 0));
+        };
+        let found: Found = bson::from_document(found).map_err(Error::custom)?;
+        let total = found.total.first().map_or(0, |total| total.count);
+        Ok((found.items, u64::try_from(total).unwrap_or_default()))
     }
 
     /// Issuing a version closes its calculation in the same transaction.
@@ -208,23 +439,25 @@ impl Store {
         Ok(latest)
     }
 
-    /// The number and the customer of these quotations, to name them.
+    /// What names these quotations to a person.
     pub(crate) async fn quotation_names(
         &self,
         scope: Scope,
         ids: Vec<String>,
-    ) -> Result<HashMap<Uuid, (Option<String>, String)>, Error> {
+    ) -> Result<HashMap<Uuid, QuotationName>, Error> {
         let mut filter = scoped(scope);
         filter.insert("id", doc! { "$in": ids });
         let found: Vec<SavedQuotation> = self.quotations.find(filter).await?.try_collect().await?;
         Ok(found
             .iter()
             .map(|quotation| {
-                let customer = quotation.offer().customer().name().to_owned();
-                (
-                    quotation.id(),
-                    (quotation.number().map(str::to_owned), customer),
-                )
+                let offer = quotation.offer();
+                let name = QuotationName {
+                    quotation_number: quotation.number().map(str::to_owned),
+                    customer: offer.customer().map(|customer| customer.name().to_owned()),
+                    subject: offer.subject().map(str::to_owned),
+                };
+                (quotation.id(), name)
             })
             .collect())
     }
