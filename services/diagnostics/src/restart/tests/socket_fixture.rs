@@ -337,7 +337,26 @@ async fn releases_come_from_the_agent_and_malformed_references_are_refused() {
                 .write_all(reply.to_string().as_bytes())
                 .await
                 .unwrap();
+            drop(socket);
+            if expected.is_err() {
+                return;
+            }
+            let (mut socket, request) = fixture.read().await;
+            assert_eq!(request, json!({"operation": "host"}));
+            // An agent from before this question refuses it; its releases still count.
+            let host = if reply == row(OLD) {
+                json!({"disk_free_bytes": 7, "disk_total_bytes": null})
+            } else {
+                json!({"state": "not_started", "reason": "invalid_request"})
+            };
+            socket.write_all(host.to_string().as_bytes()).await.unwrap();
         });
+        if let Ok((_, list)) = &result {
+            assert_eq!(
+                list.host.as_ref().and_then(|host| host.disk_free_bytes),
+                (reply == row(OLD)).then_some(7)
+            );
+        }
         assert_eq!(
             result.map(|(rows, _)| rows[0].update_available),
             expected,

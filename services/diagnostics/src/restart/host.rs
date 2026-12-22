@@ -1,7 +1,8 @@
 //! Diagnostics client for the authenticated socket of the installation's host agent.
 
 use super::{
-    Host, Maintenance, Preview, Reason, ReleaseList, Snapshot, Target, release_update::Plan,
+    Host, HostFigures, Maintenance, Preview, Reason, ReleaseList, Snapshot, Target,
+    release_update::Plan,
 };
 use futures_util::{FutureExt, future::BoxFuture};
 use uuid::Uuid;
@@ -118,7 +119,7 @@ impl Host for LocalHost {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{Maintenance, Plan, Preview, Reason, ReleaseList, Snapshot, Target};
+    use super::{HostFigures, Maintenance, Plan, Preview, Reason, ReleaseList, Snapshot, Target};
     use crate::restart::Progress;
     use serde::{Deserialize, Serialize};
     use std::{path::PathBuf, time::Duration};
@@ -159,6 +160,7 @@ mod linux {
             target: Target,
         },
         Releases,
+        Host,
         Execute {
             dispatch: Dispatch,
         },
@@ -190,6 +192,8 @@ mod linux {
         Releases(ReleaseList),
         Progress(Progress),
         ReleasePlan(Plan),
+        // Every field is optional: last, so that it takes no other reply.
+        Host(HostFigures),
     }
 
     impl Socket {
@@ -261,10 +265,16 @@ mod linux {
         }
 
         pub(super) async fn releases(&self) -> Result<ReleaseList, Reason> {
-            match self.exchange(Request::Releases).await? {
-                Reply::Releases(releases) => Ok(releases),
-                _ => Err(Reason::HostUnavailable),
+            let Reply::Releases(mut releases) = self.exchange(Request::Releases).await? else {
+                return Err(Reason::HostUnavailable);
+            };
+            // An older agent refuses the question; the releases count without the answer.
+            if releases.valid()
+                && let Ok(Reply::Host(host)) = self.exchange(Request::Host).await
+            {
+                releases.host = Some(host);
             }
+            Ok(releases)
         }
 
         pub(super) async fn execute(
@@ -363,9 +373,10 @@ mod linux {
 
             // From the first write onward a lost reply does not rule out dispatch.
             let invalid_reply = match request {
-                Request::Snapshot { .. } | Request::Releases | Request::ReleasePlan { .. } => {
-                    Reason::HostUnavailable
-                }
+                Request::Snapshot { .. }
+                | Request::Releases
+                | Request::Host
+                | Request::ReleasePlan { .. } => Reason::HostUnavailable,
                 Request::Execute { .. }
                 | Request::UpdateRelease { .. }
                 | Request::Maintenance { .. } => Reason::RecoveryRequired,

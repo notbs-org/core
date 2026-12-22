@@ -198,8 +198,9 @@ struct ReleaseList {
     whats_new: Vec<ReleaseNotes>,
     #[serde(default)]
     components: Vec<Component>,
-    /// Space, memory and the last backup of the host; an older agent does not tell.
-    #[serde(default)]
+    /// Space, memory and the last backup of the host. Asked for on its own, so that agent and
+    /// Diagnostics of different releases understand each other.
+    #[serde(skip)]
     host: Option<HostFigures>,
 }
 
