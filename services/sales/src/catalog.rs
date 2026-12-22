@@ -6,7 +6,7 @@
 //! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
 //! A line with its own price can name an article without a sales price.
 use crate::domain::calculation::{CostInput, Source};
-use crate::domain::{ArticleVersion, CreateDraft, Customer, EACH, PriceBreak, Product};
+use crate::domain::{ArticleVersion, Customer, EACH, PriceBreak, Product};
 use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -30,20 +30,6 @@ const MANUFACTURING: (&str, &str) = ("manufacturing:8090", "manufacturing");
 
 /// An article a line names: its SKU and, for a Manufacturing product, the product revision.
 pub(crate) type Wanted<'a> = (&'a str, Option<&'a str>);
-
-pub(crate) async fn resolve(
-    headers: &HeaderMap,
-    scope: Scope,
-    draft: &CreateDraft,
-) -> Result<(Customer, Product), Refusal> {
-    let wanted = [(draft.sku.as_str(), Some(draft.product_revision.as_str()))];
-    let (customer, products) = snapshots(headers, scope, draft.customer_id, &wanted).await?;
-    let product = products
-        .into_iter()
-        .find(|product| product.is(&draft.sku, Some(&draft.product_revision)))
-        .ok_or(Refusal::from(StatusCode::UNPROCESSABLE_ENTITY))?;
-    Ok((customer, product))
-}
 
 fn owner_scope(scope: Scope) -> OwnerScope {
     OwnerScope {

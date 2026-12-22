@@ -31,10 +31,7 @@ fn letter(heading: &Heading, language: Language) -> Letter {
     let mut facts = vec![
         (say("Quotation", "Angebot"), number.clone()),
         ("Version".to_owned(), heading.version.to_string()),
-        (
-            say("As of", "Stand"),
-            language.date(heading.updated_at, false),
-        ),
+        (say("As of", "Stand"), language.date(heading.updated_at)),
     ];
     if let Some(subject) = heading.offer.subject() {
         facts.push((say("Subject", "Betreff"), subject.to_owned()));

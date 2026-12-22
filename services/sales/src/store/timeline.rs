@@ -295,13 +295,13 @@ pub(crate) mod tests {
             organization: Uuid::from_u128(2),
             actor: Uuid::from_u128(3),
         };
-        let input = CreateDraft {
+        let input = CreateDraft::Product(crate::domain::CreateFromProduct {
             id: Uuid::from_u128(5),
             customer_id: Uuid::from_u128(6),
             sku: "NM-1000".into(),
             product_revision: "A".into(),
             quantity: nabs_values::Quantity::parse("2", "EA").unwrap(),
-        };
+        });
         let address = json!({
             "street": "Example 1", "postal_code": "12345", "city": "Example", "country": "DE"
         });
@@ -315,7 +315,8 @@ pub(crate) mod tests {
         .unwrap();
         let product =
             Product::revision_of("NM-1000".into(), "A".into(), "Module".into(), "100.00").unwrap();
-        let draft = Draft::new(&input, customer, product, "2026-12-01T09:00:00Z".into()).unwrap();
+        let offer = crate::domain::Offer::new(&input.offer(), customer, &[product]).unwrap();
+        let draft = Draft::new(input.id(), &offer, "2026-12-01T09:00:00Z".into());
         SavedOrder::new(scope, input, draft)
     }
 

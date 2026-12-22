@@ -147,12 +147,25 @@ fn xlsx_rows(bytes: &[u8]) -> Result<Vec<(u32, Vec<String>)>, Unreadable> {
     Ok(rows)
 }
 
+/// A number cell knows its decimals, a typed `1.250` does not: with exactly three of them a zero
+/// follows, so that readers of the text cannot take the point for a thousands sign.
+fn number_text(value: f64) -> String {
+    let mut text = value.to_string();
+    if text
+        .split_once('.')
+        .is_some_and(|(_, decimals)| decimals.len() == 3)
+    {
+        text.push('0');
+    }
+    text
+}
+
 fn cell_text(cell: &Data) -> Result<String, Unreadable> {
     Ok(match cell {
         Data::Empty => String::new(),
         Data::String(text) => text.trim().to_owned(),
         Data::Int(value) => value.to_string(),
-        Data::Float(value) if value.is_finite() => value.to_string(),
+        Data::Float(value) if value.is_finite() => number_text(*value),
         Data::Bool(value) => value.to_string(),
         Data::DateTimeIso(text) | Data::DurationIso(text) => text.clone(),
         // Dates have no place in the templates; the row check names the column.
@@ -215,6 +228,7 @@ mod tests {
         assert_eq!(cell_text(&Data::Float(12.5)).unwrap(), "12.5");
         assert_eq!(cell_text(&Data::Float(1001.0)).unwrap(), "1001");
         assert_eq!(cell_text(&Data::Float(0.1)).unwrap(), "0.1");
+        assert_eq!(cell_text(&Data::Float(1.125)).unwrap(), "1.1250");
         assert_eq!(cell_text(&Data::Int(30)).unwrap(), "30");
     }
 }

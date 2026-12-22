@@ -98,9 +98,26 @@ fn price_per_each(price_eur: &str) -> Option<UnitPrice> {
     Some(price)
 }
 
+/// A new order: the offer a quotation would carry, without the quotation, or a single
+/// Manufacturing product revision.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum CreateDraft {
+    Offer(CreateFromOffer),
+    Product(CreateFromProduct),
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CreateDraft {
+pub(crate) struct CreateFromOffer {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub id: Uuid,
+    pub offer: OfferInput,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateFromProduct {
     #[serde(with = "uuid::serde::hyphenated")]
     pub id: Uuid,
     #[serde(with = "uuid::serde::hyphenated")]
@@ -111,12 +128,47 @@ pub(crate) struct CreateDraft {
 }
 
 impl CreateDraft {
+    pub(crate) fn id(&self) -> Uuid {
+        match self {
+            Self::Offer(input) => input.id,
+            Self::Product(input) => input.id,
+        }
+    }
+
     pub(crate) fn is_valid(&self) -> bool {
-        !self.id.is_nil()
-            && !self.customer_id.is_nil()
-            && valid_sku(&self.sku)
-            && valid_product_revision(&self.product_revision)
-            && valid_pieces(&self.quantity)
+        !self.id().is_nil()
+            && match self {
+                // An order sells something; only a quotation may start empty.
+                Self::Offer(input) => !input.offer.lines.is_empty() && input.offer.is_valid(),
+                Self::Product(input) => {
+                    !input.customer_id.is_nil()
+                        && valid_sku(&input.sku)
+                        && valid_product_revision(&input.product_revision)
+                        && valid_pieces(&input.quantity)
+                }
+            }
+    }
+
+    /// What Sales prices: the offer of the order.
+    pub(crate) fn offer(&self) -> OfferInput {
+        match self {
+            Self::Offer(input) => input.offer.clone(),
+            Self::Product(input) => OfferInput {
+                customer_id: input.customer_id,
+                lines: vec![LineInput {
+                    sku: input.sku.clone(),
+                    title: None,
+                    product_revision: Some(input.product_revision.clone()),
+                    quantity: input.quantity.clone(),
+                    unit_price: None,
+                    discount_percent: None,
+                    text: None,
+                }],
+                discount_percent: None,
+                delivery_date: None,
+                subject: None,
+            },
+        }
     }
 }
 
@@ -738,15 +790,11 @@ impl Line {
 }
 
 impl Draft {
-    pub(crate) fn new(
-        input: &CreateDraft,
-        customer: Customer,
-        product: Product,
-        created_at: String,
-    ) -> Option<Self> {
-        let line = Line::priced(product, input.quantity.clone())?;
-        let offer = Offer::single(customer, line).ok()?;
-        Some(Self::from_offer(input.id, offer, created_at))
+    /// An order draft with the priced offer; the delivery date belongs to the order itself.
+    pub(crate) fn new(id: Uuid, offer: &Offer, created_at: String) -> Self {
+        let mut order = Self::from_offer(id, offer.copy_for_order(), created_at);
+        order.delivery_date = offer.delivery_date().map(str::to_owned);
+        order
     }
 
     fn from_offer(id: Uuid, offer: Offer, created_at: String) -> Self {
@@ -1126,6 +1174,58 @@ mod tests {
     }
 
     #[test]
+    fn an_order_takes_the_offer_a_quotation_would_carry() {
+        let body = json!({
+            "id": Uuid::new_v4(),
+            "offer": {
+                "customer_id": Uuid::new_v4(),
+                "lines": [
+                    {"sku": "978-3-000001-23-4", "quantity": {"value": "2", "unit": "EA"}},
+                    {"title": "Gift wrapping", "quantity": {"value": "1", "unit": "LS"},
+                     "unit_price": {"amount": "2.5", "currency": "EUR",
+                                    "per": {"value": "1", "unit": "LS"}}},
+                ],
+                "delivery_date": "2027-01-15",
+            },
+        });
+        let input: CreateDraft = serde_json::from_value(body.clone()).unwrap();
+        assert!(input.is_valid());
+        // Stored as sent, so an identical retry is recognized.
+        assert_eq!(serde_json::to_value(&input).unwrap(), body);
+        let mut article = Product::revision_of(
+            "978-3-000001-23-4".into(),
+            "A".into(),
+            "Synthetic book".into(),
+            "22.00",
+        )
+        .unwrap();
+        article.revision = None;
+        let customer = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "revision": 1, "code": "CUS-1", "name": "Synthetic",
+            "profile": {
+                "address": {"street": "A 1", "postal_code": "1", "city": "B", "country": "DE"},
+                "delivery_address":
+                    {"street": "A 1", "postal_code": "1", "city": "B", "country": "DE"},
+                "payment_days": 14, "currency": "EUR", "language": "de"
+            }
+        }))
+        .unwrap();
+        let offer = Offer::new(&input.offer(), customer, &[article]).unwrap();
+        let order = Draft::new(input.id(), &offer, "2026-12-22T09:00:00Z".into());
+        assert_eq!(order.delivery_date(), Some("2027-01-15"));
+        assert_eq!(order.offer().total_amount().minor_units(), 4650);
+        assert!(order.source_quotation().is_none());
+
+        let mut empty = body;
+        empty["offer"]["lines"] = json!([]);
+        assert!(
+            !serde_json::from_value::<CreateDraft>(empty)
+                .unwrap()
+                .is_valid()
+        );
+    }
+
+    #[test]
     fn matches_the_published_exact_value_example() {
         let example: serde_json::Value = serde_json::from_str(include_str!(
             "../../../contracts/examples/sales/order-exact-values-v1.json"
@@ -1149,7 +1249,10 @@ mod tests {
             "2490.50",
         )
         .unwrap();
-        let line = serde_json::to_value(Line::priced(product, input.quantity).unwrap()).unwrap();
+        let line = serde_json::to_value(
+            Line::priced(product, input.offer().lines[0].quantity.clone()).unwrap(),
+        )
+        .unwrap();
         for field in ["quantity", "unit_price", "net"] {
             assert_eq!(line[field], example["order"]["line"][field], "{field}");
         }

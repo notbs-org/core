@@ -102,15 +102,14 @@ async fn create(
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     // An identical retry returns the original snapshots even if an upstream owner is down.
-    if let Some(old) = app.orders.get(scope, input.id).await.map_err(storage)? {
+    if let Some(old) = app.orders.get(scope, input.id()).await.map_err(storage)? {
         return Ok(retry(old, scope, &input)?);
     }
-    let (customer, product) = catalog::resolve(&headers, scope, &input).await?;
+    let offer = quotation::price(&input.offer(), &headers, scope).await?;
     let created_at = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let draft =
-        Draft::new(&input, customer, product, created_at).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let draft = Draft::new(input.id(), &offer, created_at);
     let order = SavedOrder::new(scope, input, draft);
     match app.orders.insert(&order).await.map_err(storage)? {
         Insert::Created => Ok((StatusCode::CREATED, Json(order.draft_view()))),
@@ -362,7 +361,12 @@ async fn serve() -> io::Result<()> {
                 }
             }),
         )
-        .route("/v1/sales/orders", get(list).post(create))
+        .route(
+            "/v1/sales/orders",
+            get(list)
+                .post(create)
+                .layer(DefaultBodyLimit::max(LINES_BODY_LIMIT)),
+        )
         .route("/v1/sales/orders/{id}", get(detail))
         .route("/v1/sales/orders/by-number/{number}", get(by_number))
         .route(

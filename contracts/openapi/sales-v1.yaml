@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.22.0
+  version: 4.23.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -897,12 +897,15 @@ paths:
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: createSalesOrderDraft
-      description: Requires sales.order.draft.create and permission to resolve the customer and product in this organization. Order ID is client-generated for safe retries. Identical retries by the creator return the saved draft; reusing its ID for a different command or actor is a conflict. Price and customer details are read from their owning APIs.
+      description: Requires sales.order.draft.create and permission to resolve the customer and product in this organization. The body is the offer of a new order, priced like a quotation (Master Data articles, services and free lines, own prices, discounts, texts and a delivery date), or a single Manufacturing product revision. Order ID is client-generated for safe retries. Identical retries by the creator return the saved draft; reusing its ID for a different command or actor is a conflict. Price and customer details are read from their owning APIs.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CreateDraft' }
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/CreateOrder'
+                - $ref: '#/components/schemas/CreateDraft'
       responses:
         '201': { $ref: '#/components/responses/Draft' }
         '200': { $ref: '#/components/responses/Draft' }
@@ -2498,6 +2501,15 @@ components:
                 - $ref: '#/components/schemas/OrderNumber'
                 - type: 'null'
             order: { $ref: '#/components/schemas/PartialOrder' }
+    CreateOrder:
+      type: object
+      additionalProperties: false
+      required: [id, offer]
+      properties:
+        id: { type: string, format: uuid }
+        offer:
+          description: At least one line; the delivery date must not lie in the past.
+          $ref: '#/components/schemas/QuotationOfferInput'
     CreateDraft:
       type: object
       additionalProperties: false

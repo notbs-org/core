@@ -9,11 +9,12 @@ use super::{
     Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Replaced, Status, invoice::Invoice,
 };
 use nabs_letter::{
-    BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, date, fit, text_lines, width,
+    BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, fit, text_lines, width,
     win_ansi,
 };
 use nabs_values::{Decimal, Money, Quantity, UnitPrice};
 use pdf_writer::Name;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const ROW: f32 = 26.0;
 /// Line spacing of an article name that wraps onto further lines.
@@ -89,16 +90,25 @@ impl Language {
         }
     }
 
-    /// A timestamp or `YYYY-MM-DD` day: `2027-01-13` in English, `13.01.2027` in German, with
-    /// `time` followed by the UTC time.
-    pub(super) fn date(self, timestamp: &str, time: bool) -> String {
-        let printed = date(timestamp, time);
-        match (self, printed.get(..10), printed.get(10..)) {
-            (Self::German, Some(day), Some(rest)) if super::parse_date(day).is_some() => {
-                format!("{}.{}.{}{rest}", &day[8..10], &day[5..7], &day[..4])
+    /// A timestamp or `YYYY-MM-DD` day: `2027-01-13` in English, `13.01.2027` in German.
+    pub(super) fn date(self, timestamp: &str) -> String {
+        match timestamp.get(..10) {
+            Some(day) if self == Self::German && super::parse_date(day).is_some() => {
+                format!("{}.{}.{}", &day[8..10], &day[5..7], &day[..4])
             }
-            _ => printed,
+            Some(day) => day.to_owned(),
+            None => timestamp.to_owned(),
         }
+    }
+
+    /// The last day before `until`: an offer that ends at midnight is valid through the day
+    /// before. The hour and its time zone say nothing to a customer.
+    fn last_day(self, until: &str) -> String {
+        let last = OffsetDateTime::parse(until, &Rfc3339)
+            .ok()
+            .and_then(|until| until.checked_sub(time::Duration::SECOND))
+            .and_then(|last| last.format(&Rfc3339).ok());
+        self.date(last.as_deref().unwrap_or(until))
     }
 
     pub(super) fn money(self, value: &Money) -> String {
@@ -144,15 +154,15 @@ impl Heading {
     ) -> Self {
         let language = Language::of(offer.customer());
         let say = |english, german| language.say(english, german);
-        let until = language.date(valid_until, true);
+        let until = language.last_day(valid_until);
         let mut facts = vec![
             (say("Number", "Nummer"), number.to_owned()),
-            (say("Date", "Datum"), language.date(issued_at, false)),
+            (say("Date", "Datum"), language.date(issued_at)),
             (say("Valid until", "Gültig bis"), until.clone()),
         ];
         // A first version prints as every quotation did; a later one says what it replaces.
         if let Some(replaced) = replaces {
-            let day = language.date(&replaced.issued_at, false);
+            let day = language.date(&replaced.issued_at);
             let replaced = format!("Version {}, {day}", replaced.version);
             facts.insert(1, ("Version", version.to_string()));
             facts.insert(2, (say("Replaces", "Ersetzt"), replaced));
@@ -162,7 +172,7 @@ impl Heading {
             Language::German => format!("Dieses Angebot ist gültig bis {until}."),
         }];
         if let Some(day) = offer.delivery_date() {
-            let day = language.date(day, false);
+            let day = language.date(day);
             facts.push((say("Requested date", "Wunschtermin"), day.clone()));
             terms.push(match language {
                 Language::English => format!("Requested delivery date: {day}."),
@@ -198,12 +208,12 @@ impl Heading {
     pub(crate) fn order_confirmation(number: &str, order: &Draft) -> Self {
         let language = Language::of(order.offer().customer());
         let say = |english, german| language.say(english, german);
-        let day = order.delivery_date().map(|day| language.date(day, false));
+        let day = order.delivery_date().map(|day| language.date(day));
         let mut facts = vec![
             (say("Order", "Auftrag"), number.to_owned()),
             (
                 say("Date", "Datum"),
-                language.date(order.confirmed_at().unwrap_or_default(), false),
+                language.date(order.confirmed_at().unwrap_or_default()),
             ),
             (say("Revision", "Revision"), order.revision().to_string()),
             (
@@ -222,7 +232,7 @@ impl Heading {
                 format!(
                     "{} {}: {}",
                     say("CANCELLED on", "STORNIERT am"),
-                    language.date(&cancellation.cancelled_at, false),
+                    language.date(&cancellation.cancelled_at),
                     cancellation.reason
                 )
             });
@@ -262,15 +272,12 @@ impl Heading {
             (say("Delivery note", "Lieferschein"), number.clone()),
             (
                 say("Date", "Datum"),
-                language.date(&note.shipment.shipped_at, false),
+                language.date(&note.shipment.shipped_at),
             ),
             (say("Order", "Auftrag"), note.order_number.to_owned()),
         ];
         if let Some(day) = note.order.delivery_date() {
-            facts.push((
-                say("Delivery date", "Liefertermin"),
-                language.date(day, false),
-            ));
+            facts.push((say("Delivery date", "Liefertermin"), language.date(day)));
         }
         let state = if note.complete {
             say(
@@ -559,7 +566,7 @@ pub(crate) fn render(heading: &Heading, offer: &Offer, letterhead: Option<&Lette
 pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>) -> Vec<u8> {
     let language = Language::of(&invoice.customer);
     let say = |english, german| language.say(english, german);
-    let due = language.date(&invoice.due_date, false);
+    let due = language.date(&invoice.due_date);
     let heading = Heading {
         language,
         title: if invoice.final_invoice {
@@ -570,10 +577,7 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
         number: invoice.invoice_number.clone(),
         facts: vec![
             (say("Invoice", "Rechnung"), invoice.invoice_number.clone()),
-            (
-                say("Date", "Datum"),
-                language.date(&invoice.issued_at, false),
-            ),
+            (say("Date", "Datum"), language.date(&invoice.issued_at)),
             (say("Order", "Auftrag"), invoice.order_number.clone()),
             (say("Due date", "Fällig am"), due.clone()),
         ],
@@ -594,7 +598,7 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
                 say("Delivery note", "Lieferschein"),
                 note.delivery_note_number,
                 say("dated", "vom"),
-                language.date(&note.shipped_at, false)
+                language.date(&note.shipped_at)
             ),
         );
         pages.y -= 13.0;
@@ -625,7 +629,7 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             detail.push_str(&format!(
                 "   {} {}",
                 say("Performed on", "Erbracht am"),
-                language.date(day, false)
+                language.date(day)
             ));
         }
         if item.order_discount.minor_units() > 0 {
@@ -874,7 +878,7 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         for expected in [
             "(SQ-00000042)",
-            "(2027-01-13 23:00 UTC)",
+            "(2027-01-13)",
             "(CUS-SYNTH)",
             "(7,096.50 EUR)",
             "(5 %)",
@@ -1211,7 +1215,7 @@ mod tests {
         for expected in [
             "Angebot SQ-00000042",
             "Gültig bis",
-            "13.01.2027 23:00 UTC",
+            "Dieses Angebot ist gültig bis 13.01.2027.",
             "Wunschtermin",
             "15.02.2027",
             "Kunden-Nr.",
@@ -1270,11 +1274,10 @@ mod tests {
     fn formats_amounts_for_print() {
         let german = Language::German;
         assert_eq!(german.amount("1234567.5"), "1.234.567,50");
-        assert_eq!(
-            german.date("2027-01-13T23:00:00Z", true),
-            "13.01.2027 23:00 UTC"
-        );
-        assert_eq!(german.date("2027-02-15", false), "15.02.2027");
+        // Through 13 January, whether the company sits in Berlin or uses UTC.
+        assert_eq!(german.last_day("2027-01-13T23:00:00Z"), "13.01.2027");
+        assert_eq!(german.last_day("2027-01-14T00:00:00Z"), "13.01.2027");
+        assert_eq!(german.date("2027-02-15"), "15.02.2027");
         assert_eq!(
             german.quantity(&Quantity::parse("2.5", "H").unwrap()),
             "2,5 Std."
@@ -1283,7 +1286,10 @@ mod tests {
         assert_eq!(amount("1234567.125"), "1,234,567.125");
         assert_eq!(amount("100"), "100.00");
         assert_eq!(amount("-1000.00"), "-1,000.00");
-        assert_eq!(date("2027-01-13T23:00:00.5Z", true), "2027-01-13 23:00 UTC");
+        assert_eq!(
+            Language::English.last_day("2027-01-13T23:00:00.5Z"),
+            "2027-01-13"
+        );
         assert_eq!(win_ansi("€ä\u{1F600}\n"), b"\x80\xe4? ");
         let cut = fit(&"W".repeat(200), REGULAR, 9.0, 100.0);
         assert!(cut.ends_with(b"...") && width(&cut, REGULAR, 9.0) <= 100.0);

@@ -139,6 +139,20 @@ def main():
                   {"order_number": "SO-00000000"}, {"sku": "$ne"}, {"limit": 51}):
         assert directory(**query)[0] == 400
 
+    # An order takes the offer a quotation would carry; its own prices need no catalog.
+    offered = {"id": str(uuid4()), "offer": {
+        "customer_id": atlas["id"], "discount_percent": "10", "delivery_date": "2099-01-15",
+        "lines": [{"title": "Commissioning", "quantity": {"value": "1", "unit": "LS"},
+                   "unit_price": {"amount": "1250", "currency": "EUR",
+                                  "per": {"value": "1", "unit": "LS"}}}]}}
+    status, _, order = post(offered)
+    assert status == 201 and order["status"] == "draft", (status, order)
+    assert order["total"] == {"amount": "1125.00", "currency": "EUR"}
+    assert order["delivery_date"] == "2099-01-15"
+    assert post(offered)[0] == 200
+    empty = {**offered, "id": str(uuid4()), "offer": {**offered["offer"], "lines": []}}
+    assert post(empty)[0] == 422
+
     during_outage = {**draft, "id": str(uuid4())}
     try:
         subprocess.run([*COMPOSE, "stop", "manufacturing"], check=True, timeout=40)

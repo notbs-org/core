@@ -522,15 +522,21 @@ pub(super) fn quotations(items: &[Value], convert: bool, now: &Now) -> Vec<Open>
         .collect()
 }
 
+/// Whether the board names no owner it could not ask. Without the invoice permission it leaves
+/// out what waits for money; that is no task of the caller, so nothing is missing for them.
+fn every_owner_answered(board: &Value) -> bool {
+    board
+        .get("incomplete")
+        .and_then(Value::as_array)
+        .is_some_and(|owners| owners.iter().all(|owner| owner == "sales-invoice"))
+}
+
 /// Order cards of the board (record-stage-v1): drafts to confirm, blocked and at-risk orders.
 /// Returns the items and whether the board covered every order and fact.
 pub(super) fn orders(board: &Value, now: &Now) -> Option<(Vec<Open>, bool)> {
     let cards = board.get("items")?.as_array()?;
     let complete = board.get("truncated").and_then(Value::as_bool) == Some(false)
-        && board
-            .get("incomplete")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty);
+        && every_owner_answered(board);
     let mut open = Vec::new();
     for card in cards {
         let Some(record) = card
@@ -1123,10 +1129,7 @@ pub(super) async fn read_source(
             )
             .await?;
             let (open, complete) = orders(&board, now).ok_or(Failed::Unavailable)?;
-            let partial = board
-                .get("incomplete")
-                .and_then(Value::as_array)
-                .is_none_or(|incomplete| !incomplete.is_empty());
+            let partial = !every_owner_answered(&board);
             Ok(Found {
                 open,
                 complete,

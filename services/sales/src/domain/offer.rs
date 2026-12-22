@@ -275,6 +275,7 @@ impl Offer {
     }
 
     /// A single catalog-priced line without discounts.
+    #[cfg(test)]
     pub(crate) fn single(customer: Customer, line: Line) -> Result<Self, ValueError> {
         Self::total(customer, vec![line], None)
     }

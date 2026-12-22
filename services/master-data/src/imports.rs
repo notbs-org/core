@@ -519,13 +519,34 @@ async fn apply(
     }
 }
 
-/// A decimal as people type it (`12,50`, `12.50`, `12`) in the canonical form of the value types.
+/// A decimal as people type it (`12,50`, `12.50`, `1.234,50`, `1,234.50`) in the canonical form
+/// of the value types. `1.250` is refused: a German file means 1250 and an English one 1.25, and
+/// nothing in the cell tells which.
 pub(crate) fn decimal(text: &str) -> Option<String> {
     let text = text.trim();
-    let text = if text.contains('.') {
-        text.to_owned()
-    } else {
-        text.replacen(',', ".", 1)
+    let grouped = |whole: &str, separator: char| {
+        let mut groups = whole.split(separator);
+        groups
+            .next()
+            .is_some_and(|first| (1..=3).contains(&first.len()) && !first.starts_with('0'))
+            && groups.all(|group| group.len() == 3)
+    };
+    let text = match (text.rfind('.'), text.rfind(',')) {
+        (Some(dot), Some(comma)) => {
+            let (at, separator) = if dot > comma {
+                (dot, ',')
+            } else {
+                (comma, '.')
+            };
+            let whole = &text[..at];
+            if !grouped(whole, separator) {
+                return None;
+            }
+            format!("{}.{}", whole.replace(separator, ""), &text[at + 1..])
+        }
+        (Some(_), None) if grouped(text, '.') => return None,
+        (None, Some(_)) if grouped(text, ',') => return None,
+        _ => text.replacen(',', ".", 1),
     };
     let text = match text.split_once('.') {
         Some((whole, fraction)) => {
@@ -594,7 +615,18 @@ mod tests {
             ("12", Some("12")),
             ("1001.0", Some("1001")),
             ("0.4525", Some("0.4525")),
-            ("1.234,5", None),
+            ("1.234,5", Some("1234.5")),
+            ("1,234.50", Some("1234.5")),
+            ("1.234.567,8", Some("1234567.8")),
+            ("0.125", Some("0.125")),
+            ("1250.125", Some("1250.125")),
+            // A number cell of a workbook, written with a fourth digit by nabs-spreadsheet.
+            ("1.1250", Some("1.125")),
+            // Thousands or decimals: nobody can tell.
+            ("1.250", None),
+            ("1,250", None),
+            ("1.234.567", None),
+            ("12.34,5", None),
             ("abc", None),
             ("", None),
         ] {

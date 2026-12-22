@@ -197,7 +197,7 @@ fn wanted(row: &Row, suppliers: &BTreeMap<String, Uuid>) -> Result<Wanted, Vec<S
                 Some(price) => Cell::Set(price),
                 None => {
                     errors.push(format!(
-                        "{column}: a number with currency (EUR) and up to 6 decimals, or - to clear it"
+                        "{column}: a number with currency (EUR), up to 6 decimals and no thousands sign, or - to clear it"
                     ));
                     Cell::Keep
                 }

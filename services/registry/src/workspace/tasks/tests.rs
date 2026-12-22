@@ -297,7 +297,7 @@ fn board_cards_become_confirm_blocked_and_at_risk_items() {
             "file": ""
         })
     };
-    let board = json!({
+    let mut board = json!({
         "items": [card(1, "received", "ok"), card(2, "procurement", "blocked"), card(3, "shipment", "at_risk"), card(4, "shipment", "ok")],
         "truncated": false,
         "incomplete": []
@@ -318,6 +318,12 @@ fn board_cards_become_confirm_blocked_and_at_risk_items() {
         open[1].item.detail.as_ref().unwrap().key,
         "sales-order.reason.missing-parts"
     );
+    // A warehouse role may not read invoices: its order tasks are complete all the same. An
+    // owner that did not answer leaves them incomplete.
+    board["incomplete"] = json!(["sales-invoice"]);
+    assert!(sources::orders(&board, &now()).unwrap().1);
+    board["incomplete"] = json!(["procurement"]);
+    assert!(!sources::orders(&board, &now()).unwrap().1);
 }
 
 #[test]
