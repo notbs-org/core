@@ -301,7 +301,8 @@ def own_subassembly_is_built(customer, frame, supplier):
     assert status == 201, (status, created)
 
     def proposed():
-        status, _, proposal = call(f"/v1/procurement/sales-orders/{order['id']}/purchase-proposal")
+        status, _, proposal = call(f"/v1/procurement/sales-orders/{order['id']}/purchase-proposal",
+                                   subject="synthetic-workshop")
         assert status == 200, (status, proposal)
         bought = {row["sku"] for draft in proposal["purchase_orders"] for row in draft["lines"]}
         return FRAME in bought, {part["sku"]: part["reason"] for part in proposal["unresolved"]}.get(FRAME)
