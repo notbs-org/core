@@ -542,18 +542,25 @@ pub(super) async fn apply(
             Some(Rule::ConflictingLine | Rule::ConflictingMessage) => {
                 Step::Quarantine("conflicting-confirmation")
             }
-            _ => {
-                let skus: Vec<&str> = fact.lines.iter().map(|line| line.sku.as_str()).collect();
-                match crate::warehouse::waits(db, warehouse.tenant, warehouse.organization, &skus)
-                    .await
-                {
-                    // Repeating it soon cannot help; it is applied once the stock has joined.
-                    Ok(true) => Step::Quarantine(quarantine::UNJOINED),
-                    _ => Step::Retry,
-                }
-            }
+            // Repeating it soon cannot help; it is applied once the stock has joined.
+            _ => match waits_for_stock(db, warehouse, fact).await {
+                Ok(true) => Step::Quarantine(quarantine::UNJOINED),
+                _ => Step::Retry,
+            },
         },
     }
+}
+
+/// Whether old stock that could not join concerns this order: an article it names now, or one it
+/// still has a reservation for, such as a line it no longer has or a part of its assembly.
+async fn waits_for_stock(
+    db: &mongodb::Database,
+    warehouse: preview::Warehouse,
+    fact: &OrderFact,
+) -> mongodb::error::Result<bool> {
+    let mut skus = sales_order::reserved_skus(db, warehouse, fact.order_id).await?;
+    skus.extend(fact.lines.iter().map(|line| line.sku.clone()));
+    crate::warehouse::waits(db, warehouse.tenant, warehouse.organization, &skus).await
 }
 
 /// What became of one delivery.

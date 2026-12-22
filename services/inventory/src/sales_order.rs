@@ -217,6 +217,29 @@ fn line_intent(warehouse: Warehouse, fact: &OrderFact) -> Option<Document> {
     })
 }
 
+/// The articles an order still has reservations for, parts of its assembly orders included.
+pub(crate) async fn reserved_skus(
+    db: &Database,
+    warehouse: Warehouse,
+    order: Uuid,
+) -> Result<Vec<String>> {
+    let rows: Vec<Document> = reservations(db)
+        .find(doc! {
+            "_id.tenantId": warehouse.tenant.to_string(),
+            "_id.organizationId": warehouse.organization.to_string(),
+            "_id.orderId": order.to_string(),
+            "cancellation": {"$exists": false},
+        })
+        .await?
+        .try_collect()
+        .await?;
+    let sku = |row: &Document| {
+        let stock = row.get_document("stock").ok()?;
+        stock.get_str("catalogSku").ok().map(str::to_owned)
+    };
+    Ok(rows.iter().filter_map(sku).collect())
+}
+
 /// Applies one Sales order event once. Redelivery of the same message is a no-op; the same
 /// message ID with another content is a conflict.
 pub(crate) async fn apply(

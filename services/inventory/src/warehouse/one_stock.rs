@@ -514,7 +514,7 @@ pub(crate) async fn waits(
     db: &Database,
     tenant: Uuid,
     organization: Uuid,
-    skus: &[&str],
+    skus: &[String],
 ) -> Result<bool> {
     let company = doc! {
         "_id.tenantId": tenant.to_string(), "_id.organizationId": organization.to_string(),

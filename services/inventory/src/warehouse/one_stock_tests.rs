@@ -502,6 +502,57 @@ async fn one_bad_row_stops_only_its_article() {
 
 #[tokio::test]
 #[ignore = "requires a disposable MongoDB replica set"]
+async fn an_order_waits_for_stock_it_no_longer_names() {
+    let shop = shop().await;
+    let bad = shop.pool("BAD", None);
+    shop.old_pool(&bad, 4).await;
+    shop.old_pool(&shop.pool("GOOD", None), 4).await;
+    let mut orders = Vec::new();
+    for _ in 0..2 {
+        let mut fact = shop.fact("GOOD", 1, None);
+        fact.lines.extend(shop.fact("BAD", 1, None).lines);
+        shop.apply(&fact).await;
+        let line = fact.lines.pop().unwrap().line_id;
+        (fact.message_id, fact.revision) = (Uuid::new_v4(), 3);
+        orders.push((fact, line));
+    }
+    // The customer removes the line, or cancels an order that builds with the article.
+    let [(removed, _), (cancelled, part)] = orders.as_mut_slice() else {
+        unreachable!()
+    };
+    (removed.intent, cancelled.intent) = (Intent::Changed, Intent::Cancelled);
+    preview::reservations(&shop.db)
+        .update_one(
+            doc! {"_id.lineId": part.to_string()},
+            doc! {"$set": {"assemblyOrderId": Uuid::new_v4().to_string()}},
+        )
+        .await
+        .unwrap();
+    shop.old_place(&bad, shop.bench, 1, 3).await;
+    assert_eq!(super::migrate(&shop.db).await.unwrap(), 1);
+    for (fact, _) in &orders {
+        let step = consumer::apply(&shop.db, shop.warehouse, fact).await;
+        assert_eq!(step, Step::Quarantine(crate::quarantine::UNJOINED));
+    }
+
+    shop.db
+        .collection::<Document>("balances")
+        .update_one(
+            doc! {"_id": stock::located_id(&bad, shop.bench)},
+            doc! {"$set": {"onHand": 3}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(super::migrate(&shop.db).await.unwrap(), 0);
+    for (fact, _) in &orders {
+        let step = consumer::apply(&shop.db, shop.warehouse, fact).await;
+        assert_eq!(step, Step::Done);
+    }
+    assert_eq!(shop.stock(&bad).await.0, (7, 7));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
 async fn an_order_confirmed_before_anyone_opens_inventory_is_reserved() {
     let shop = shop().await;
     let pool = shop.pool("PART-1", None);
