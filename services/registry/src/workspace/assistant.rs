@@ -15,6 +15,7 @@ mod conversation;
 mod delivery;
 mod export;
 mod external;
+mod figures;
 pub(super) mod from_mail;
 mod import_rows;
 mod invoices;
@@ -633,7 +634,9 @@ fn system_prompt(offered: &[Tool], typed: &[Offered], commands: &[Kind], brief: 
     prompt.push_str(
         "- Final only after a result. Cite its step numbers. Copy names, IDs and numbers exactly; report no_match or no_evidence honestly.\n\
          - One read per reply: action call_tool, name only in tool. Omit unused filters. Use listed arguments, counts as integers, search terms and IDs from question or results only.\n\
-         - Answer in the question's language in up to three sentences.\n\
+         - Answer in the question's language: first the decision or the number, then why and what to do next, in up to four short sentences. Several records: one line each. Dates as the reader writes them.\n\
+         - Asked for a text to someone, read the record first and put the finished text into answer.\n\
+         - If part of the question cannot be known from the tools, answer the rest and say what is missing. Reply unsupported only when no tool helps at all.\n\
          Tools:\n",
     );
     for tool in offered {
@@ -777,25 +780,6 @@ fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| c.is_whitespace() || SEPARATORS.contains(c))
         .map(|token| token.trim_end_matches('.').to_lowercase())
         .filter(|token| !token.is_empty())
-}
-
-/// A question supplies criteria, not evidence for a factual claim. Only the
-/// cited owner results can support an identifier or figure in the answer.
-fn grounded(answer: &str, evidence: &[u8], steps: &[Step]) -> bool {
-    let mut known = std::collections::HashSet::new();
-    for step in steps.iter().filter(|step| evidence.contains(&step.step)) {
-        known.extend(tokens(&step.data.to_string()));
-        if !step.data_truncated && step.data.get("truncated") != Some(&Value::Bool(true)) {
-            for key in ["matches", "items", "rows"] {
-                if let Some(list) = step.data[key].as_array() {
-                    known.insert(list.len().to_string());
-                }
-            }
-        }
-    }
-    tokens(answer)
-        .filter(|token| token.chars().any(|c| c.is_ascii_digit()))
-        .all(|token| known.contains(&token))
 }
 
 /// Whether a model answer speaks about picking up or what is ready to ship: only Inventory's
@@ -959,6 +943,7 @@ impl<P: ModelProvider> Assistant<P> {
         }
         let mut correction = None;
         let mut corrected = false;
+        let mut rechecked = false;
         let mut tables: Vec<(u8, Table)> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
         let mut seen = SeenIds::default();
@@ -1119,9 +1104,38 @@ impl<P: ModelProvider> Assistant<P> {
                     answer.usage = usage;
                     return Ok(answer);
                 }
-                reply::Checked::Final(answer, evidence) => {
-                    let verified = grounded(&answer, &evidence, &steps)
-                        && (!speaks_of_pickup(&answer) || ready_read(&evidence, &steps));
+                reply::Checked::Final(answer, mut evidence) => {
+                    let missing = |cited: Option<&[u8]>| {
+                        figures::unsupported(&answer, request.question, cited, &steps)
+                    };
+                    let mut unsupported = missing(Some(&evidence));
+                    if !unsupported.is_empty() {
+                        // The model read it but cited another result.
+                        unsupported = missing(None);
+                        if unsupported.is_empty() {
+                            evidence = steps.iter().map(|step| step.step).collect();
+                        }
+                    }
+                    let pickup = speaks_of_pickup(&answer) && !ready_read(&evidence, &steps);
+                    let verified = unsupported.is_empty() && !pickup;
+                    if !verified
+                        && !rechecked
+                        && usage.model_calls < admission.limits.max_model_calls
+                    {
+                        rechecked = true;
+                        correction = Some(if pickup {
+                            "What can be picked up or shipped is only the ready quantity of \
+                             order_shipments. Read it first and cite it, or answer without it."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "These figures are in no result: {}. Use only figures from the \
+                                 results, read what is missing, or say that it is not known.",
+                                unsupported.join(", ")
+                            )
+                        });
+                        continue;
+                    }
                     let result = tables
                         .into_iter()
                         .rev()
