@@ -356,7 +356,7 @@ def check_stock_run_apis(manufacturing, inventory):
                                    format_checker=FormatChecker())
     pins = [dict(sku=sku, article_id=str(uuid4()), unit_roles_revision=1) for sku in ("RAW-BAR", "CUT-BLANK")]
     completion = actuals | dict(run_id=run, tenant_id=str(uuid4()), organization_id=str(uuid4()),
-                               recorded_by=actor, unit_role_pins=pins)
+                               recorded_by=actor, recorded_at=None, unit_role_pins=pins)
     response.validate(completion)
     assert not response.is_valid(completion | {"unit_role_pins": []})
 
@@ -427,20 +427,11 @@ def check_warehouse_stock_api(inventory):
     for physical in (10, "-1", "0.5"):
         assert not schema.is_valid({**answer, "total": {**answer["total"], "physical": physical}})
 
-    placement = api_validator(inventory, "PlaceWarehouseStock")
-    command = {"movement_id": answer["warehouse_id"], "location_id": answer["buckets"][1]["location_id"],
-               "expected_revision": 1, "sku": answer["sku"], "revision": answer["revision"],
-               "direction": "put_away", "quantity": "6"}
-    placement.validate(command)
-    for invalid in ({"quantity": "0"}, {"expected_revision": 0}, {"direction": "receive"},
-                    {"organization_id": answer["warehouse_id"]}):
-        assert not placement.is_valid({**command, **invalid})
-
     transfer = api_validator(inventory, "TransferWarehouseStock")
     destination = str(uuid4())
-    move = {name: value for name, value in command.items() if name not in ("direction", "location_id")}
-    move.update(source_location_id=command["location_id"], destination_location_id=destination,
-                business_reference="MOVE-14")
+    move = {"movement_id": answer["warehouse_id"], "source_location_id": answer["buckets"][1]["location_id"],
+            "destination_location_id": destination, "expected_revision": 1, "sku": answer["sku"],
+            "revision": answer["revision"], "quantity": "6", "business_reference": "MOVE-14"}
     transfer.validate(move)
     for invalid in ({"quantity": "-1"}, {"business_reference": " MOVE-14"},
                     {"business_reference": "MOVE-14\n"}, {"destination_warehouse_id": str(uuid4())},

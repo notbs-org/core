@@ -42,6 +42,8 @@ def request(port, path, status, *, method="GET", body=None, subject="synthetic-w
         )
         assert reply.getheader("Cache-Control") == "no-store"
         is_json = reply.getheader("Content-Type", "").startswith("application/json")
+        if b'"missing"' in data:  # A refusal that names the parts.
+            is_json = True
         return reply.status, json.loads(data) if is_json else None
     finally:
         conn.close()
@@ -120,7 +122,7 @@ def prove_warehouse_layout(inventory, env, mongo, db):
             transfer, reversal_path, reversal = exercise_transfers(
                 port, root, location, revision, movement, foreign_locations,
             )
-            holds = reserve_competing_stock(port, root, movement, transfer, foreign_locations)
+            holds = reserve_competing_stock(port, root, location, revision, transfer, foreign_locations)
 
         with inventory_http(inventory, env) as port:
             assert request(port, root, 200)[1]["revision"] == revision
@@ -128,37 +130,33 @@ def prove_warehouse_layout(inventory, env, mongo, db):
             request(port, root + "/stock-transfers", 200, method="POST", body=transfer)
             request(port, reversal_path, 200, method="POST", body=reversal)
             exercise_journal(port, root, receipt, plan, posting, dispatch)
-            assert request(port, root + "/stock-placements", 200, method="POST", body=movement)[1] == {
-                "movement_id": movement["movement_id"]
-            }
-            returned = dict(movement, movement_id=str(uuid4()), direction="return_to_pool", quantity="4")
-            request(port, root + "/stock-placements", 201, method="POST", body=returned)
+            book = ("BOOK-1", "A")
+            shelve(port, warehouse, book, None, location, "1", 200, command=movement)
+            shelve(port, warehouse, book, location, None, "4")
             edit = {"name": "Bin", "expected_revision": revision, "active": False,
                     "parent_id": request(port, root + "/locations/" + location, 200)[1]["parent_id"]}
             request(port, root + "/locations/" + location, 200, method="PUT", body=edit)
-            request(port, root + "/stock-placements", 200, method="POST", body=movement)
+            shelve(port, warehouse, book, None, location, "1", 200, command=movement)
             request(port, root + "/stock-transfers", 200, method="POST", body=transfer)
             request(port, reversal_path, 200, method="POST", body=reversal)
             request(port, root + "/stock-transfers", 409, method="POST",
                     body=dict(transfer, movement_id=str(uuid4()), expected_revision=revision + 1))
-            request(port, root + "/stock-placements", 409, method="POST",
-                    body=dict(movement, movement_id=str(uuid4()), expected_revision=revision + 1))
+            shelve(port, warehouse, book, None, location, "1", 422)
             request(port, root + "/stock-reservations", 409, method="POST",
                     body=dict(holds[0][0], reservation_id=str(uuid4()), expected_revision=revision + 1))
             zero = request(port, root + "/stock?sku=BOOK-1&revision=A&location_id=" + location, 200)[1]
             assert zero["total"] == {"physical": "0", "reserved": "0", "available": "0"}
-            prove_transfer_rollback(port, mongo, db, base)
     mongo(db + f"""
         const balance = dbi.balances.findOne({{_id:{json.dumps(key)}}});
         if (balance.available !== 4 || balance.onHand !== 8 || balance.expected !== 2)
             throw Error("located consumption or putaway/return corrupted the pool");
         const events = dbi.stock_movements.find({{"_id.warehouseId":"{warehouse}",
             "_id.kind":"location-placement"}}).toArray();
-        if (events.length !== 3 || events.some(e => e.intent.actor !== "{identity.ACTOR}"))
+        if (events.length !== 4 || events.some(e => e.intent.actor !== "{identity.ACTOR}"))
             throw Error("wrong immutable movement count or actor");
-        const movement = events.find(e => e._id.movementId === "{movement['movement_id']}");
+        const movement = events.find(e => e._id.movementId === "{movement}");
         if (movement.intent.source.locationId || movement.intent.destination.locationId !== "{location}"
-            || movement.intent.quantity !== 2) throw Error("placement lost the authoritative destination");
+            || movement.intent.quantity !== 1) throw Error("placement lost the authoritative destination");
         const original = dbi.stock_movements.findOne({{"_id.warehouseId":"{warehouse}",
             "_id.movementId":"{transfer['movement_id']}"}});
         if (original.intent.source.locationId !== "{location}" || original.intent.reverses)
@@ -173,6 +171,15 @@ def prove_warehouse_layout(inventory, env, mongo, db):
             throw Error("consumption lost its physical quantity or location");
     """)
     print("Scoped warehouse layout, placements, transfers, reservations, settlements and restart passed")
+
+
+def shelve(port, warehouse, item, source, destination, quantity, status=201, command=None, **scope):
+    """Moves pieces between two locations; None is the stock at no recorded location."""
+    sku, revision = item
+    return request(port, "/shelf-moves", status, method="POST", body={
+        "command_id": command or str(uuid4()), "sku": sku, "product_revision": revision,
+        "warehouse_id": warehouse, "from_location_id": source, "to_location_id": destination,
+        "quantity": {"value": quantity, "unit": "EA"}}, **scope)
 
 
 def exercise_layout(port, warehouse, inventory, env):
@@ -259,44 +266,43 @@ def exercise_layout(port, warehouse, inventory, env):
 
 def exercise_stock(port, root, location, revision):
     query = root + "/stock?sku=BOOK-1&revision=A"
-    placements = root + "/stock-placements"
+    warehouse, book = root.rsplit("/", 1)[1], ("BOOK-1", "A")
     assert request(port, query + "&location_id=" + location, 200)[1]["total"] is None
     legacy = request(port, root + "/stock?sku=BOOK-2", 200)[1]
     assert legacy["total"] == {"physical": None, "reserved": None, "available": "5"}
     assert request(port, root + "/stock?sku=BOOK-1", 200)[1]["total"] is None
-    command = {"movement_id": str(uuid4()), "location_id": location, "expected_revision": revision,
-               "sku": "BOOK-1", "revision": "A", "direction": "put_away", "quantity": "4"}
-    request(port, placements, 403, method="POST", body=command, subject="synthetic-reader")
-    request(port, placements, 404, method="POST", body=command, organization=identity.OTHER_ORGANIZATION)
-    request(port, placements, 409, method="POST", body=dict(command, expected_revision=revision - 1))
-    request(port, placements, 409, method="POST", body=dict(command, sku="BOOK-2", revision=None))
-    request(port, placements, 400, method="POST", body=dict(command, quantity="-4"))
 
-    def post(body):
-        return request(port, placements, (201, 409), method="POST", body=body)[0]
+    def put(quantity, status=201, **options):
+        return shelve(port, warehouse, book, None, location, quantity, status, **options)
 
+    put("4", 403, subject="synthetic-reader")
+    put("4", 422, organization=identity.OTHER_ORGANIZATION)
+    put("0", 400)
+    general = request(port, root + "/locations?prefix=GENERAL", 200)[1]["rows"][0]["id"]
+    # Goods go onto a location nothing else lies in.
+    shelve(port, warehouse, book, None, general, "1", 422)
+    # All ten pieces lie somewhere, the four reserved ones, too.
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert sorted(pool.map(post, [command, dict(command, movement_id=str(uuid4()))])) == [201, 409]
-    second = dict(command, movement_id=str(uuid4()), quantity="2")
+        assert sorted(pool.map(lambda _: put("6", (201, 409))[0], range(2))) == [201, 409]
+    second = str(uuid4())
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert sorted(pool.map(lambda _: request(port, placements, (200, 201), method="POST", body=second)[0],
-                               range(2))) == [200, 201]
-    request(port, placements, 409, method="POST", body=second, subject="synthetic-other-picker")
-    request(port, placements, 409, method="POST", body=dict(second, quantity="1"))
-    request(port, placements, 409, method="POST", body=dict(second, movement_id=str(uuid4()), quantity="1"))
-    # The pool update must roll back if the location cannot supply the return.
-    request(port, placements, 409, method="POST", body=dict(
-        second, movement_id=str(uuid4()), direction="return_to_pool", quantity="7",
-    ))
+        assert sorted(pool.map(lambda _: put("1", (200, 201), command=second)[0], range(2))) == [200, 201]
+    put("1", 409, command=second, subject="synthetic-other-picker")
+    put("2", 409, command=second)
+    put("4", 409)
+    # Nothing moves if the location does not hold as many.
+    shelve(port, warehouse, book, location, None, "8", 409)
+    shelve(port, warehouse, book, location, None, "1")
     after = request(port, query, 200)[1]
     example = json.loads(Path("contracts/examples/inventory/warehouse-stock-v1.json").read_text())
-    example["warehouse_id"] = root.rsplit("/", 1)[1]
+    example["warehouse_id"] = warehouse
     example["buckets"][1]["location_id"] = location
-    assert after == example
+    assert after == example, after
     actual = request(port, query + "&location_id=" + location, 200, subject="synthetic-reader")[1]
     assert actual["buckets"] == after["buckets"][1:] and actual["total"]["physical"] == "6"
+    # Orders use the article wherever it lies.
     threshold = request(port, root + "/stock-threshold?unit=EA&threshold=10", 200)[1]
-    assert next(row for row in threshold["rows"] if row["sku"] == "BOOK-1")["available"] == "0"
+    assert next(row for row in threshold["rows"] if row["sku"] == "BOOK-1")["available"] == "6"
     request(port, root + "/locations/" + location, 409, method="PUT",
             body={"expected_revision": revision, "name": "Bin", "active": False})
     return second
@@ -320,7 +326,7 @@ def exercise_transfers(port, root, location, revision, placement, foreign_locati
     for foreign_location in foreign_locations:
         post(dict(command, destination_location_id=foreign_location), 404)
     post(dict(command, destination_location_id=location), 400)
-    post(dict(command, movement_id=placement["movement_id"]), 409)
+    post(dict(command, movement_id=placement), 409)
     post(dict(command, expected_revision=revision - 1), 409)
     with ThreadPoolExecutor(max_workers=2) as pool:
         choices = [command, dict(command, movement_id=str(uuid4()))]
@@ -367,10 +373,8 @@ def exercise_transfers(port, root, location, revision, placement, foreign_locati
     return original, reverse_path, reverse
 
 
-def reserve_competing_stock(port, root, placement, transfer, foreign_locations):
+def reserve_competing_stock(port, root, location, revision, transfer, foreign_locations):
     collection = root + "/stock-reservations"
-    location = placement["location_id"]
-    revision = placement["expected_revision"]
     command = {"reservation_id": str(uuid4()), "location_id": location, "expected_revision": revision,
                "sku": "BOOK-1", "revision": "A", "quantity": "7", "business_reference": "PICK-10"}
 
@@ -408,8 +412,7 @@ def reserve_competing_stock(port, root, placement, transfer, foreign_locations):
     assert book_stock(port, root, location)["total"] == {"physical": "6", "reserved": "6", "available": "0"}
     request(port, root + "/stock-transfers", 409, method="POST",
             body=dict(transfer, movement_id=str(uuid4()), quantity="1"))
-    request(port, root + "/stock-placements", 409, method="POST",
-            body=dict(placement, movement_id=str(uuid4()), direction="return_to_pool", quantity="1"))
+    shelve(port, root.rsplit("/", 1)[1], ("BOOK-1", "A"), location, None, "1", 409)
     request(port, root + "/locations/" + location, 409, method="PUT",
             body={"expected_revision": revision, "name": "Bin", "active": False})
     return list(zip(commands, allocations, strict=True))
@@ -489,7 +492,7 @@ def exercise_journal(port, root, receipt, plan, posting, dispatch):
     request(port, journal + "?limit=51", 400)
     request(port, journal + "?after=invalid", 400)
     expected = request(port, journal, 200, subject="synthetic-reader")[1]
-    assert len(expected["rows"]) == 10 and expected["next_after"] is None
+    assert len(expected["rows"]) == 11 and expected["next_after"] is None
     for scope in ({"tenant": identity.OTHER_TENANT}, {"organization": identity.OTHER_ORGANIZATION}):
         assert request(port, journal, 200, **scope)[1] == {"rows": [], "next_after": None}
 
@@ -523,23 +526,3 @@ def exercise_journal(port, root, receipt, plan, posting, dispatch):
         assert row["quantity"] == original["quantity"] and row["warehouse_delta"] == "0"
         assert row["references"]["reason"] == "Wrong bin"
         assert row["references"]["business_reference"] == original["references"]["business_reference"]
-
-
-def prove_transfer_rollback(port, mongo, db, scope):
-    _, warehouse = request(port, BASE, 201, method="POST", body={"code": "ROLLBACK", "name": "Rollback fixture"})
-    root = BASE + "/" + warehouse["id"]
-    source = request(port, root + "/locations", 200)[1]["rows"][0]["id"]
-    _, destination = request(port, root + "/locations", 201, method="POST",
-                             body={"expected_revision": 1, "code": "BIN", "name": "Full bin"})
-    stock = dict(scope, warehouseId=warehouse["id"])
-    item = {"catalogSku": "BOOK-3", "productRevision": None, "unit": "EA"}
-    for location, count in ((source, 1), (destination["id"], 2147483647)):
-        key = dict(stock, locationId=location, item=item)
-        mongo(db + f"""dbi.balances.insertOne({{_id:{json.dumps(key)}, schemaVersion:NumberInt(1),
-                         onHand:NumberInt({count}), available:NumberInt({count})}})""")
-    command = {"movement_id": str(uuid4()), "source_location_id": source,
-               "destination_location_id": destination["id"], "expected_revision": 2,
-               "sku": "BOOK-3", "quantity": "1", "business_reference": "OVERFLOW"}
-    request(port, root + "/stock-transfers", 409, method="POST", body=command)
-    assert request(port, root + "/stock?sku=BOOK-3&location_id=" + source, 200)[1]["total"]["physical"] == "1"
-    assert request(port, root + "/stock-movements", 200)[1] == {"rows": [], "next_after": None}

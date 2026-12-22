@@ -224,12 +224,7 @@ async fn relocate_once(
     let pool = &command.pool;
     let (_, warehouse) = stock::scope_of(pool)?;
     let key = store::key(scope, warehouse);
-    let kind = if command.from.is_some() && command.to.is_some() {
-        store::TRANSFER
-    } else {
-        store::PLACEMENT
-    };
-    let id = store::movement_key(&key, kind, command.command_id);
+    let id = store::movement_key(&key, store::PLACEMENT, command.command_id);
     let side = |location: Option<Uuid>| {
         location.map_or_else(|| pool.clone(), |at| stock::located_id(pool, at))
     };

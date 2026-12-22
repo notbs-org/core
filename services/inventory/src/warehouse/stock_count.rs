@@ -422,6 +422,11 @@ async fn reconcile_once(
         .ok_or_else(|| conflict(ConflictCode::StaleSnapshot))?;
     let observed = quantity(&count.observed_physical)
         .ok_or_else(|| Error::custom("Invalid stored observation"))?;
+    // Give the approver the concrete reservation blocker even when the hold
+    // was created after counting. Releasing it still requires a recount.
+    if observed < balance.held {
+        return Err(conflict(ConflictCode::ReservationConflict));
+    }
     if balance.stock_revision != count.snapshot.stock_revision
         || count.expected_physical != balance.physical.to_string()
     {

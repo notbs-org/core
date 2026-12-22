@@ -825,6 +825,8 @@ def main():
                     md.ok(201, "POST", "/v1/units:register", {"code": code}, subject="synthetic-writer")
                 for sku in ("RAW-BAR", "Z-CAP", "CUT-BLANK", "FINISHED-SHAFT", "MASS-ONLY"):
                     article = register(md, sku, sku)
+                    if sku == "Z-CAP":
+                        continue  # Without a unit configuration an article is kept in whole pieces.
                     unit = "KG" if sku == "MASS-ONLY" else "EA"
                     md.ok(201, "POST", f"/v1/articles/{article['id']}/unit-roles",
                           {"expected_revision": 0, "stock": {"unit": unit, "increment": "1"}},

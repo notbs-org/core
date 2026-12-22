@@ -391,7 +391,10 @@ pub(super) async fn gain(
         pieces = pieces
             .checked_add(*quantity)
             .ok_or_else(|| Error::custom(Reject::Conflict))?;
-        if let Some(initial) = stock.put(version.as_ref(), *quantity)? {
+        let adopted = stock
+            .put(version.as_ref(), *quantity)
+            .map_err(|_| Error::custom(Reject::Conflict))?;
+        if let Some(initial) = adopted {
             adopt_holds(db, pool, &initial.document(), session).await?;
         }
     }
@@ -643,11 +646,12 @@ pub(super) struct CountSnapshot {
     pub stock_revision: i32,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CountState {
     pub physical: i32,
+    /// Held here or reserved for orders.
     pub reserved: i32,
+    pub held: i32,
     pub stock_revision: i32,
 }
 
@@ -666,6 +670,7 @@ pub(super) async fn count_state(
         .map(|spot| CountState {
             physical: spot.physical,
             reserved: spot.physical - spot.available,
+            held: spot.held,
             stock_revision: spot.revision,
         }))
 }

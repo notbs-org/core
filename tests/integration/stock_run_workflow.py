@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import identity_fixture as identity
 from inventory_stock_threshold import inventory_http
-from inventory_warehouses import JOURNAL, PLACE, READ, STOCK, WRITE, request
+from inventory_warehouses import JOURNAL, PLACE, READ, STOCK, WRITE, request, shelve
 
 SUPERVISOR = "synthetic-stock-run-supervisor"
 POSTER = "synthetic-stock-run-poster"
@@ -94,7 +94,7 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
     subprocess.run([binary, "provision-warehouse"], env=env, check=True, timeout=30)
     # Created before the first posting: two simultaneous first postings must not race its creation.
     mongo(f'const names = new Mongo({json.dumps(internal)}).getDB("inventory").getCollectionNames();'
-          'for (const name of ["stock_run_postings", "measured_run_postings", "shelf_moves"])'
+          'for (const name of ["stock_run_postings", "measured_run_postings"])'
           '  if (!names.includes(name)) throw Error(name + " is not provisioned");')
     with inventory_http(binary, {**env, "INVENTORY_STOCK_RUN_MANUFACTURING_PEER": f"127.0.0.1:{mfg_port}"},
                         shutdown_signal=signal.SIGTERM) as port:
@@ -106,31 +106,31 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         root = f"/warehouses/{warehouse}"
         location = inv(root + "/locations", 200)[1]["rows"][0]["id"]
         # One Inventory-owned opening-stock fixture. Every subsequent change uses real owner APIs.
-        for sku in ("RAW-BAR", "Z-CAP"):
+        def opened(sku, pieces):
             key = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION,
                        warehouseId=warehouse, catalogSku=sku, productRevision=None, unit="EA")
-            mongo(f'new Mongo({json.dumps(internal)}).getDB("inventory").balances.insertOne('
-                  f'{{_id:{json.dumps(key)}, available:NumberInt(10), onHand:NumberInt(10), schemaVersion:NumberInt(1)}})')
+            mongo(f'new Mongo({json.dumps(internal)}).getDB("inventory").balances.updateOne({{_id:{json.dumps(key)}}},'
+                  f'{{$inc:{{available:NumberInt({pieces}), onHand:NumberInt({pieces})}},'
+                  '$setOnInsert:{schemaVersion:NumberInt(1)}}, {upsert:true})')
 
-        def put_away(sku, quantity):
-            inv(root + "/stock-placements", 201, method="POST", body={
-                "movement_id": str(uuid4()), "location_id": location, "expected_revision": 1,
-                "sku": sku, "revision": None, "direction": "put_away", "quantity": quantity,
-            })
+        opened("RAW-BAR", 10)
+        opened("Z-CAP", 8)
 
         def balance(sku, revision=None):
             query = f'?sku={sku}&location_id={location}' + (f"&revision={revision}" if revision else "")
             return inv(root + "/stock" + query, 200)[1]["total"]
 
-        put_away("RAW-BAR", "10")
-        put_away("Z-CAP", "8")
+        # The bars lie at the run's location, the caps at no recorded one: both are usable.
+        shelve(port, warehouse, ("RAW-BAR", None), None, location, "10", subject=POSTER)
         first, second = str(uuid4()), str(uuid4())
         start = f"/stock-runs/{first}/posting"
         finish = f"/stock-runs/{second}/posting"
         actuals = dict(sku="CUT-BLANK", revision="A", bom_version=blank["version"],
                        warehouse_id=warehouse, location_id=location, unit="EA",
                        planned_output="10", good_output="7", unexplained_shortfall="3",
-                       inputs=[dict(sku=sku, revision=None, quantity="10") for sku in ("Z-CAP", "RAW-BAR")])
+                       # One bar less than planned: what was really used counts.
+                       inputs=[dict(sku=sku, revision=None, quantity=used)
+                               for sku, used in (("Z-CAP", "10"), ("RAW-BAR", "9"))])
         next_stage = dict(actuals, sku="FINISHED-SHAFT", revision="B", bom_version=finished["version"],
                           planned_output="7", unexplained_shortfall="0",
                           inputs=[dict(sku="CUT-BLANK", revision="A", quantity="7")])
@@ -142,6 +142,7 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
                        dict(actuals, sku=mass_only["sku"], bom_version=mass_only["version"]))
         measure_expect(call, "POST", first, 422, dict(actuals, unexplained_shortfall="0"))
         measure_expect(call, "POST", first, 409, dict(actuals, bom_version=blank["version"] + 1))
+        measure_expect(call, "POST", first, 422, dict(actuals, inputs=actuals["inputs"][:1]))
         recorded = measure_expect(call, "POST", first, 201, actuals)
         assert recorded["good_output"] == "7" and recorded["unexplained_shortfall"] == "3"
         assert measure_expect(call, "GET", first, 200) == recorded
@@ -157,13 +158,18 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         inv(start, 403, method="POST", subject=SUPERVISOR)
         inv(start, 403, method="POST", subject=PEER_DENIED)
         inv(start, 400, method="POST", body={"quantity": "70"})
-        inv(start, 409, method="POST")
+        status, short = inv(start, 409, method="POST")
+        assert short["missing"] == [{"sku": "Z-CAP", "revision": None, "needed": "10", "free": "8"}], short
         inv(start, 404)
+        status, _, recent = call("GET", "/v1/manufacturing/stock-runs?limit=2", subject=SUPERVISOR)
+        assert status == 200 and recent["items"] == [recorded_next, recorded], recent
+        status, _, recent = call("GET", "/v1/manufacturing/stock-runs?sku=CUT-BLANK", subject=SUPERVISOR)
+        assert status == 200 and recent["items"] == [recorded], recent
         assert balance("RAW-BAR") == {"physical": "10", "available": "10", "reserved": "0"}
         assert balance("CUT-BLANK", "A") is None
         assert all(row["kind"] != "production-posting" for row in inv(root + "/stock-movements", 200)[1]["rows"])
 
-        put_away("Z-CAP", "2")
+        opened("Z-CAP", 2)
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: inv(start, (200, 201), method="POST"), range(2)))
         assert sorted(status for status, _ in results) == [200, 201]
@@ -176,15 +182,16 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         final = inv(finish, 201, method="POST")[1]
         assert inv(start, 200, method="POST")[1] == posted
         assert inv(finish, 200, method="POST")[1] == final
-        for sku, revision in (("RAW-BAR", None), ("Z-CAP", None), ("CUT-BLANK", "A")):
-            assert balance(sku, revision) == {"physical": "0", "available": "0", "reserved": "0"}
+        assert balance("RAW-BAR") == {"physical": "1", "available": "1", "reserved": "0"}
+        assert balance("CUT-BLANK", "A") == {"physical": "0", "available": "0", "reserved": "0"}
+        assert inv(root + "/stock?sku=Z-CAP", 200)[1]["total"]["physical"] == "0"
         assert balance("FINISHED-SHAFT", "B") == {"physical": "7", "available": "7", "reserved": "0"}
 
         journal = [row for row in inv(root + "/stock-movements", 200)[1]["rows"]
                    if row["kind"] == "production-posting"]
         assert len(journal) == 5
         for posting, expected in (
-            (posted, {("RAW-BAR", None): "-10", ("Z-CAP", None): "-10", ("CUT-BLANK", "A"): "7"}),
+            (posted, {("RAW-BAR", None): "-9", ("Z-CAP", None): "-10", ("CUT-BLANK", "A"): "7"}),
             (final, {("CUT-BLANK", "A"): "-7", ("FINISHED-SHAFT", "B"): "7"}),
         ):
             assert {(x["sku"], x["revision"]): x["quantity"] for x in posting["movements"]} == expected

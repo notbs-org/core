@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import identity_fixture as identity
 from inventory_stock_threshold import inventory_http
-from inventory_warehouses import BASE, JOURNAL, PLACE, RESERVE, SETTLE, STOCK, TRANSFER, WRITE, request
+from inventory_warehouses import BASE, JOURNAL, PLACE, RESERVE, SETTLE, STOCK, TRANSFER, WRITE, request, shelve
 
 COUNT_READ = "inventory.warehouse-stock.count.read"
 RECORD = "inventory.warehouse-stock.count.record"
@@ -80,26 +80,24 @@ def prove_stock_counts(inventory, env, mongo, db):
             other_bin = second["id"]
             key = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION, warehouseId=warehouse)
             pool = dict(key, catalogSku="COUNT-1", productRevision="A", unit="EA")
-            # Existing located balances have no stockRevision. Use actual putaway
-            # for the 20 -> 18 example and historical rows for upgrade/race cases.
-            historical = [
-                {"_id": dict(key, locationId=location, item=dict(catalogSku=sku, productRevision=None, unit="EA"))}
-                for sku in ("RESERVED", "TRANSFER", "LEGACY")
-            ]
+            skus = ("COUNT-1", "RESERVED", "TRANSFER", "LEGACY")
+            pools = [{"_id": dict(pool, catalogSku=sku, productRevision="A" if sku == "COUNT-1" else None)}
+                     for sku in skus]
             mongo(db + f"""
-                for (const row of {json.dumps([{"_id": pool}, *historical])}) {{
+                for (const row of {json.dumps(pools)}) {{
                     dbi.balances.insertOne({{...row, available:NumberInt(20), onHand:NumberInt(20),
                                            schemaVersion:NumberInt(1)}});
                 }}
             """)
-            putaway = {"movement_id": new_id(), "location_id": location, "expected_revision": layout_revision,
-                       "sku": "COUNT-1", "revision": "A", "direction": "put_away", "quantity": "20"}
-            request(port, root + "/stock-placements", 201, method="POST", body=putaway)
+            putaway = new_id()
+            shelve(port, warehouse, ("COUNT-1", "A"), None, location, "20", command=putaway)
+            for sku in skus[1:]:
+                shelve(port, warehouse, (sku, None), None, location, "20")
             main, adjustment, movement = exercise_count(port, root, location, putaway, supervisor)
             exercise_stale(port, root, location, other_bin, layout_revision)
             exercise_competing_stock(port, root, location, other_bin, layout_revision)
             old = stock(port, root, location, sku="LEGACY")
-            assert old["count_snapshot"]["stock_revision"] == 0
+            assert old["count_snapshot"]["stock_revision"] == 1
             zero = observation(old, "0")
             assert record(port, root, zero)["variance"] == "-20"
             zero_movement = reconcile(port, root, zero, adjustment_request(), 201)[1]
@@ -123,7 +121,7 @@ def prove_stock_counts(inventory, env, mongo, db):
             exercise_list(port, root, main)
             # Existing readers still see the original journal profile.
             rows = request(port, root + "/stock-movements", 200)[1]["rows"]
-            assert any(row["references"].get("movement_id") == putaway["movement_id"] for row in rows)
+            assert any(row["references"].get("movement_id") == putaway for row in rows)
             assert not any(row["kind"] == "stock-count-adjustment" for row in rows)
         mongo(db + f"""
             const adjustment = {json.dumps(dict(key, kind="stock-count-adjustment"))};
@@ -198,7 +196,7 @@ def exercise_count(port, root, location, putaway, supervisor):
     assert record(port, root, count | {"observed_physical": "17"}, 409)["code"] == "replay_conflict"
     reconcile(port, root, count, adjustment, 403, subject="synthetic-writer")
     reconcile(port, root, count, adjustment, 403, organization=identity.OTHER_ORGANIZATION)
-    assert reconcile(port, root, count, adjustment | {"movement_id": putaway["movement_id"]}, 409)[1] == {
+    assert reconcile(port, root, count, adjustment | {"movement_id": putaway}, 409)[1] == {
         "code": "replay_conflict",
     }
     results = compete(*(lambda: reconcile(port, root, count, adjustment, (200, 201)) for _ in range(2)))
@@ -212,8 +210,8 @@ def exercise_count(port, root, location, putaway, supervisor):
     assert reconcile(port, root, count, adjustment | {"reason": "Changed posting reason"}, 409)[1]["code"] == (
         "replay_conflict"
     )
-    request(port, root + "/stock-placements", 409, method="POST",
-            body=putaway | {"movement_id": adjustment["movement_id"]})
+    shelve(port, root.rsplit("/", 1)[1], ("COUNT-1", "A"), location, None, "1", 409,
+           command=adjustment["movement_id"])
     return count, adjustment, movement
 
 

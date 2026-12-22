@@ -197,6 +197,8 @@ fn pipeline(
         Some(Placement::Pool) => select.insert("_loc", Bson::Null),
         None => None,
     };
+    // An empty rest is no place that ran empty.
+    base.insert("unshelved.onHand", doc! {"$ne": 0});
     if !filter.include_empty {
         select.insert("$nor", vec![doc! {"onHand": 0, "available": 0}]);
     }

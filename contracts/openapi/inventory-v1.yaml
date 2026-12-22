@@ -27,9 +27,12 @@ paths:
         Requires inventory.stock-run.read and inventory.stock-run.post. Send an empty body.
         On first posting Inventory reads immutable Manufacturing completion under the same caller and
         scope, so manufacturing.stock-run.read is independently required by that owner. The pinned
-        warehouse and bin must be active. Debit measured input from free physical stock in that bin
-        and credit only measured good output as free stock in the same bin. Quantities are whole EA;
-        there is no reservation, replenishment, variance movement or valuation. All balances, movement
+        warehouse and bin must be active. Takes the measured inputs from the free pieces in that
+        bin, then from those of the warehouse that lie at no recorded location, and puts the measured
+        good output into the same bin. Pieces reserved for orders are never taken. Finished pieces go to
+        waiting order lines first, as received goods do; an order line that names the article without a
+        revision takes pieces of any built revision. Quantities are whole EA; there is no replenishment,
+        variance movement or valuation. All balances, movement
         rows and the posting commit together. One posting per scoped run ID. After commit the same
         Inventory actor can replay without contacting Manufacturing. If stock was insufficient, the
         unchanged completion can be tried again once sufficient real stock is available.
@@ -40,7 +43,13 @@ paths:
         '401': { description: Missing or invalid access token }
         '403': { description: Required Inventory or Manufacturing permission denied }
         '404': { description: 'No scoped Manufacturing completion, warehouse or bin' }
-        '409': { description: 'Insufficient free stock, inactive position, incompatible stock representation, or a different actor already posted the run' }
+        '409':
+          description: >
+            Inactive position, incompatible stock representation, or a different actor already posted
+            the run. With too few free parts (type inventory-inputs-short) `missing` names each one.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/StockRunInputsShort' }
         '408': { description: Request body did not finish in time }
         '503': { description: 'Manufacturing peer, storage or confirmed outcome unavailable; read by run ID or retry' }
   /v1/inventory/kanban/replenishment-points/{point_id}:
@@ -186,171 +195,6 @@ paths:
         '413': { description: Command exceeds the body limit. }
         '415': { description: Unsupported media type. }
         '503': { description: Fulfillment outcome unavailable; read the request or retry exactly. }
-  /v1/inventory/order-admissions/{order_id}/{line_id}:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - { in: path, name: order_id, required: true, schema: { type: string, format: uuid } }
-      - { in: path, name: line_id, required: true, schema: { type: string, format: uuid } }
-    put:
-      operationId: admitConfirmedOrderLineToWarehouse
-      description: >
-        Requires inventory.warehouse-stock.reserve and a successful scoped Sales order read
-        under the caller's identity for new admissions. Admit one confirmed whole-EA line
-        without preview shipment terms to one active warehouse at the specified revision.
-        Inventory commits available stock at active locations in ascending location code
-        order, then records the exact shortage. No stock is moved, received or shipped.
-        The line is the command key: the original actor's identical retry returns the
-        original result. A different actor, destination or revision, or a prior legacy
-        reservation, conflicts. Later stock receipts do not amend this result.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/AdmitOrderWarehouse' }
-      responses:
-        '200': { $ref: '#/components/responses/OrderAdmission' }
-        '201': { $ref: '#/components/responses/OrderAdmission' }
-        '400': { description: 'Invalid scope, identifier or command.' }
-        '401': { description: Missing or invalid bearer token. }
-        '403': { description: Missing Inventory or Sales permission in the verified scope. }
-        '404': { description: 'Unknown scoped order, line or warehouse.' }
-        '409': { description: 'Stale or ineligible order or warehouse, incompatible stock, or conflicting admission.' }
-        '413': { description: Command exceeds the body limit. }
-        '415': { description: Unsupported media type. }
-        '503': { description: Sales evidence or confirmed storage outcome unavailable; read or retry exactly. }
-    get:
-      operationId: getOrderWarehouseAdmission
-      description: Requires inventory.reservation.read. Returns the immutable original admission and its recorded commitments in the verified scope.
-      responses:
-        '200': { $ref: '#/components/responses/OrderAdmission' }
-        '400': { description: Invalid scope or identifier. }
-        '401': { description: Missing or invalid bearer token. }
-        '403': { description: Missing permission in the verified scope. }
-        '404': { description: No located admission for this line in the verified scope. }
-        '503': { description: Storage unavailable. }
-  /v1/inventory/order-admissions/{order_id}/{line_id}/settlement:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - { in: path, name: order_id, required: true, schema: { type: string, format: uuid } }
-      - { in: path, name: line_id, required: true, schema: { type: string, format: uuid } }
-    get:
-      operationId: getOrderWarehouseSettlement
-      description: >
-        Requires inventory.reservation.read. Returns the original admission, current layout revision,
-        and the terminal settlement, if any, from one scoped snapshot. A null settlement means open,
-        including a line with an original allocation of zero.
-      responses:
-        '200':
-          description: Scoped commitment lifecycle
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [admission, current_warehouse_revision, settlement]
-                properties:
-                  admission: { $ref: '#/components/responses/OrderAdmission/content/application~1json/schema' }
-                  current_warehouse_revision: { $ref: '#/components/schemas/LayoutRevision' }
-                  settlement:
-                    oneOf:
-                      - { $ref: '#/components/schemas/OrderWarehouseSettlement' }
-                      - { type: 'null' }
-        '400': { description: Invalid scope or identifier. }
-        '401': { description: Missing or invalid bearer token. }
-        '403': { description: Missing permission in the verified scope. }
-        '404': { description: No scoped commitment for this line. }
-        '409': { description: The legacy reservation owns the line. Use its original reservation workflow. }
-        '503': { description: Storage unavailable or inconsistent. }
-    put:
-      operationId: settleOrderWarehouseCommitment
-      description: >
-        Requires inventory.warehouse-stock.settle and the opt-in Sales admission configuration.
-        Records one terminal Inventory decision for the verified admission. Review the current layout
-        revision and echo the admission's owner reference and exact ordered commitments. Release frees
-        every held piece in its original bin, including closing a zero allocation. Consume requires
-        a positive allocation and posts precisely those pieces as Inventory stock outflow. A shortage
-        stays in the original evidence; no Sales shipment, cancellation or Manufacturing posting
-        is created. After commit only the same verified actor and exact intent can replay the result.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/SettleOrderWarehouseCommitment' }
-      responses:
-        '200': { $ref: '#/components/responses/OrderWarehouseSettlement' }
-        '201': { $ref: '#/components/responses/OrderWarehouseSettlement' }
-        '400': { description: 'Invalid scope, identifier or command.' }
-        '401': { description: Missing or invalid bearer token. }
-        '403': { description: Missing permission in the verified scope. }
-        '404': { description: No scoped commitment for this line. }
-        '409': { description: 'Legacy claim, stale layout, changed references or quantities, zero consumption, or conflicting terminal command.' }
-        '413': { description: Command exceeds the body limit. }
-        '415': { description: JSON content type required. }
-        '503': { description: Settlement not enabled or storage outcome unavailable. Read status or retry exactly. }
-  /v1/inventory/order-admissions/{order_id}/{line_id}/fulfillment:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - { in: path, name: order_id, required: true, schema: { type: string, format: uuid } }
-      - { in: path, name: line_id, required: true, schema: { type: string, format: uuid } }
-    put:
-      operationId: admitPartialOrderWarehouse
-      description: Requires inventory.warehouse-stock.reserve and a successful scoped Sales read of the confirmed partial-delivery line for first admission. Holds available stock in active bins in location-code order. The order and line key is shared with the existing reservation workflows. Within seven days the original authorized actor's identical retry returns the original admission.
-      externalDocs: { url: ../partial-fulfillment-reference.md }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/AdmitOrderWarehouse' }
-      responses:
-        '200': { $ref: '#/components/responses/OrderAdmission' }
-        '201': { $ref: '#/components/responses/OrderAdmission' }
-        '409': { description: 'Ineligible line, stale revision, competing claim, changed intent or expired replay.' }
-        default: { $ref: '#/components/responses/PartialFulfillmentFailure' }
-    get:
-      operationId: getPartialOrderWarehouse
-      description: Requires inventory.reservation.read. Reads the immutable admission, current layout revision and current fulfillment position from one scoped snapshot.
-      responses:
-        '200':
-          description: The admitted line and its current fulfillment position.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [admission, current_warehouse_revision, position]
-                properties:
-                  admission: { $ref: '#/components/responses/OrderAdmission/content/application~1json/schema' }
-                  current_warehouse_revision: { $ref: '#/components/schemas/LayoutRevision' }
-                  position: { $ref: '#/components/schemas/PartialFulfillmentPosition' }
-        '409': { description: The line belongs to an existing non-partial reservation workflow. }
-        default: { $ref: '#/components/responses/PartialFulfillmentFailure' }
-  /v1/inventory/order-admissions/{order_id}/{line_id}/fulfillment/{command_id}:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - { in: path, name: order_id, required: true, schema: { type: string, format: uuid } }
-      - { in: path, name: line_id, required: true, schema: { type: string, format: uuid } }
-      - { in: path, name: command_id, required: true, schema: { type: string, format: uuid } }
-    put:
-      operationId: applyPartialOrderFulfillment
-      description: Requires inventory.warehouse-stock.reserve for allocate or inventory.warehouse-stock.settle for dispatch. Allocate holds available free stock up to the open shortage; dispatch posts exactly the requested quantity from this line's existing holds. The successful action, per-bin deltas and new position commit together. Within seven days the same authorized actor's exact replay returns the immutable posting, even if the line has moved on.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/PartialFulfillmentCommand' }
-      responses:
-        '200': { $ref: '#/components/responses/PartialFulfillmentEntry' }
-        '201': { $ref: '#/components/responses/PartialFulfillmentEntry' }
-        '409': { description: 'Stale layout or position, unavailable holds or free stock, incompatible claim, changed intent or expired replay.' }
-        default: { $ref: '#/components/responses/PartialFulfillmentFailure' }
-    get:
-      operationId: getPartialOrderFulfillmentEntry
-      description: Requires inventory.reservation.read. Recovers immutable posting evidence by the scoped line and command IDs, including beyond the command replay window.
-      responses:
-        '200': { $ref: '#/components/responses/PartialFulfillmentEntry' }
-        default: { $ref: '#/components/responses/PartialFulfillmentFailure' }
   /v1/inventory/warehouses:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -562,7 +406,8 @@ paths:
       description: >
         Requires inventory.warehouse-stock.read. Returns whole-EA balance evidence for one exact
         catalog identity in a majority-committed snapshot. Omitting revision selects the unrevisioned
-        identity. Omitting location_id includes the whole warehouse, including the unlocated pool.
+        identity. Omitting location_id includes the whole warehouse: each location with
+        pieces and the rest that lies at no recorded location.
         Selecting a location returns direct evidence for that location, excluding descendants.
         An active, explicitly selected location with a recorded balance also returns count_snapshot.
       parameters:
@@ -595,9 +440,9 @@ paths:
         Requires inventory.warehouse-stock.directory.read. Lists whole-EA stock buckets across all
         warehouses of the verified scope in one committed snapshot, one row per warehouse, location
         and catalog identity (SKU and revision). Rows carry the warehouse and location codes, names
-        and the root-to-leaf location path, so a page needs no further requests. Unlocated legacy
-        pool stock has a null location_id; its physical and reserved counts are null when no physical
-        count was ever recorded. Buckets with no physical and no available stock are hidden unless
+        and the root-to-leaf location path, so a page needs no further requests. Pieces at no recorded
+        location have a row with a null location_id; its physical and reserved counts are null when no
+        physical count was ever recorded. The rows of an article add up to its stock in the warehouse. Buckets with no physical and no available stock are hidden unless
         include_empty is true. The default order is article (SKU, revision, warehouse, location).
         Pages are keyset based: next_after is bound to the same sort and order, so concurrent
         movements neither duplicate nor skip a row that was already stable.
@@ -643,34 +488,6 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing scoped grant }
         '503': { description: Storage or indexes unavailable or a balance is unsupported or inconsistent }
-  /v1/inventory/warehouses/{warehouse_id}/stock-placements:
-    parameters:
-      - $ref: '#/components/parameters/ReceiptTenant'
-      - $ref: '#/components/parameters/ReceiptOrganization'
-      - $ref: '#/components/parameters/WarehouseId'
-    post:
-      operationId: placeWarehouseStock
-      description: >
-        Requires inventory.warehouse-stock.place. Moves verified free physical whole-EA stock
-        within this warehouse between the original unlocated pool and one active location.
-        Does not change total physical stock, existing holds or expected receipts.
-        Retry with the identical command, movement UUID, verified actor and scope.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/PlaceWarehouseStock' }
-      responses:
-        '200': { $ref: '#/components/responses/StockPlacement' }
-        '201': { $ref: '#/components/responses/StockPlacement' }
-        '400': { description: Invalid scope or command }
-        '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing scoped grant }
-        '404': { description: No such warehouse layout or location in this scope }
-        '409': { description: 'Changed replay, stale revision, inactive destination, or missing or insufficient verified free stock' }
-        '413': { description: Body exceeds 1024 bytes }
-        '415': { description: JSON content type required }
-        '503': { description: Storage unavailable or balance evidence unsupported or inconsistent; retry the identical intent }
   /v1/inventory/warehouses/{warehouse_id}/stock-movements:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -791,7 +608,7 @@ paths:
       description: >
         Requires inventory.warehouse-stock.count.reconcile. Posts one signed physical adjustment
         for the immutable count, at its recorded expected revisions. Preserves active holds and
-        does not affect the pool, valuation or expected receipts. No posting for a matching count.
+        does not affect valuation or expected receipts. Found pieces go to waiting order lines first. No posting for a matching count.
         Retry with the identical movement UUID, reason, verified actor and scope. A stale snapshot
         requires a new count; a reservation conflict preserves the holds and original observation.
       requestBody:
@@ -823,9 +640,9 @@ paths:
         locations belong to the path warehouse. With destination_warehouse_id and
         destination_expected_revision the destination location belongs to that other warehouse of
         the same scope, and both warehouses are written in one atomic transaction: the source
-        warehouse records an issue and the destination warehouse a receipt. Does not change the
-        legacy pool, holds, expected receipts, ownership or valuation, and never moves reserved
-        stock. Use the reviewed layout revisions and retry an uncertain outcome with the same
+        warehouse records an issue and the destination warehouse a receipt. Does not change
+        holds, expected receipts, ownership or valuation. Within a warehouse, reservations of orders
+        stay with the article wherever it lies; between warehouses only free stock moves. Use the reviewed layout revisions and retry an uncertain outcome with the same
         UUID, payload, actor and scope. The UUID is reserved in both participating warehouses.
         For transfers between warehouses, both exact bin stock revisions advance and both journals
         link to one immutable posting with the before and after balances. A transfer between
@@ -914,7 +731,8 @@ paths:
         Requires inventory.warehouse-stock.reserve. Holds up to the requested whole EA of
         one exact catalog item in one explicitly selected active location, at the reviewed
         layout revision. An empty or insufficient bin records the exact shortage with no
-        fallback to other locations, the legacy pool or expected receipts. The allocation
+        fallback to other locations or expected receipts. Held pieces are not available to orders
+        or production. The allocation
         result is immutable, including on replay after settlement or layout edits.
       requestBody:
         required: true
@@ -1262,7 +1080,9 @@ paths:
         Requires inventory.warehouse-stock.place and a person or agent actor. Shelves say where
         the physical stock of an article lies in its warehouse; they are the active locations of
         the warehouse layout. Moves whole pieces from one shelf (or from those on no shelf) onto
-        another (or off the shelves). Physical, reserved and available stock do not change.
+        another (or off the shelves). Physical, reserved and available stock do not change; the
+        journal keeps the move. What lies on a shelf is usable everywhere: for orders, production,
+        transfers, replenishment and counts.
         Fewer pieces on the source is a conflict (409, inventory-shelf-short) that names what
         lies there; an unknown or inactive shelf is refused (422, inventory-unknown-shelf). A
         retry with the same command_id and facts returns the shelves (200) without moving again;
@@ -1934,13 +1754,6 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/StockRunPosting' }
-    PartialFulfillmentEntry:
-      description: Immutable scoped allocation or dispatch journal entry with the resulting line position at commit.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/PartialFulfillmentEntry' }
-    PartialFulfillmentFailure:
-      description: Invalid request (400), identity or permission denied (401 or 403), no matching scoped record (404), body too large (413), wrong media type (415), or storage or owner unavailable (503).
     KanbanPoint:
       description: Current scoped Kanban replenishment point
       headers:
@@ -1982,40 +1795,6 @@ components:
               code:
                 type: string
                 enum: [stale_snapshot, reservation_conflict, replay_conflict, inactive_position, no_discrepancy]
-    OrderWarehouseSettlement:
-      description: Immutable Inventory settlement (201 on first commit, 200 on exact replay).
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/OrderWarehouseSettlement' }
-    OrderAdmission:
-      description: Immutable scoped admission, including the owner-confirmed line and original stock commitment.
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [order_id, line_id, order_revision, confirmation_event_id, warehouse_id, warehouse_revision, sku, product_revision, unit, requested, allocated, shortage, commitments]
-            properties:
-              order_id: { type: string, format: uuid }
-              line_id: { type: string, format: uuid }
-              order_revision: { type: integer, const: 2 }
-              confirmation_event_id: { type: string, format: uuid }
-              warehouse_id: { type: string, format: uuid }
-              warehouse_revision: { type: integer, minimum: 1 }
-              sku: { type: string }
-              product_revision: { type: string }
-              unit: { const: EA }
-              requested: { type: string, pattern: '^(?:[1-9][0-9]{0,2}|1000)$' }
-              allocated: { type: string, pattern: '^(?:0|[1-9][0-9]{0,2}|1000)$' }
-              shortage: { type: string, pattern: '^(?:0|[1-9][0-9]{0,2}|1000)$' }
-              commitments:
-                type: array
-                maxItems: 256
-                items:
-                  type: object
-                  required: [location_id, quantity]
-                  properties:
-                    location_id: { type: string, format: uuid }
-                    quantity: { type: string, pattern: '^(?:[1-9][0-9]{0,2}|1000)$' }
     WarehouseDetails:
       description: Scoped warehouse configuration
       headers:
@@ -2763,62 +2542,6 @@ components:
                 type: string
                 pattern: '^-?([1-9][0-9]{0,5}|1000000)(?![\s\S])'
                 description: Signed physical delta; negative for input and positive for good output.
-    AdmitOrderWarehouse:
-      type: object
-      additionalProperties: false
-      required: [warehouse_id, expected_warehouse_revision, expected_order_revision]
-      properties:
-        warehouse_id: { type: string, format: uuid }
-        expected_warehouse_revision: { type: integer, minimum: 1, maximum: 2147483647 }
-        expected_order_revision: { type: integer, minimum: 1, maximum: 4294967295 }
-    PartialFulfillmentPosition:
-      type: object
-      description: Whole EA. Ordered pieces equal shipped plus held plus backordered. Revision starts at 1 on admission and advances once per posting.
-      required: [revision, shipped, held, backordered, commitments]
-      properties:
-        revision: { $ref: '#/components/schemas/LayoutRevision' }
-        shipped: { $ref: '#/components/schemas/FulfillmentPieces' }
-        held: { $ref: '#/components/schemas/FulfillmentPieces' }
-        backordered: { $ref: '#/components/schemas/FulfillmentPieces' }
-        commitments: { $ref: '#/components/schemas/SettleOrderWarehouseCommitment/properties/commitments' }
-    FulfillmentPieces: { type: string, pattern: '^(?:0|[1-9][0-9]{0,2}|1000)(?![\s\S])' }
-    FulfillmentDelta: { type: string, pattern: '^(?:0|-?(?:[1-9][0-9]{0,2}|1000))(?![\s\S])' }
-    PartialFulfillmentCommand:
-      type: object
-      additionalProperties: false
-      required: [action, expected_revision, expected_warehouse_revision]
-      properties:
-        action: { enum: [allocate, dispatch] }
-        expected_revision: { $ref: '#/components/schemas/LayoutRevision' }
-        expected_warehouse_revision: { $ref: '#/components/schemas/LayoutRevision' }
-        pieces: { type: string, pattern: '^(?:[1-9][0-9]{0,2}|1000)(?![\s\S])' }
-      if:
-        properties:
-          action: { const: dispatch }
-      then: { required: [pieces] }
-      else:
-        not: { required: [pieces] }
-    PartialFulfillmentEntry:
-      type: object
-      required: [command_id, actor, recorded_at, intent, position, effects]
-      properties:
-        command_id: { type: string, format: uuid }
-        actor: { type: string, format: uuid }
-        recorded_at: { type: string, format: date-time }
-        intent: { $ref: '#/components/schemas/PartialFulfillmentCommand' }
-        position: { $ref: '#/components/schemas/PartialFulfillmentPosition' }
-        effects:
-          type: array
-          minItems: 1
-          maxItems: 256
-          items:
-            type: object
-            required: [location_id, physical_delta, held_delta, free_delta]
-            properties:
-              location_id: { type: string, format: uuid }
-              physical_delta: { $ref: '#/components/schemas/FulfillmentDelta' }
-              held_delta: { $ref: '#/components/schemas/FulfillmentDelta' }
-              free_delta: { $ref: '#/components/schemas/FulfillmentDelta' }
     KanbanBin:
       type: object
       additionalProperties: false
@@ -2914,47 +2637,6 @@ components:
       else:
         properties:
           completion: { type: 'null' }
-    SettleOrderWarehouseCommitment:
-      type: object
-      additionalProperties: false
-      required: [action, reason, warehouse_id, expected_warehouse_revision, expected_order_revision, confirmation_event_id, commitments]
-      properties:
-        action: { type: string, enum: [release, consume] }
-        reason: { type: string, minLength: 1, maxLength: 120 }
-        warehouse_id: { type: string, format: uuid }
-        expected_warehouse_revision: { $ref: '#/components/schemas/LayoutRevision' }
-        expected_order_revision: { type: integer, minimum: 1, maximum: 4294967295 }
-        confirmation_event_id: { type: string, format: uuid }
-        commitments:
-          type: array
-          maxItems: 256
-          items:
-            type: object
-            additionalProperties: false
-            required: [location_id, quantity]
-            properties:
-              location_id: { type: string, format: uuid }
-              quantity: { type: string, pattern: '^(?:[1-9][0-9]{0,2}|1000)$' }
-    OrderWarehouseSettlement:
-      type: object
-      required: [intent, actor, recorded_at, quantity, physical_delta, effects]
-      properties:
-        intent: { $ref: '#/components/schemas/SettleOrderWarehouseCommitment' }
-        actor: { type: string, format: uuid }
-        recorded_at: { type: string, format: date-time }
-        quantity: { type: string, pattern: '^(?:0|[1-9][0-9]{0,2}|1000)$' }
-        physical_delta: { type: string, pattern: '^(?:0|-(?:[1-9][0-9]{0,2}|1000))$' }
-        effects:
-          type: array
-          maxItems: 256
-          items:
-            type: object
-            required: [location_id, physical_delta, held_delta, free_delta]
-            properties:
-              location_id: { type: string, format: uuid }
-              physical_delta: { type: string, pattern: '^(?:0|-(?:[1-9][0-9]{0,2}|1000))$' }
-              held_delta: { type: string, pattern: '^-(?:[1-9][0-9]{0,2}|1000)$' }
-              free_delta: { type: string, pattern: '^(?:0|[1-9][0-9]{0,2}|1000)$' }
     WarehouseCode:
       type: string
       pattern: '^[A-Z0-9][A-Z0-9_-]{0,31}(?![\s\S])'
@@ -3071,8 +2753,25 @@ components:
             - { type: 'null' }
             - { $ref: '#/components/schemas/WarehouseStockQuantity' }
         available:
-          description: Unreserved physical or legacy free stock. Placed stock is not eligible for the legacy allocation pool.
+          description: Pieces nobody has reserved. Reservations of orders name no location; they count first on the rest at no location, then on the locations in code order.
           $ref: '#/components/schemas/WarehouseStockQuantity'
+    StockRunInputsShort:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { const: 409 }
+        detail: { type: string }
+        missing:
+          type: array
+          items:
+            type: object
+            required: [sku, revision, needed, free]
+            properties:
+              sku: { $ref: '#/components/schemas/ExecutionSku' }
+              revision: { $ref: '#/components/schemas/NullableStockRevision' }
+              needed: { $ref: '#/components/schemas/StockCount' }
+              free: { $ref: '#/components/schemas/StockCount' }
     WarehouseStock:
       type: object
       required: [warehouse_id, location_id, sku, revision, unit, total, buckets]
@@ -3091,14 +2790,14 @@ components:
         buckets:
           type: array
           maxItems: 257
-          description: Unlocated pool first if observed, followed by observed locations ascending by UUID.
+          description: The rest at no recorded location first, followed by the locations ascending by UUID.
           items:
             allOf:
               - $ref: '#/components/schemas/WarehouseStockQuantities'
               - type: object
                 required: [location_id]
                 properties:
-                  location_id: { $ref: '#/components/schemas/NullableLocationId', description: Null denotes the unlocated pool. }
+                  location_id: { $ref: '#/components/schemas/NullableLocationId', description: Null denotes the rest at no recorded location. }
     WarehouseStockCountSnapshot:
       type: object
       additionalProperties: false
@@ -3203,18 +2902,6 @@ components:
       oneOf:
         - { type: 'null' }
         - { $ref: '#/components/schemas/ExecutionRevision' }
-    PlaceWarehouseStock:
-      type: object
-      additionalProperties: false
-      required: [movement_id, location_id, expected_revision, sku, direction, quantity]
-      properties:
-        movement_id: { $ref: '#/components/schemas/CanonicalId', description: Client-generated UUID; retain unchanged for retry. }
-        location_id: { $ref: '#/components/schemas/CanonicalId' }
-        expected_revision: { $ref: '#/components/schemas/LayoutRevision' }
-        sku: { $ref: '#/components/schemas/ExecutionSku' }
-        revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        direction: { type: string, enum: [put_away, return_to_pool] }
-        quantity: { $ref: '#/components/schemas/ExecutionPieces' }
     StockMovementCursor:
       type: string
       minLength: 10
@@ -3319,7 +3006,7 @@ components:
     StockMovementEndpoint:
       description: >
         Null means no warehouse endpoint is recorded on this side; a null location_id denotes the
-        unlocated pool. warehouse_id is present only when stock crossed between warehouses.
+        rest at no recorded location. warehouse_id is present only when stock crossed between warehouses.
       oneOf:
         - { type: 'null' }
         - type: object
@@ -3365,7 +3052,7 @@ components:
         unit: { const: EA }
         physical:
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/StockCount' }]
-          description: Null for legacy pool stock without a recorded physical count.
+          description: Null for stock without a recorded physical count.
         reserved:
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/StockCount' }]
         available: { $ref: '#/components/schemas/StockCount' }
@@ -3596,7 +3283,6 @@ components:
         ordered: { description: 'What the line ordered: requested plus shipped.', type: string, pattern: '^(?:0|[1-9][0-9]{0,3})(?![\s\S])' }
         shipped: { description: 'What has shipped for the line so far.', type: string, pattern: '^(?:0|[1-9][0-9]{0,3})(?![\s\S])' }
         source_event_id: { type: string, format: uuid }
-    PlanQuantity: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
     Id: { $ref: '#/components/schemas/CanonicalId' }
     KgQuantity: { $ref: './manufacturing-v1.yaml#/components/schemas/KgQuantity' }
     Posting:

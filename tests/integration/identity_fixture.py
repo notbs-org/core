@@ -218,6 +218,14 @@ def initialize():
                 PURCHASE_READ, PURCHASE_DRAFT_WRITE, PURCHASE_ISSUE, CONFIRMATION_WRITE, PURCHASE_PRICE,
             ]},
         ]},
+        # Runs the workshop alone: sees what a build needs and orders it.
+        "synthetic-workshop": {"actor_id": "b7e0c1d4-52f3-4a68-9b1d-7c3e5f8a2d16", "grants": [
+            {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
+                "inventory.reservation.read", "master-data.article.read", "master-data.partner.read",
+                "manufacturing.plan.read", "manufacturing.assembly-order.read",
+                PURCHASE_READ, PURCHASE_DRAFT_WRITE, PURCHASE_PRICE,
+            ]},
+        ]},
         # Books goods received against issued purchase orders and sees where they went.
         "synthetic-goods-receiver": {"actor_id": "3c9e4f1a-7b25-4d08-8e6a-92f1b0d4c5e7", "grants": [
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
@@ -301,11 +309,6 @@ def initialize():
                 for tenant, organization in ((TENANT, ORGANIZATION), (TENANT, OTHER_ORGANIZATION),
                                              (OTHER_TENANT, ORGANIZATION))
             ],
-        },
-        "synthetic-admission-no-sales": {
-            "actor_id": "676a2371-a3e0-4067-a989-f59c6a9c047d",
-            "grants": [{"tenant_id": TENANT, "organization_id": ORGANIZATION,
-                        "permissions": ["inventory.warehouse-stock.reserve"]}],
         },
         "synthetic-version-preparer": {
             "actor_id": "aa730647-4660-4951-8f0d-e8cd5eb32d1d",

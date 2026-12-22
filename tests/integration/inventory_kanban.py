@@ -10,7 +10,7 @@ from uuid import uuid4
 import identity_fixture as identity
 from inventory_stock_counts import compete, quantities
 from inventory_stock_threshold import inventory_http
-from inventory_warehouses import BASE, JOURNAL, PLACE, RESERVE, SETTLE, STOCK, WRITE, request
+from inventory_warehouses import BASE, JOURNAL, PLACE, RESERVE, SETTLE, STOCK, WRITE, request, shelve
 
 POINTS = "/kanban/replenishment-points"
 REQUESTS = "/kanban/requests"
@@ -138,10 +138,7 @@ def seed_stock(port, source, mongo, db):
         ]);
     """)
     for revision, quantity in ((REVISION, "1800"), ("B", "20")):
-        request(port, root(source) + "/stock-placements", 201, method="POST", body={
-            "movement_id": new_id(), "location_id": source["location_id"], "expected_revision": 3,
-            "sku": SKU, "revision": revision, "direction": "put_away", "quantity": quantity,
-        })
+        shelve(port, source["warehouse_id"], (SKU, revision), None, source["location_id"], quantity)
 
 
 def hold(port, source, quantity):
@@ -280,12 +277,18 @@ def assert_journal(port, result, fulfiller):
 
 
 def assert_rollback(port, terms, mongo, db):
+    # The other warehouse cannot take one more piece: the source must not lose any.
     source, destination = terms["source"], terms["destination"]
-    key = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION,
-               warehouseId=destination["warehouse_id"], locationId=destination["location_id"],
-               item=dict(catalogSku=SKU, productRevision="B", unit="EA"))
-    mongo(db + f"""dbi.balances.insertOne({{_id:{json.dumps(key)}, schemaVersion:1,
-                      onHand:NumberInt(2147483647), available:NumberInt(2147483647)}});""")
+    scope = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION,
+                 warehouseId=destination["warehouse_id"])
+    item = dict(catalogSku=SKU, productRevision="B", unit="EA")
+    located = dict(scope, locationId=destination["location_id"], item=item)
+    mongo(db + f"""
+        const full = {{onHand:NumberInt(2147483647), available:NumberInt(2147483647)}}, none = NumberInt(0);
+        dbi.balances.insertOne({{_id:{json.dumps(located)}, ...full, held:none, stockRevision:none,
+                                 schemaVersion:NumberInt(2)}});
+        dbi.balances.insertOne({{_id:{json.dumps(scope | item)}, ...full,
+                                 unshelved:{{onHand:none, available:none}}, schemaVersion:NumberInt(1)}});""")
     point, request_id = new_id(), new_id()
     setup(port, point, terms)
     signal(port, {"request_id": request_id, "point_id": point, "expected_point_revision": 1})
@@ -348,5 +351,5 @@ def prove_kanban(inventory, env, mongo, db):
             assert stock(port, source)["total"] == quantities(700, 200)
             assert stock(port, local)["total"] == quantities(100)
             assert_journal(port, same_request[0][1], fulfiller)
-            assert_rollback(port, local_terms | {"revision": "B", "container_quantity": "20"}, mongo, db)
+            assert_rollback(port, terms | {"revision": "B", "container_quantity": "20"}, mongo, db)
     print("Managed Kanban signals, free-stock replenishment, scope, restart and linked journal passed")

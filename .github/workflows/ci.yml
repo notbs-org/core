@@ -180,16 +180,13 @@ jobs:
           python3 tests/integration/sales_drafts.py
           docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml up --no-build -d sales-relay
           python3 tests/integration/sales_confirmation.py
-      - name: Sales-to-Inventory reservation, partial fulfillment and order admission
+      - name: Sales-to-Inventory reservation
         run: |
           compose() { docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml "$@"; }
           compose up --no-build -d inventory
           python3 tests/integration/novamotion_seed.py inventory
           compose up --no-build -d inventory-worker
           python3 tests/integration/sales_inventory.py
-          compose -f tests/integration/compose.order-admission.yaml up --no-build -d sales inventory
-          python3 tests/integration/partial_fulfillment.py
-          python3 tests/integration/inventory_order_admission.py
       - name: Manual purchase drafts and supplier quote drafts
         run: |
           docker compose -f compose.yaml -f compose.delivery.yaml -f compose.manufacturing.yaml -f compose.sales.yaml -f compose.sales-events.yaml -f compose.inventory.yaml -f compose.procurement.yaml \

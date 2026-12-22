@@ -887,7 +887,6 @@ paths:
     post:
       operationId: createPartialSalesOrder
       description: Requires sales.order.draft.create plus the scoped catalog grants. Saves an unnumbered draft with explicit partial-delivery terms.
-      externalDocs: { url: ../partial-fulfillment-reference.md }
       requestBody:
         required: true
         content:
@@ -955,7 +954,7 @@ paths:
       - { in: path, name: line_id, required: true, schema: { type: string, format: uuid } }
     get:
       operationId: getConfirmedPartialSalesLine
-      description: Requires sales.order.read. Returns the exact immutable fact for Inventory's explicit admission. No customer information, price or stock status is returned.
+      description: Requires sales.order.read. Returns the exact immutable line. No customer information, price or stock status is returned.
       responses:
         '200':
           description: Frozen confirmed line.

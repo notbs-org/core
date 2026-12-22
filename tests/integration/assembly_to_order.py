@@ -239,6 +239,49 @@ def late_part_held_up(order_id, order_number, po_id, assembly_id, assembly_numbe
           f" through {assembly_number} once → back in time, resolved")
 
 
+def needs_of_the_next_machine():
+    """What one more machine needs: net of what is there and on order, and never ordered twice."""
+    path = "/v1/procurement/material-needs"
+    question = f"{path}?{urlencode({'sku': MACHINE, 'product_revision': 'A', 'quantity': '1'})}"
+
+    def workshop(path, body=None):
+        return call(path, body, subject="synthetic-workshop")
+
+    free = {sku: stock(sku)["available"] for sku in (FILTER, FRAME)}
+    status, _, needs = workshop(question)
+    assert status == 200, (status, needs)
+    [build] = needs["builds"]
+    parts = {part["sku"]: part for part in build["parts"]}
+    wanted = {FILTER: FILTERS_PER_MACHINE, FRAME: FRAMES_PER_MACHINE}
+    assert {sku: count(part["needed"]) for sku, part in parts.items()} == wanted, needs
+    assert all(count(parts[sku]["in_stock"]) == min(free[sku], n) for sku, n in wanted.items()), (free, needs)
+    assert build["ready"] == all(free[sku] >= n for sku, n in wanted.items()), needs
+    assert workshop(question.replace("quantity=1", "quantity=0"))[0] == 400
+    assert workshop(question.replace("revision=A", "revision=NOPE"))[0] == 404
+
+    # Drafts for what a hundred machines miss; the same command and the next question add nothing.
+    build = {"sku": MACHINE, "product_revision": "A", "quantity": each(100)}
+    order = command(**build)
+    status, _, created = workshop(f"{path}/purchase-orders", order)
+    assert status == 201 and created["purchase_orders"] and created["unresolved"] == [], (status, created)
+    drafted = {line["sku"]: count(line["quantity"]) for draft in created["purchase_orders"] for line in draft["lines"]}
+    assert set(drafted) == {FILTER, FRAME}, created
+    status, _, again = workshop(f"{path}/purchase-orders", order)
+    assert status == 200 and [row["purchase_order_id"] for row in again["purchase_orders"]] == [
+        row["purchase_order_id"] for row in created["purchase_orders"]], again
+    status, _, needs = workshop(question.replace("quantity=1", "quantity=100"))
+    assert status == 200 and needs["purchase_orders"] == [], needs
+    assert all(count(part["missing"]) == 0 for part in needs["purchases"]), needs
+
+    # When could we deliver one? The company builds it, so its parts decide, not a supplier of machines.
+    status, _, proposal = workshop("/v1/procurement/delivery-date-proposal", {"lines": [
+        {"sku": MACHINE, "quantity": each(1 + stock(MACHINE)["available"])}]})
+    [line] = proposal["lines"]
+    assert status == 200 and line["delivery_date"] and line["unknown"] is None, proposal
+    [built] = [source for source in line["sources"] if source["source"] == "build"]
+    assert built["product_revision"] == "A" and built["latest_part"]["sku"] in wanted, proposal
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the assembly scenario against a fresh, explicitly named test stack")
@@ -446,6 +489,7 @@ def main():
     net = 2 * Decimal(machine["sales_price"]["amount"]) + Decimal(spare["sales_price"]["amount"])
     assert invoice["net"] == eur(cents(net)), invoice
     cancelled_order_releases_its_assembly(customer)
+    needs_of_the_next_machine()
     print(f"Assembly to order passed: {order_number} → {number} (2 × {MACHINE}, components bought and"
           f" received, completed 1 + 1) → {shipped['delivery_note_number']} → {invoice['invoice_number']}")
 

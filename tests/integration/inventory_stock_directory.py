@@ -41,12 +41,17 @@ def make_warehouse(port, code, locations, **scope):
 
 
 def seed(mongo, db, warehouse, location, sku, revision, count, organization=None):
-    key = {"tenantId": SCOPE["tenant"], "organizationId": organization or SCOPE["organization"],
-           "warehouseId": warehouse["id"],
-           "locationId": warehouse["location"][location],
-           "item": {"catalogSku": sku, "productRevision": revision, "unit": "EA"}}
-    mongo(db + f"""dbi.balances.insertOne({{_id:{json.dumps(key)}, schemaVersion:NumberInt(1),
-                     onHand:NumberInt({count}), available:NumberInt({count})}})""")
+    """Free stock lying at one location, as Inventory keeps it: the location's balance and the pool."""
+    scope = {"tenantId": SCOPE["tenant"], "organizationId": organization or SCOPE["organization"],
+             "warehouseId": warehouse["id"]}
+    item = {"catalogSku": sku, "productRevision": revision, "unit": "EA"}
+    mongo(db + f"""
+        const counts = {{onHand:NumberInt({count}), available:NumberInt({count})}};
+        const none = NumberInt(0);
+        dbi.balances.insertOne({{_id:{json.dumps({**scope, "locationId": warehouse["location"][location], "item": item})},
+            ...counts, held:none, stockRevision:none, schemaVersion:NumberInt(2)}});
+        dbi.balances.insertOne({{_id:{json.dumps({**scope, **item})}, ...counts,
+            unshelved: {{onHand:none, available:none}}, schemaVersion:NumberInt(1)}});""")
 
 
 def directory(port, query="", status=200, **scope):

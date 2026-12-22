@@ -26,12 +26,13 @@ paths:
       description: >
         Requires manufacturing.stock-run.read and manufacturing.stock-run.complete. For a first
         completion Master Data independently requires master-data.article-unit-roles.read for the
-        same caller. Every pinned Article must have explicit stock unit EA and increment 1; the
-        observed unit-role revisions are frozen in the completion.
+        same caller. Every pinned Article must be kept in whole pieces (EA, increment 1): that is the
+        default of an Article without a unit configuration. The observed unit-role revisions are frozen
+        in the completion, 0 for the default.
         Provide a non-nil run ID, a released authored BOM SKU/revision and its exact version, and
         the warehouse and bin where this batch is to be posted. This standalone run has no Sales plan
-        or reservations. Each direct input is measured independently in whole EA and must equal the
-        released pieces per output times the planned batch size. A raw leaf with no BOM revision
+        or reservations. The inputs are exactly the direct parts of the released bill of materials,
+        each with the whole EA really used, which may differ from the planned consumption. A raw leaf with no BOM revision
         retains null; a subassembly must use its exact pinned revision. Planned and good output
         are positive; the explicit unexplained good-output shortfall equals planned minus good.
         It is expressed in output EA and is not mass balance, scrap, residue or a stock movement.
@@ -54,8 +55,32 @@ paths:
         '409': { description: BOM version changed or run ID already used for a different intent or actor }
         '413': { description: Body too large }
         '415': { description: Expected application/json }
-        '422': { description: 'Unsupported unit, identity, quantity or variance; missing or incompatible stock unit roles; or measurements differ from pinned batch inputs' }
+        '422': { description: 'Unsupported unit, identity, quantity or variance; an article not kept in whole pieces; or other inputs than the direct parts' }
         '503': { description: Owner evidence or confirmed outcome unavailable; read by run ID or retry exactly }
+  /v1/manufacturing/stock-runs:
+    get:
+      operationId: listStockRunCompletions
+      description: Requires manufacturing.stock-run.read. The latest completed runs in the verified scope, newest first; of one article with sku. Runs recorded by older releases have no recorded_at and come last.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: query, name: sku, schema: { $ref: '#/components/schemas/ArticleSku' } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: The latest runs
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/StockRunCompletion' } }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing read permission }
+        '503': { description: Completion evidence unavailable }
   /v1/manufacturing/products:
     get:
       operationId: listManufacturingProducts
@@ -1118,28 +1143,7 @@ components:
       description: Immutable scoped completion evidence
       content:
         application/json:
-          schema:
-            allOf:
-              - $ref: '#/components/schemas/StockRunActuals'
-              - type: object
-                required: [run_id, tenant_id, organization_id, recorded_by, unit_role_pins]
-                properties:
-                  run_id: { type: string, format: uuid }
-                  tenant_id: { type: string, format: uuid }
-                  organization_id: { type: string, format: uuid }
-                  recorded_by: { type: string, format: uuid }
-                  unit_role_pins:
-                    description: Exact Master Data Article and EA stock-unit configuration revisions; sorted direct inputs followed by the output.
-                    type: array
-                    minItems: 2
-                    maxItems: 33
-                    items:
-                      type: object
-                      required: [sku, article_id, unit_roles_revision]
-                      properties:
-                        sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
-                        article_id: { type: string, format: uuid }
-                        unit_roles_revision: { type: integer, minimum: 1 }
+          schema: { $ref: '#/components/schemas/StockRunCompletion' }
     StructureProblem:
       description: Problem document with a stable code and optional per-line issues.
       content:
@@ -1274,6 +1278,29 @@ components:
               completed_at: { type: string, format: date-time }
         created_by: { type: string, format: uuid }
         created_at: { type: string, format: date-time }
+    StockRunCompletion:
+      allOf:
+        - $ref: '#/components/schemas/StockRunActuals'
+        - type: object
+          required: [run_id, tenant_id, organization_id, recorded_by, recorded_at, unit_role_pins]
+          properties:
+            run_id: { type: string, format: uuid }
+            tenant_id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            recorded_by: { type: string, format: uuid }
+            recorded_at: { description: Null for runs of older releases., oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+            unit_role_pins:
+              description: Exact Master Data Article and EA stock-unit configuration revisions, 0 for the default; sorted direct inputs followed by the output.
+              type: array
+              minItems: 2
+              maxItems: 33
+              items:
+                type: object
+                required: [sku, article_id, unit_roles_revision]
+                properties:
+                  sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
+                  article_id: { type: string, format: uuid }
+                  unit_roles_revision: { type: integer, minimum: 0 }
     StockRunActuals:
       type: object
       required: [sku, revision, bom_version, warehouse_id, location_id, unit, planned_output, good_output, unexplained_shortfall, inputs]

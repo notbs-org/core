@@ -236,9 +236,10 @@ class Functions:
             revision, bins[code] = place["warehouse_revision"], place["id"]
         shelf = bins["LAGER" if self.shop else "B-01"]
         for sku, *_ in parts:
-            self.inventory.call("POST", f"{self.path}/stock-placements", {
-                "movement_id": self.uuid("placement", sku), "location_id": shelf, "expected_revision": revision,
-                "sku": sku, "revision": REVISION, "direction": "put_away", "quantity": "400"}, expect=(201,))
+            self.inventory.call("POST", "/v1/inventory/shelf-moves", {
+                "command_id": self.uuid("placement", sku), "warehouse_id": self.warehouse,
+                "to_location_id": shelf, "sku": sku, "product_revision": REVISION,
+                "quantity": each(400)}, expect=(201,))
 
         def snapshot(sku, location):
             query = f"location_id={location}&sku={sku}&revision={REVISION}"

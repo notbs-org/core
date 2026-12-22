@@ -587,6 +587,71 @@ paths:
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '409': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/material-needs:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getMaterialNeeds
+      description: >
+        Requires the grants of the purchase proposal and manufacturing.plan.read. What building
+        this many pieces of an own assembly still needs, net. A subassembly in stock covers its
+        share, so only what is not covered is resolved into its parts. Per part free stock is used
+        first, then what draft and issued purchase orders still bring beyond the waiting orders;
+        the rest is missing. `builds` lists what to build, subassemblies first and the asked
+        assembly last; a build is ready when all its direct parts are in stock. `purchases` lists
+        the bought parts of these builds, `purchase_orders` the missing ones per preferred
+        supplier. The gross list is Manufacturing's explosion. A read: it writes nothing.
+      parameters:
+        - { in: query, name: sku, required: true, schema: { $ref: '#/components/schemas/Sku' } }
+        - { in: query, name: product_revision, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}$' } }
+        - { in: query, name: quantity, schema: { type: string, pattern: '^([1-9][0-9]{0,5}|1000000)$', default: '1' } }
+      responses:
+        '200':
+          description: The current needs.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialNeeds' }
+        '400': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/material-needs/purchase-orders:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    post:
+      operationId: createMaterialNeedsPurchaseOrders
+      description: >
+        Requires procurement.purchase-order.draft.write and the grants of the material needs.
+        Computes the needs again and saves the purchase orders for what is missing as drafts for
+        stock, in one transaction; with supplier_id only that supplier's. If what is on order for
+        a missing part changed meanwhile, nothing is saved (409); retry with a new command_id. The
+        same actor retrying the same command_id receives the original drafts (200). No supplier is
+        contacted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateMaterialNeedsPurchaseOrders' }
+      responses:
+        '200':
+          description: Replay of the original command.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedReorderPurchaseOrders' }
+        '201':
+          description: Drafts created; an empty list if nothing is missing or can be bought.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedReorderPurchaseOrders' }
+        '400': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '409': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
   /v1/procurement/reorder-proposal:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -2278,6 +2343,56 @@ components:
             unevaluatedProperties: false
         purchase_orders: { type: array, items: { $ref: '#/components/schemas/ProposedPurchaseOrder' } }
         unresolved: { type: array, items: { $ref: '#/components/schemas/UnresolvedOrderPart' } }
+    MaterialNeed:
+      allOf:
+        - { $ref: '#/components/schemas/OrderPart' }
+        - type: object
+          required: [name, built, needed, in_stock, on_order, missing]
+          properties:
+            name: { type: string }
+            built: { type: boolean, description: The company builds it from its own bill of materials. }
+            needed: { $ref: '#/components/schemas/CountQuantity' }
+            in_stock: { $ref: '#/components/schemas/CountQuantity' }
+            on_order: { $ref: '#/components/schemas/CountQuantity' }
+            missing: { $ref: '#/components/schemas/CountQuantity' }
+      unevaluatedProperties: false
+    MaterialNeeds:
+      type: object
+      additionalProperties: false
+      required: [sku, product_revision, quantity, builds, purchases, purchase_orders, unresolved]
+      properties:
+        sku: { $ref: '#/components/schemas/Sku' }
+        product_revision: { type: string }
+        quantity: { $ref: '#/components/schemas/CountQuantity' }
+        builds:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, product_revision, name, quantity, ready, parts]
+            properties:
+              sku: { $ref: '#/components/schemas/Sku' }
+              product_revision: { type: string }
+              name: { type: string }
+              quantity: { $ref: '#/components/schemas/CountQuantity' }
+              ready: { type: boolean, description: Every direct part is in stock. }
+              parts: { type: array, items: { $ref: '#/components/schemas/MaterialNeed' } }
+        purchases: { type: array, items: { $ref: '#/components/schemas/MaterialNeed' } }
+        purchase_orders: { type: array, items: { $ref: '#/components/schemas/ProposedPurchaseOrder' } }
+        unresolved: { type: array, items: { $ref: '#/components/schemas/UnresolvedOrderPart' } }
+    CreateMaterialNeedsPurchaseOrders:
+      type: object
+      additionalProperties: false
+      required: [command_id, sku, product_revision, quantity]
+      properties:
+        command_id: { $ref: '#/components/schemas/CanonicalId' }
+        sku: { $ref: '#/components/schemas/Sku' }
+        product_revision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}$' }
+        quantity: { $ref: '#/components/schemas/CountQuantity' }
+        supplier_id:
+          description: Draft only the purchase order of this supplier.
+          $ref: '#/components/schemas/CanonicalId'
     CreatedReorderPurchaseOrders:
       type: object
       additionalProperties: false
@@ -2403,17 +2518,30 @@ components:
             assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
             lead_time_days: { type: integer, minimum: 0, maximum: 365 }
             parts_date: { type: string, format: date, description: The day the last component is there. }
-            latest_part:
-              type: object
-              additionalProperties: false
-              required: [sku, product_revision, purchase_order_id, purchase_order_number, date_basis]
-              description: The component that is there last, and the purchase order it comes on (null when it does not come on one).
-              properties:
-                sku: { type: string }
-                product_revision: { $ref: '#/components/schemas/OptionalRevision' }
-                purchase_order_id: { oneOf: [{ $ref: '#/components/schemas/CanonicalId' }, { type: 'null' }] }
-                purchase_order_number: { oneOf: [{ $ref: '#/components/schemas/PurchaseOrderNumber' }, { type: 'null' }] }
-                date_basis: { oneOf: [{ enum: [confirmed, expected] }, { type: 'null' }] }
+            latest_part: { $ref: '#/components/schemas/DeliveryDateLatestPart' }
+        - type: object
+          additionalProperties: false
+          required: [source, quantity, date, product_revision, lead_time_days, parts_date, latest_part]
+          description: The company builds these pieces, not started yet. There the assembly lead time after the last direct part, which is in stock, on order, bought today or built first.
+          properties:
+            source: { const: build }
+            quantity: { $ref: '#/components/schemas/CountQuantity' }
+            date: { type: string, format: date }
+            product_revision: { type: string }
+            lead_time_days: { type: integer, minimum: 0, maximum: 365 }
+            parts_date: { type: string, format: date, description: The day the last direct part is there. }
+            latest_part: { $ref: '#/components/schemas/DeliveryDateLatestPart' }
+    DeliveryDateLatestPart:
+      type: object
+      additionalProperties: false
+      required: [sku, product_revision, purchase_order_id, purchase_order_number, date_basis]
+      description: The component that is there last, and the purchase order it comes on (null when it does not come on one).
+      properties:
+        sku: { type: string }
+        product_revision: { $ref: '#/components/schemas/OptionalRevision' }
+        purchase_order_id: { oneOf: [{ $ref: '#/components/schemas/CanonicalId' }, { type: 'null' }] }
+        purchase_order_number: { oneOf: [{ $ref: '#/components/schemas/PurchaseOrderNumber' }, { type: 'null' }] }
+        date_basis: { oneOf: [{ enum: [confirmed, expected] }, { type: 'null' }] }
     DeliveryDateLine:
       allOf:
         - { $ref: '#/components/schemas/OrderPart' }
@@ -2429,8 +2557,21 @@ components:
               oneOf: [{ type: string, format: date }, { type: 'null' }]
             unknown:
               description: Why delivery_date is null; null when it is known.
-              oneOf: [{ enum: [unknown_article, no_lead_time, supplier_unavailable, component_undated] }, { type: 'null' }]
+              oneOf: [{ enum: [unknown_article, no_lead_time, supplier_unavailable, component_undated, parts_undated] }, { type: 'null' }]
             sources: { type: array, maxItems: 1001, items: { $ref: '#/components/schemas/DeliveryDateSource' } }
+            missing_parts:
+              description: The company builds the article; these bought parts are neither in stock nor on order.
+              type: array
+              items:
+                allOf:
+                  - { $ref: '#/components/schemas/OrderPart' }
+                  - type: object
+                    required: [name, missing, unknown]
+                    properties:
+                      name: { type: string }
+                      missing: { $ref: '#/components/schemas/CountQuantity' }
+                      unknown: { $ref: '#/components/schemas/DeliveryDateLine/allOf/1/properties/unknown' }
+                unevaluatedProperties: false
       unevaluatedProperties: false
     DeliveryDateProposal:
       type: object
