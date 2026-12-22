@@ -23,7 +23,7 @@ mod version;
 
 pub(crate) use change::{Actor, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines};
 pub(crate) use document::{
-    Heading, render as render_document, render_delivery_note, render_invoice,
+    Heading, parcel_label, render as render_document, render_delivery_note, render_invoice,
 };
 pub(crate) use letterhead::Letterhead;
 pub(crate) use validity::{end_of, whole_day};

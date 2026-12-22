@@ -352,6 +352,37 @@ impl Heading {
     }
 }
 
+/// The address label of a parcel to the delivery address. The country prints only when the
+/// parcel leaves the sender's country.
+pub(crate) fn parcel_label(
+    customer: &Customer,
+    sender: Option<&Letterhead>,
+    delivery_note: &str,
+    order: &str,
+) -> nabs_label::Parcel {
+    let language = Language::of(customer);
+    let to = &customer.profile.delivery_address;
+    let attention = language.say("Attn.", "z. Hd.");
+    let abroad = sender.is_none_or(|sender| sender.address.country != to.country);
+    nabs_label::Parcel {
+        sender: sender.map(Letterhead::sender_line),
+        name: customer.name.clone(),
+        address: customer
+            .profile
+            .contact
+            .iter()
+            .map(|contact| format!("{attention} {contact}"))
+            .chain([to.street.clone(), format!("{} {}", to.postal_code, to.city)])
+            .chain(abroad.then(|| to.country.clone()))
+            .collect(),
+        number: delivery_note.to_owned(),
+        facts: vec![(
+            language.say("Order", "Auftrag").to_owned(),
+            order.to_owned(),
+        )],
+    }
+}
+
 /// Text wrapped at spaces into lines no wider than `max` points; a word wider than a whole line
 /// is broken where it reaches the edge. Business documents print every word, nothing is cut.
 fn wrap(text: &str, font: Name, size: f32, max: f32) -> Vec<Vec<u8>> {

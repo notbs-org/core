@@ -1440,6 +1440,33 @@ paths:
         '404': { description: No matching order or no such shipment of it (yet) in this organization }
         '409': { description: The order has no order number }
         '503': { description: Storage unavailable }
+  /v1/sales/orders/{id}/shipments/{shipment_id}/label:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
+      - { in: path, name: shipment_id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
+    get:
+      operationId: getSalesOrderParcelLabel
+      description: >-
+        Requires sales.order.read. The address label (PDF, 100 x 150 mm) for the parcel of one
+        shipment: sender, delivery address, delivery note number as text and QR code, and the
+        order number. It is not a carrier's postage label. Made anew on every read, not stored.
+      responses:
+        '200':
+          description: The label as PDF
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="DN-[0-9]{8}-label\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No matching order or no such shipment of it (yet) in this organization }
+        '409': { description: The order has no order number }
+        '503': { description: Storage unavailable }
   /v1/sales/order-directory:
     get:
       operationId: searchSalesOrderDirectory

@@ -7,6 +7,7 @@ publish = false
 license.workspace = true
 
 [dependencies]
+nabs-label.workspace = true
 nabs-article-code.workspace = true
 nabs-assistant-tools.workspace = true
 nabs-booking-batch.workspace = true

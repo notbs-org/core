@@ -50,6 +50,14 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
             get(location).put(edit_location),
         )
         .route(
+            "/v1/inventory/warehouses/{warehouse_id}/locations/{location_id}/label",
+            get(location_label),
+        )
+        .route(
+            "/v1/inventory/warehouses/{warehouse_id}/location-labels",
+            get(location_labels),
+        )
+        .route(
             "/v1/inventory/warehouses/{warehouse_id}/bin-usage",
             get(bin_usage),
         )
@@ -359,6 +367,57 @@ async fn location(
     let scope = authorize(&state.auth, &headers, READ)?;
     let layout = bounded(store::load(&state.db, &store::key(scope, id(warehouse)?))).await?;
     LocationView::from_layout(&layout, id(location)?).map(Json)
+}
+
+fn shelf_label(warehouse: &str, location: &Location) -> nabs_label::Small {
+    let mut lines = vec![warehouse.to_owned()];
+    if location.name != location.code {
+        lines.insert(0, location.name.clone());
+    }
+    nabs_label::Small {
+        number: location.code.clone(),
+        lines,
+    }
+}
+
+async fn location_label(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path((warehouse, location)): Path<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope = authorize(&state.auth, &headers, READ)?;
+    let layout = bounded(store::load(&state.db, &store::key(scope, id(warehouse)?))).await?;
+    let location = layout
+        .location(id(location)?)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let label = shelf_label(&layout.warehouse.name, location);
+    Ok(nabs_label::response(
+        &format!("{}-label", location.code),
+        nabs_label::small(&[label]),
+    ))
+}
+
+/// A label for every active location, by code: to put up a new warehouse in one print.
+async fn location_labels(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(warehouse): Path<Uuid>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope = authorize(&state.auth, &headers, READ)?;
+    let layout = bounded(store::load(&state.db, &store::key(scope, id(warehouse)?))).await?;
+    let mut rows: Vec<_> = layout.locations.iter().filter(|row| row.active).collect();
+    if rows.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    rows.sort_unstable_by(|a, b| a.code.cmp(&b.code));
+    let labels: Vec<_> = rows
+        .into_iter()
+        .map(|row| shelf_label(&layout.warehouse.name, row))
+        .collect();
+    Ok(nabs_label::response(
+        &format!("{}-labels", layout.warehouse.code),
+        nabs_label::small(&labels),
+    ))
 }
 
 #[derive(Deserialize)]

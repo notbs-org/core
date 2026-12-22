@@ -52,10 +52,10 @@ def sales_order(order_id, status_wanted, shipments):
     return None
 
 
-def delivery_note(order_id, shipment_id, subject=SHIPPER):
+def delivery_note(order_id, shipment_id, subject=SHIPPER, paper="delivery-note"):
     headers = {"Authorization": f"Bearer {token(subject=subject)}", "X-Nabs-Tenant": TENANT,
                "X-Nabs-Organization": ORGANIZATION}
-    req = Request(f"{SALES}{ORDERS}/{order_id}/shipments/{shipment_id}/delivery-note", headers=headers)
+    req = Request(f"{SALES}{ORDERS}/{order_id}/shipments/{shipment_id}/{paper}", headers=headers)
     try:
         response = urlopen(req, timeout=7)
     except HTTPError as error:
@@ -184,6 +184,12 @@ def main():
     assert delivery_note(order["id"], first_id)[2] == pdf
     assert delivery_note(order["id"], str(uuid4()))[0] == 404
     assert delivery_note(order["id"], first_id, subject="synthetic-goods-receiver")[0] == 403
+    status, headers, label = delivery_note(order["id"], first_id, paper="label")
+    assert status == 200 and headers["Content-Type"] == "application/pdf", status
+    assert headers["Cache-Control"] == "no-store"
+    assert f'({first["delivery_note_number"]})'.encode() in label and b"(SO-" in label
+    assert delivery_note(order["id"], str(uuid4()), paper="label")[0] == 404
+    assert delivery_note(order["id"], first_id, subject="synthetic-goods-receiver", paper="label")[0] == 403
 
     # The last machine arrives; the one still wanted ships and completes the order.
     rest = {"command_id": str(uuid4()), "lines": [{"line_id": po_line["line_id"], "quantity": each(1)}]}

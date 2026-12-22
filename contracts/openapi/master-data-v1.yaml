@@ -1032,6 +1032,33 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles/{id}/label:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getArticleLabel
+      description: >-
+        Requires master-data.article.read. The article label (PDF, 62 x 29 mm): the article number
+        as text and QR code, and the name.
+      responses:
+        '200':
+          description: The label as PDF
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="[A-Za-z0-9._-]+-label\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/articles/{id}/document-attach-check:
     parameters:
       - $ref: '#/components/parameters/Tenant'

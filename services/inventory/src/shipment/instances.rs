@@ -79,6 +79,16 @@ pub(super) struct Instance {
     pub(super) components: Vec<Component>,
 }
 
+impl Instance {
+    pub(super) fn label(self) -> nabs_label::Small {
+        let version = self.article_version.map(|version| version.label);
+        nabs_label::Small {
+            number: self.key.serial_number,
+            lines: std::iter::once(self.key.sku).chain(version).collect(),
+        }
+    }
+}
+
 pub(super) struct Delivery<'a> {
     pub command: &'a Command,
     pub customer: Option<Uuid>,

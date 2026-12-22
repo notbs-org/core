@@ -8,10 +8,10 @@
 //! numbers of serial-numbered articles (schema 1.1.0) are kept for the delivery note.
 use crate::{
     READ, Sales,
-    domain::{Serial, Shipment, ShippedLine},
+    domain::{Serial, Shipment, ShippedLine, parcel_label},
     quotation::{pdf_headers, printed},
     required, scope, storage,
-    store::{Shipped, Store, issued::Paper},
+    store::{SavedOrder, Shipped, Store, issued::Paper},
 };
 use axum::{
     Router,
@@ -316,19 +316,24 @@ pub(crate) async fn consume(orders: Store) -> io::Result<()> {
 }
 
 pub(crate) fn router() -> Router<Sales> {
-    Router::new().route(
-        "/v1/sales/orders/{id}/shipments/{shipment_id}/delivery-note",
-        get(pdf),
-    )
+    Router::new()
+        .route(
+            "/v1/sales/orders/{id}/shipments/{shipment_id}/delivery-note",
+            get(pdf),
+        )
+        .route(
+            "/v1/sales/orders/{id}/shipments/{shipment_id}/label",
+            get(label),
+        )
 }
 
-/// The delivery note of a recorded shipment.
-async fn pdf(
-    State(app): State<Sales>,
-    headers: HeaderMap,
-    Path((id, shipment_id)): Path<(Uuid, Uuid)>,
-) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
-    let scope = scope(&app.auth, &headers, READ)?;
+/// The order and the delivery note number of one of its shipments.
+async fn shipped(
+    app: &Sales,
+    scope: Scope,
+    id: Uuid,
+    shipment_id: Uuid,
+) -> Result<(SavedOrder, String), StatusCode> {
     if id.is_nil() || shipment_id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -338,14 +343,52 @@ async fn pdf(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let number = &saved
+    let number = saved
         .shipments
         .iter()
         .find(|shipment| shipment.shipment_id == shipment_id)
         .ok_or(StatusCode::NOT_FOUND)?
-        .delivery_note_number;
+        .delivery_note_number
+        .clone();
+    Ok((saved, number))
+}
+
+/// The delivery note of a recorded shipment.
+async fn pdf(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path((id, shipment_id)): Path<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let (saved, number) = shipped(&app, scope, id, shipment_id).await?;
     let document = printed(&app, scope, Paper::DeliveryNote(&saved, shipment_id)).await?;
-    Ok((pdf_headers(number)?, document))
+    Ok((pdf_headers(&number)?, document))
+}
+
+/// The address label for the parcel of a recorded shipment, made anew on every read.
+async fn label(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path((id, shipment_id)): Path<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let scope = scope(&app.auth, &headers, READ)?;
+    let (saved, number) = shipped(&app, scope, id, shipment_id).await?;
+    let order_number = saved.document_number().ok_or(StatusCode::CONFLICT)?;
+    let letterhead = app
+        .orders
+        .printed_letterhead(scope, saved.letterhead_revision())
+        .await
+        .map_err(storage)?;
+    let label = parcel_label(
+        saved.current().offer().customer(),
+        letterhead.as_ref(),
+        &number,
+        &order_number,
+    );
+    Ok(nabs_label::response(
+        &format!("{number}-label"),
+        nabs_label::parcel(&label),
+    ))
 }
 
 #[cfg(test)]

@@ -2105,6 +2105,7 @@ dependencies = [
  "nabs-article-code",
  "nabs-assistant-tools",
  "nabs-identity",
+ "nabs-label",
  "nabs-messaging",
  "nabs-owner-http",
  "nabs-record-file",
@@ -2486,6 +2487,7 @@ dependencies = [
  "nabs-article-code",
  "nabs-assistant-tools",
  "nabs-identity",
+ "nabs-label",
  "nabs-messaging",
  "nabs-owner-http",
  "nabs-record-tags",
@@ -2730,6 +2732,16 @@ dependencies = [
  "sha2",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "nabs-label"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "nabs-letter",
+ "pdf-writer",
+ "qrcodegen",
 ]
 
 [[package]]
@@ -3266,6 +3278,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3654,6 +3672,7 @@ dependencies = [
  "nabs-booking-batch",
  "nabs-identity",
  "nabs-issued-documents",
+ "nabs-label",
  "nabs-letter",
  "nabs-messaging",
  "nabs-owner-http",

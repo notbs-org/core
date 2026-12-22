@@ -4,6 +4,7 @@ members = [
     "crates/nabs-assistant-tools",
     "crates/nabs-booking-batch",
     "crates/nabs-issued-documents",
+    "crates/nabs-label",
     "crates/nabs-record-file",
     "crates/nabs-record-tags",
     "crates/nabs-model-adapter",
@@ -36,6 +37,7 @@ nabs-article-code = { path = "crates/nabs-article-code", version = "0.1.0" }
 nabs-assistant-tools = { path = "crates/nabs-assistant-tools", version = "0.1.0" }
 nabs-booking-batch = { path = "crates/nabs-booking-batch", version = "0.1.0" }
 nabs-issued-documents = { path = "crates/nabs-issued-documents", version = "0.1.0" }
+nabs-label = { path = "crates/nabs-label", version = "0.1.0" }
 nabs-record-file = { path = "crates/nabs-record-file", version = "0.1.0" }
 nabs-record-tags = { path = "crates/nabs-record-tags", version = "0.1.0" }
 nabs-spreadsheet = { path = "crates/nabs-spreadsheet", version = "0.1.0" }

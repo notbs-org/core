@@ -152,6 +152,13 @@ pub(crate) fn router(
             )),
         )
         .route(
+            "/v1/articles/{id}/label",
+            get(label).layer(middleware::from_fn_with_state(
+                (auth.clone(), ARTICLE_READ),
+                authorize,
+            )),
+        )
+        .route(
             "/v1/articles/{id}/document-attach-check",
             get(check_document_attachment)
                 .layer(middleware::from_fn_with_state(
@@ -489,6 +496,29 @@ async fn register(
         }
         Err(InsertError::Conflict) => problem(StatusCode::CONFLICT, "SKU already registered"),
         Err(InsertError::Database(error)) => unavailable("register_article", error),
+    }
+}
+
+/// The article's label: its number as text and QR code, and its name.
+async fn label(
+    State(store): State<Store>,
+    Extension(scope): Extension<Scope>,
+    Path(id): Path<String>,
+) -> Response {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return problem(StatusCode::BAD_REQUEST, "Invalid article ID");
+    };
+    match store.get(scope, id).await {
+        Ok(Some(article)) => nabs_label::response(
+            &format!("{}-label", article.sku),
+            nabs_label::small(&[nabs_label::Small {
+                number: article.sku,
+                lines: vec![article.name],
+            }]),
+        )
+        .into_response(),
+        Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),
+        Err(error) => unavailable("article_label", error),
     }
 }
 

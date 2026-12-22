@@ -133,6 +133,9 @@ def prove_warehouse_layout(inventory, env, mongo, db):
             book = ("BOOK-1", "A")
             shelve(port, warehouse, book, None, location, "1", 200, command=movement)
             shelve(port, warehouse, book, location, None, "4")
+            request(port, root + "/locations/" + location + "/label", 200)
+            request(port, root + "/location-labels", 200)
+            request(port, root + "/locations/" + str(uuid4()) + "/label", 404)
             edit = {"name": "Bin", "expected_revision": revision, "active": False,
                     "parent_id": request(port, root + "/locations/" + location, 200)[1]["parent_id"]}
             request(port, root + "/locations/" + location, 200, method="PUT", body=edit)

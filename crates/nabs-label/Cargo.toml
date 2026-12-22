@@ -1,0 +1,16 @@
+[package]
+name = "nabs-label"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+axum = { version = "=0.8.9", default-features = false }
+nabs-letter.workspace = true
+pdf-writer = "=0.16.0"
+qrcodegen = "=1.8.0"
+
+[lints]
+workspace = true

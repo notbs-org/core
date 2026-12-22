@@ -405,6 +405,55 @@ paths:
         '413': { description: Body exceeds 1024 bytes }
         '415': { description: JSON content type required }
         '503': { description: Warehouse storage or provisioned indexes unavailable }
+  /v1/inventory/warehouses/{warehouse_id}/locations/{location_id}/label:
+    parameters:
+      - $ref: '#/components/parameters/ReceiptTenant'
+      - $ref: '#/components/parameters/ReceiptOrganization'
+      - $ref: '#/components/parameters/WarehouseId'
+      - { in: path, name: location_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getWarehouseLocationLabel
+      description: >-
+        Requires inventory.warehouse.read. The shelf label (PDF, 62 x 29 mm): the location code as
+        text and QR code, its name and the warehouse.
+      responses:
+        '200':
+          description: The label as PDF
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="[A-Za-z0-9._-]+-label\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such warehouse or location in this scope }
+        '503': { description: Warehouse storage unavailable }
+  /v1/inventory/warehouses/{warehouse_id}/location-labels:
+    parameters:
+      - $ref: '#/components/parameters/ReceiptTenant'
+      - $ref: '#/components/parameters/ReceiptOrganization'
+      - $ref: '#/components/parameters/WarehouseId'
+    get:
+      operationId: getWarehouseLocationLabels
+      description: >-
+        Requires inventory.warehouse.read. One shelf label (62 x 29 mm) per page for every active
+        location of the warehouse, by code.
+      responses:
+        '200':
+          description: The label as PDF
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="[A-Za-z0-9._-]+-labels\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such warehouse in this scope or no active location in it }
+        '503': { description: Warehouse storage unavailable }
   /v1/inventory/warehouses/{warehouse_id}/stock:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -1369,6 +1418,30 @@ paths:
         '400': { description: 'Invalid scope or query' }
         '401': { description: Authentication required }
         '403': { description: Missing read permission }
+        '503': { description: Storage unavailable }
+  /v1/inventory/instances/{instance_id}/label:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getDeliveredInstanceLabel
+      description: >-
+        Requires inventory.instance.read. The label (PDF, 62 x 29 mm) of a delivered unit: its
+        serial number as text and QR code, the article number and the version.
+      responses:
+        '200':
+          description: The label as PDF
+          headers:
+            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="[A-Za-z0-9._-]+-label\.pdf"$' } }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+          content:
+            application/pdf:
+              schema: { type: string, contentMediaType: application/pdf }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such delivered unit in this scope }
         '503': { description: Storage unavailable }
   /v1/inventory/instances/{instance_id}/changes:
     parameters:
