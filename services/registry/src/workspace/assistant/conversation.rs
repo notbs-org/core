@@ -638,10 +638,32 @@ pub(super) fn which_order(run: &mut Run<'_>) {
 fn reply_asked(lower: &str) -> bool {
     let words = words(lower);
     words.iter().any(|word| REPLY.contains(word))
-        || words.iter().any(|word| ["antwort", "reply"].contains(word))
+        || words
+            .iter()
+            .any(|word| ["antwort", "antworte", "antworten", "reply"].contains(word))
             && words
                 .iter()
-                .any(|word| ["kunde", "kunden", "customer"].contains(word))
+                .any(|word| ["kunde", "kunden", "kundin", "customer"].contains(word))
+        || [
+            "ich dem kunden",
+            "ich der kundin",
+            "wir dem kunden",
+            "tell the customer",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+            && words.iter().any(|word| {
+                [
+                    "sag",
+                    "sage",
+                    "sagen",
+                    "schreib",
+                    "schreibe",
+                    "schreiben",
+                    "tell",
+                ]
+                .contains(word)
+            })
 }
 
 /// What is asked about one Sales order: a reply for the customer, or whether it arrived.

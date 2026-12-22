@@ -1847,7 +1847,7 @@ fn open_quotations(table: &Table, english: bool) -> String {
     text
 }
 
-/// The count, the first `SHOWN` rows as `item` describes them, and "and N more".
+/// The count, and the first row as `item` describes it.
 fn bounded_summary(
     table: &Table,
     english: bool,
@@ -1856,7 +1856,6 @@ fn bounded_summary(
     (first_en, first_de): (&str, &str),
     item: impl Fn(&Map<String, Value>) -> String,
 ) -> String {
-    const SHOWN: usize = 5;
     let total = table.total;
     if total == 0 {
         return pick(english, none_en.to_owned(), none_de.to_owned());
@@ -1866,7 +1865,13 @@ fn bounded_summary(
         format!("{head_en}: {total}."),
         format!("{head_de}: {total}."),
     );
-    let shown: Vec<String> = table.rows.iter().take(SHOWN).map(item).collect();
+    // The rows are in the table below; a sentence names the first and does not repeat them.
+    let shown: Vec<String> = table
+        .rows
+        .iter()
+        .take(if total <= 2 { 2 } else { 1 })
+        .map(item)
+        .collect();
     if !shown.is_empty() {
         text.push_str(&pick(
             english,
@@ -1874,16 +1879,6 @@ fn bounded_summary(
             format!(" {first_de}: "),
         ));
         text.push_str(&shown.join("; "));
-        let more = usize::try_from(total)
-            .unwrap_or(usize::MAX)
-            .saturating_sub(shown.len());
-        if more > 0 {
-            text.push_str(&pick(
-                english,
-                format!("; and {more} more"),
-                format!("; und {more} weitere"),
-            ));
-        }
         text.push('.');
     }
     text
@@ -2278,7 +2273,7 @@ impl Run<'_> {
                     &format!("In stock for “{what}”, articles"),
                     &format!("Auf Lager zu „{what}“, Artikel"),
                 ),
-                ("These are", "Das sind"),
+                ("For example", "Zum Beispiel"),
                 |row| format!("{} ({})", label(row), pieces(&row["on_hand"], english)),
             )
         };
