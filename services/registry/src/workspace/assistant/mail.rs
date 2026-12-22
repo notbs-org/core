@@ -220,6 +220,15 @@ pub(super) async fn prepare_purchase_order(
         }
         _ => {}
     }
+    if purchase["prices_withheld"] == true {
+        run.missing_permissions
+            .push(crate::workspace::intent::PURCHASE_PRICE_READ);
+        run.say(
+            format!("The printed purchase order {number} shows purchase prices, which you may not see. Someone from purchasing can send it."),
+            format!("Die gedruckte Bestellung {number} zeigt Einkaufspreise, die du nicht sehen darfst. Senden kann sie jemand aus dem Einkauf."),
+        );
+        return Ok(());
+    }
     let supplier = &purchase["supplier"];
     let supplier_id = supplier["id"]
         .as_str()
