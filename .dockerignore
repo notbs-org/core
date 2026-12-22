@@ -4,24 +4,8 @@
 !rust-toolchain.toml
 !third-party/nkeys-compat/Cargo.toml
 !third-party/nkeys-compat/src/**
-!crates/nabs-article-code/Cargo.toml
-!crates/nabs-article-code/src/**
-!crates/nabs-spreadsheet/Cargo.toml
-!crates/nabs-spreadsheet/src/**
-!crates/nabs-table-export/Cargo.toml
-!crates/nabs-table-export/src/**
-!crates/nabs-booking-batch/Cargo.toml
-!crates/nabs-booking-batch/src/**
-!crates/nabs-assistant-tools/Cargo.toml
-!crates/nabs-assistant-tools/src/**
-!crates/nabs-issued-documents/Cargo.toml
-!crates/nabs-issued-documents/src/**
-!crates/nabs-record-file/Cargo.toml
-!crates/nabs-record-file/src/**
-!crates/nabs-model-adapter/Cargo.toml
-!crates/nabs-model-adapter/src/**
-!crates/nabs-record-tags/Cargo.toml
-!crates/nabs-record-tags/src/**
+!crates/*/Cargo.toml
+!crates/*/src/**
 !services/master-data/Cargo.toml
 !services/master-data/src/**
 # The synthetic seed ships in the Master Data image for `nabsctl demo-data`.
