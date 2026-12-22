@@ -2578,7 +2578,7 @@ dependencies = [
 [[package]]
 name = "nabs-identity"
 version = "0.1.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "axum",
  "jsonwebtoken",
@@ -2590,7 +2590,7 @@ dependencies = [
 [[package]]
 name = "nabs-letter"
 version = "0.1.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "miniz_oxide 0.8.9",
  "nabs-values",
@@ -2611,7 +2611,7 @@ dependencies = [
 [[package]]
 name = "nabs-messaging"
 version = "0.1.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "async-nats",
  "futures-util",
@@ -2639,7 +2639,7 @@ dependencies = [
 [[package]]
 name = "nabs-owner-http"
 version = "0.2.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "axum",
  "form_urlencoded",
@@ -2688,7 +2688,7 @@ dependencies = [
 [[package]]
 name = "nabs-s3"
 version = "0.1.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
@@ -2713,7 +2713,7 @@ dependencies = [
 [[package]]
 name = "nabs-service-runtime"
 version = "0.2.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "axum",
  "mongodb",
@@ -2736,7 +2736,7 @@ dependencies = [
 [[package]]
 name = "nabs-values"
 version = "0.1.0"
-source = "git+https://github.com/notbs-org/sdk?rev=2ece2c895f330f2a101a3886ec98948a0b58bdd2#2ece2c895f330f2a101a3886ec98948a0b58bdd2"
+source = "git+https://github.com/notbs-org/sdk?rev=5b9ff893503faa21cdc00e4cf2573cd772b046d6#5b9ff893503faa21cdc00e4cf2573cd772b046d6"
 dependencies = [
  "num-bigint",
  "num-integer",
