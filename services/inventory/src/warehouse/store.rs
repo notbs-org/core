@@ -86,22 +86,28 @@ fn decode(row: Document) -> Result<Layout> {
     bson::from_document(row).map_err(Error::custom)
 }
 
+/// A code names one warehouse of a company. Creating a warehouse relies on it.
+pub(crate) async fn code_index(db: &Database) -> Result<()> {
+    layouts(db)
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"_id.tenantId": 1, "_id.organizationId": 1, "warehouse.code": 1})
+                .options(
+                    IndexOptions::builder()
+                        .name(CODE_INDEX.to_owned())
+                        .unique(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .await
+        .map(|_| ())
+}
+
 pub(crate) async fn provision() -> io::Result<()> {
     let db = preview::open().await?;
     tokio::time::timeout(Duration::from_secs(30), async {
-        layouts(&db)
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {"_id.tenantId": 1, "_id.organizationId": 1, "warehouse.code": 1})
-                    .options(
-                        IndexOptions::builder()
-                            .name(CODE_INDEX.to_owned())
-                            .unique(true)
-                            .build(),
-                    )
-                    .build(),
-            )
-            .await?;
+        code_index(&db).await?;
         balances(&db)
             .create_indexes([
                 IndexModel::builder()
@@ -154,12 +160,12 @@ pub(super) async fn ensure_collection(db: &Database, name: &str) -> Result<()> {
 }
 
 pub(super) async fn load(db: &Database, key: &Document) -> Result<Layout> {
-    decode(
-        layouts(db)
-            .find_one(doc! {"_id": key})
+    match layouts(db).find_one(doc! {"_id": key}).await? {
+        Some(row) => decode(row),
+        None => unwritten_first(db, key, None)
             .await?
-            .ok_or_else(|| Error::custom(Reject::Missing))?,
-    )
+            .ok_or_else(|| Error::custom(Reject::Missing)),
+    }
 }
 
 pub(super) async fn snapshot_many(
@@ -186,12 +192,14 @@ pub(super) async fn snapshot(
     key: &Document,
     session: &mut ClientSession,
 ) -> Result<Option<Layout>> {
-    layouts(db)
+    let row = layouts(db)
         .find_one(doc! {"_id": key})
-        .session(session)
-        .await?
-        .map(decode)
-        .transpose()
+        .session(&mut *session)
+        .await?;
+    match row {
+        Some(row) => decode(row).map(Some),
+        None => unwritten_first(db, key, Some(session)).await,
+    }
 }
 
 pub(super) async fn list(
@@ -218,6 +226,14 @@ pub(super) async fn list(
         check_version(&row)?;
         let warehouse = row.get_document("warehouse").map_err(Error::custom)?;
         rows.push(bson::from_document(warehouse.clone()).map_err(Error::custom)?);
+    }
+    let first = Layout::first(scope.tenant, scope.organization).warehouse;
+    if rows.is_empty()
+        && first.code.starts_with(prefix)
+        && first.code.as_str() > after
+        && keeps_none(db, scope.tenant, scope.organization, None).await?
+    {
+        rows.push(first);
     }
     Ok(rows)
 }
@@ -310,38 +326,159 @@ pub(super) async fn load_for_update(
     key: &Document,
     session: &mut ClientSession,
 ) -> Result<Layout> {
-    decode(
-        lock(db, key, session)
-            .await?
-            .ok_or_else(|| Error::custom(Reject::Missing))?,
-    )
+    if let Some(row) = lock(db, key, session).await? {
+        return decode(row);
+    }
+    let first = unwritten_first(db, key, Some(&mut *session))
+        .await?
+        .ok_or_else(|| Error::custom(Reject::Missing))?;
+    layouts(db)
+        .insert_one(record(key, &first)?)
+        .session(session)
+        .await
+        .map_err(stock_admission::retry_first_write)?;
+    Ok(first)
 }
 
-/// The company's warehouse when it has exactly one active warehouse.
-pub(crate) async fn single_active(
-    db: &Database,
-    tenant: Uuid,
-    organization: Uuid,
-) -> Result<Option<Uuid>> {
-    let rows: Vec<Document> = layouts(db)
-        .find(doc! {
+/// The warehouse a company's orders are booked in, chosen from all of its warehouses.
+enum Chosen {
+    /// The one marked `primary`, otherwise the first active one by code, and whether it is marked.
+    Kept(Uuid, bool),
+    /// Every warehouse of the company is closed.
+    Closed,
+    /// The company has no warehouse yet.
+    None,
+}
+
+async fn chosen(db: &Database, tenant: Uuid, organization: Uuid) -> Result<Chosen> {
+    // One read decides, so a warehouse created meanwhile never reads as a closed one.
+    let row = layouts(db)
+        .find_one(doc! {
             "_id.tenantId": tenant.to_string(),
             "_id.organizationId": organization.to_string(),
-            "warehouse.active": true,
         })
-        .projection(doc! {"_id": 1})
-        .limit(2)
-        .await?
-        .try_collect()
+        .sort(doc! {"warehouse.active": -1, "primary": -1, "warehouse.code": 1})
+        .projection(doc! {"_id": 1, "primary": 1, "warehouse.active": 1})
         .await?;
-    let [row] = rows.as_slice() else {
-        return Ok(None);
+    let Some(row) = row else {
+        return Ok(Chosen::None);
     };
+    let active = row
+        .get_document("warehouse")
+        .and_then(|warehouse| warehouse.get_bool("active"))
+        .map_err(Error::custom)?;
+    if !active {
+        return Ok(Chosen::Closed);
+    }
     let id = row
         .get_document("_id")
         .and_then(|key| key.get_str("warehouseId"))
         .map_err(Error::custom)?;
-    Uuid::parse_str(id).map(Some).map_err(Error::custom)
+    Ok(Chosen::Kept(
+        Uuid::parse_str(id).map_err(Error::custom)?,
+        row.get_bool("primary").unwrap_or(false),
+    ))
+}
+
+/// The warehouse a company's orders are booked in; none when all of its warehouses are closed.
+pub(crate) async fn of_company(
+    db: &Database,
+    tenant: Uuid,
+    organization: Uuid,
+) -> Result<Option<Uuid>> {
+    Ok(match chosen(db, tenant, organization).await? {
+        Chosen::Kept(id, _) => Some(id),
+        Chosen::Closed => None,
+        Chosen::None => Some(Layout::first(tenant, organization).warehouse.id),
+    })
+}
+
+/// Whether the company has no warehouse yet. Its first one then reads as if it existed and is
+/// written with the first change to it.
+async fn keeps_none(
+    db: &Database,
+    tenant: Uuid,
+    organization: Uuid,
+    session: Option<&mut ClientSession>,
+) -> Result<bool> {
+    let layouts = layouts(db);
+    let find = layouts
+        .find_one(doc! {
+            "_id.tenantId": tenant.to_string(),
+            "_id.organizationId": organization.to_string(),
+        })
+        .projection(doc! {"_id": 1});
+    let found = match session {
+        Some(session) => find.session(session).await?,
+        None => find.await?,
+    };
+    Ok(found.is_none())
+}
+
+/// The company's first warehouse, if `key` names it and nothing has been written to it yet.
+async fn unwritten_first(
+    db: &Database,
+    key: &Document,
+    session: Option<&mut ClientSession>,
+) -> Result<Option<Layout>> {
+    let id = |field| {
+        key.get_str(field)
+            .ok()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| Error::custom(Reject::Invalid))
+    };
+    let (tenant, organization) = (id("tenantId")?, id("organizationId")?);
+    let first = Layout::first(tenant, organization);
+    if first.warehouse.id != id("warehouseId")? {
+        return Ok(None);
+    }
+    Ok(keeps_none(db, tenant, organization, session)
+        .await?
+        .then_some(first))
+}
+
+/// As [`of_company`]; a company without a warehouse gets its first one. The warehouse stays the
+/// company's when it adds others later.
+pub(crate) async fn ensure_for_company(
+    db: &Database,
+    tenant: Uuid,
+    organization: Uuid,
+) -> Result<Uuid> {
+    let scope = Scope {
+        tenant,
+        organization,
+        actor: Uuid::nil(),
+    };
+    for number in 1..=9 {
+        let mut layout = Layout::first(tenant, organization);
+        match chosen(db, tenant, organization).await? {
+            Chosen::Kept(id, primary) => {
+                if !primary {
+                    layouts(db)
+                        .update_one(
+                            doc! {"_id": key(scope, id)},
+                            doc! {"$set": {"primary": true}},
+                        )
+                        .await?;
+                }
+                return Ok(id);
+            }
+            // One of the closed warehouses may keep the code.
+            Chosen::Closed => {
+                layout.warehouse.id = Uuid::new_v4();
+                layout.warehouse.code = format!("{}-{number}", layout.warehouse.code);
+            }
+            Chosen::None => {}
+        }
+        let id = layout.warehouse.id;
+        match create(db, key(scope, id), layout, false).await {
+            Ok(_) => return Ok(id),
+            // Another writer created it at the same time: read again.
+            Err(error) if error.get_custom::<Reject>() == Some(&Reject::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(Error::custom("No free code for the first warehouse"))
 }
 
 pub(crate) async fn lock_for_stock(
@@ -463,4 +600,92 @@ pub(super) async fn edit(
         .boxed()
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Orders placed before anybody created a warehouse are expected in the company's first
+    /// one, also when both consumers and a person need it at the same moment.
+    #[tokio::test]
+    #[ignore = "requires a disposable MongoDB replica set"]
+    async fn a_company_has_its_first_warehouse_without_creating_one() {
+        let uri = std::env::var("INVENTORY_RECEIPT_TEST_MONGO_URI").unwrap();
+        let db = mongodb::Client::with_uri_str(uri)
+            .await
+            .unwrap()
+            .default_database()
+            .unwrap();
+        code_index(&db).await.unwrap();
+        let scope = Scope {
+            tenant: Uuid::new_v4(),
+            organization: Uuid::new_v4(),
+            actor: Uuid::new_v4(),
+        };
+        let company = (scope.tenant, scope.organization);
+        let listed = || async { list(&db, scope, "", "", 50).await.unwrap() };
+        let stored = || async {
+            layouts(&db)
+                .count_documents(doc! {"_id.tenantId": scope.tenant.to_string()})
+                .await
+                .unwrap()
+        };
+        // Reading names the warehouse and its location and writes nothing.
+        let [first] = &listed().await[..] else {
+            panic!("one warehouse")
+        };
+        let first = first.id;
+        let layout = load(&db, &key(scope, first)).await.unwrap();
+        assert_eq!(layout.locations.len(), 1);
+        assert_eq!(
+            of_company(&db, company.0, company.1).await.unwrap(),
+            Some(first)
+        );
+        assert_eq!(stored().await, 0);
+        let ids = futures_util::future::join_all(
+            (0..4).map(|_| ensure_for_company(&db, company.0, company.1)),
+        )
+        .await;
+        assert!(ids.into_iter().all(|id| id.unwrap() == first));
+        assert_eq!(stored().await, 1);
+        // Later warehouses never take over the company's orders.
+        let other = Layout::new(Uuid::new_v4(), "A".into(), "Annex".into(), false);
+        create(&db, key(scope, other.warehouse.id), other, false)
+            .await
+            .unwrap();
+        assert_eq!(listed().await.len(), 2);
+        assert_eq!(
+            ensure_for_company(&db, company.0, company.1).await.unwrap(),
+            first
+        );
+
+        // Changing the first warehouse stores it, too.
+        let (tenant, organization) = (Uuid::new_v4(), Uuid::new_v4());
+        let scope = Scope {
+            tenant,
+            organization,
+            ..scope
+        };
+        let first = of_company(&db, tenant, organization)
+            .await
+            .unwrap()
+            .unwrap();
+        let change = Edit::Warehouse {
+            name: "Werkstatt".into(),
+            active: true,
+        };
+        edit(&db, key(scope, first), 1, change).await.unwrap();
+        let kept = load(&db, &key(scope, first)).await.unwrap();
+        assert_eq!(
+            (kept.warehouse.name.as_str(), kept.primary),
+            ("Werkstatt", true)
+        );
+        // Another company's first warehouse stays hidden.
+        let foreign = Scope {
+            tenant: Uuid::new_v4(),
+            ..scope
+        };
+        assert!(load(&db, &key(foreign, first)).await.is_err());
+    }
 }

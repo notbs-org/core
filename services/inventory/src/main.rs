@@ -24,6 +24,7 @@ mod order_coverage;
 mod order_receipt;
 mod owner_http;
 mod preview;
+mod quarantine;
 mod query;
 mod refusal;
 mod sales_order;

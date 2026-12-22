@@ -357,7 +357,10 @@ paths:
       - $ref: '#/components/parameters/ReceiptOrganization'
     get:
       operationId: listWarehouses
-      description: Requires inventory.warehouse.read. Includes inactive records, ascending by immutable code.
+      description: >
+        Requires inventory.warehouse.read. Includes inactive records, ascending by immutable code.
+        A company has a first warehouse with one location without creating it. Orders and stock
+        of the company are booked there, also when it adds other warehouses later.
       parameters:
         - $ref: '#/components/parameters/WarehousePrefix'
         - $ref: '#/components/parameters/WarehouseAfter'
@@ -1401,7 +1404,7 @@ paths:
         '400': { description: 'Invalid scope or body' }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing correction grant or no actor }
-        '409': { description: 'The stock is no longer as expected, command_id was used for another correction, the company has no warehouse, or reserved pieces held by warehouse work would have to be taken back' }
+        '409': { description: 'The stock is no longer as expected, command_id was used for another correction, or reserved pieces held by warehouse work would have to be taken back' }
         '422': { description: The count equals the expected stock }
         '503': { description: 'Inventory storage unavailable, busy or stored rows inconsistent' }
   /v1/inventory/stock-imports:
@@ -1434,7 +1437,7 @@ paths:
         '400': { description: Invalid scope }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing correction grant or no actor }
-        '409': { description: The company has no warehouse }
+        '409': { description: Every warehouse of the company is closed }
         '413': { description: The file is larger than 1 MiB }
         '415': { description: Neither CSV nor XLSX }
         '422': { description: 'The file cannot be read, has no rows, too many rows or not the sku and quantity columns' }
@@ -1486,7 +1489,6 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing correction grant or no actor }
         '404': { description: No such import in the authorized scope }
-        '409': { description: The company has no warehouse }
         '503': { description: Inventory storage unavailable; applying again continues }
   /v1/inventory/instances:
     parameters:

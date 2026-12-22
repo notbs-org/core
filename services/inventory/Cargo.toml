@@ -25,7 +25,7 @@ serde_json = "=1.0.157"
 time = { version = "=0.3.55", features = ["formatting"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "net", "time"] }
 tracing = "=0.1.44"
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true, features = ["v4", "v5"] }
 
 [dev-dependencies]
 http-body-util = "=0.1.5"

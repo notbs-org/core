@@ -6,10 +6,11 @@ use super::{
 use crate::{
     consumer::{Step, retry_delay, valid_date},
     preview::{self, Warehouses},
+    quarantine,
     values::counted,
 };
 use futures_util::StreamExt;
-use mongodb::bson::{DateTime, Document, doc};
+use mongodb::Database;
 use nabs_messaging::{
     AckKind, Actor, ConnectOptions, Connection, Contract, Delivery, Envelope, Error, HeaderMap,
     Kind, Layer, Route, Scope, Version, consumer, stream,
@@ -23,6 +24,7 @@ use uuid::Uuid;
 
 const STREAM: &str = "NABS_BUSINESS_EVENTS_V1";
 const DURABLE: &str = "inventory-purchase-orders-v1";
+const QUARANTINE: &str = "purchase_order_quarantine";
 const PROCUREMENT: &str = "nabs.procurement";
 const SOURCE: &str = "nabs.inventory";
 const ACK_WAIT: Duration = Duration::from_secs(30);
@@ -429,11 +431,39 @@ pub(crate) async fn provision() -> io::Result<()> {
     Ok(())
 }
 
-/// Applies the purchase order events of every company Inventory serves: the goods to expect in
-/// the company's warehouse.
+/// Applies one purchase order event in its company's warehouse.
+async fn handle(
+    db: &Database,
+    warehouses: Warehouses,
+    subject: &str,
+    headers: Option<&HeaderMap>,
+    payload: &[u8],
+) -> Step {
+    let Some(((tenant, organization), message_id, fact)) =
+        headers.and_then(|headers| permitted(subject, headers, payload))
+    else {
+        return Step::Quarantine(quarantine::FOREIGN);
+    };
+    let Ok(warehouse) = warehouses.ensure(db, tenant, organization).await else {
+        return Step::Retry;
+    };
+    match super::apply(db, warehouse, message_id, &fact).await {
+        Ok(Applied::Applied | Applied::Ignored) => Step::Done,
+        Err(error) if error.get_custom::<ConflictingMessage>().is_some() => {
+            Step::Quarantine("conflicting-message")
+        }
+        Err(_) => Step::Retry,
+    }
+}
+
+/// Applies the purchase order events of every company: the goods to expect in the company's
+/// warehouse.
 pub(crate) async fn consume(warehouses: Warehouses) -> io::Result<()> {
     let db = preview::open().await?;
     super::indexes(&db).await.map_err(unavailable)?;
+    crate::warehouse::code_index(&db)
+        .await
+        .map_err(unavailable)?;
     let broker = connect("inventory_sales", "_INBOX.inventory-purchases", false).await?;
     let jetstream = broker.jetstream(Duration::from_secs(5));
     let stream: stream::Stream<()> = jetstream
@@ -441,6 +471,11 @@ pub(crate) async fn consume(warehouses: Warehouses) -> io::Result<()> {
         .get_stream_no_info(STREAM)
         .await
         .map_err(unavailable)?;
+    quarantine::recover(&db, &stream, QUARANTINE, |subject, headers, payload| {
+        let db = &db;
+        async move { handle(db, warehouses, &subject, Some(&headers), &payload).await }
+    })
+    .await;
     let durable: consumer::PullConsumer =
         stream.get_consumer(DURABLE).await.map_err(unavailable)?;
     let mut messages = durable
@@ -452,28 +487,14 @@ pub(crate) async fn consume(warehouses: Warehouses) -> io::Result<()> {
     while let Some(message) = messages.next().await {
         let message = message.map_err(unavailable)?;
         let info = message.info().map_err(unavailable)?;
-        let fact = message
-            .headers
-            .as_ref()
-            .and_then(|headers| permitted(message.subject.as_str(), headers, &message.payload));
-        let step = match fact {
-            None => Step::Quarantine("invalid-or-forbidden-envelope"),
-            Some(((tenant, organization), message_id, fact)) => {
-                match warehouses.of(&db, tenant, organization).await {
-                    Ok(None) => Step::Quarantine("invalid-or-forbidden-envelope"),
-                    Err(_) => Step::Retry,
-                    Ok(Some(warehouse)) => {
-                        match super::apply(&db, warehouse, message_id, &fact).await {
-                            Ok(Applied::Applied | Applied::Ignored) => Step::Done,
-                            Err(error) if error.get_custom::<ConflictingMessage>().is_some() => {
-                                Step::Quarantine("conflicting-message")
-                            }
-                            Err(_) => Step::Retry,
-                        }
-                    }
-                }
-            }
-        };
+        let step = handle(
+            &db,
+            warehouses,
+            message.subject.as_str(),
+            message.headers.as_ref(),
+            &message.payload,
+        )
+        .await;
         let reason = match step {
             Step::Done => {
                 message.double_ack().await.map_err(unavailable)?;
@@ -491,17 +512,8 @@ pub(crate) async fn consume(warehouses: Warehouses) -> io::Result<()> {
             },
             Step::Quarantine(reason) => reason,
         };
-        let key = format!("{STREAM}:{}", info.stream_sequence);
-        let quarantine = db.collection::<Document>("purchase_order_quarantine");
-        if quarantine
-            .update_one(
-                doc! {"_id": key},
-                doc! {"$setOnInsert": {
-                    "reason": reason, "deliveryCount": info.delivered,
-                    "recordedAt": DateTime::now(), "schemaVersion": 1,
-                }},
-            )
-            .upsert(true)
+        let place = (STREAM, info.stream_sequence);
+        if quarantine::keep(&db, QUARANTINE, place, reason, info.delivered)
             .await
             .is_ok()
         {

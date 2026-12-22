@@ -22,9 +22,9 @@ from machine_builder import MACHINE, SEED, command, each, pick, seed_master_data
 from order_purchasing import INVENTORY, PROCUREMENT, call
 from sales_confirmation import js_query
 from sales_drafts import ORDERS, ORIGIN as SALES
-from smoke import base as MASTER_DATA, wait_until_ready
+from smoke import base as MASTER_DATA, mongo_eval, wait_until_ready
 
-COMPOSE = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.inventory.yaml"]
+COMPOSE = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.delivery.yaml", "-f", "compose.inventory.yaml"]
 STEWARD, SELLER, BUYER = "synthetic-mb-steward", "synthetic-mb-sales", "synthetic-order-buyer"
 RECEIVER, SHIPPER = "synthetic-goods-receiver", "synthetic-shipper"
 ORDERED = 2
@@ -87,18 +87,32 @@ def prepare(company):
 
 
 def second_warehouse():
-    """The second company's one warehouse. The first company keeps its configured default."""
-    subprocess.run([*COMPOSE, "exec", "-T", "inventory", "/usr/local/bin/inventory", "provision-warehouse"],
-                   check=True, timeout=60)
-    admin = "synthetic-warehouse-admin"
-    status, _, body = SECOND.call(INVENTORY, "/v1/inventory/warehouses",
-                                  {"code": "MAIN", "name": "Second company warehouse"}, role=admin)
-    if status == 201:
-        return body["id"]
-    assert status == 409, (status, body)
-    page = SECOND.get(INVENTORY, "/v1/inventory/warehouses?limit=50", admin)
-    [row] = [row for row in page["rows"] if row["code"] == "MAIN"]
+    """The second company's first warehouse, which nobody created. The first company keeps its
+    configured default."""
+    page = SECOND.get(INVENTORY, "/v1/inventory/warehouses?limit=50", "synthetic-warehouse-admin")
+    [row] = page["rows"]
     return row["id"]
+
+
+def set_aside(company):
+    """Older releases put purchase orders of a company without a warehouse aside. The worker
+    applies them when it starts."""
+    eventually(lambda: expected_in_inventory(company), f"{company.name} issued purchase order in Inventory")
+    subject = f"v1.business.{company.tenant}.procurement.event.purchase-order.issued.v1"
+    message = js_query("MSG.GET", {"last_by_subj": subject})["message"]
+    event = json.loads(base64.b64decode(message["data"]))
+    assert event["payload"]["purchaseOrderId"] == company.purchase_order, event
+    place = json.dumps({"_id": f"NABS_BUSINESS_EVENTS_V1:{message['seq']}"})
+    mongo_eval(COMPOSE, f"""const d = db.getSiblingDB("inventory");
+        d.purchase_order_receipts.deleteOne({{"_id.purchaseOrderId": "{company.purchase_order}"}});
+        d.purchase_order_inbox.deleteOne({{"_id.messageId": "{event['messageId']}"}});
+        d.purchase_order_quarantine.insertOne({{...{place}, reason: "invalid-or-forbidden-envelope"}});
+        print(1);""")
+    assert not expected_in_inventory(company)
+    subprocess.run([*COMPOSE, "restart", "inventory-purchase-worker"], check=True, timeout=60)
+    eventually(lambda: expected_in_inventory(company), f"{company.name} purchase order from the quarantine")
+    left = f"print(db.getSiblingDB('inventory').purchase_order_quarantine.countDocuments({place}))"
+    eventually(lambda: mongo_eval(COMPOSE, left) == 0, "empty quarantine")
 
 
 def order(company):
@@ -276,6 +290,8 @@ def main():
     for step in (prepare, order, purchase, receive, ship):
         for company in COMPANIES:
             step(company)
+        if step is purchase:
+            set_aside(SECOND)
     for company in COMPANIES:
         eventually(lambda: shipped(company), f"{company.name} shipment in Sales")
     assert FIRST.order != SECOND.order and FIRST.purchase_order != SECOND.purchase_order

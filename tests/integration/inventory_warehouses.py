@@ -181,7 +181,11 @@ def exercise_layout(port, warehouse, inventory, env):
     stock = root + "/stock?sku=BOOK-1&revision=A"
     other = {"organization": identity.OTHER_ORGANIZATION}
     request(port, BASE, 401, subject=None)
-    assert request(port, BASE, 200, **other)[1] == {"rows": [], "next_after": None}
+    # A company has its first warehouse without creating it; reading it stores nothing.
+    [first] = request(port, BASE, 200, **other)[1]["rows"]
+    assert (first["code"], first["active"], first["revision"]) == ("LAGER", True, 1), first
+    [place] = request(port, f"{BASE}/{first['id']}/locations", 200, **other)[1]["rows"]
+    assert place["code"] == "GENERAL", place
     request(port, stock, 404, **other)
     request(port, stock, 404, tenant=identity.OTHER_TENANT)
     request(port, stock, 403, subject="synthetic-planning-reader")

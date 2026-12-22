@@ -12,6 +12,7 @@ def main():
     tests = (
         'stock_admission::tests::mongo_missing_balance_admission_serializes_with_legacy_zero_allocation',
         'stock_admission::tests::mongo_refuses_pre_guard_stock_evidence',
+        'warehouse::store::tests::a_company_has_its_first_warehouse_without_creating_one',
         'order_receipt::version_tests::stock_from_before_versions_is_received_allocated_and_shipped_as_the_first_release',
     )
     cargo = ['cargo', 'test', '--locked', '-p', 'inventory']

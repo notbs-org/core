@@ -19,7 +19,7 @@ mod usage;
 
 pub(super) use http::routes;
 pub(crate) use http::shelf as shelf_http;
-pub(crate) use store::{lock_for_stock, provision, single_active};
+pub(crate) use store::{code_index, ensure_for_company, lock_for_stock, of_company, provision};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -59,6 +59,9 @@ struct Location {
 struct Layout {
     warehouse: Warehouse,
     locations: Vec<Location>,
+    /// The company's orders are booked in this warehouse, also when it has several.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    primary: bool,
 }
 
 impl Layout {
@@ -80,7 +83,21 @@ impl Layout {
                 active: true,
                 capacity: None,
             }],
+            primary: false,
         }
+    }
+
+    /// The warehouse a company has without creating one. Its IDs follow from the company, so
+    /// every reader and writer names the same warehouse before it is stored.
+    fn first(tenant: Uuid, organization: Uuid) -> Self {
+        let id = Uuid::new_v5(
+            &organization,
+            format!("first-warehouse:{tenant}").as_bytes(),
+        );
+        let mut layout = Self::new(id, "LAGER".into(), "Lager".into(), false);
+        layout.locations[0].id = Uuid::new_v5(&id, b"GENERAL");
+        layout.primary = true;
+        layout
     }
 
     fn location(&self, id: Uuid) -> Result<&Location, Reject> {

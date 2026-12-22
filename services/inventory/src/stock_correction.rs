@@ -45,8 +45,7 @@ pub(crate) enum Rejected {
     /// The counted quantity equals the stock Inventory keeps: there is nothing to book.
     NoDifference,
     /// The stock is no longer what the command expected, the command ID was used for another
-    /// correction, the company has no warehouse, or reserved pieces held by warehouse work
-    /// would have to be taken back.
+    /// correction, or reserved pieces held by warehouse work would have to be taken back.
     Conflict,
     VersionRequired,
     /// A stored row does not have the shape Inventory writes.

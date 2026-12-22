@@ -74,7 +74,7 @@ fn article(sku: &str, revision: Option<&str>) -> Result<(), StatusCode> {
     }
 }
 
-/// The company's warehouse; a company without one keeps no stock here.
+/// The company's warehouse; none when all of its warehouses are closed.
 async fn warehouse(
     state: &Inventory,
     warehouses: Warehouses,
@@ -259,7 +259,7 @@ async fn correct(
     }
     let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST)?;
     let command = Command {
-        warehouse: warehouse(&state, warehouses, scope).await?,
+        warehouse: bounded(warehouses.ensure(&state.db, scope.tenant, scope.organization)).await?,
         actor: scope.actor,
         correction_id: command_id(&body.command_id)?,
         request: body.request()?,

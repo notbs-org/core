@@ -658,7 +658,7 @@ async fn apply(
     if import.phase == Phase::Applied {
         return Ok(Json(import.view(false)));
     }
-    let warehouse = warehouse(&state, warehouses, scope).await?;
+    let warehouse = bounded(warehouses.ensure(&state.db, scope.tenant, scope.organization)).await?;
     // Every booked row has its own correction ID, so a concurrent or repeated apply books
     // nothing twice and reaches the same result.
     let rows = bounded(book_rows(&state.db, warehouse, scope.actor, &import.check)).await?;

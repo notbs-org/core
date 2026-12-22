@@ -2433,7 +2433,7 @@ async fn prepare_stock_correction(
         }
         _ => {
             run.say(
-                "Inventory cannot book this count: the company has no warehouse yet, or pieces held by warehouse work would have to be taken back.".to_owned(),
+                "Inventory cannot book this count: pieces held by warehouse work would have to be taken back.".to_owned(),
                 "Das Lager kann diese Zählung nicht buchen: Es gibt noch kein Lager, oder Stücke aus laufender Lagerarbeit müssten zurückgenommen werden.".to_owned(),
             );
             return Ok(());

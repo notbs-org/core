@@ -1,9 +1,9 @@
 use crate::order_receipt::ArticleVersion;
-use crate::preview::{self, Rule, Warehouse, Warehouses};
+use crate::preview::{self, Rule, Warehouses};
+use crate::quarantine;
 use crate::sales_order;
 use crate::values::{CountUnit, counted, whole_count};
 use futures_util::StreamExt;
-use mongodb::bson::{DateTime, doc};
 use nabs_messaging::{
     AckKind, ConnectOptions, Connection, Contract, Delivery, Envelope, Error, HeaderMap, Kind,
     Layer, Route, Subject, consumer, stream,
@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 const STREAM: &str = "NABS_BUSINESS_EVENTS_V1";
 const DURABLE: &str = "inventory-sales-v1";
+const QUARANTINE: &str = "sales_quarantine";
 const SALES: &str = "nabs.sales";
 const ACK_WAIT: Duration = Duration::from_secs(30);
 const RETRY: [u64; 4] = [1, 2, 4, 8];
@@ -475,15 +476,15 @@ impl<'a> Header<'a> {
     }
 }
 
-fn permitted(warehouse: Warehouse, event: &SalesEvent) -> Option<OrderFact> {
+fn permitted(company: (Uuid, Uuid), event: &SalesEvent) -> Option<OrderFact> {
     let fact = event.fact()?;
-    allowed(warehouse, &event.header()).then_some(fact)
+    allowed(company, &event.header()).then_some(fact)
 }
 
-fn allowed(warehouse: Warehouse, header: &Header<'_>) -> bool {
+fn allowed((tenant, organization): (Uuid, Uuid), header: &Header<'_>) -> bool {
     header.source_service == SALES
-        && header.tenant_id == Some(warehouse.tenant)
-        && header.organization_id == Some(warehouse.organization)
+        && header.tenant_id == Some(tenant)
+        && header.organization_id == Some(organization)
         && header
             .actor
             .is_some_and(|actor| Uuid::parse_str(actor).is_ok_and(|id| !id.is_nil()))
@@ -499,22 +500,40 @@ fn filter_subjects() -> Result<Vec<String>, Error> {
     ])
 }
 
-/// The fact and the warehouse of its company, if the event is a permitted Sales fact. The
-/// company is the subject's tenant (equal to the envelope's, checked by decoding) and the
+/// Applies one Sales order event in its company's warehouse, if it is a permitted Sales fact.
+/// The company is the subject's tenant (equal to the envelope's, checked by decoding) and the
 /// envelope's organization.
-async fn resolve(
+async fn handle(
     db: &mongodb::Database,
     warehouses: Warehouses,
-    event: &SalesEvent,
-) -> mongodb::error::Result<Option<(Warehouse, OrderFact)>> {
+    subject: &str,
+    headers: Option<&HeaderMap>,
+    payload: &[u8],
+) -> Step {
+    const FOREIGN: Step = Step::Quarantine(quarantine::FOREIGN);
+    let Some(event) = headers.and_then(|headers| SalesEvent::decode(subject, headers, payload))
+    else {
+        return FOREIGN;
+    };
     let header = event.header();
     let (Some(tenant), Some(organization)) = (header.tenant_id, header.organization_id) else {
-        return Ok(None);
+        return FOREIGN;
     };
-    let Some(warehouse) = warehouses.of(db, tenant, organization).await? else {
-        return Ok(None);
+    let Some(fact) = permitted((tenant, organization), &event) else {
+        return FOREIGN;
     };
-    Ok(permitted(warehouse, event).map(|fact| (warehouse, fact)))
+    let Ok(warehouse) = warehouses.ensure(db, tenant, organization).await else {
+        return Step::Retry;
+    };
+    match sales_order::apply(db, warehouse, &fact).await {
+        Ok(_) => Step::Done,
+        Err(error) => match error.get_custom::<Rule>() {
+            Some(Rule::ConflictingLine | Rule::ConflictingMessage) => {
+                Step::Quarantine("conflicting-confirmation")
+            }
+            _ => Step::Retry,
+        },
+    }
 }
 
 /// What became of one delivery.
@@ -597,6 +616,9 @@ pub(super) async fn provision() -> io::Result<()> {
 /// Applies the Sales order events of every company Inventory serves, each in its own warehouse.
 pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
     let db = preview::open().await?;
+    crate::warehouse::code_index(&db)
+        .await
+        .map_err(unavailable)?;
     let broker = connect("inventory_sales").await?;
     let jetstream = broker.jetstream(Duration::from_secs(5));
     let stream: stream::Stream<()> = jetstream
@@ -604,6 +626,11 @@ pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
         .get_stream_no_info(STREAM)
         .await
         .map_err(unavailable)?;
+    quarantine::recover(&db, &stream, QUARANTINE, |subject, headers, payload| {
+        let db = &db;
+        async move { handle(db, warehouses, &subject, Some(&headers), &payload).await }
+    })
+    .await;
     let durable: consumer::PullConsumer =
         stream.get_consumer(DURABLE).await.map_err(unavailable)?;
     let mut messages = durable
@@ -615,26 +642,14 @@ pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
     while let Some(message) = messages.next().await {
         let message = message.map_err(unavailable)?;
         let info = message.info().map_err(unavailable)?;
-        let event = message.headers.as_ref().and_then(|headers| {
-            SalesEvent::decode(message.subject.as_str(), headers, &message.payload)
-        });
-        let resolved = match &event {
-            Some(event) => resolve(&db, warehouses, event).await,
-            None => Ok(None),
-        };
-        let step = match resolved {
-            Ok(Some((warehouse, fact))) => match sales_order::apply(&db, warehouse, &fact).await {
-                Ok(_) => Step::Done,
-                Err(error) => match error.get_custom::<Rule>() {
-                    Some(Rule::ConflictingLine | Rule::ConflictingMessage) => {
-                        Step::Quarantine("conflicting-confirmation")
-                    }
-                    _ => Step::Retry,
-                },
-            },
-            Ok(None) => Step::Quarantine("invalid-or-forbidden-envelope"),
-            Err(_) => Step::Retry,
-        };
+        let step = handle(
+            &db,
+            warehouses,
+            message.subject.as_str(),
+            message.headers.as_ref(),
+            &message.payload,
+        )
+        .await;
         let reason = match step {
             Step::Done => {
                 message.double_ack().await.map_err(unavailable)?;
@@ -652,17 +667,18 @@ pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
             },
             Step::Quarantine(reason) => reason,
         };
-        let key = format!("{STREAM}:{}", info.stream_sequence);
-        let quarantine = db.collection::<mongodb::bson::Document>("sales_quarantine");
-        if quarantine.update_one(doc! {"_id": key}, doc! {"$setOnInsert": {
-            "reason": reason, "deliveryCount": info.delivered, "recordedAt": DateTime::now(),
-            "schemaVersion": 1,
-        }}).upsert(true).await.is_ok() {
+        let place = (STREAM, info.stream_sequence);
+        if quarantine::keep(&db, QUARANTINE, place, reason, info.delivered)
+            .await
+            .is_ok()
+        {
             tracing::warn!(reason, "Inventory quarantined a Sales order event");
             message.ack_with(AckKind::Term).await.map_err(unavailable)?;
         } else {
-            message.ack_with(AckKind::Nak(Some(Duration::from_secs(10))))
-                .await.map_err(unavailable)?;
+            message
+                .ack_with(AckKind::Nak(Some(Duration::from_secs(10))))
+                .await
+                .map_err(unavailable)?;
         }
     }
     Err(io::Error::other("Inventory consumer stream ended"))
@@ -672,8 +688,8 @@ pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn line_permitted(warehouse: Warehouse, envelope: &Envelope<ConfirmedOrder>) -> bool {
-        line_fact(envelope).is_some() && allowed(warehouse, &Header::of(envelope))
+    fn line_permitted(company: (Uuid, Uuid), envelope: &Envelope<ConfirmedOrder>) -> bool {
+        line_fact(envelope).is_some() && allowed(company, &Header::of(envelope))
     }
 
     #[test]
@@ -683,14 +699,13 @@ mod tests {
         ))
         .unwrap();
         envelope.validate().unwrap();
-        let warehouse = Warehouse {
-            tenant: envelope.tenant_id.unwrap(),
-            organization: envelope.organization_id.unwrap(),
-            id: Uuid::nil(),
-        };
-        assert!(line_permitted(warehouse, &envelope));
+        let company = (
+            envelope.tenant_id.unwrap(),
+            envelope.organization_id.unwrap(),
+        );
+        assert!(line_permitted(company, &envelope));
         envelope.organization_id = Some(Uuid::nil());
-        assert!(!line_permitted(warehouse, &envelope));
+        assert!(!line_permitted(company, &envelope));
         envelope.payload.pieces = "1.0".into();
         assert!(envelope.validate().is_err());
     }
@@ -717,11 +732,10 @@ mod tests {
             changed.message_type.clone(),
             cancelled.message_type.clone(),
         ];
-        let warehouse = Warehouse {
-            tenant: confirmed.tenant_id.unwrap(),
-            organization: confirmed.organization_id.unwrap(),
-            id: Uuid::nil(),
-        };
+        let company = (
+            confirmed.tenant_id.unwrap(),
+            confirmed.organization_id.unwrap(),
+        );
         let tenant = confirmed.tenant_id.unwrap().to_string();
         let filters: Vec<String> = filter_subjects()
             .unwrap()
@@ -736,7 +750,7 @@ mod tests {
             SalesEvent::Cancelled(cancelled),
         ]
         .iter()
-        .map(|event| permitted(warehouse, event).unwrap())
+        .map(|event| permitted(company, event).unwrap())
         .collect();
         let order = facts[0].order_id;
         assert!(facts.iter().all(|fact| fact.order_id == order));
@@ -770,12 +784,8 @@ mod tests {
         event["payload"]["lines"] = serde_json::json!([]);
         let event: Envelope<OrderConfirmed> = serde_json::from_value(event).unwrap();
         event.validate().unwrap();
-        let warehouse = Warehouse {
-            tenant: event.tenant_id.unwrap(),
-            organization: event.organization_id.unwrap(),
-            id: Uuid::from_u128(7),
-        };
-        let fact = permitted(warehouse, &SalesEvent::Confirmed(event)).unwrap();
+        let company = (event.tenant_id.unwrap(), event.organization_id.unwrap());
+        let fact = permitted(company, &SalesEvent::Confirmed(event)).unwrap();
         assert!(fact.lines.is_empty());
     }
 
@@ -788,12 +798,8 @@ mod tests {
         line.insert("sku".into(), "MCH-1001".into());
         let event: Envelope<OrderConfirmed> = serde_json::from_value(event).unwrap();
         event.validate().unwrap();
-        let warehouse = Warehouse {
-            tenant: event.tenant_id.unwrap(),
-            organization: event.organization_id.unwrap(),
-            id: Uuid::from_u128(7),
-        };
-        let fact = permitted(warehouse, &SalesEvent::Confirmed(event)).unwrap();
+        let company = (event.tenant_id.unwrap(), event.organization_id.unwrap());
+        let fact = permitted(company, &SalesEvent::Confirmed(event)).unwrap();
         assert_eq!(
             (
                 fact.lines[0].sku.as_str(),
@@ -803,7 +809,12 @@ mod tests {
         );
         assert_eq!(fact.lines[1].product_revision.as_deref(), Some("A"));
         // Its stock pool is the article's pool without a revision, as for received parts.
-        let pool = warehouse.stock_key("MCH-1001", None);
+        let pool = crate::preview::Warehouse {
+            tenant: company.0,
+            organization: company.1,
+            id: Uuid::from_u128(7),
+        }
+        .stock_key("MCH-1001", None);
         assert_eq!(
             pool.get("productRevision"),
             Some(&mongodb::bson::Bson::Null)
