@@ -179,8 +179,6 @@ async fn current_proposal(
     skus.dedup();
     let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
     before(deadline)?;
-    // What the order sells and the company builds itself needs an assembly order, not a
-    // supplier. A part of an assembly order is bought, whatever it is made of.
     let sold: Vec<String> = skus
         .iter()
         .filter(|sku| {
@@ -190,16 +188,9 @@ async fn current_proposal(
         })
         .cloned()
         .collect();
-    for sku in api
-        .manufacturing
-        .assembled(bearer, scope, &sold)
-        .await?
-        .into_keys()
-    {
-        if let Some(Some(article)) = facts.get_mut(&sku) {
-            article.assembled = true;
-        }
-    }
+    api.manufacturing
+        .mark_assembled(bearer, scope, &mut facts, &skus, &sold)
+        .await?;
     owners::add_purchase_units(bearer, scope, &mut facts, &skus).await?;
     before(deadline)?;
     let suppliers = owners::suppliers(

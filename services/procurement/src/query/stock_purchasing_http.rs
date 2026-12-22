@@ -126,6 +126,9 @@ async fn current_reorder(
             below.push(level.part.sku.clone());
         }
     }
+    api.manufacturing
+        .mark_assembled(bearer, scope, &mut facts, &below, &[])
+        .await?;
     owners::add_purchase_units(bearer, scope, &mut facts, &below).await?;
     let partners: Vec<Uuid> = below
         .iter()

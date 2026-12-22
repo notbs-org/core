@@ -93,6 +93,33 @@ impl Manufacturing {
         Ok((answer.root.name, answer.tree))
     }
 
+    /// Marks which of the missing `skus` the company builds itself. What an order sells is built
+    /// whenever it can be; a subassembly or stock article only if nobody chose a supplier to
+    /// buy it from. Neither needs a supplier: it needs its own parts.
+    pub(crate) async fn mark_assembled(
+        &self,
+        bearer: &HeaderValue,
+        scope: Scope,
+        facts: &mut HashMap<String, Option<ArticleFacts>>,
+        skus: &[String],
+        sold: &[String],
+    ) -> Result<(), StatusCode> {
+        let asked: Vec<String> = skus
+            .iter()
+            .filter(|sku| {
+                sold.contains(sku)
+                    || matches!(facts.get(*sku), Some(Some(article)) if article.preferred_supplier.is_none())
+            })
+            .cloned()
+            .collect();
+        for sku in self.assembled(bearer, scope, &asked).await?.into_keys() {
+            if let Some(Some(article)) = facts.get_mut(&sku) {
+                article.assembled = true;
+            }
+        }
+        Ok(())
+    }
+
     /// The articles among `skus` the company builds from a released bill of materials, each
     /// with its newest revision that applies. None
     /// for someone who may not read assembly orders and while Manufacturing does not answer (an

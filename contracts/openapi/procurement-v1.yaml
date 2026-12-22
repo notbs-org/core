@@ -395,7 +395,8 @@ paths:
         purchase units (packed), so quantity can be more than what is missing. The SKU of the order
         line is what is bought; no bill of materials is exploded. An order line whose article the
         company builds from a released bill of materials (Manufacturing assemblable-articles) is
-        not bought: it is in unresolved with the reason assembled. expected_date is today (UTC)
+        not bought: it is in unresolved with the reason assembled. So is a component of an assembly
+        order that the company builds and that has no preferred supplier. expected_date is today (UTC)
         plus the longest lead time of the order. A caller without master-data.purchase-price.read gets every
         such part in unresolved with the reason purchase_price_withheld. Missing parts that cannot be proposed are
         listed in unresolved with the reason, never dropped. A read; nothing is written.
@@ -665,7 +666,8 @@ paths:
         issued purchase orders, less what waiting Sales order lines still need, is below the
         minimum, and proposes buying it up to the minimum again from its preferred supplier,
         one purchase order per supplier and currency. Stock of every product revision counts;
-        a line names the revision only where Inventory keeps exactly one. At most 200 articles
+        a line names the revision only where Inventory keeps exactly one. An article the company
+        builds and that has no preferred supplier is in unresolved with the reason assembled. At most 200 articles
         with a minimum stock are checked; complete is false when there are more. A read: it
         writes nothing.
       responses:

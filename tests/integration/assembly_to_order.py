@@ -282,6 +282,39 @@ def needs_of_the_next_machine():
     assert built["product_revision"] == "A" and built["latest_part"]["sku"] in wanted, proposal
 
 
+def own_subassembly_is_built(customer, frame, supplier):
+    """A component the company builds itself waits for its assembly, not for a supplier to be chosen."""
+    path = f"/v1/manufacturing/boms/{FRAME}/A"
+    if manufacturing(path)[0] == 404:
+        status, _, bom = manufacturing("/v1/manufacturing/boms", {
+            "sku": FRAME, "revision": "A", "lines": [{"sku": SPARE, "pieces": 1}]})
+        assert status == 201, (status, bom)
+        assert manufacturing(path + "/release", {"expected_version": bom["version"]})[0] == 200
+    facts = {"kind": frame["kind"], "sales_price": frame["sales_price"], "purchase_price": frame["purchase_price"]}
+    short = stock(FRAME)["available"] // FRAMES_PER_MACHINE + 1
+    order, _ = confirmed_order(customer, [{"sku": MACHINE, "quantity": each(short)}],
+                               (date.today() + timedelta(days=20)).isoformat())
+    [line] = order["lines"]
+    eventually(lambda: in_coverage(order["id"]), "order reserved in Inventory")
+    status, _, created = manufacturing(ASSEMBLY, {"id": str(uuid4()), "sales_order_id": order["id"],
+                                                  "line_id": line["id"], "quantity": each(short)})
+    assert status == 201, (status, created)
+
+    def proposed():
+        status, _, proposal = call(f"/v1/procurement/sales-orders/{order['id']}/purchase-proposal")
+        assert status == 200, (status, proposal)
+        bought = {row["sku"] for draft in proposal["purchase_orders"] for row in draft["lines"]}
+        return FRAME in bought, {part["sku"]: part["reason"] for part in proposal["unresolved"]}.get(FRAME)
+    # With a supplier the frame is bought complete, although it could be built.
+    assert proposed() == (True, None), proposed()
+    set_commercial(FRAME, **facts)
+    assert proposed() == (False, "assembled"), proposed()
+    set_commercial(FRAME, **facts, preferred_supplier={"partner_id": supplier["id"], "lead_time_days": 7})
+    status, _, cancelled = sales(f"{ORDERS}/{order['id']}/cancellation",
+                                 command(expected_revision=order["revision"], reason="Customer withdrew"))
+    assert status == 200, (status, cancelled)
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the assembly scenario against a fresh, explicitly named test stack")
@@ -490,6 +523,7 @@ def main():
     assert invoice["net"] == eur(cents(net)), invoice
     cancelled_order_releases_its_assembly(customer)
     needs_of_the_next_machine()
+    own_subassembly_is_built(customer, articles[FRAME], frames)
     print(f"Assembly to order passed: {order_number} → {number} (2 × {MACHINE}, components bought and"
           f" received, completed 1 + 1) → {shipped['delivery_note_number']} → {invoice['invoice_number']}")
 
