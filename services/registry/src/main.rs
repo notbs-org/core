@@ -332,6 +332,7 @@ async fn main() -> io::Result<()> {
         tracing::warn!(%error, "Waiting assistant proposals could not be read back");
     }
     let preferences = preferences::routes(registry.auth.clone(), &database);
+    let ready = database.clone();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let port = listener.local_addr()?.port();
     let signal = ShutdownSignal::install()?;
@@ -341,6 +342,16 @@ async fn main() -> io::Result<()> {
         listener,
         Router::new()
             .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
+            .route(
+                "/health/ready",
+                get(move || async move {
+                    let ping = ready.run_command(mongodb::bson::doc! { "ping": 1 });
+                    match tokio::time::timeout(Duration::from_secs(1), ping).await {
+                        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+                        _ => StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                }),
+            )
             .merge(nabs_service_runtime::version::router("registry"))
             .route("/v1/registry/observer", get(discover))
             .route(

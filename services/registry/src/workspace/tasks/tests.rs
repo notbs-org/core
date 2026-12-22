@@ -283,6 +283,50 @@ fn mail_goes_to_the_role_of_its_purpose_and_a_cut_list_is_incomplete() {
 }
 
 #[test]
+fn a_mailbox_that_fails_for_a_while_is_a_task_for_the_administrator() {
+    let mailbox = |last_success: serde_json::Value, error: serde_json::Value, enabled: bool| {
+        json!({"mailboxes": [{"id": "default", "name": null, "enabled": enabled,
+            "imap": {"user": "office@example.test"},
+            "last_success_at": last_success, "last_error": error}]})
+    };
+    let scope = nabs_identity::Scope {
+        tenant: Uuid::from_u128(1),
+        organization: Uuid::from_u128(2),
+        actor: Uuid::from_u128(3),
+    };
+    let at = time::OffsetDateTime::parse(&now().at, &time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let ago = |minutes| {
+        json!(
+            (at - time::Duration::minutes(minutes))
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap()
+        )
+    };
+    let open = |status| sources::mailboxes(&status, scope, &now()).unwrap().open;
+    let failing = open(mailbox(ago(25), json!("connection refused"), true));
+    assert_eq!(failing.len(), 1);
+    let item = &failing[0].item;
+    assert_eq!(
+        (item.kind.as_str(), item.area.as_str()),
+        ("mailbox-failing", "administrator")
+    );
+    assert_eq!(
+        item.title.text,
+        "Mail from office@example.test is not arriving"
+    );
+    assert_eq!(item.since.as_deref(), ago(25).as_str());
+    // Never worked, a short outage, a mailbox that works and one that is switched off.
+    assert_eq!(
+        open(mailbox(json!(null), json!("login failed"), true)).len(),
+        1
+    );
+    assert!(open(mailbox(ago(5), json!("connection refused"), true)).is_empty());
+    assert!(open(mailbox(ago(25), json!(null), true)).is_empty());
+    assert!(open(mailbox(ago(25), json!("connection refused"), false)).is_empty());
+}
+
+#[test]
 fn board_cards_become_confirm_blocked_and_at_risk_items() {
     let card = |n: u128, stage: &str, severity: &str| {
         json!({

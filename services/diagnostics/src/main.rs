@@ -15,6 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use futures_util::future::join_all;
 use http_body_util::Empty;
 use hyper::{Request, body::Bytes};
 use hyper_util::rt::TokioIo;
@@ -50,31 +51,6 @@ struct Diagnostics {
     versions: Arc<versions::Targets>,
 }
 
-#[derive(Clone, Copy)]
-struct Target {
-    id: &'static str,
-    host: &'static str,
-    port: u16,
-    path: &'static str,
-    healthy_status: StatusCode,
-}
-
-// This small adapter probes only services from the trusted Compose deployment.
-// Neither a browser-supplied URL nor an upstream response body leaves it.
-const MASTER_DATA: Target = Target {
-    id: "master-data",
-    host: "master-data",
-    port: 8080,
-    path: "/health/ready",
-    healthy_status: StatusCode::NO_CONTENT,
-};
-const MANUFACTURING: Target = Target {
-    id: "manufacturing",
-    host: "manufacturing",
-    port: 8090,
-    path: "/health/ready",
-    healthy_status: StatusCode::NO_CONTENT,
-};
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Readiness {
@@ -85,14 +61,15 @@ enum Readiness {
 
 #[derive(Serialize)]
 struct Observation {
-    service: &'static str,
+    service: String,
     readiness: Readiness,
 }
 
 #[derive(Serialize)]
 struct Report {
     observed_at_unix_ms: u64,
-    application_checks: [Observation; 3],
+    /// Every service of the deployment, then JetStream.
+    application_checks: Vec<Observation>,
     jetstream: jetstream::Counters,
     article_relay_heartbeat: heartbeat::Report,
     /// Articles whose stock from an older release Inventory could not take over; null when
@@ -146,22 +123,20 @@ fn release_version(value: &str) -> Option<String> {
     (version.pre.is_empty() && version.build.is_empty()).then(|| value.to_owned())
 }
 
-async fn observe(target: Target) -> Observation {
-    let status = timeout(
-        PROBE_TIMEOUT,
-        http_probe(target.host, target.port, target.path),
-    )
-    .await
-    .ok()
-    .flatten()
-    .map(|(code, _)| code);
+/// The service's own readiness. Only targets of the deployment are asked; neither a
+/// browser-supplied URL nor an upstream response body leaves this adapter.
+async fn observe(service: &str, host: &str, port: u16) -> Observation {
+    let status = timeout(PROBE_TIMEOUT, http_probe(host, port, "/health/ready"))
+        .await
+        .ok()
+        .flatten();
     let readiness = match status {
-        Some(code) if code == target.healthy_status => Readiness::Ready,
+        Some((code, _)) if code.is_success() => Readiness::Ready,
         Some(_) => Readiness::Unready,
         None => Readiness::Unreachable,
     };
     Observation {
-        service: target.id,
+        service: service.to_owned(),
         readiness,
     }
 }
@@ -220,16 +195,21 @@ fn unix_ms() -> Option<u64> {
 }
 
 async fn report(state: &Diagnostics) -> Response {
-    let (master_data, manufacturing, (jetstream_health, jetstream), unjoined_articles) = tokio::join!(
-        observe(MASTER_DATA),
-        observe(MANUFACTURING),
+    let (mut application_checks, (jetstream_health, jetstream), unjoined_articles) = tokio::join!(
+        join_all(
+            state
+                .versions
+                .all()
+                .map(|(service, host, port)| observe(service, host, port))
+        ),
         jetstream::observe(&state.broker),
         unjoined_articles(&state.versions)
     );
+    application_checks.push(jetstream_health);
     match unix_ms() {
         Some(observed_at_unix_ms) => Json(Report {
             observed_at_unix_ms,
-            application_checks: [master_data, manufacturing, jetstream_health],
+            application_checks,
             jetstream,
             article_relay_heartbeat: state.heartbeat.report(&state.broker),
             unjoined_articles,
@@ -322,17 +302,17 @@ mod tests {
     fn health_response_serializes_unavailable_measurements_as_null() {
         let report = Report {
             observed_at_unix_ms: 42,
-            application_checks: [
+            application_checks: vec![
                 Observation {
-                    service: "master-data",
+                    service: "master-data".into(),
                     readiness: Readiness::Ready,
                 },
                 Observation {
-                    service: "manufacturing",
+                    service: "manufacturing".into(),
                     readiness: Readiness::Unready,
                 },
                 Observation {
-                    service: "jetstream",
+                    service: "jetstream".into(),
                     readiness: Readiness::Unreachable,
                 },
             ],
@@ -389,11 +369,8 @@ mod tests {
     #[tokio::test]
     async fn distinguishes_error_responses_from_disconnected_services() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target = Target {
-            host: "127.0.0.1",
-            port: listener.local_addr().unwrap().port(),
-            ..MASTER_DATA
-        };
+        let port = listener.local_addr().unwrap().port();
+        let readiness = async || observe("sales", "127.0.0.1", port).await.readiness;
         let job = tokio::spawn(async move {
             for wire in [
                 b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".as_slice(),
@@ -406,9 +383,9 @@ mod tests {
                 socket.write_all(wire).await.unwrap();
             }
         });
-        assert_eq!(observe(target).await.readiness, Readiness::Ready);
-        assert_eq!(observe(target).await.readiness, Readiness::Unready);
+        assert_eq!(readiness().await, Readiness::Ready);
+        assert_eq!(readiness().await, Readiness::Unready);
         job.await.unwrap();
-        assert_eq!(observe(target).await.readiness, Readiness::Unreachable);
+        assert_eq!(readiness().await, Readiness::Unreachable);
     }
 }

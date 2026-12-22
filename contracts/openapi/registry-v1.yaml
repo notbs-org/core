@@ -633,7 +633,8 @@ paths:
     get:
       operationId: listMyTasks
       description: 'Any member of the company. Reads, with the caller''s token and only where the caller holds the
-        read permission and a permission of the step: new mail (documents.mail.process), quotations to issue or
+        read permission and a permission of the step: new mail (documents.mail.process), a mailbox whose mail
+        has not arrived for ten minutes or longer, quotations to issue or
         convert, orders to confirm, blocked or at risk (the order board), open purchase orders (unconfirmed, overdue,
         goods expected within two days), supplier invoices to check or pay, overdue customer invoices, and the caller''s
         pending assistant proposals, issued quotations the customer has not decided on, orders ready to ship and due
@@ -689,6 +690,7 @@ paths:
                       type: string
                       enum:
                       - mail
+                      - mailboxes
                       - quotations
                       - orders
                       - purchase-orders
