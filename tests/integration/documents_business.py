@@ -311,7 +311,8 @@ def main():
                 if kind == "order-purchase-order":
                     # Text lines are never stocked, so the order is received at issue.
                     assert record["purchase_order_id"] == purchase and record["state"] == "received", record
-                    assert record["total"] == {"amount": "10.00", "currency": "EUR"}
+                    # The reader may read the order, not its prices.
+                    assert record["prices_withheld"] is True and "total" not in record, record
                 status, headers, body = client("GET", check, subject=AUTHOR)
                 assert (status, headers["cache-control"], body) == (204, "no-store", b"")
                 client.ok(403, "GET", check, subject=READER)

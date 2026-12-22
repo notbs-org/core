@@ -354,7 +354,8 @@ def without_prices(path, order):
         expected = {key: value for key, value in order.items() if key != "total"}
         expected["lines"] = [{key: value for key, value in line.items() if key not in secret}
                              for line in order["lines"]]
-        assert status == 200 and seen == {**expected, "prices_withheld": True, "tags": seen.get("tags")}, seen
+        seen.pop("tags", None)
+        assert status == 200 and seen == {**expected, "prices_withheld": True}, seen
         for other in (f"/v1/procurement/order-purchase-orders/by-number/{number}",
                       f"/v1/procurement/order-purchase-orders?purchase_order_number={number}"):
             status, _, body = call(other, subject=subject)
