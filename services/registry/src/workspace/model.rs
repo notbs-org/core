@@ -737,7 +737,7 @@ impl<P: ModelProvider> Router<P> {
         let _slot = self
             .slots
             .try_acquire()
-            .map_err(|_| Clarification::ModelBudget)?;
+            .map_err(|_| Clarification::ModelBusy)?;
         self.charge()?;
         let prompt = prompt(question, candidate)?;
         // The request owns this future; dropping the handler drops the adapter
@@ -805,7 +805,7 @@ impl<P: ModelProvider> Router<P> {
             };
         }
         if window.calls >= self.limit {
-            return Err(Clarification::ModelBudget);
+            return Err(Clarification::ModelBusy);
         }
         window.calls += 1;
         Ok(())

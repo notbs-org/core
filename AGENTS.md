@@ -33,6 +33,15 @@ manufacturing shows, and no bookstore-specific code goes into the services.
   Git revision in `Cargo.toml`. Business rules stay in the owning service.
 - Never commit secrets or real business data. Test data is synthetic.
 
+## Settled
+
+These parts stay as they are. Fix and extend them, but rebuild them only when the maintainer asks for it:
+
+- the way from quotation to invoice, for goods and own assembly
+- the order file
+- bills of materials with revisions
+- navigation, header and the page layout with key figures
+
 ## Checks
 
 ```sh

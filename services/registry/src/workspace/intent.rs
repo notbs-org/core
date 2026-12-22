@@ -300,6 +300,8 @@ pub(super) enum Clarification {
     ModelUnavailable,
     ModelTimedOut,
     ModelBudget,
+    /// Too many questions at once; the same question works again shortly.
+    ModelBusy,
     ModelInvalid,
     QuoteTerms,
     QuoteUnavailable,

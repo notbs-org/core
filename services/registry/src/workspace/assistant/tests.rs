@@ -737,7 +737,7 @@ async fn correction_uses_the_original_request_budget_and_never_repeats_a_read() 
     for (limits, expected) in [
         (json!({"max_model_calls":1}), "model_invalid"),
         (json!({"max_request_tokens":4608}), "model_budget"),
-        (json!({"model_calls_per_minute":1}), "model_budget"),
+        (json!({"model_calls_per_minute":1}), "model_busy"),
     ] {
         let ((_, body), model, owner) = run(
             Setup::new().limits(limits),
@@ -1212,7 +1212,7 @@ async fn the_per_minute_model_call_limit_is_enforced() {
         default_owner().await,
     )
     .await;
-    assert_eq!(reason(&body), "model_budget");
+    assert_eq!(reason(&body), "model_busy");
     assert_eq!(model.count(), 1);
 }
 
@@ -1324,6 +1324,7 @@ fn clarification_reasons_for_ai_outcomes_have_stable_names() {
         (Clarification::ModelUnavailable, "model_unavailable"),
         (Clarification::ModelTimedOut, "model_timed_out"),
         (Clarification::ModelBudget, "model_budget"),
+        (Clarification::ModelBusy, "model_busy"),
         (Clarification::ModelInvalid, "model_invalid"),
         (Clarification::AssistantLimit, "assistant_limit"),
     ] {

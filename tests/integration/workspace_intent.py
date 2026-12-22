@@ -1079,7 +1079,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
                 proceed.set()
             assert running.result(timeout=10)["kind"] == "assistant_answer" and len(seen_first) == 2
             assert ask(port, effort="deep")["answer"] == ASSISTANT_ANSWER
-            assert ask(port)["reason"] == "model_budget", "route edit reset the call rate window"
+            assert ask(port)["reason"] == "model_busy", "route edit reset the call rate window"
             assert len(seen_second) == 2
             status = model_status(port)["effective"]
             assert status["profiles"][0]["profile_id"] == "second" and status["profiles"][0]["usable"]
@@ -1208,7 +1208,7 @@ def verify_https(file, config, env, article, by_name, stock_path):
             clarify(port, NO_USAGE, "model_invalid")
             clarify(port, FAILURE, "model_unavailable")
             clarify(port, SLOW, "model_timed_out")
-            clarify(port, ENGLISH, "model_budget")
+            clarify(port, ENGLISH, "model_busy")
             verify_health(port, "configured", "timed_out")
             fast = model_status(port)["effective"]["profiles"][2]
             assert fast["last_error"]["kind"] == "timed_out" and fast["last_success_at"], fast
@@ -1378,7 +1378,7 @@ def exercise(uris, mongo, internal, directory):
                 verify_partner_search_registry(port, article_port)
                 assert not seen, "deterministic Article or partner search invoked the model"
                 verify(port, article, by_name, stock_path, seen)
-                clarify(port, ENGLISH, "model_budget")
+                clarify(port, ENGLISH, "model_busy")
             config["model"]["routes"]["fast"] = "missing"
             file.write_text(json.dumps(config))
             with registry(workspace_env) as (port, _):

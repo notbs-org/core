@@ -117,7 +117,11 @@ async fn concurrent_mixed_requests_never_exceed_the_cap() {
     // The cap holds one worst-case call of each kind at most; the provider saw no more.
     assert!(model.count() <= 2, "{kinds:?}");
     assert!(
-        kinds.iter().filter(|kind| *kind == "model_budget").count() >= 4,
+        kinds
+            .iter()
+            .filter(|kind| ["model_budget", "model_busy"].contains(&kind.as_str()))
+            .count()
+            >= 4,
         "{kinds:?}"
     );
     fs::remove_dir_all(directory).unwrap();

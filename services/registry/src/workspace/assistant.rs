@@ -201,10 +201,10 @@ fn default_session_tokens() -> u64 {
     524_288
 }
 fn default_concurrent() -> u32 {
-    2
+    8
 }
 fn default_per_minute() -> u16 {
-    30
+    120
 }
 fn default_output_tokens() -> u32 {
     1536
@@ -949,7 +949,7 @@ impl<P: ModelProvider> Assistant<P> {
         let _slot = admission
             .slots
             .try_acquire()
-            .map_err(|_| Stop::Clarify(Clarification::ModelBudget))?;
+            .map_err(|_| Stop::Clarify(Clarification::ModelBusy))?;
         let deadline = Instant::now() + Duration::from_millis(admission.limits.deadline_ms);
         // A model with a small context still gets every tool, described briefly, with room
         // left for the question and its results.
@@ -1171,7 +1171,7 @@ impl<P: ModelProvider> Assistant<P> {
             .admission
             .slots
             .try_acquire()
-            .map_err(|_| Clarification::ModelBudget)?;
+            .map_err(|_| Clarification::ModelBusy)?;
         let progress = super::events::Progress::default();
         let request = Request {
             progress: &progress,
@@ -1317,7 +1317,7 @@ impl<P: ModelProvider> Assistant<P> {
             (*start, *calls) = (now, 0);
         }
         if *calls >= self.admission.limits.model_calls_per_minute {
-            return Err(Clarification::ModelBudget);
+            return Err(Clarification::ModelBusy);
         }
         *calls += 1;
         Ok(())

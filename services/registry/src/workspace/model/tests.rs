@@ -307,7 +307,7 @@ async fn scoped_calls_charge_worst_case_even_on_failure_and_recover_next_window(
     };
     assert_eq!(
         router.classify(other_actor, QUESTION, ARTICLE).await,
-        Err(Clarification::ModelBudget)
+        Err(Clarification::ModelBusy)
     );
     advance(WINDOW).await;
     assert_eq!(
@@ -332,7 +332,7 @@ async fn drop_releases_the_single_slot_without_refunding_and_timeout_does_not_re
     }
     assert_eq!(
         router.classify(scope, QUESTION, ARTICLE).await,
-        Err(Clarification::ModelBudget)
+        Err(Clarification::ModelBusy)
     );
     drop(first);
     assert_eq!(
@@ -341,7 +341,7 @@ async fn drop_releases_the_single_slot_without_refunding_and_timeout_does_not_re
     );
     assert_eq!(
         router.classify(scope, QUESTION, ARTICLE).await,
-        Err(Clarification::ModelBudget)
+        Err(Clarification::ModelBusy)
     );
     let ModelAdapter::Enabled(provider) = &router.adapter else {
         panic!("fixture disabled")
