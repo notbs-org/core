@@ -12,6 +12,8 @@
 !crates/nabs-booking-batch/src/**
 !crates/nabs-assistant-tools/Cargo.toml
 !crates/nabs-assistant-tools/src/**
+!crates/nabs-issued-documents/Cargo.toml
+!crates/nabs-issued-documents/src/**
 !crates/nabs-record-file/Cargo.toml
 !crates/nabs-record-file/src/**
 !crates/nabs-model-adapter/Cargo.toml
