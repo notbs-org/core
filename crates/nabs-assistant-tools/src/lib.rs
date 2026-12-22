@@ -303,6 +303,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Revision" => "Revision",
         "Roles" => "Rollen",
         "Sales price" => "Verkaufspreis",
+        "Sales price VAT" => "Verkaufspreis USt.",
         "Sales price at quantity" => "Verkaufspreis bei Menge",
         "Sales quantity breaks" => "Verkaufsstaffeln",
         "Serial number" => "Seriennummer",

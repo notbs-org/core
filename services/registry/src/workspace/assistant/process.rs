@@ -1567,14 +1567,19 @@ async fn article_stock(
                     label = text(&found["name"]).map(str::to_owned);
                     if with_price {
                         let sales = &found["commercial"]["sales_price"];
+                        let gross = found["commercial"]["sales_price_includes_vat"] == true;
+                        let (vat, ust) = (
+                            super::amount::vat_note(gross, Language::English),
+                            super::amount::vat_note(gross, Language::German),
+                        );
                         match (
                             price(sales, Language::English),
                             price(sales, Language::German),
                         ) {
                             (Some(english), Some(german)) => {
                                 run.say(
-                                    format!("{sku} sells for {english}."),
-                                    format!("{sku} kostet im Verkauf {german}."),
+                                    format!("{sku} sells for {english}{vat}."),
+                                    format!("{sku} kostet im Verkauf {german}{ust}."),
                                 );
                                 if let Some(count) = price_for.flatten()
                                     && let (Some(en), Some(de)) = (
@@ -1583,8 +1588,8 @@ async fn article_stock(
                                     )
                                 {
                                     run.say(
-                                        format!("{count} pieces cost {en} together."),
-                                        format!("{count} Stück kosten zusammen {de}."),
+                                        format!("{count} pieces cost {en}{vat} together."),
+                                        format!("{count} Stück kosten zusammen {de}{ust}."),
                                     );
                                 }
                             }

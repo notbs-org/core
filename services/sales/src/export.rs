@@ -65,6 +65,20 @@ fn sold(lines: Option<&Value>) -> Cell {
     )
 }
 
+/// Whether the amounts of an offer are net or include VAT.
+fn prices(offer: Option<&Value>, language: Language) -> Cell {
+    let gross = offer.is_some_and(gross);
+    Cell::text(language.say(if gross {
+        label("incl. VAT", "inkl. USt.")
+    } else {
+        label("net", "netto")
+    }))
+}
+
+fn gross(offer: &Value) -> bool {
+    offer["prices_include_vat"] == true
+}
+
 /// Whether the customer still waits for goods or services: confirmed and not all delivered.
 fn open(item: &Value, wanted: &str) -> bool {
     let open = item.pointer("/order/status").and_then(Value::as_str) == Some("confirmed")
@@ -177,9 +191,15 @@ const QUOTATIONS: &[Column] = &[
     ),
     column(
         "total",
-        "Total (net)",
-        "Angebotssumme netto",
+        "Total",
+        "Angebotssumme",
         Show::Money("/offer/total"),
+    ),
+    column(
+        "total",
+        "Prices",
+        "Preise",
+        Show::Of(|item, language| prices(item.get("offer"), language)),
     ),
     column(
         "total",
@@ -279,9 +299,15 @@ const ORDERS: &[Column] = &[
     ),
     column(
         "total",
-        "Total (net)",
-        "Auftragssumme netto",
+        "Total",
+        "Auftragssumme",
         Show::Money("/order/total"),
+    ),
+    column(
+        "total",
+        "Prices",
+        "Preise",
+        Show::Of(|item, language| prices(item.get("order"), language)),
     ),
     column(
         "total",
@@ -417,7 +443,11 @@ fn quotation(version: &Value, language: Language) -> Option<Table> {
         sum(say("Discount", "Rabatt"), percent, taken);
     }
     sum(
-        say("Total (net)", "Summe netto"),
+        if gross(offer) {
+            say("Total incl. VAT", "Summe inkl. USt.")
+        } else {
+            say("Total (net)", "Summe netto")
+        },
         Cell::Empty,
         "/total/amount",
     );
@@ -435,7 +465,11 @@ fn quotation(version: &Value, language: Language) -> Option<Table> {
             ("Unit price", "Einzelpreis"),
             ("Price per", "Preis je"),
             ("Discount %", "Rabatt %"),
-            ("Net", "Netto"),
+            if gross(offer) {
+                ("Amount incl. VAT", "Betrag inkl. USt.")
+            } else {
+                ("Net", "Netto")
+            },
             ("Currency", "Währung"),
         ]
         .map(|(en, de)| say(en, de).to_owned())

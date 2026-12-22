@@ -435,7 +435,7 @@ async fn sales_table(
         let mut rows = Vec::with_capacity(items.len());
         for item in items {
             let issued = item.issuance.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            let total = item.offer.total_amount();
+            let total = item.offer.net_total();
             rows.push(cells([
                 ("quotation_number", Some(issued.quotation_number.into())),
                 (
@@ -629,7 +629,7 @@ fn rank(orders: &[Draft], limit: usize) -> Option<(Vec<Map<String, Value>>, u64)
     for order in orders {
         let offer = order.offer();
         let customer = offer.customer();
-        let total = offer.total_amount();
+        let total = offer.net_total();
         let key = (customer.id(), total.currency().to_string());
         match customers.get_mut(&key) {
             Some((_, _, sum, count)) => {

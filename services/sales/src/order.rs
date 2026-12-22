@@ -80,6 +80,7 @@ async fn change(
         let Some(saved) = app.orders.get(scope, id).await.map_err(storage)? else {
             return Err(StatusCode::NOT_FOUND.into());
         };
+        let gross = saved.draft.offer().prices_include_vat();
         let requantified: Vec<String> = kept
             .filter_map(|(id, quantity)| {
                 let line = saved
@@ -104,7 +105,7 @@ async fn change(
             (Vec::new(), Vec::new())
         } else {
             let products = catalog::products(&headers, scope, &wanted).await?;
-            let priced = price_new_lines(&new_lines, &products)?;
+            let priced = price_new_lines(&new_lines, &products, gross)?;
             (priced, products)
         }
     };

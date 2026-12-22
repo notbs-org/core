@@ -374,11 +374,18 @@ def list_partners(client):
 def seed(client, data, workers=4):
     stats = {"units_created": 0, "partners_created": 0, "roles_added": 0,
              "articles_created": 0, "commercial_set": 0, "company_profile_created": 0}
-    status, _ = client.call("GET", "/v1/company-profile", expect=(200, 404))
+    status, profile = client.call("GET", "/v1/company-profile", expect=(200, 404))
     if status == 404:
         status, _ = client.call("PUT", "/v1/company-profile", {"expected_revision": 0, **data["company"]},
                                 expect=(200, 409))
         stats["company_profile_created"] += status == 200
+    elif data["company"].get("prices_include_vat") and not profile.get("prices_include_vat"):
+        # A profile from before the seed would read the shop's prices as net.
+        kept = {key: profile[key] for key in (*data["company"], "logo") if profile.get(key) is not None}
+        if "logo" in kept:
+            kept["logo"] = {key: kept["logo"][key] for key in ("document_id", "version")}
+        client.call("PUT", "/v1/company-profile", {
+            **kept, "expected_revision": profile["revision"], "prices_include_vat": True})
     for unit in (UNIT, "H"):
         status, _ = client.call("POST", "/v1/units:register", {"code": unit}, expect=(201, 409))
         stats["units_created"] += status == 201

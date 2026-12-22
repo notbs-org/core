@@ -1,6 +1,6 @@
 use super::{
-    Sequence, Store, after_timestamp, duplicate_key, issued::Paper, newest_first, older,
-    order_filter, scoped, scoped_ids,
+    SavedOrder, Sequence, Store, after_timestamp, duplicate_key, issued::Paper, newest_first,
+    older, order_filter, scoped, scoped_ids,
 };
 mod outbox;
 use crate::domain::{
@@ -206,6 +206,57 @@ fn balances(scope: Scope, today: Date, wanted: Balances) -> Document {
         query.insert("invoice.due_date", doc! {"$lt":today.to_string()});
     }
     query
+}
+
+/// The invoice these delivery notes and services make, without a number; nothing is written.
+fn bill(
+    order: &SavedOrder,
+    scope: Scope,
+    (id, billable): (Uuid, &Issue),
+    profile: Option<u32>,
+    article_vat: &HashMap<String, Decimal>,
+) -> Result<ResultOfIssue, Error> {
+    let draft = order.current();
+    let Some(order_number) = order.document_number() else {
+        return Ok(ResultOfIssue::Conflict);
+    };
+    let any =
+        |billed: &[String], ids: &[Uuid]| ids.iter().any(|id| billed.contains(&id.to_string()));
+    if draft.status() != Status::Confirmed
+        || draft.revision() != billable.expected_revision
+        || any(&order.billed_shipments, &billable.shipment_ids)
+        || any(&order.billed_services, &billable.service_line_ids)
+    {
+        return Ok(ResultOfIssue::Conflict);
+    }
+    let now = OffsetDateTime::now_utc();
+    let billing = Billing {
+        order_id: id,
+        order_number,
+        offer: draft.offer(),
+        shipments: &order.shipments,
+        billed: &order.billed_shipments,
+        services_done: &order.services_done,
+        billed_services: &order.billed_services,
+        article_vat,
+    };
+    let issued_at = after_timestamp(now)?;
+    Ok(billing
+        .issue(billable, now.date(), scope.actor, issued_at, profile)
+        .map_or(ResultOfIssue::Invalid, |invoice| {
+            ResultOfIssue::Created(Box::new(invoice))
+        }))
+}
+
+/// What issuing `input` now would invoice, by the same rules; nothing is written.
+pub(crate) fn preview(
+    order: &SavedOrder,
+    scope: Scope,
+    input: &Issue,
+    article_vat: &HashMap<String, Decimal>,
+) -> Result<ResultOfIssue, Error> {
+    let billable = order.billable(input);
+    bill(order, scope, (order.draft.id, &billable), None, article_vat)
 }
 
 impl Store {
@@ -537,44 +588,17 @@ impl Store {
         else {
             return Ok(ResultOfIssue::Missing);
         };
-        let draft = order.current();
-        let Some(order_number) = order.document_number() else {
-            return Ok(ResultOfIssue::Conflict);
-        };
         let billable = order.billable(input);
+        let mut invoice = match bill(&order, scope, (id, &billable), profile, article_vat)? {
+            ResultOfIssue::Created(invoice) => *invoice,
+            refused => return Ok(refused),
+        };
         let notes: Vec<_> = billable.shipment_ids.iter().map(Uuid::to_string).collect();
         let services: Vec<_> = billable
             .service_line_ids
             .iter()
             .map(Uuid::to_string)
             .collect();
-        if draft.status() != Status::Confirmed
-            || draft.revision() != input.expected_revision
-            || notes.iter().any(|id| order.billed_shipments.contains(id))
-            || services.iter().any(|id| order.billed_services.contains(id))
-        {
-            return Ok(ResultOfIssue::Conflict);
-        }
-        let now = OffsetDateTime::now_utc();
-        let billing = Billing {
-            order_id: id,
-            order_number,
-            offer: draft.offer(),
-            shipments: &order.shipments,
-            billed: &order.billed_shipments,
-            services_done: &order.services_done,
-            billed_services: &order.billed_services,
-            article_vat,
-        };
-        let Some(mut invoice) = billing.issue(
-            &billable,
-            now.date(),
-            scope.actor,
-            after_timestamp(now)?,
-            profile,
-        ) else {
-            return Ok(ResultOfIssue::Invalid);
-        };
         // Concurrent issues and reductions contend on the same order. A transaction retry
         // re-reads both the billed set and the current order before allocating a number.
         self.orders

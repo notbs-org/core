@@ -1,0 +1,104 @@
+{
+  "invoice": {
+    "id": "00000000-0000-0000-0000-000000000007",
+    "invoice_number": "INV-00000001",
+    "order_id": "00000000-0000-0000-0000-000000000006",
+    "order_number": "SO-00000001",
+    "issued_at": "2026-12-21T09:00:00Z",
+    "issued_by": "00000000-0000-0000-0000-000000000009",
+    "letterhead_revision": null,
+    "customer": {
+      "id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
+      "revision": 1,
+      "code": "CUS-SYNTH",
+      "name": "Synthetic Customer",
+      "profile": {
+        "contact": "Synthetic Buyer",
+        "address": {
+          "street": "Example 1",
+          "postal_code": "10115",
+          "city": "Berlin",
+          "country": "DE"
+        },
+        "delivery_address": {
+          "street": "Example 1",
+          "postal_code": "10115",
+          "city": "Berlin",
+          "country": "DE"
+        },
+        "payment_days": 30,
+        "currency": "EUR",
+        "language": "de"
+      }
+    },
+    "payment_days": 14,
+    "due_date": "2027-01-04",
+    "final_invoice": true,
+    "delivery_notes": [
+      {
+        "shipment_id": "00000000-0000-0000-0000-000000000001",
+        "delivery_note_number": "DN-00000000",
+        "shipped_at": "2026-12-16T09:00:00Z"
+      }
+    ],
+    "lines": [
+      {
+        "line_id": "00000000-0000-0000-0000-000000000001",
+        "sku": "BOOK",
+        "name": "BOOK",
+        "quantity": {
+          "value": "1",
+          "unit": "EA"
+        },
+        "unit_price": {
+          "amount": "14.9",
+          "currency": "EUR",
+          "per": {
+            "value": "1",
+            "unit": "EA"
+          }
+        },
+        "discount_percent": null,
+        "order_discount": {
+          "amount": "0.00",
+          "currency": "EUR"
+        },
+        "net": {
+          "amount": "13.93",
+          "currency": "EUR"
+        },
+        "gross": {
+          "amount": "14.90",
+          "currency": "EUR"
+        },
+        "vat_percent": "7"
+      }
+    ],
+    "taxes": [
+      {
+        "percent": "7",
+        "taxable": {
+          "amount": "13.93",
+          "currency": "EUR"
+        },
+        "amount": {
+          "amount": "0.97",
+          "currency": "EUR"
+        }
+      }
+    ],
+    "net": {
+      "amount": "13.93",
+      "currency": "EUR"
+    },
+    "vat": {
+      "amount": "0.97",
+      "currency": "EUR"
+    },
+    "total": {
+      "amount": "14.90",
+      "currency": "EUR"
+    },
+    "prices_include_vat": true
+  }
+}

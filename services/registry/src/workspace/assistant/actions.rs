@@ -1531,12 +1531,14 @@ pub(super) async fn prepare_quotation(
     let mut said = Vec::new();
     let mut said_german = Vec::new();
     let mut total: Option<Money> = None;
+    let mut gross = false;
     for (quantity, sku, name) in articles {
         // The sales price Master Data keeps, as Sales reads it when it saves the draft.
         let (outcome, row) = run.read(Tool::ArticleBySku, json!({"sku": sku})).await?;
         let price = (outcome == Outcome::Found)
             .then(|| sales_price(&row["commercial"]["sales_price"]))
             .flatten();
+        gross |= row["commercial"]["sales_price_includes_vat"] == true;
         let Some(price) = price else {
             run.say(
                 format!("{sku} ({name}) has no sales price in EUR yet. Enter it on the article, or prepare the quotation in the form with your own price."),
@@ -1594,16 +1596,20 @@ pub(super) async fn prepare_quotation(
         }
     };
     let (list, german_list) = (said.join("; "), said_german.join("; "));
-    let (total_en, total_de) = (
-        amount::of(&total, Language::English),
-        amount::of(&total, Language::German),
-    );
+    let with_vat = |language| {
+        let note = amount::vat_note(gross, language);
+        format!("{}{note}", amount::of(&total, language))
+    };
+    let (total_en, total_de) = (with_vat(Language::English), with_vat(Language::German));
     run.say(
         format!("Create a draft quotation {who_en}: {list}. Total {total_en} at today's catalog prices; Sales prices the draft when it saves it."),
         format!("Angebotsentwurf {who_de} anlegen: {german_list}. Summe {total_de} zu heutigen Katalogpreisen; Sales berechnet die Preise beim Speichern."),
     );
     let mut offer = json!({"lines": body_lines});
     let mut details = json!({"lines": lines, "total": total});
+    if gross {
+        details["prices_include_vat"] = json!(true);
+    }
     if let Some(customer) = customer {
         offer["customer_id"] = customer["id"].clone();
         details["customer"] = customer;
@@ -1781,13 +1787,16 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         text(&offer["customer"]["name"]).unwrap_or("?"),
         text(&offer["customer"]["code"]).unwrap_or("?")
     );
-    let (list, total) = (
+    let gross = offer["prices_include_vat"] == true;
+    let total = |language| {
+        let note = amount::vat_note(gross, language);
+        format!("{}{note}", shown(&offer["total"], language))
+    };
+    let (list, total, liste, summe) = (
         lines(Language::English).join("; "),
-        shown(&offer["total"], Language::English),
-    );
-    let (liste, summe) = (
+        total(Language::English),
         lines(Language::German).join("; "),
-        shown(&offer["total"], Language::German),
+        total(Language::German),
     );
     run.say(
         format!("Create the confirmed Sales order from quotation {number} for {who}: {list}. Total {total}."),
@@ -1802,6 +1811,7 @@ async fn prepare_conversion(run: &mut Run<'_>, number: &str) -> Result<(), Statu
         }),
         summary: String::new(),
         details: json!({
+            "prices_include_vat": gross,
             "quotation": {"id": id, "quotation_number": number, "revision": revision},
             "customer": offer["customer"].get("id").map(|_| json!({
                 "id": offer["customer"]["id"], "code": offer["customer"]["code"],

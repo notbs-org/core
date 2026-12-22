@@ -331,6 +331,7 @@ async fn with_commercial(
         .filter_map(|commercial| Some(commercial.facts.preferred_supplier.as_ref()?.partner_id))
         .collect();
     let codes = crate::partners::codes(store, scope, &suppliers).await?;
+    let includes_vat = crate::company_profile::prices_include_vat(store, scope).await?;
     for item in items {
         if let Some(commercial) = found.remove(&item.id) {
             item.supplier_code = commercial
@@ -338,7 +339,11 @@ async fn with_commercial(
                 .preferred_supplier
                 .as_ref()
                 .and_then(|supplier| codes.get(&supplier.partner_id).cloned());
-            item.commercial = Some(crate::http::CommercialView::new(commercial, sees));
+            item.commercial = Some(crate::http::CommercialView::new(
+                commercial,
+                sees,
+                includes_vat,
+            ));
         }
     }
     Ok(())

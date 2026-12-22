@@ -93,7 +93,9 @@ def partner_files():
     ids = {partner["code"]: partner["id"] for partner in partners["items"]}
     status, _, invoices = seed(SALES, f"/v1/sales/invoices?customer_id={ids['K-10006']}")
     assert status == 200 and [item["status"] for item in invoices["items"]] == ["paid"], (status, invoices)
-    assert Decimal(invoices["items"][0]["net"]["amount"]) == 72, invoices
+    # Three copies at 25.00 incl. 7 % VAT.
+    amounts = [Decimal(invoices["items"][0][key]["amount"]) for key in ("net", "total")]
+    assert amounts == [Decimal("70.09"), 75], invoices
     status, _, orders = seed(SALES, f"/v1/sales/order-directory/combined?customer_id={ids['K-10006']}")
     assert status == 200 and len(orders["items"]) == 1, (status, orders)
     status, _, invoices = seed(SALES, "/v1/sales/invoices?limit=50")
@@ -230,7 +232,7 @@ def main():
     # of these but a colour and a brand. Both come from the wholesaler.
     status, _, partners = back_room(MASTER_DATA, "/v1/partners?limit=50")
     wholesaler = next(p for p in partners["items"] if p["code"] == bookstore.WHOLESALER)["id"]
-    book = new_article(book_sku, f"Testroman {suffix}", "7", 3, "12", "20", wholesaler)
+    book = new_article(book_sku, f"Testroman {suffix}", "7", 3, "9", "14.9", wholesaler)
     pen = new_article(pen_sku, f"Bleistift HB {suffix}", "19", 5, "0.4", "1.2", wholesaler)
     classify(book, "book", [("isbn", isbn), ("author", author), ("publisher", "Verlag Lindenblatt")])
     classify(pen, "stationery", [("colour", "Grün"), ("brand", "Schreibgut")])
@@ -337,9 +339,31 @@ def main():
     # Handing over changes nothing of what is to be reordered: the reservation was already counted.
     assert reorder_rows({book_sku, pen_sku})[0] == {book_sku: 2, pen_sku: 1}
     nothing_of_manufacturing([book_sku, pen_sku])
+
+    # 7. The shop's prices include VAT: the invoice is the fixed prices, 2 × 14.90 + 1.20, to the
+    # cent. The preview says so before anything is written.
+    assert sale["prices_include_vat"] is True and sale["total"]["amount"] == "31.00", sale
+
+    def handed_over():
+        status, _, current = floor(SALES, f"/v1/sales/orders/{order_id}")
+        return current if status == 200 and current["fulfillment"]["status"] == "shipped" else None
+    current = eventually(handed_over, "the shipment in Sales")
+    issue = {"command_id": str(uuid4()), "expected_revision": current["revision"]}
+    status, _, preview = floor(SALES, f"/v1/sales/orders/{order_id}/invoices:preview", issue)
+    assert status == 200 and preview["total"]["amount"] == "31.00", (status, preview)
+    assert floor(SALES, f"/v1/sales/invoices/{issue['command_id']}")[0] == 404, "the preview wrote an invoice"
+    invoice, _ = twice(lambda: floor(SALES, f"/v1/sales/orders/{order_id}/invoices", issue))
+    for key in ("prices_include_vat", "lines", "taxes", "net", "vat", "total"):
+        assert invoice[key] == preview[key], (key, invoice, preview)
+    # 29.80 holds 1.95 at 7 %, 1.20 holds 0.19 at 19 %.
+    assert [(tax["percent"], tax["taxable"]["amount"], tax["amount"]["amount"]) for tax in invoice["taxes"]] == [
+        ("7", "27.85", "1.95"), ("19", "1.01", "0.19")], invoice
+    assert [line["gross"]["amount"] for line in invoice["lines"]] == ["29.80", "1.20"], invoice
+    assert floor(SALES, f"/v1/sales/orders/{order_id}/invoices:preview", issue)[0] in (409, 422), "billed already"
     print(f"Bookstore passed: {book_sku} (ISBN {isbn}) and {pen_sku} reordered on {issued['purchase_order_number']}"
           f" with {len(order['lines'])} lines, received 2 + 1 onto shelves, moved, reserved 2 + 1 and handed over"
-          f" on {handed['delivery_note_number']}; nothing of manufacturing")
+          f" on {handed['delivery_note_number']}, invoiced at {invoice['total']['amount']} incl. VAT; nothing of"
+          " manufacturing")
 
 
 if __name__ == "__main__":

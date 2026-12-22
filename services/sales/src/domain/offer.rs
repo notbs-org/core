@@ -6,9 +6,13 @@
 //! rounding, [`Rounding::COMMERCIAL`]), to the currency's minor digits. The document discount
 //! amount is `subtotal × discount / 100`, rounded once, half-up; `total = subtotal − discount`.
 //! Saved offers keep their amounts; they are never recalculated on read.
+//!
+//! An offer is net, or its prices include VAT (`prices_include_vat`, frozen when the document is
+//! created). Then every price, line amount, discount and total is gross, by the same arithmetic,
+//! and `net_total` is the total without VAT for figures that must be net.
 use super::{
-    Customer, FLAT_RATE, HOURS, Line, Product, Prospect, sales_values, valid_line_quantity,
-    valid_product_revision, valid_sku, valid_title,
+    Customer, FLAT_RATE, HOURS, Line, Product, Prospect, invoice::standard_vat, sales_values,
+    valid_line_quantity, valid_product_revision, valid_sku, valid_title, vat,
 };
 use nabs_values::{
     Currency, Decimal, FormattedText, Money, Quantity, Rounding, UnitPrice, ValueError, line_net,
@@ -202,6 +206,13 @@ pub(crate) struct Offer<C: Buyer = Customer> {
     /// What the quotation is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subject: Option<String>,
+    /// The prices, line amounts, discount and totals include VAT.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prices_include_vat: bool,
+    /// The total without VAT, at the articles' VAT rates when it was priced; only for an offer
+    /// whose prices include VAT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    net_total: Option<Money>,
 }
 
 /// What MongoDB holds, checked before it becomes an [`Offer`].
@@ -218,6 +229,10 @@ struct StoredOffer<C> {
     delivery_date: Option<String>,
     #[serde(default)]
     subject: Option<String>,
+    #[serde(default)]
+    prices_include_vat: bool,
+    #[serde(default)]
+    net_total: Option<Money>,
 }
 
 impl<C: Buyer> TryFrom<StoredOffer<C>> for Offer<C> {
@@ -236,6 +251,8 @@ impl<C: Buyer> TryFrom<StoredOffer<C>> for Offer<C> {
             total: saved.total,
             delivery_date: saved.delivery_date,
             subject: saved.subject,
+            prices_include_vat: saved.prices_include_vat,
+            net_total: saved.net_total,
         })
     }
 }
@@ -249,6 +266,9 @@ pub(crate) enum OfferError {
     NoPrice { sku: String },
     /// The line counts the article in a unit it is not sold in, or prices it in another one.
     Unit { sku: String },
+    /// The article's sales price is net and the document's prices include VAT, or the reverse:
+    /// the company switched after the document was created.
+    PriceBasis { sku: String },
     /// A new line of an order breaks a Sales line rule.
     Line,
     /// A value is outside what Sales can represent.
@@ -301,6 +321,8 @@ impl QuotedOffer {
             total: self.total,
             delivery_date: self.delivery_date.clone(),
             subject: self.subject.clone(),
+            prices_include_vat: self.prices_include_vat,
+            net_total: self.net_total,
         })
     }
 
@@ -317,26 +339,37 @@ impl Offer {
     /// A single catalog-priced line without discounts.
     #[cfg(test)]
     pub(crate) fn single(customer: Customer, line: Line) -> Result<Self, ValueError> {
-        Self::total(customer, vec![line], None)
+        Self::total(customer, vec![line], None, false)
     }
 }
 
 impl<C: Buyer> Offer<C> {
-    /// Prices every line from the catalog snapshot unless the line overrides the price.
+    /// An offer with net prices.
     pub(crate) fn new(
         input: &OfferInput,
         customer: C,
         products: &[Product],
     ) -> Result<Self, OfferError> {
+        Self::priced(input, customer, products, false)
+    }
+
+    /// Prices every line from the catalog snapshot unless the line overrides the price; with
+    /// `gross` all prices include VAT.
+    pub(crate) fn priced(
+        input: &OfferInput,
+        customer: C,
+        products: &[Product],
+        gross: bool,
+    ) -> Result<Self, OfferError> {
         let lines = input
             .lines
             .iter()
-            .map(|line| Line::quoted(Uuid::new_v4(), line, products))
+            .map(|line| Line::quoted(Uuid::new_v4(), line, products, gross))
             .collect::<Result<Vec<_>, OfferError>>()?;
         Ok(Self {
             delivery_date: input.delivery_date.clone(),
             subject: input.subject.clone(),
-            ..Self::total(customer, lines, input.discount_percent)?
+            ..Self::total(customer, lines, input.discount_percent, gross)?
         })
     }
 
@@ -352,6 +385,7 @@ impl<C: Buyer> Offer<C> {
         customer: C,
         lines: Vec<Line>,
         percent: Option<Decimal>,
+        gross: bool,
     ) -> Result<Self, ValueError> {
         let currency = Currency::EUR;
         let subtotal = Money::sum(currency, lines.iter().map(|line| &line.net))?;
@@ -368,6 +402,20 @@ impl<C: Buyer> Offer<C> {
             )?,
             None => subtotal,
         };
+        let net_total = if gross {
+            let standard = standard_vat().ok_or(ValueError::Overflow)?;
+            let amounts: Vec<_> = lines
+                .iter()
+                .map(|line| {
+                    let percent = line.vat_percent.unwrap_or(standard);
+                    (percent, line.net.minor_units())
+                })
+                .collect();
+            let net = vat::net_total(&amounts, subtotal.minor_units(), total.minor_units());
+            Some(net.ok_or(ValueError::Overflow)?)
+        } else {
+            None
+        };
         Ok(Self {
             customer,
             lines,
@@ -377,6 +425,8 @@ impl<C: Buyer> Offer<C> {
             total,
             delivery_date: None,
             subject: None,
+            prices_include_vat: gross,
+            net_total,
         })
     }
 
@@ -389,6 +439,7 @@ impl<C: Buyer> Offer<C> {
                 self.customer.clone(),
                 lines,
                 self.discount.as_ref().map(|discount| discount.percent),
+                self.prices_include_vat,
             )?
         })
     }
@@ -436,8 +487,18 @@ impl<C: Buyer> Offer<C> {
             .map(|discount| (&discount.percent, &discount.amount))
     }
 
+    /// What the customer reads as the total: net, or with VAT when the prices include it.
     pub(crate) fn total_amount(&self) -> &Money {
         &self.total
+    }
+
+    /// The total without VAT, for figures.
+    pub(crate) fn net_total(&self) -> &Money {
+        self.net_total.as_ref().unwrap_or(&self.total)
+    }
+
+    pub(crate) fn prices_include_vat(&self) -> bool {
+        self.prices_include_vat
     }
 }
 
@@ -447,6 +508,7 @@ impl Line {
         id: Uuid,
         input: &LineInput,
         products: &[Product],
+        gross: bool,
     ) -> Result<Self, OfferError> {
         if input.sku.is_empty() {
             let (Some(title), Some(price)) = (&input.title, &input.unit_price) else {
@@ -463,6 +525,7 @@ impl Line {
             )?;
             line.manual_price = true;
             line.own_title = true;
+            line.vat_percent = standard_vat().filter(|_| gross);
             line.text.clone_from(&input.text);
             return Ok(line);
         }
@@ -472,6 +535,11 @@ impl Line {
             .ok_or_else(|| OfferError::UnknownArticle {
                 sku: input.sku.clone(),
             })?;
+        if input.unit_price.is_none() && product.other_basis(gross) {
+            return Err(OfferError::PriceBasis {
+                sku: input.sku.clone(),
+            });
+        }
         let (price, from) = match &input.unit_price {
             Some(price) => (price.clone(), None),
             None => product
@@ -498,6 +566,7 @@ impl Line {
         line.price_break_from = from;
         line.manual_price = input.unit_price.is_some();
         line.own_title = input.title.is_some();
+        line.vat_percent = product.vat_percent.or_else(standard_vat).filter(|_| gross);
         line.text.clone_from(&input.text);
         Ok(line)
     }
@@ -744,7 +813,7 @@ mod tests {
             }
             let input: LineInput = serde_json::from_value(input).unwrap();
             serde_json::to_value(
-                Line::quoted(Uuid::nil(), &input, std::slice::from_ref(&sensor)).unwrap(),
+                Line::quoted(Uuid::nil(), &input, std::slice::from_ref(&sensor), false).unwrap(),
             )
             .unwrap()
         };

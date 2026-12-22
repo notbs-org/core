@@ -346,6 +346,11 @@ fn history(
     }
 }
 
+/// The total of an order or an offer without VAT: `net_total` when its prices include VAT.
+fn net_total(offer: &Value) -> Option<Money> {
+    money(&offer["net_total"]).or_else(|| money(&offer["total"]))
+}
+
 fn invoiced(invoice: &Value) -> Option<(String, Option<Money>)> {
     Some((text(invoice, "/issued_at")?, money(&invoice["net"])))
 }
@@ -354,13 +359,13 @@ fn ordered(item: &Value) -> Option<(String, Option<Money>)> {
     let order = &item["order"];
     let status = text(order, "/status")?;
     (status == "confirmed").then_some(())?;
-    Some((text(order, "/confirmed_at")?, money(&order["total"])))
+    Some((text(order, "/confirmed_at")?, net_total(order)))
 }
 
 fn quoted(quotation: &Value) -> Option<(String, Option<Money>)> {
     Some((
         text(quotation, "/issued_at")?,
-        money(&quotation["offer"]["total"]),
+        net_total(&quotation["offer"]),
     ))
 }
 
@@ -407,8 +412,8 @@ pub(super) fn orders(items: &[Value], parts: &mut Parts) {
         let total = money(&order["total"]);
         if status == "confirmed" && shipped != "shipped" {
             open += 1;
-            if let Some(total) = total {
-                value.add(total);
+            if let Some(net) = net_total(order) {
+                value.add(net);
             }
         }
         let at = text(order, "/confirmed_at")
@@ -559,8 +564,8 @@ pub(super) fn quotations(items: &[Value], parts: &mut Parts) {
         let total = money(&quotation["offer"]["total"]);
         if state == "issued" {
             open += 1;
-            if let Some(total) = total {
-                value.add(total);
+            if let Some(net) = net_total(&quotation["offer"]) {
+                value.add(net);
             }
         }
         let at = text(quotation, "/issued_at")

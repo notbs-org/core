@@ -1,6 +1,6 @@
 //! Bill whole delivery notes and services done. Order terms and delivered quantities come only
 //! from Sales. A service has no delivery note: its line is billed whole, once it is done.
-use super::{Customer, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, offer};
+use super::{Customer, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, offer, vat};
 use nabs_values::{
     Currency, Decimal, FormattedText, Money, Quantity, Rounding, UnitPrice, percent_of,
 };
@@ -99,6 +99,41 @@ pub(crate) struct Invoice {
     pub net: Money,
     pub vat: Money,
     pub total: Money,
+    /// The order's prices include VAT: the lines name their gross amounts, which add up to
+    /// `total`. `net`, `vat` and `taxes` mean the same on every invoice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prices_include_vat: bool,
+}
+
+/// What an invoice would say, before it is issued.
+#[derive(Serialize)]
+pub(crate) struct Preview {
+    pub prices_include_vat: bool,
+    pub payment_days: u16,
+    pub due_date: String,
+    pub final_invoice: bool,
+    pub lines: Vec<InvoiceLine>,
+    pub taxes: Vec<Tax>,
+    pub net: Money,
+    pub vat: Money,
+    /// What the customer pays.
+    pub total: Money,
+}
+
+impl From<Invoice> for Preview {
+    fn from(invoice: Invoice) -> Self {
+        Self {
+            prices_include_vat: invoice.prices_include_vat,
+            payment_days: invoice.payment_days,
+            due_date: invoice.due_date,
+            final_invoice: invoice.final_invoice,
+            lines: invoice.lines,
+            taxes: invoice.taxes,
+            net: invoice.net,
+            vat: invoice.vat,
+            total: invoice.total,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,8 +155,12 @@ pub(crate) struct InvoiceLine {
     pub quantity: Quantity,
     pub unit_price: UnitPrice,
     pub discount_percent: Option<Decimal>,
+    /// The line's share of the order discount, with VAT when the prices include it.
     pub order_discount: Money,
     pub net: Money,
+    /// The amount with VAT, on an invoice whose prices include it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gross: Option<Money>,
     pub vat_percent: Decimal,
     /// When the service was done; goods name their delivery notes instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,7 +260,7 @@ impl Billing<'_> {
         {
             return None;
         }
-        // Every line's net billed before and with this invoice. A service is billed whole.
+        // Every line's amount billed before and with this invoice. A service is billed whole.
         let service = |line: &Line, billed: bool| {
             if billed { line.net.minor_units() } else { 0 }
         };
@@ -253,8 +292,8 @@ impl Billing<'_> {
             None => Some(0),
         };
         let mut final_invoice = true;
-        let mut groups = BTreeMap::<Decimal, i128>::new();
         let mut lines = Vec::new();
+        let mut amounts = Vec::new();
         let mut rated = 0;
         for line in self.offer.lines() {
             let (increment, quantity, performed_at) = if line.is_service() {
@@ -292,8 +331,8 @@ impl Billing<'_> {
             };
             let allowance = discount(subtotal + increment)? - discount(subtotal)?;
             subtotal += increment;
-            let net = eur(increment - allowance)?;
-            *groups.entry(rate).or_default() += net.minor_units();
+            let amount = increment - allowance;
+            amounts.push((rate, amount));
             lines.push(InvoiceLine {
                 line_id: line.id,
                 sku: line.sku.clone(),
@@ -302,7 +341,8 @@ impl Billing<'_> {
                 unit_price: line.unit_price.clone(),
                 discount_percent: line.discount_percent,
                 order_discount: eur(allowance)?,
-                net,
+                net: eur(amount)?,
+                gross: None,
                 vat_percent: rate,
                 performed_at,
                 text: line.text.clone(),
@@ -313,14 +353,33 @@ impl Billing<'_> {
             return None;
         }
         let mut taxes = Vec::new();
-        for (percent, cents) in groups {
-            let taxable = eur(cents)?;
-            let amount = percent_of(&taxable, &percent, Rounding::COMMERCIAL).ok()?;
-            taxes.push(Tax {
-                percent,
-                taxable,
-                amount,
-            });
+        if self.offer.prices_include_vat() {
+            let split = vat::split(&amounts)?;
+            for (line, net) in lines.iter_mut().zip(split.nets) {
+                line.gross = Some(line.net);
+                line.net = eur(net)?;
+            }
+            for (percent, taxable, amount) in split.taxes {
+                taxes.push(Tax {
+                    percent,
+                    taxable: eur(taxable)?,
+                    amount: eur(amount)?,
+                });
+            }
+        } else {
+            let mut groups = BTreeMap::<Decimal, i128>::new();
+            for (percent, cents) in amounts {
+                *groups.entry(percent).or_default() += cents;
+            }
+            for (percent, cents) in groups {
+                let taxable = eur(cents)?;
+                let amount = percent_of(&taxable, &percent, Rounding::COMMERCIAL).ok()?;
+                taxes.push(Tax {
+                    percent,
+                    taxable,
+                    amount,
+                });
+            }
         }
         let net = Money::sum(Currency::EUR, lines.iter().map(|l| &l.net)).ok()?;
         let vat = Money::sum(Currency::EUR, taxes.iter().map(|t| &t.amount)).ok()?;
@@ -348,6 +407,7 @@ impl Billing<'_> {
             net,
             vat,
             total,
+            prices_include_vat: self.offer.prices_include_vat(),
         })
     }
 }
@@ -377,6 +437,7 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
         from_value(expected["customer"].clone()).unwrap(),
         vec![line],
         Some("10".parse().unwrap()),
+        false,
     )
     .unwrap();
     let first = input.shipment_ids[0];
@@ -444,7 +505,7 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
     )
     .unwrap();
     let customer = from_value(expected["customer"].clone()).unwrap();
-    let offer = Offer::total(customer, vec![article], None).unwrap();
+    let offer = Offer::total(customer, vec![article], None, false).unwrap();
     let mut shipments = shipments.clone();
     for line in shipments.iter_mut().flat_map(|s| s.lines.iter_mut()) {
         line.product_revision = None;
@@ -492,7 +553,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
         line(3, "SETUP", "1", "LS", "450"),
     );
     let discount = Some("3".parse().unwrap());
-    let offer = Offer::total(customer, vec![hours, goods, flat], discount).unwrap();
+    let offer = Offer::total(customer, vec![hours, goods, flat], discount, false).unwrap();
     let shipments = [shipment(
         8,
         "DN-00000001",
@@ -579,5 +640,256 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
     let printed = String::from_utf8_lossy(&pdf);
     for expected in ["(1,5 Std.)", "Erbracht am 18.12.2026", "(TRAINING)"] {
         assert!(printed.contains(expected), "{expected}");
+    }
+}
+
+#[cfg(test)]
+mod gross {
+    use super::super::{
+        OfferInput, Product, einvoice, letterhead_fixture, offer::OfferError, render_document,
+        render_invoice, shipment::tests::shipment,
+    };
+    use super::*;
+    use serde_json::{Value, from_value, json, to_value};
+
+    fn customer() -> Customer {
+        let example: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/examples/sales/invoice-v1.json"
+        ))
+        .unwrap();
+        from_value(example["invoice"]["customer"].clone()).unwrap()
+    }
+
+    fn per_each(price: &str) -> UnitPrice {
+        UnitPrice::new(price.parse().unwrap(), Currency::EUR, each("1").unwrap()).unwrap()
+    }
+
+    fn article(sku: &str, price: &str, percent: &str) -> Product {
+        let price = per_each(price);
+        Product::article(sku.into(), sku.into(), Some(price), false)
+            .with_vat(Some(percent.parse().unwrap()), true)
+    }
+
+    /// A shop order: SKU, pieces, line discount.
+    fn order(lines: &[(&str, &str, Option<&str>)], discount: Option<&str>) -> Offer {
+        let lines: Vec<Value> = lines
+            .iter()
+            .map(|(sku, count, discount)| {
+                json!({"sku": sku, "quantity": {"value": count, "unit": "EA"},
+                       "discount_percent": discount})
+            })
+            .collect();
+        let input: OfferInput =
+            from_value(json!({"lines": lines, "discount_percent": discount})).unwrap();
+        let products = [
+            article("BOOK", "14.9", "7"),
+            article("NOVEL", "9.99", "7"),
+            article("PEN", "2.49", "19"),
+        ];
+        Offer::priced(&input, customer(), &products, true).unwrap()
+    }
+
+    /// Bills these deliveries, each the pieces of every line in order, one invoice per delivery.
+    fn bill(offer: &Offer, deliveries: &[&[&str]]) -> Vec<Invoice> {
+        let notes: Vec<Shipment> = deliveries
+            .iter()
+            .enumerate()
+            .map(|(index, pieces)| {
+                let lines: Vec<_> = offer
+                    .lines()
+                    .iter()
+                    .zip(*pieces)
+                    .map(|(line, count)| (line.id, *count, *count))
+                    .collect();
+                let mut note = shipment(index as u128 + 1, &format!("DN-0000000{index}"), &lines);
+                for (shipped, line) in note.lines.iter_mut().zip(offer.lines()) {
+                    shipped.sku = line.sku().into();
+                    shipped.product_revision = None;
+                }
+                note
+            })
+            .collect();
+        let article_vat = [("BOOK", "7"), ("NOVEL", "7"), ("PEN", "19")]
+            .map(|(sku, rate)| (sku.to_owned(), rate.parse().unwrap()))
+            .into();
+        let ids: Vec<String> = notes.iter().map(|n| n.shipment_id.to_string()).collect();
+        notes
+            .iter()
+            .enumerate()
+            .map(|(index, note)| {
+                let input = from_value(json!({
+                    "command_id": Uuid::from_u128(7), "expected_revision": 2,
+                    "shipment_ids": [note.shipment_id], "payment_days": 14,
+                }))
+                .unwrap();
+                let mut invoice = Billing {
+                    order_id: Uuid::from_u128(6),
+                    order_number: "SO-00000001".into(),
+                    offer,
+                    shipments: &notes,
+                    billed: &ids[..index],
+                    services_done: &[],
+                    billed_services: &[],
+                    article_vat: &article_vat,
+                }
+                .issue(
+                    &input,
+                    super::super::parse_date("2026-12-21").unwrap(),
+                    Uuid::from_u128(9),
+                    "2026-12-21T09:00:00Z".into(),
+                    None,
+                )
+                .unwrap();
+                invoice.invoice_number = format!("INV-{:08}", index + 1);
+                invoice
+            })
+            .collect()
+    }
+
+    fn amounts(invoice: &Invoice) -> [String; 3] {
+        [&invoice.net, &invoice.vat, &invoice.total].map(Money::amount)
+    }
+
+    /// Everything an invoice must add up to, on paper and in the e-invoice.
+    fn consistent(invoice: &Invoice) {
+        let sum = |amounts: Vec<&Money>| Money::sum(Currency::EUR, amounts).unwrap();
+        let lines = &invoice.lines;
+        let gross = lines.iter().map(|line| line.gross.as_ref().unwrap());
+        assert_eq!(sum(gross.collect()), invoice.total);
+        assert_eq!(sum(lines.iter().map(|l| &l.net).collect()), invoice.net);
+        assert_eq!(
+            sum(invoice.taxes.iter().map(|tax| &tax.amount).collect()),
+            invoice.vat
+        );
+        assert_eq!(
+            invoice.net.checked_add(&invoice.vat).unwrap(),
+            invoice.total
+        );
+        for tax in &invoice.taxes {
+            let of_rate = lines.iter().filter(|line| line.vat_percent == tax.percent);
+            assert_eq!(sum(of_rate.map(|line| &line.net).collect()), tax.taxable);
+            // EN 16931 accepts a difference below one unit; ours is at most a cent.
+            let from_basis = percent_of(&tax.taxable, &tax.percent, Rounding::COMMERCIAL).unwrap();
+            assert!((from_basis.minor_units() - tax.amount.minor_units()).abs() <= 1);
+        }
+        let xml = einvoice::render(invoice, &letterhead_fixture()).unwrap();
+        for expected in [
+            format!("<ram:TaxBasisTotalAmount>{}<", invoice.net.amount()),
+            format!("currencyID=\"EUR\">{}<", invoice.vat.amount()),
+            format!("<ram:GrandTotalAmount>{}<", invoice.total.amount()),
+        ] {
+            assert!(xml.contains(&expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn a_book_for_14_90_costs_14_90() {
+        let offer = order(&[("BOOK", "1", None)], None).with_line_ids([Uuid::from_u128(1)]);
+        assert_eq!(offer.total_amount().amount(), "14.90");
+        assert_eq!(offer.net_total().amount(), "13.93");
+        let invoice = &bill(&offer, &[&["1"]])[0];
+        assert_eq!(amounts(invoice), ["13.93", "0.97", "14.90"]);
+        consistent(invoice);
+        let example: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/examples/sales/invoice-gross-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(to_value(invoice).unwrap(), example["invoice"]);
+        let mut seller = letterhead_fixture();
+        seller.logo = None;
+        let pdf = render_invoice(invoice, Some(&seller));
+        let printed = String::from_utf8_lossy(&pdf);
+        for expected in [
+            "(14,90)",
+            "(14,90 EUR)",
+            "Rechnungsbetrag inkl. USt.",
+            "Enthaltene USt. 7 % auf netto 13,93 EUR",
+            "(0,97 EUR)",
+            "Betrag inkl. USt.",
+        ] {
+            assert!(printed.contains(expected), "{expected}");
+        }
+        assert!(!printed.contains("14,900"));
+    }
+
+    #[test]
+    fn split_deliveries_add_up_to_the_order() {
+        let offer = order(&[("BOOK", "3", None)], None);
+        assert_eq!(offer.total_amount().amount(), "44.70");
+        let parts = bill(&offer, &[&["1"], &["2"]]);
+        assert_eq!(amounts(&parts[0])[2], "14.90");
+        assert_eq!(amounts(&parts[1])[2], "29.80");
+        assert!(parts[1].final_invoice);
+        parts.iter().for_each(consistent);
+        assert_eq!(amounts(&bill(&offer, &[&["3"]])[0])[2], "44.70");
+    }
+
+    #[test]
+    fn mixed_rates_and_discounts_keep_the_gross_total() {
+        let lines = [
+            ("BOOK", "2", None),
+            ("PEN", "3", None),
+            ("NOVEL", "1", Some("10")),
+        ];
+        let plain = order(&lines, None);
+        let invoice = &bill(&plain, &[&["2", "3", "1"]])[0];
+        // 29.80 + 7.47 + 8.99
+        assert_eq!(amounts(invoice)[2], "46.26");
+        assert_eq!(invoice.taxes.len(), 2);
+        assert_eq!(&invoice.net, plain.net_total());
+        consistent(invoice);
+
+        let reduced = order(&lines, Some("5"));
+        assert_eq!(reduced.total_amount().amount(), "43.95");
+        let whole = &bill(&reduced, &[&["2", "3", "1"]])[0];
+        assert_eq!(&whole.total, reduced.total_amount());
+        assert_eq!(&whole.net, reduced.net_total());
+        consistent(whole);
+        let parts = bill(&reduced, &[&["1", "1", "1"], &["1", "2"]]);
+        parts.iter().for_each(consistent);
+        let total = parts[0].total.checked_add(&parts[1].total).unwrap();
+        assert_eq!(&total, reduced.total_amount());
+    }
+
+    #[test]
+    fn a_document_keeps_its_price_basis() {
+        let input: OfferInput = from_value(json!({
+            "lines": [{"sku": "BOOK", "quantity": {"value": "1", "unit": "EA"}}],
+        }))
+        .unwrap();
+        let gross = [article("BOOK", "14.9", "7")];
+        // The company switched after the document was created.
+        assert_eq!(
+            Offer::priced(&input, customer(), &gross, false).err(),
+            Some(OfferError::PriceBasis { sku: "BOOK".into() })
+        );
+        let mut own = input.clone();
+        own.lines[0].unit_price = Some(per_each("13.93"));
+        let net = Offer::priced(&own, customer(), &gross, false).unwrap();
+        let saved = to_value(&net).unwrap();
+        for absent in ["prices_include_vat", "net_total"] {
+            assert_eq!(saved.get(absent), None);
+        }
+        assert_eq!(saved["lines"][0].get("vat_percent"), None);
+        assert_eq!(net.net_total(), net.total_amount());
+
+        let offer = Offer::priced(&input, customer(), &gross, true).unwrap();
+        let read: Offer = from_value(to_value(&offer).unwrap()).unwrap();
+        assert!(read.copy_for_order().prices_include_vat());
+        let two = read.lines()[0].with_quantity(each("2").unwrap()).unwrap();
+        let changed = read.with_lines(vec![two]).unwrap();
+        assert!(changed.prices_include_vat());
+        assert_eq!(changed.net_total().amount(), "27.85");
+        let heading = super::super::Heading::quotation(
+            "SQ-00000001",
+            "2026-12-21T09:00:00Z",
+            "2026-12-31",
+            &offer,
+            (1, None),
+        );
+        let pdf = render_document(&heading, &offer, None);
+        let printed = String::from_utf8_lossy(&pdf);
+        assert!(printed.contains("(Gesamt inkl. USt.)"));
+        assert!(!printed.contains("netto)"));
     }
 }

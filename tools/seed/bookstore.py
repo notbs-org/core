@@ -30,6 +30,8 @@ COMPANY = {
     "bank": {"bank_name": "Beispielbank Freiburg", "iban": "DE22600501010001234567", "bic": "SOLADEST600"},
     "footer_text": "Inhaberin: Lena Beispiel",
     "accent_color": "#7A3B2E",
+    # A shop sells at fixed prices incl. VAT; what it buys for is net.
+    "prices_include_vat": True,
 }
 
 WHOLESALER, CARDS = "L-20001", "L-20002"
@@ -66,19 +68,19 @@ def isbn(body):
     return f"{body}-{check}"
 
 
-# Books: (SKU, title, author, publisher, ISBN body, purchase, sales price, minimum, opening stock,
+# Books: (SKU, title, author, publisher, ISBN body, purchase (net), sales price incl. VAT, minimum, opening stock,
 # shelf of the opening stock). Synthetic ISBNs in a range no publisher uses.
 BOOKS = [
-    ("BUCH-1001", "Der stille Hafen", "Erika Beispiel", "Verlag Lindenblatt", "978-3-00-000101", "13.20", "22", 3, 5, "VR-ROMANE"),
-    ("BUCH-1002", "Sommer am Kanal", "Jonas Muster", "Verlag Lindenblatt", "978-3-00-000102", "11.40", "19", 2, 1, "VR-ROMANE"),
-    ("BUCH-1003", "Die Uhr im Turm", "Petra Probe", "Kranich Verlag", "978-3-00-000103", "14.40", "24", 2, 4, "VR-KRIMI"),
+    ("BUCH-1001", "Der stille Hafen", "Erika Beispiel", "Verlag Lindenblatt", "978-3-00-000101", "13.20", "24", 3, 5, "VR-ROMANE"),
+    ("BUCH-1002", "Sommer am Kanal", "Jonas Muster", "Verlag Lindenblatt", "978-3-00-000102", "11.40", "19.90", 2, 1, "VR-ROMANE"),
+    ("BUCH-1003", "Die Uhr im Turm", "Petra Probe", "Kranich Verlag", "978-3-00-000103", "14.40", "25", 2, 4, "VR-KRIMI"),
     ("BUCH-1004", "Nebel über Altstadt", "Max Mustermann", "Kranich Verlag", "978-3-00-000104", "10.80", "18", 2, 2, "VR-KRIMI"),
-    ("BUCH-1005", "Der kleine Bär und der Mond", "Anna Beispiel", "Wolkenhaus Kinderbuch", "978-3-00-000105", "8.40", "14", 3, 6, "VR-KINDER"),
-    ("BUCH-1006", "Fünf Freunde im Garten", "Lena Probe", "Wolkenhaus Kinderbuch", "978-3-00-000106", "7.80", "13", 2, 3, "VR-KINDER"),
-    ("BUCH-1007", "Brot backen für Anfänger", "Tom Beispiel", "Verlag Lindenblatt", "978-3-00-000107", "15.00", "25", 1, 2, "LAGER"),
+    ("BUCH-1005", "Der kleine Bär und der Mond", "Anna Beispiel", "Wolkenhaus Kinderbuch", "978-3-00-000105", "8.40", "14.90", 3, 6, "VR-KINDER"),
+    ("BUCH-1006", "Fünf Freunde im Garten", "Lena Probe", "Wolkenhaus Kinderbuch", "978-3-00-000106", "7.80", "13.90", 2, 3, "VR-KINDER"),
+    ("BUCH-1007", "Brot backen für Anfänger", "Tom Beispiel", "Verlag Lindenblatt", "978-3-00-000107", "15.00", "26", 1, 2, "LAGER"),
     ("BUCH-1008", "Wege durch den Schwarzwald", "Clara Muster", "Kranich Verlag", "978-3-00-000108", "16.80", "28", 1, 0, None),
 ]
-# Other goods: (SKU, name, colour, brand, purchase, sales price, minimum, stock, shelf); a gift card
+# Other goods: (SKU, name, colour, brand, purchase (net), sales price incl. VAT, minimum, stock, shelf); a gift card
 # has no attributes at all.
 STATIONERY = [
     ("SW-2001", "Kugelschreiber, blau", "Blau", "Schreibgut", "0.90", "2.50", 10, 24, "VR-KASSE"),

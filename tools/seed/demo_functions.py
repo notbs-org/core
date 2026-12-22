@@ -7,6 +7,7 @@ and a calculation in each status with its own margin, one of them without a cust
 bookstore.py for the shop. Everything is invented and the same on every run; dates count from today.
 """
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 
 # Calculations: status → subject and packages (title, material in EUR, hours of the first and the
 # second service).
@@ -310,6 +311,11 @@ class Functions:
         return found + [cost(sku, kind="labour", sku=sku, quantity={"value": str(value), "unit": "H"})
                         for sku, value in zip(self.services, hours) if value]
 
+    @staticmethod
+    def with_vat(net):
+        """A net price at the standard rate, in whole euros, as a shop asks it."""
+        return str((Decimal(net) * Decimal("1.19")).quantize(Decimal(1), ROUND_HALF_UP))
+
     def calculations(self):
         """One calculation in each status; the one in work has no customer yet."""
         for index, (key, (subject, packages)) in enumerate(self.text["calculations"].items()):
@@ -331,8 +337,17 @@ class Functions:
             if key == "in_work":
                 continue
             _, saved = self.sales.call("GET", f"{path}/calculation")
-            _, offered = self.sales.call("POST", f"{path}/calculation/offer", {
-                "expected_revision": saved["revision"], "expected_quotation_revision": quotation["revision"]})
+            if self.shop:
+                # A calculation is net: the shop enters its prices incl. VAT itself.
+                _, offered = self.sales.call("PUT", path, {
+                    "expected_revision": quotation["revision"], "offer": {
+                        "customer_id": self.customers[index % len(self.customers)], "subject": subject,
+                        "lines": [{"title": package["title"], "quantity": {"value": "1", "unit": FLAT},
+                                   "unit_price": eur(self.with_vat(package["figures"]["price"]["amount"]), FLAT)}
+                                  for package in saved["packages"]]}})
+            else:
+                _, offered = self.sales.call("POST", f"{path}/calculation/offer", {
+                    "expected_revision": saved["revision"], "expected_quotation_revision": quotation["revision"]})
             if key == "offered":
                 continue
             # Nothing can be back-dated: the offer a customer lets pass is valid through today only.

@@ -5,10 +5,24 @@ use super::process::Language;
 use nabs_values::Money;
 use serde_json::Value;
 
+/// ` incl. VAT` after an amount that includes it; a net amount stays as every amount is.
+pub(super) fn vat_note(included: bool, language: Language) -> &'static str {
+    match (included, language) {
+        (false, _) => "",
+        (true, Language::English) => " incl. VAT",
+        (true, Language::German) => " inkl. USt.",
+    }
+}
+
 /// `amount` is a plain decimal such as `5380.00` or `-12.5`; anything else is shown as given.
+/// One decimal is shown as two: an exact price of `14.9` reads `14,90 €`.
 pub(super) fn money(amount: &str, currency: &str, language: Language) -> String {
     let Some(number) = grouped(amount, language) else {
         return format!("{amount} {currency}").trim_end().to_owned();
+    };
+    let number = match amount.split_once('.') {
+        Some((_, tenths)) if tenths.len() == 1 && !currency.is_empty() => number + "0",
+        _ => number,
     };
     match (language, currency) {
         (_, "") => number,
@@ -75,7 +89,7 @@ mod tests {
         use Language::{English, German};
         assert_eq!(money("5380.00", "EUR", German), "5.380,00 €");
         assert_eq!(money("5380.00", "EUR", English), "EUR 5,380.00");
-        assert_eq!(money("1234567.5", "USD", German), "1.234.567,5 USD");
+        assert_eq!(money("1234567.5", "USD", German), "1.234.567,50 USD");
         assert_eq!(money("-999.99", "EUR", English), "EUR -999.99");
         assert_eq!(money("100", "", German), "100");
         assert_eq!(money("?", "EUR", German), "? EUR");

@@ -610,6 +610,10 @@ def check_sales_values(sales):
     api_validator(sales, "IssueInvoice", path=path).validate(invoice["issue"])
     api_validator(sales, "Invoice", path=path).validate(invoice["invoice"])
     api_validator(sales, "RecordPayment", path=path).validate(invoice["payment"])
+    gross = load(ROOT / "examples/sales/invoice-gross-v1.json")["invoice"]
+    api_validator(sales, "Invoice", path=path).validate(gross)
+    kept = ("prices_include_vat", "payment_days", "due_date", "final_invoice", "lines", "taxes", "net", "vat", "total")
+    api_validator(sales, "InvoicePreview", path=path).validate({key: gross[key] for key in kept})
     for event in ("sales-invoice-issued-v1.json", "sales-payment-recorded-v1.json"):
         validator("nats-" + event).validate(load(ROOT / "examples/nats" / event))
 

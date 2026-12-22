@@ -3384,6 +3384,10 @@ components:
             bic: { type: string, pattern: '^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$' }
         footer_text: { type: string, minLength: 1, maxLength: 160 }
         accent_color: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        prices_include_vat:
+          description: The sales prices of the company's articles include VAT, as in a shop. Purchase prices are always net. Changing it converts no price; existing prices are then read the other way. Quotations and orders keep what applied when they were created. Absent means false.
+          type: boolean
+          default: false
     LogoReference:
       type: object
       additionalProperties: false

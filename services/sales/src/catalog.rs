@@ -126,7 +126,7 @@ struct Release {
     label: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Commercial {
     /// `service` (sold per hour or as a flat rate, never stocked) or a kind of goods.
     #[serde(default)]
@@ -136,6 +136,11 @@ struct Commercial {
     /// Quantity breaks of the sales price, ascending.
     #[serde(default)]
     sales_price_breaks: Vec<PriceBreak>,
+    /// The sales price and its breaks include VAT.
+    #[serde(default)]
+    sales_price_includes_vat: bool,
+    #[serde(default)]
+    vat_percent: Option<Decimal>,
 }
 
 /// The article as Sales can sell it, unless it is discontinued. Without a sales price Sales can
@@ -160,18 +165,14 @@ fn sellable_article(
         Some("discontinued") => return Ok(None),
         Some(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
     }
-    let (service, price, breaks) = article.commercial.map_or_else(
-        || (false, None, Vec::new()),
-        |facts| {
-            (
-                facts.kind.as_deref() == Some("service"),
-                facts.sales_price,
-                facts.sales_price_breaks,
-            )
-        },
-    );
-    let mut product =
-        Product::article(article.sku, article.name, price, service).with_breaks(breaks);
+    let facts = article.commercial.unwrap_or_default();
+    let service = facts.kind.as_deref() == Some("service");
+    let mut product = Product::article(article.sku, article.name, facts.sales_price, service)
+        .with_breaks(facts.sales_price_breaks)
+        .with_vat(
+            facts.vat_percent.filter(known_rate),
+            facts.sales_price_includes_vat,
+        );
     if !service {
         let release = article
             .current_version
@@ -270,6 +271,11 @@ struct TaxedCommercial {
     vat_percent: Option<Decimal>,
 }
 
+/// The rates Master Data knows.
+fn known_rate(percent: &Decimal) -> bool {
+    percent.scale() == 0 && matches!(percent.units(), 0 | 7 | 19)
+}
+
 /// The VAT rate Master Data keeps for each of `skus`. An article without one, or no longer
 /// found, is left out and invoiced at the standard rate.
 pub(crate) async fn vat_rates(
@@ -317,7 +323,7 @@ fn taxed(
     Ok(article
         .commercial
         .and_then(|commercial| commercial.vat_percent)
-        .filter(|percent| percent.scale() == 0 && matches!(percent.units(), 0 | 7 | 19))
+        .filter(known_rate)
         .map(|percent| (article.sku, percent)))
 }
 
@@ -339,6 +345,26 @@ struct CostedCommercial {
     purchase_price_withheld: bool,
     #[serde(default)]
     sales_price: Option<UnitPrice>,
+    /// The sales price includes VAT.
+    #[serde(default)]
+    sales_price_includes_vat: bool,
+    #[serde(default)]
+    vat_percent: Option<Decimal>,
+}
+
+impl CostedCommercial {
+    /// The sales price without VAT: a calculation works in net.
+    fn net_sales_price(&self) -> Option<UnitPrice> {
+        let price = self.sales_price.as_ref()?;
+        if !self.sales_price_includes_vat {
+            return Some(price.clone());
+        }
+        let percent = self
+            .vat_percent
+            .filter(known_rate)
+            .or_else(crate::domain::invoice::standard_vat)?;
+        crate::domain::vat::net_price(price, &percent)
+    }
 }
 
 /// The parts of a Manufacturing explosion with costs a calculation reads.
@@ -452,7 +478,10 @@ async fn article_costs(
     }
     let (cost, charge) = article
         .commercial
-        .map(|facts| (facts.purchase_price, facts.sales_price))
+        .map(|facts| {
+            let charge = facts.net_sales_price();
+            (facts.purchase_price, charge)
+        })
         .unwrap_or_default();
     Ok(Source {
         name: article.name,

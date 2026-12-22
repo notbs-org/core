@@ -504,7 +504,10 @@ pub(crate) async fn apply(
         .return_document(mongodb::options::ReturnDocument::After)
         .await;
     match updated {
-        Ok(Some(article)) => Json(ArticleView::new(article, sees)).into_response(),
+        Ok(Some(article)) => match ArticleView::read(store, article, sees).await {
+            Ok(view) => Json(view).into_response(),
+            Err(error) => unavailable(OPERATION, error),
+        },
         Ok(None) => match store.get(scope, id).await {
             Ok(Some(_)) => problem(StatusCode::CONFLICT, "Article revision no longer matches"),
             Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),

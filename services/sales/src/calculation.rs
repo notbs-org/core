@@ -163,6 +163,9 @@ struct CopyCalculation {
 #[derive(Serialize)]
 struct OfferState {
     total: Money,
+    /// The quotation's prices include VAT, so the calculation cannot be written into it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    prices_include_vat: bool,
     matches: bool,
 }
 
@@ -198,7 +201,8 @@ struct Changes {
 
 /// The offer says what the calculation does: one line per package, in order, at its price.
 fn matches(offer: &QuotedOffer, calculation: &Calculation) -> bool {
-    offer.discount().is_none()
+    !offer.prices_include_vat()
+        && offer.discount().is_none()
         && offer.lines().len() == calculation.packages.len()
         && offer
             .lines()
@@ -219,6 +223,7 @@ fn view(quotation: &SavedQuotation, saved: SavedCalculation) -> CalculationView 
         .find(|(version, _)| *version == saved.version)
         .map(|(_, offer)| OfferState {
             total: *offer.total_amount(),
+            prices_include_vat: offer.prices_include_vat(),
             matches: matches(offer, &saved.state),
         });
     CalculationView {
@@ -336,7 +341,7 @@ async fn begin(
     (id, input): (Uuid, OfferInput),
     state: Calculation,
 ) -> Result<(StatusCode, Json<Quotation>), Refusal> {
-    let offer = quotation::price(&input, headers, by.scope).await?;
+    let offer = quotation::price(&input, headers, by.scope, None).await?;
     let created = app
         .orders
         .insert_quotation(by.scope, id, (&input, offer), true)
@@ -626,6 +631,9 @@ async fn write_offer(
         return Err(StatusCode::CONFLICT.into());
     }
     let (version, offer) = quotation.working().ok_or(StatusCode::CONFLICT)?;
+    if offer.prices_include_vat() {
+        return Err(Refusal::calculation_gross());
+    }
     let saved = load(&app, selected, &quotation, version).await?;
     if saved.revision != input.expected_revision {
         return Err(StatusCode::CONFLICT.into());

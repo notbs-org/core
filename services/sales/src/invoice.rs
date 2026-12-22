@@ -1,12 +1,12 @@
 use crate::{
     PageQuery, READ, Sales, catalog, command_rejection,
-    domain::invoice::{Invoice, Issue},
+    domain::invoice::{Invoice, Issue, Preview},
     domain::payment::{Item, Payment, RecordPayment},
     letterhead, named_scope,
     quotation::{pdf_headers, printed},
     scope, storage,
     store::{
-        invoice::{Balances, PaymentResult, ResultOfIssue},
+        invoice::{self as saved_invoice, Balances, PaymentResult, ResultOfIssue},
         issued::Paper,
     },
 };
@@ -29,6 +29,7 @@ pub(crate) const VIEW: &str = "sales.invoice.read";
 pub(crate) fn router() -> Router<Sales> {
     Router::new()
         .route("/v1/sales/orders/{id}/invoices", post(issue))
+        .route("/v1/sales/orders/{id}/invoices:preview", post(preview))
         .route("/v1/sales/invoices", get(list))
         .route(
             "/v1/sales/invoices/{id}/payments",
@@ -267,6 +268,35 @@ async fn issue(
         ResultOfIssue::Conflict => Err(StatusCode::CONFLICT),
         ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND),
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
+    }
+}
+
+/// What issuing the same body now would invoice, so a person sees the total before the invoice
+/// is final. Nothing is written.
+async fn preview(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(order): Path<Uuid>,
+    input: Result<Json<Issue>, JsonRejection>,
+) -> Result<Json<Preview>, StatusCode> {
+    let caller = scope(&app.auth, &headers, "sales.invoice.issue")?;
+    scope(&app.auth, &headers, READ)?;
+    let Json(input) = input.map_err(command_rejection)?;
+    if order.is_nil() || !input.valid() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let saved = app
+        .orders
+        .get(caller, order)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let unrated = saved.unrated_articles(&saved.billable(&input));
+    let article_vat = catalog::vat_rates(&headers, caller, &unrated).await?;
+    match saved_invoice::preview(&saved, caller, &input, &article_vat).map_err(storage)? {
+        ResultOfIssue::Created(invoice) => Ok(Json((*invoice).into())),
+        ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
+        _ => Err(StatusCode::CONFLICT),
     }
 }
 

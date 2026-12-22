@@ -321,6 +321,35 @@ paths:
         '415': { description: Unsupported command media type }
         '422': { description: 'Invalid terms, VAT, amounts or delivery selection' }
         '503': { description: Storage or company profile unavailable }
+  /v1/sales/orders/{id}/invoices:preview:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    post:
+      operationId: previewSalesInvoice
+      description: >-
+        What issuing the same body now would invoice, computed by the same rules, so a person sees
+        the total with VAT before the invoice is final. Nothing is written and no number is used;
+        command_id is not looked up. Requires sales.invoice.issue and sales.order.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IssueInvoice' }
+      responses:
+        '200':
+          description: The amounts of the invoice
+          content: { application/json: { schema: { $ref: '#/components/schemas/InvoicePreview' } } }
+        '400': { description: 'Invalid scope, ID or command shape' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing permission in this scope }
+        '404': { description: No such order }
+        '409': { description: The order is not confirmed at the expected revision or a delivery or service is already billed }
+        '413': { description: Command body over 16 KiB }
+        '415': { description: Unsupported command media type }
+        '422': { description: 'Invalid terms, VAT, amounts or delivery selection, or nothing left to bill' }
+        '503': { description: Storage or article data unavailable }
   /v1/sales/invoices/{id}:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -903,7 +932,7 @@ paths:
         '200': { $ref: '#/components/responses/Quotation' }
         '404': { description: No such quotation or calculation in the authorized scope }
         '409': { description: The calculation or quotation was changed meanwhile or this version is already issued }
-        '422': { description: 'A package has no price (sales-calculation-incomplete), or a line cannot be quoted' }
+        '422': { description: 'A package has no price (sales-calculation-incomplete), the prices of the quotation include VAT while a calculation is net (sales-calculation-gross-prices), or a line cannot be quoted' }
         default: { $ref: '#/components/responses/QuotationFailure' }
   /v1/sales/quotations/{id}/calculation/copy:
     parameters:
@@ -1758,7 +1787,9 @@ components:
         Invalid customer, quantity or requested delivery date (sales-quotation-lines), or a line
         that cannot be quoted: the problem type ends in sales-line-price-missing (the article has
         no sales price and the line names none), sales-line-unit (the article is sold in another
-        unit) or sales-line-article-unknown, and names the article in `sku`. When the customer
+        unit), sales-line-article-unknown or sales-line-price-basis (the company switched between
+        net prices and prices incl. VAT after the document was created, and the line names no
+        price of its own), and names the article in `sku`. When the customer
         bills in a currency other than EUR, the type ends in sales-customer-currency-unsupported
         and the problem names the customer's code in `customer` and its currency in `currency`.
         sales-quotation-unnamed: neither a customer nor a subject says which quotation it is.
@@ -1965,8 +1996,11 @@ components:
               shipment_id: { $ref: '#/components/schemas/DirectoryUuid' }
               delivery_note_number: { type: string }
               shipped_at: { type: string, format: date-time }
+        prices_include_vat:
+          description: The order's prices include VAT. Unit prices, order_discount and the gross line amounts then include it, and the gross amounts add up to total. net, vat, total and taxes mean the same on every invoice. Absent means false.
+          type: boolean
         lines:
-          description: The difference in cumulative rounded line nets less the incremental order discount, allocated in order line order.
+          description: The difference in cumulative rounded line amounts less the incremental order discount, allocated in order line order. When the prices include VAT, the VAT is taken out per rate and net is the line's share of the taxable amount, so that the nets of a rate add up to it.
           type: array
           minItems: 1
           items:
@@ -1984,11 +2018,12 @@ components:
                   - { $ref: '#/components/schemas/DiscountPercent' }
               order_discount: { $ref: '#/components/schemas/Money' }
               net: { $ref: '#/components/schemas/Money' }
+              gross: { $ref: '#/components/schemas/Money', description: The line amount with VAT; only when prices_include_vat. }
               vat_percent: { $ref: '#/components/schemas/Percent' }
               performed_at: { type: string, format: date-time, description: When the service was marked done; absent for goods. }
               text: { $ref: '#/components/schemas/FormattedText' }
         taxes:
-          description: VAT rounded once per rate per invoice, half-up.
+          description: VAT rounded once per rate per invoice, half-up. When the prices include VAT it is gross × rate / (100 + rate), and taxable is gross less VAT.
           type: array
           minItems: 1
           items:
@@ -2001,6 +2036,20 @@ components:
         net: { $ref: '#/components/schemas/Money' }
         vat: { $ref: '#/components/schemas/Money' }
         total: { $ref: '#/components/schemas/Money' }
+    InvoicePreview:
+      description: What issuing the same command now would invoice.
+      type: object
+      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total]
+      properties:
+        prices_include_vat: { type: boolean }
+        payment_days: { $ref: '#/components/schemas/Invoice/properties/payment_days' }
+        due_date: { $ref: '#/components/schemas/Invoice/properties/due_date' }
+        final_invoice: { $ref: '#/components/schemas/Invoice/properties/final_invoice' }
+        lines: { $ref: '#/components/schemas/Invoice/properties/lines' }
+        taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
+        net: { $ref: '#/components/schemas/Money' }
+        vat: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money', description: What the customer pays. }
     QuotationNumber:
       type: string
       pattern: '^SQ-(?!00000000(?![\s\S]))(?:[0-9]{8}|[1-9][0-9]{8,18})(?![\s\S])'
@@ -2129,7 +2178,7 @@ components:
         unit_price: { $ref: '#/components/schemas/QuotationUnitPrice' }
         discount_percent: { $ref: '#/components/schemas/DiscountPercent' }
         net:
-          description: 'quantity × unit_price / per × (1 − discount_percent / 100), computed exactly and rounded once, half-up (ties away from zero), to the currency''s minor digits. Saved quotations and orders keep their amounts.'
+          description: 'quantity × unit_price / per × (1 − discount_percent / 100), computed exactly and rounded once, half-up (ties away from zero), to the currency''s minor digits; includes VAT when the document''s prices do. Saved quotations and orders keep their amounts.'
           $ref: '#/components/schemas/Money'
         price_break_from:
           description: The catalog price came from the article's quantity break starting at this quantity. Absent for the single price, a manual price and older lines.
@@ -2140,9 +2189,12 @@ components:
         own_title:
           description: The name was entered for this line instead of taken from the article. Absent means false.
           type: boolean
+        vat_percent:
+          description: The article's VAT rate when the line was priced. Only on documents whose prices include VAT; an invoice takes the rate that applies when it is issued.
+          $ref: '#/components/schemas/Percent'
         text: { $ref: '#/components/schemas/FormattedText' }
     QuotationOffer:
-      description: 'The customer, one currency and up to 50 priced lines (at least one once issued). Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. Quotations stored with a single line read in this shape with subtotal = total.'
+      description: 'The customer, one currency and up to 50 priced lines (at least one once issued). Each line net is rounded once (half-up, ties away from zero). subtotal is the exact sum of the line nets. A document discount amount is subtotal × percent / 100, rounded once (half-up); total = subtotal − discount.amount. With prices_include_vat every amount includes VAT, by the same arithmetic. Quotations stored with a single line read in this shape with subtotal = total.'
       type: object
       required: [lines, currency, subtotal, total]
       properties:
@@ -2173,7 +2225,13 @@ components:
             percent: { $ref: '#/components/schemas/DiscountPercent' }
             amount: { $ref: '#/components/schemas/Money' }
         total:
-          description: Net total after the document discount.
+          description: Total after the document discount; net unless prices_include_vat.
+          $ref: '#/components/schemas/Money'
+        prices_include_vat:
+          description: Prices, line amounts, discount, subtotal and total include VAT. Frozen when the document is created, from the company profile; an order made from a quotation keeps the quotation's. Absent means false, all amounts are net.
+          type: boolean
+        net_total:
+          description: The total without VAT, at the articles' VAT rates when the lines were priced. Only with prices_include_vat; otherwise total is net.
           $ref: '#/components/schemas/Money'
         delivery_date:
           description: The delivery date the customer asked for in the quotation; absent when none was given.
@@ -2465,6 +2523,7 @@ components:
           required: [total, matches]
           properties:
             total: { $ref: '#/components/schemas/Money' }
+            prices_include_vat: { type: boolean, description: 'The prices of the quotation include VAT, so the calculation, which is net, cannot be written into it. Absent means false.' }
             matches: { type: boolean, description: The offer has exactly these packages at these prices. }
         settings: { $ref: '#/components/schemas/CalculationSettings' }
         packages:
@@ -2867,7 +2926,7 @@ components:
         unit_price: { $ref: '#/components/schemas/QuotationUnitPrice' }
         discount_percent: { $ref: '#/components/schemas/DiscountPercent' }
         net:
-          description: 'quantity × unit_price / per × (1 − discount_percent / 100), rounded once (half-up, ties away from zero) to the currency''s minor digits.'
+          description: 'quantity × unit_price / per × (1 − discount_percent / 100), rounded once (half-up, ties away from zero) to the currency''s minor digits; includes VAT when the order''s prices do.'
           $ref: '#/components/schemas/Money'
         price_break_from:
           description: The catalog price came from the article's quantity break starting at this quantity. Absent for the single price, a manual price and older lines.
@@ -2878,6 +2937,9 @@ components:
         own_title:
           description: The name was entered for this line instead of taken from the article. Absent means false.
           type: boolean
+        vat_percent:
+          description: The article's VAT rate when the line was priced. Only on documents whose prices include VAT; an invoice takes the rate that applies when it is issued.
+          $ref: '#/components/schemas/Percent'
         text: { $ref: '#/components/schemas/FormattedText' }
     CommercialSnapshot:
       description: 'One customer, one currency and 1 to 50 priced lines, computed like a quotation offer. Orders stored with one line read in this shape with subtotal = total.'
@@ -2908,7 +2970,13 @@ components:
         subtotal: { $ref: '#/components/schemas/Money' }
         discount: { $ref: '#/components/schemas/QuotationOffer/properties/discount' }
         total:
-          description: Net total after the document discount.
+          description: Total after the document discount; net unless prices_include_vat.
+          $ref: '#/components/schemas/Money'
+        prices_include_vat:
+          description: Prices, line amounts, discount, subtotal and total include VAT. Frozen when the document is created, from the company profile; an order made from a quotation keeps the quotation's. Absent means false, all amounts are net.
+          type: boolean
+        net_total:
+          description: The total without VAT, at the articles' VAT rates when the lines were priced. Only with prices_include_vat; otherwise total is net.
           $ref: '#/components/schemas/Money'
     ChangeOrder:
       type: object

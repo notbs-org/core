@@ -361,18 +361,23 @@ pub(crate) struct CommercialView {
     /// The caller may not see purchase prices: whether there is one is left out as well.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     purchase_price_withheld: bool,
+    /// The sales price and its breaks include VAT, as the company profile says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sales_price_includes_vat: bool,
 }
 
 impl CommercialView {
     pub(crate) fn new(
         mut commercial: crate::article_commercial::Commercial,
         SeesPurchasePrices(sees): SeesPurchasePrices,
+        includes_vat: bool,
     ) -> Self {
         if !sees {
             commercial.facts.purchase_price = None;
             commercial.facts.purchase_price_breaks = Vec::new();
         }
         Self {
+            sales_price_includes_vat: includes_vat && commercial.facts.sales_price.is_some(),
             commercial,
             purchase_price_withheld: !sees,
         }
@@ -380,7 +385,23 @@ impl CommercialView {
 }
 
 impl ArticleView {
-    pub(crate) fn new(article: Article, sees: SeesPurchasePrices) -> Self {
+    /// The article as the caller may see it; its sales price says whether it includes VAT.
+    pub(crate) async fn read(
+        store: &Store,
+        article: Article,
+        sees: SeesPurchasePrices,
+    ) -> mongodb::error::Result<Self> {
+        let scope = Scope {
+            tenant: article.tenant_id,
+            organization: article.organization_id,
+            actor: article.created_by,
+        };
+        let includes_vat = article.commercial.is_some()
+            && crate::company_profile::prices_include_vat(store, scope).await?;
+        Ok(Self::new(article, sees, includes_vat))
+    }
+
+    pub(crate) fn new(article: Article, sees: SeesPurchasePrices, includes_vat: bool) -> Self {
         Self {
             id: article.id,
             tenant_id: article.tenant_id,
@@ -393,7 +414,7 @@ impl ArticleView {
             name: article.name,
             commercial: article
                 .commercial
-                .map(|commercial| CommercialView::new(commercial, sees)),
+                .map(|commercial| CommercialView::new(commercial, sees, includes_vat)),
             current_version: article.current_version,
             tags: None,
         }
@@ -483,7 +504,7 @@ async fn register(
                 [(header::LOCATION, format!("/v1/articles/{}", article.id))],
                 [("traceparent", traceparent)],
                 // A new Article has no commercial facts yet.
-                Json(ArticleView::new(article, SeesPurchasePrices(false))),
+                Json(ArticleView::new(article, SeesPurchasePrices(false), false)),
             )
                 .into_response()
         }
@@ -506,7 +527,10 @@ async fn find(
         Ok(None) => return problem(StatusCode::NOT_FOUND, "Article not found"),
         Err(error) => return unavailable("find_article", error),
     };
-    let mut view = ArticleView::new(article, sees);
+    let mut view = match ArticleView::read(&store, article, sees).await {
+        Ok(view) => view,
+        Err(error) => return unavailable("find_article", error),
+    };
     match store
         .article_tags()
         .one(scope.tenant, scope.organization, &id.to_string())
@@ -692,7 +716,10 @@ async fn find_by_sku(
         return problem(StatusCode::BAD_REQUEST, "Invalid SKU");
     }
     match store.find_by_sku(scope, &sku).await {
-        Ok(Some(article)) => Json(ArticleView::new(article, sees)).into_response(),
+        Ok(Some(article)) => match ArticleView::read(&store, article, sees).await {
+            Ok(view) => Json(view).into_response(),
+            Err(error) => unavailable("find_article_by_sku", error),
+        },
         Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),
         Err(error) => unavailable("find_article_by_sku", error),
     }
@@ -751,7 +778,10 @@ async fn rename(
         .rename(scope, id, command.expected_revision, &command.name)
         .await
     {
-        Ok(Some(article)) => Json(ArticleView::new(article, sees)).into_response(),
+        Ok(Some(article)) => match ArticleView::read(&store, article, sees).await {
+            Ok(view) => Json(view).into_response(),
+            Err(error) => unavailable("rename_article", error),
+        },
         Ok(None) => match store.get(scope, id).await {
             Ok(Some(_)) => problem(StatusCode::CONFLICT, "Article revision no longer matches"),
             Ok(None) => problem(StatusCode::NOT_FOUND, "Article not found"),

@@ -9,6 +9,7 @@
     "sales_price": { "$ref": "#/$defs/Price" },
     "purchase_price": { "description": "For a service the internal cost rate. Only for callers with master-data.purchase-price.read.", "$ref": "#/$defs/Price" },
     "purchase_price_withheld": { "description": "Present and true when the caller lacks master-data.purchase-price.read: purchase_price and purchase_price_breaks are left out, whether or not the Article has them.", "type": "boolean", "const": true },
+    "sales_price_includes_vat": { "description": "Present and true when the company profile says that sales prices include VAT: sales_price and sales_price_breaks are gross. purchase_price is always net.", "type": "boolean", "const": true },
     "sales_price_breaks": { "description": "Quantity breaks of sales_price. Absent means none.", "$ref": "#/$defs/PriceBreaks" },
     "purchase_price_breaks": { "description": "Quantity breaks of purchase_price, the preferred supplier's price. Absent means none.", "$ref": "#/$defs/PriceBreaks" },
     "preferred_supplier": {

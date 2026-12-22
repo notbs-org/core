@@ -59,10 +59,13 @@ pub(crate) fn router() -> Router<Sales> {
         .layer(DefaultBodyLimit::max(crate::LINES_BODY_LIMIT))
 }
 
+/// Prices an offer. An existing document keeps its price basis in `gross`; a new one (`None`)
+/// takes the company's.
 pub(crate) async fn price(
     input: &OfferInput,
     headers: &HeaderMap,
     scope: Scope,
+    gross: Option<bool>,
 ) -> Result<QuotedOffer, Refusal> {
     if !input.is_valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
@@ -84,9 +87,13 @@ pub(crate) async fn price(
         .filter(|line| !line.sku.is_empty())
         .map(|line| (line.sku.as_str(), line.product_revision.as_deref()))
         .collect();
+    let gross = match gross {
+        Some(gross) => gross,
+        None => crate::letterhead::prices_include_vat(headers, scope).await?,
+    };
     let (customer, products) =
         catalog::snapshots(headers, scope, input.customer_id, &wanted).await?;
-    QuotedOffer::new(input, customer, &products).map_err(Refusal::from)
+    QuotedOffer::priced(input, customer, &products, gross).map_err(Refusal::from)
 }
 
 #[derive(Deserialize)]
@@ -361,7 +368,7 @@ async fn create(
             .ok_or(StatusCode::CONFLICT.into());
     }
 
-    let offer = price(&input.offer, &headers, scope).await?;
+    let offer = price(&input.offer, &headers, scope, None).await?;
     let saved = app
         .orders
         .insert_quotation(scope, input.id, (&input.offer, offer), false)
@@ -615,10 +622,9 @@ async fn update(
     if !saved.may_address(input.offer.customer_id) {
         return Err(Refusal::customer_kept());
     }
-    let mut offer = price(&input.offer, &headers, scope).await?;
-    if let Some((_, before)) = saved.working() {
-        offer = keep_ids(before, offer);
-    }
+    let (_, before) = saved.working().ok_or(StatusCode::CONFLICT)?;
+    let gross = Some(before.prices_include_vat());
+    let offer = keep_ids(before, price(&input.offer, &headers, scope, gross).await?);
     Ok(app
         .orders
         .update_quotation(scope, id, input.expected_revision, offer)

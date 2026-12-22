@@ -34,6 +34,49 @@ pub(crate) async fn current(
     current_from(MASTER_DATA, headers, scope, store).await
 }
 
+/// Whether the company's sales prices include VAT now; net without a profile.
+pub(crate) async fn prices_include_vat(
+    headers: &HeaderMap,
+    scope: Scope,
+) -> Result<bool, StatusCode> {
+    #[derive(Deserialize)]
+    struct Prices {
+        #[serde(default)]
+        prices_include_vat: bool,
+    }
+    let (address, host) = MASTER_DATA;
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let reply = Peer::new(address, host, TIMEOUT)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .send(
+            bearer,
+            OwnerScope {
+                tenant_id: scope.tenant,
+                organization_id: scope.organization,
+            },
+            Request {
+                method: Method::Get,
+                path: "/v1/company-profile".into(),
+                query: None,
+                body: None,
+            },
+            MAX_PROFILE_BYTES,
+            &[200],
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    match reply.response.status {
+        200 => reply
+            .decode_no_store_json::<Prices>(MAX_PROFILE_BYTES)
+            .map(|profile| profile.prices_include_vat)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
+        404 => Ok(false),
+        status => Err(denied(status)),
+    }
+}
+
 async fn current_from(
     (address, host): (&str, &str),
     headers: &HeaderMap,

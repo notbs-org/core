@@ -87,11 +87,22 @@ fn article_search() -> Spec {
             Column::new("name", "Name", ColumnType::Text),
             Column::new("kind", "Kind", ColumnType::Text),
             Column::new("sales_price", "Sales price", ColumnType::Money),
+            sales_vat(),
             Column::new("purchase_price", "Purchase price", ColumnType::Money),
             Column::new("tags", "Tags", ColumnType::Text),
             Column::new("article_id", "Article ID", ColumnType::Id),
         ],
     }
+}
+
+/// Whether the sales prices are net or include VAT; purchase prices are always net.
+fn sales_vat() -> Column {
+    Column::new("sales_price_vat", "Sales price VAT", ColumnType::Text)
+}
+
+/// The cell of [`sales_vat`] for an article that has a sales price.
+fn vat_word(price: Option<&UnitPrice>, includes_vat: bool) -> Option<&'static str> {
+    price.map(|_| if includes_vat { "incl. VAT" } else { "net" })
 }
 
 fn article_prices() -> Spec {
@@ -117,6 +128,7 @@ fn article_prices() -> Spec {
             Column::new("sku", "SKU", ColumnType::Text),
             Column::new("name", "Name", ColumnType::Text),
             Column::new("sales_price", "Sales price", ColumnType::Money),
+            sales_vat(),
             Column::new("purchase_price", "Purchase price", ColumnType::Money),
             Column::new(
                 "sales_price_breaks",
@@ -456,6 +468,7 @@ async fn search(
             articles.iter().map(|article| article.id.to_string()),
         )
         .await?;
+    let includes_vat = crate::company_profile::prices_include_vat(store, scope).await?;
     let rows = articles
         .iter()
         .map(|article| {
@@ -473,6 +486,8 @@ async fn search(
                     "name": article.name,
                     "kind": facts.map(|f| kind_name(f.kind)),
                     "sales_price": price(facts.and_then(|f| f.sales_price.as_ref())),
+                    "sales_price_vat":
+                        vat_word(facts.and_then(|f| f.sales_price.as_ref()), includes_vat),
                     "purchase_price": price(facts.and_then(|f| f.purchase_price.as_ref())),
                 }),
             )
@@ -524,6 +539,7 @@ async fn prices(
         .get("quantity")
         .and_then(Value::as_u64)
         .and_then(|n| Decimal::new(i128::from(n), 0).ok());
+    let includes_vat = crate::company_profile::prices_include_vat(store, scope).await?;
     let rows: Vec<_> = articles
         .iter()
         .map(|article| {
@@ -541,6 +557,7 @@ async fn prices(
                 "sku": article.sku,
                 "name": article.name,
                 "sales_price": price(sales_price),
+                "sales_price_vat": vat_word(sales_price, includes_vat),
                 "purchase_price": price(purchase_price),
                 "sales_price_breaks": breaks_text(sales_breaks),
                 "purchase_price_breaks": breaks_text(purchase_breaks),

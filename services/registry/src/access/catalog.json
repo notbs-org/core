@@ -186,7 +186,7 @@
       "sales.quotation.read", "sales.quotation.draft.write",
       "master-data.article.read", "master-data.article-image.read", "master-data.classification.read",
       "master-data.unit.read", "master-data.partner.read", "master-data.tag.read",
-      "master-data.purchase-price.read",
+      "master-data.purchase-price.read", "master-data.company-profile.read",
       "manufacturing.plan.read", "manufacturing.bom-revision.draft",
       "documents.directory.read", "documents.document.read", "documents.version.read"
     ]},

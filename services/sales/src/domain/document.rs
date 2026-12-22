@@ -402,7 +402,8 @@ fn article_name(pages: &mut Document, y: f32, name: &[Vec<u8>]) -> f32 {
     NAME_LEADING * name.len().saturating_sub(1) as f32
 }
 
-fn table_head(pages: &mut Document, language: Language) {
+/// `gross`: the amounts of the lines include VAT.
+fn table_head(pages: &mut Document, language: Language, gross: bool) {
     let say = |english, german| language.say(english, german);
     let y = pages.y;
     pages.left(BOLD, 9.0, POSITION, y, "Pos.");
@@ -410,7 +411,12 @@ fn table_head(pages: &mut Document, language: Language) {
     pages.right(BOLD, 9.0, QUANTITY, y, say("Quantity", "Menge"));
     pages.right(BOLD, 9.0, UNIT_PRICE, y, say("Unit price", "Einzelpreis"));
     pages.right(BOLD, 9.0, DISCOUNT, y, say("Disc.", "Rabatt"));
-    pages.right(BOLD, 9.0, RIGHT, y, say("Net", "Netto"));
+    let amount = if gross {
+        say("Amount incl. VAT", "Betrag inkl. USt.")
+    } else {
+        say("Net", "Netto")
+    };
+    pages.right(BOLD, 9.0, RIGHT, y, amount);
     pages.accent(true);
     pages.rule(y - 6.0, 0.8);
     pages.accent(false);
@@ -422,6 +428,7 @@ fn row(
     language: Language,
     position: usize,
     line: &Line,
+    gross: bool,
     detail: Option<&str>,
 ) {
     let name = wrap(line.name(), REGULAR, 9.0, QUANTITY - ARTICLE - 60.0);
@@ -432,7 +439,7 @@ fn row(
     // The name keeps the first two lines of its text on its page.
     let started = TEXT_LEADING * text.len().min(2) as f32;
     if pages.reserve(height + started + NAME_LEADING * (name.len() - 1) as f32) {
-        table_head(pages, language);
+        table_head(pages, language, gross);
     }
     let y = pages.y;
     pages.left(REGULAR, 9.0, POSITION, y, &position.to_string());
@@ -482,7 +489,7 @@ fn row(
             }
             pages.y = below;
             if pages.reserve(0.0) {
-                table_head(pages, language);
+                table_head(pages, language, gross);
                 below = pages.y;
             }
             pages.text_line(TEXT_SIZE, ARTICLE, below, part);
@@ -519,20 +526,30 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
             format!("-{}", language.money(discount)),
         );
     }
-    let total = say("Total (net)", "Gesamt (netto)");
+    let gross = offer.prices_include_vat();
+    let total = if gross {
+        say("Total incl. VAT", "Gesamt inkl. USt.")
+    } else {
+        say("Total (net)", "Gesamt (netto)")
+    };
     sum(pages, BOLD, total, language.money(offer.total_amount()));
     y -= 20.0;
     let (days, currency) = (
         offer.customer().profile.payment_days,
         offer.total_amount().currency(),
     );
+    let taxes = if gross {
+        say(", including VAT", " inklusive Umsatzsteuer")
+    } else {
+        say(", excluding taxes", " zuzüglich Steuern")
+    };
     let payment = match language {
         Language::English => {
-            format!("Payment within {days} days net. All amounts in {currency}, excluding taxes.")
+            format!("Payment within {days} days net. All amounts in {currency}{taxes}.")
         }
-        Language::German => format!(
-            "Zahlbar innerhalb von {days} Tagen netto. Alle Beträge in {currency} zuzüglich Steuern."
-        ),
+        Language::German => {
+            format!("Zahlbar innerhalb von {days} Tagen netto. Alle Beträge in {currency}{taxes}.")
+        }
     };
     for text in heading.terms.iter().chain([&payment]) {
         let bytes = fit(text, REGULAR, 9.0, RIGHT - LEFT);
@@ -544,9 +561,10 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
 /// Renders the document as PDF bytes, with the letterhead it was issued with, if any.
 pub(crate) fn render(heading: &Heading, offer: &Offer, letterhead: Option<&Letterhead>) -> Vec<u8> {
     let mut pages = Document::new(heading.letter(offer.customer()), letterhead);
-    table_head(&mut pages, heading.language);
+    let gross = offer.prices_include_vat();
+    table_head(&mut pages, heading.language, gross);
     for (index, line) in offer.lines().iter().enumerate() {
-        row(&mut pages, heading.language, index + 1, line, None);
+        row(&mut pages, heading.language, index + 1, line, gross, None);
     }
     totals(&mut pages, heading, offer);
     pages.finish()
@@ -594,9 +612,10 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
     }
     pages.reserve(65.0);
     pages.y -= 10.0;
-    table_head(&mut pages, language);
+    let gross = invoice.prices_include_vat;
+    table_head(&mut pages, language, gross);
     for (index, item) in invoice.lines.iter().enumerate() {
-        // Print the frozen net, including the discount already allocated to this delivery.
+        // Print the frozen amount, including the discount already allocated to this delivery.
         let line = Line {
             id: item.line_id,
             sku: item.sku.clone(),
@@ -606,11 +625,12 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
             quantity: item.quantity.clone(),
             unit_price: item.unit_price.clone(),
             discount_percent: item.discount_percent,
-            net: item.net,
+            net: item.gross.unwrap_or(item.net),
             price_break_from: None,
             manual_price: false,
             text: item.text.clone(),
             own_title: false,
+            vat_percent: None,
         };
         let vat = say("VAT", "USt.");
         let mut detail = format!("{vat} {}", language.percent(&item.vat_percent));
@@ -628,32 +648,55 @@ pub(crate) fn render_invoice(invoice: &Invoice, letterhead: Option<&Letterhead>)
                 language.money(&item.order_discount)
             ));
         }
-        row(&mut pages, language, index + 1, &line, Some(&detail));
+        row(&mut pages, language, index + 1, &line, gross, Some(&detail));
     }
     pages.reserve(60.0);
     pages.rule(pages.y + 6.0, 0.5);
     pages.y -= 10.0;
-    let total_net = say("Total net", "Summe netto");
-    pages.left(REGULAR, 10.0, LEFT, pages.y, total_net);
-    pages.right(REGULAR, 10.0, RIGHT, pages.y, &language.money(&invoice.net));
+    let sum = |pages: &mut Document, label: &str, value: &Money| {
+        pages.left(REGULAR, 10.0, LEFT, pages.y, label);
+        pages.right(REGULAR, 10.0, RIGHT, pages.y, &language.money(value));
+    };
+    let total = |pages: &mut Document, label| {
+        pages.left(BOLD, 11.0, LEFT, pages.y, label);
+        pages.right(BOLD, 11.0, RIGHT, pages.y, &language.money(&invoice.total));
+    };
+    // The lines add up to the first sum: the total with VAT, or the net the VAT is added to.
+    if gross {
+        total(
+            &mut pages,
+            say("Invoice total incl. VAT", "Rechnungsbetrag inkl. USt."),
+        );
+        pages.y -= 4.0;
+    } else {
+        sum(&mut pages, say("Total net", "Summe netto"), &invoice.net);
+    }
     for tax in &invoice.taxes {
         pages.reserve(20.0);
         pages.y -= 16.0;
+        let (vat, on) = if gross {
+            (
+                say("VAT included", "Enthaltene USt."),
+                say("on net", "auf netto"),
+            )
+        } else {
+            (say("VAT", "USt."), say("on", "auf"))
+        };
         let label = format!(
-            "{} {} {} {}",
-            say("VAT", "USt."),
+            "{vat} {} {on} {}",
             language.percent(&tax.percent),
-            say("on", "auf"),
             language.money(&tax.taxable)
         );
-        pages.left(REGULAR, 10.0, LEFT, pages.y, &label);
-        pages.right(REGULAR, 10.0, RIGHT, pages.y, &language.money(&tax.amount));
+        sum(&mut pages, &label, &tax.amount);
     }
     pages.reserve(55.0);
-    pages.y -= 20.0;
-    let total = say("Invoice total", "Rechnungsbetrag");
-    pages.left(BOLD, 11.0, LEFT, pages.y, total);
-    pages.right(BOLD, 11.0, RIGHT, pages.y, &language.money(&invoice.total));
+    if gross {
+        pages.y -= 16.0;
+        sum(&mut pages, say("Total net", "Summe netto"), &invoice.net);
+    } else {
+        pages.y -= 20.0;
+        total(&mut pages, say("Invoice total", "Rechnungsbetrag"));
+    }
     let (days, number) = (invoice.payment_days, &invoice.invoice_number);
     let terms = match language {
         Language::English => {

@@ -93,6 +93,9 @@ pub(crate) struct Details {
     /// `#RRGGBB`, used for the title and rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accent_color: Option<String>,
+    /// The sales prices of the articles include VAT. Purchase prices are always net.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prices_include_vat: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -312,6 +315,27 @@ async fn current(store: &Store, scope: Scope) -> mongodb::error::Result<Option<P
         .find_one(Store::scope_selector(scope))
         .max_time(Duration::from_secs(2))
         .await
+}
+
+/// Whether the sales prices of this company's articles include VAT.
+pub(crate) async fn prices_include_vat(
+    store: &Store,
+    scope: Scope,
+) -> mongodb::error::Result<bool> {
+    Ok(collection(store.database())
+        .clone_with_type::<bson::Document>()
+        .find_one(Store::scope_selector(scope))
+        .projection(doc! {"_id": 0, "details.prices_include_vat": 1})
+        .max_time(Duration::from_secs(2))
+        .await?
+        .and_then(|profile| {
+            profile
+                .get_document("details")
+                .ok()?
+                .get_bool("prices_include_vat")
+                .ok()
+        })
+        .unwrap_or(false))
 }
 
 /// Most grants one session lookup names; a principal with more sees the rest unnamed.
@@ -714,6 +738,20 @@ mod tests {
         }
         minimal["expected_revision"] = json!(0);
         assert!(parse(minimal).unwrap().details.normalized().is_ok());
+    }
+
+    #[test]
+    fn prices_are_net_unless_the_profile_says_otherwise() {
+        let net: Details = serde_json::from_value(details()).unwrap();
+        assert!(!net.prices_include_vat);
+        assert_eq!(
+            serde_json::to_value(net).unwrap().get("prices_include_vat"),
+            None
+        );
+        let mut body = details();
+        body["prices_include_vat"] = json!(true);
+        let gross: Details = serde_json::from_value(body).unwrap();
+        assert!(gross.normalized().unwrap().prices_include_vat);
     }
 
     #[test]

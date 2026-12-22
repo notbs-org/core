@@ -19,7 +19,8 @@ six customers, eight books, four stationery articles and a gift card, all of the
 belong to the class "Buch" with ISBN, author and publisher; stationery to "Schreibwaren" with colour
 and brand; the gift card to no class. The one warehouse ("Laden") has five shelves (sales floor and
 back room) and the opening stock lies on them. Every article has a minimum stock; a few are below it.
-One customer's order waits at the counter. With `--manufacturing-url` own assembly is switched off.
+Its sales prices include VAT (`prices_include_vat` in the company profile), purchase prices are net; the
+machine builders' prices are all net. One customer's order waits at the counter. With `--manufacturing-url` own assembly is switched off.
 
 With Sales, Inventory and Procurement as well, a short history through the same helpers as the machine
 builders' (`demo_history.py`):
@@ -111,7 +112,8 @@ a mailbox (IMAP), so the seed has none.
   the reorder proposal shows whole cartons; a service sold as a flat rate; sales texts.
 - **Sales:** an open quotation and a draft with formatted line texts and a line without an article; an order
   taken without a quotation, with goods and a flat rate still to do; a calculation in each status (in work,
-  offered, accepted, declined, expired; the history has an issued one), each with its own margin, the one in
+  offered, accepted, declined, expired; the history has an issued one), each with its own margin (a calculation is
+  net, so the bookstore enters its prices incl. VAT on the quotation itself), the one in
   work without a customer and, at the machine builders, priced from a bill of materials.
 - **Possible duplicates:** an article and a customer entered twice.
 - **Kanban:** a container refilled and one reported empty; at the machine builders also one reported empty at a

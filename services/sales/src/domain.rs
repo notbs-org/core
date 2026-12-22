@@ -19,6 +19,7 @@ pub(crate) mod payment;
 mod shipment;
 pub(crate) mod similar;
 mod validity;
+pub(crate) mod vat;
 mod version;
 
 pub(crate) use change::{Actor, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines};
@@ -348,6 +349,10 @@ pub(crate) struct Product {
     service: bool,
     price: Option<UnitPrice>,
     breaks: Vec<PriceBreak>,
+    /// Whether the sales price and its breaks include VAT; unknown for a Manufacturing
+    /// product, whose price is read as the document's prices are.
+    includes_vat: Option<bool>,
+    vat_percent: Option<Decimal>,
 }
 
 impl Product {
@@ -367,6 +372,8 @@ impl Product {
             service: false,
             price: Some(price_per_each(price_eur)?),
             breaks: Vec::new(),
+            includes_vat: None,
+            vat_percent: None,
         })
     }
 
@@ -387,6 +394,8 @@ impl Product {
             service,
             price: None,
             breaks: Vec::new(),
+            includes_vat: Some(false),
+            vat_percent: None,
         };
         article.price = price
             .filter(|price| offer::valid_price(price) && article.sold_in(price.per.unit.as_str()));
@@ -426,6 +435,18 @@ impl Product {
             })
             .collect();
         self
+    }
+
+    /// The article with its VAT rate and whether its sales price includes it.
+    pub(crate) fn with_vat(mut self, percent: Option<Decimal>, included: bool) -> Self {
+        self.vat_percent = percent;
+        self.includes_vat = Some(included);
+        self
+    }
+
+    /// Whether the catalog price cannot be used in a document whose prices are `gross` or net.
+    fn other_basis(&self, gross: bool) -> bool {
+        self.price.is_some() && self.includes_vat.is_some_and(|included| included != gross)
     }
 
     pub(crate) fn has_breaks(&self) -> bool {
@@ -483,6 +504,10 @@ pub(crate) struct Line {
     /// `name` was written for this line instead of taken from the article.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     own_title: bool,
+    /// The article's VAT rate when the line was priced, on a document whose prices include VAT.
+    /// The invoice takes the rate that applies when it is issued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vat_percent: Option<Decimal>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -680,6 +705,7 @@ impl Line {
             manual_price: false,
             text: None,
             own_title: false,
+            vat_percent: None,
         })
     }
 
@@ -703,7 +729,8 @@ impl Line {
 
     /// The same line with another quantity. A catalog-priced line takes the price of the
     /// article's quantity break for it when `current` (the article now) has breaks or the line
-    /// was priced from one; otherwise, and for a manual price, price and discount stay.
+    /// was priced from one; otherwise, for a manual price, and when the article's price now
+    /// includes VAT and the line's does not or the reverse, price and discount stay.
     pub(crate) fn requantified(
         &self,
         quantity: Quantity,
@@ -712,6 +739,7 @@ impl Line {
         let current = current.filter(|product| {
             !self.manual_price
                 && product.is(&self.sku, self.product_revision.as_deref())
+                && !product.other_basis(self.vat_percent.is_some())
                 && (product.has_breaks() || self.price_break_from.is_some())
                 && quantity != self.quantity
         });

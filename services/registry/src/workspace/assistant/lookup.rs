@@ -1291,19 +1291,26 @@ pub(in crate::workspace) async fn answer(
             };
             let cheapest = table.rows.first().filter(|row| row.contains_key(sort));
             let text = match cheapest {
-                Some(row) => pick(
-                    english,
-                    format!(
-                        "The cheapest is {} at {}.",
-                        label(row),
-                        money(&row[sort], true)
-                    ),
-                    format!(
-                        "Am günstigsten ist {} mit {}.",
-                        label(row),
-                        money(&row[sort], false)
-                    ),
-                ),
+                Some(row) => {
+                    let vat = if sort == "sales_price" {
+                        sales_vat(row, english)
+                    } else {
+                        ""
+                    };
+                    pick(
+                        english,
+                        format!(
+                            "The cheapest is {} at {}{vat}.",
+                            label(row),
+                            money(&row[sort], true)
+                        ),
+                        format!(
+                            "Am günstigsten ist {} mit {}{vat}.",
+                            label(row),
+                            money(&row[sort], false)
+                        ),
+                    )
+                }
                 None if sort == "sales_price" => pick(
                     english,
                     "None of them has a sales price.".to_owned(),
@@ -1649,7 +1656,12 @@ fn open_quotations(table: &Table, english: bool) -> String {
                 details.push(field(row, "customer"));
             }
             if let Some(total) = row.get("total") {
-                details.push(money(total, english));
+                let total = money(total, english);
+                details.push(pick(
+                    english,
+                    format!("{total} net"),
+                    format!("{total} netto"),
+                ));
             }
             if row.contains_key("valid_until") {
                 let until = field(row, "valid_until");
@@ -2192,6 +2204,17 @@ fn money(value: &Value, english: bool) -> String {
     }
 }
 
+/// ` incl. VAT` when the row's sales price includes it.
+fn sales_vat(row: &Map<String, Value>, english: bool) -> &'static str {
+    let gross = row.get("sales_price_vat").and_then(Value::as_str) == Some("incl. VAT");
+    let language = if english {
+        Language::English
+    } else {
+        Language::German
+    };
+    amount::vat_note(gross, language)
+}
+
 fn quantity(value: &Value) -> String {
     format!(
         "{} {}",
@@ -2255,10 +2278,11 @@ fn prices(row: &Map<String, Value>, sees_purchase_prices: bool, english: bool) -
         _ => {}
     }
     if let Some(price) = row.get("sales_price") {
+        let vat = sales_vat(row, english);
         text.push_str(&pick(
             english,
-            format!("; it sells for {}.", money(price, true)),
-            format!("; Verkaufspreis {}.", money(price, false)),
+            format!("; it sells for {}{vat}.", money(price, true)),
+            format!("; Verkaufspreis {}{vat}.", money(price, false)),
         ));
     } else {
         text.push('.');

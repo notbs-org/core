@@ -184,6 +184,7 @@ impl ChangeOrder {
 pub(crate) fn price_new_lines(
     inputs: &[LineInput],
     products: &[super::Product],
+    gross: bool,
 ) -> Result<Vec<Line>, OfferError> {
     inputs
         .iter()
@@ -191,7 +192,7 @@ pub(crate) fn price_new_lines(
             if !input.is_valid() {
                 return Err(OfferError::Line);
             }
-            Line::quoted(Uuid::new_v4(), input, products)
+            Line::quoted(Uuid::new_v4(), input, products, gross)
         })
         .collect()
 }
@@ -680,7 +681,7 @@ mod tests {
         }));
         assert!(command.well_formed());
         let priced =
-            price_new_lines(&command.new_lines(), &[product("NM-2000", "890.00")]).unwrap();
+            price_new_lines(&command.new_lines(), &[product("NM-2000", "890.00")], false).unwrap();
         let changed = order
             .changed(
                 &command,
@@ -779,7 +780,7 @@ mod tests {
             "sku": "NM-9999", "product_revision": "A", "quantity": {"value": "1", "unit": "EA"},
         }))
         .unwrap()];
-        assert!(price_new_lines(&unknown, &[product("NM-2000", "1.00")]).is_err());
+        assert!(price_new_lines(&unknown, &[product("NM-2000", "1.00")], false).is_err());
     }
 
     #[test]
@@ -877,7 +878,7 @@ mod tests {
         let priced: Vec<Line> = change
             .new_lines()
             .iter()
-            .map(|input| Line::quoted(ids[2], input, &products).unwrap())
+            .map(|input| Line::quoted(ids[2], input, &products, false).unwrap())
             .collect();
         let changed = confirmed
             .changed(&change, &priced, date(TODAY), "2026-12-15T10:30:00Z".into())

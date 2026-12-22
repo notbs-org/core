@@ -55,6 +55,21 @@ the OpenAPI `QuotationOffer` description. See
 [examples/sales/quotation-multi-line-v1.json](examples/sales/quotation-multi-line-v1.json).
 Quotations saved with one line before this shape read as a one-line offer.
 
+## Prices incl. VAT
+
+A company sells net or, like a shop, at prices incl. VAT (`prices_include_vat` in the Master Data
+company profile). A quotation or an order without one takes the switch when it is created and keeps it;
+the order keeps its quotation's. With `prices_include_vat` on the offer every price, line amount,
+discount and total includes VAT by the same arithmetic, and `net_total` is the total without VAT for
+figures. The invoice takes the VAT out once per rate, so the customer pays exactly the sum of the line
+amounts: one book at 14.90 with 7 % is 13.93 net, 0.97 VAT, 14.90 in total.
+
+- Creating a quotation or an order needs `master-data.company-profile.read`.
+- A line without its own price is refused when the company switched after the document was created
+  (`422` `sales-line-price-basis`).
+- A calculation is net; writing it into a quotation with prices incl. VAT is refused (`422`
+  `sales-calculation-gross-prices`).
+
 ## Lifecycle
 
 - A draft can be estimated before its customer is settled. Issuing it without one is refused

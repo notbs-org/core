@@ -106,7 +106,7 @@ async fn create(
     if let Some(old) = app.orders.get(scope, input.id()).await.map_err(storage)? {
         return Ok(retry(old, scope, &input)?);
     }
-    let offer = quotation::price(&input.offer(), &headers, scope).await?;
+    let offer = quotation::price(&input.offer(), &headers, scope, None).await?;
     let offer = offer
         .sold()
         .ok_or_else(|| refusal::Refusal::address_missing(offer.customer()))?;

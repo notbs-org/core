@@ -111,6 +111,16 @@ impl From<OfferError> for Refusal {
                 format!("{sku} is not an article of this company or is discontinued."),
                 sku,
             ),
+            OfferError::PriceBasis { sku } => (
+                LINE_PRICE_BASIS,
+                "Sales price changed between net and incl. VAT",
+                format!(
+                    "The company switched between net prices and prices incl. VAT after this \
+                     document was created, so the sales price of {sku} does not fit it. Enter a \
+                     price on the line or create a new document."
+                ),
+                sku,
+            ),
             OfferError::Line | OfferError::Value(_) => return status.into(),
         };
         Self::about(status, code, title, detail, &sku)
@@ -221,6 +231,16 @@ impl Refusal {
         )
     }
 
+    /// A calculation is net; its prices cannot go into an offer whose prices include VAT.
+    pub(crate) fn calculation_gross() -> Self {
+        Self::invalid(
+            CALCULATION_GROSS,
+            "Quotation with prices incl. VAT",
+            "The calculation works with net prices, but the prices of this quotation include \
+             VAT. Enter the prices on the quotation yourself.",
+        )
+    }
+
     /// A cost line names an article or a bill of materials nobody knows.
     pub(crate) fn unknown_source(sku: &str, revision: Option<&str>) -> Self {
         let detail = match revision {
@@ -259,7 +279,9 @@ const ADDRESS_MISSING: &str = "sales-customer-address-missing";
 const CUSTOMER_KEPT: &str = "sales-quotation-customer-kept";
 const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
 const LINE_UNIT: &str = "sales-line-unit";
+const LINE_PRICE_BASIS: &str = "sales-line-price-basis";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
+const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
 const CALCULATION_SOURCE_UNKNOWN: &str = "sales-calculation-source-unknown";
 const CALCULATION_SOURCE_FORBIDDEN: &str = "sales-calculation-source-forbidden";
 
@@ -345,6 +367,10 @@ const REASONS: &[Reason] = &[
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
      "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+    ("POST", "/v1/sales/orders/{id}/invoices:preview", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
+     "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
+    ("POST", "/v1/sales/orders/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
     ("POST", "/v1/sales/invoices/{id}/payments", CONFLICT, "sales-payment-exceeds-balance", "Payment not recorded",
      "The payment is more than the open balance of the invoice, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
@@ -415,6 +441,8 @@ mod tests {
             LINE_PRICE_MISSING,
             LINE_UNIT,
             LINE_ARTICLE_UNKNOWN,
+            LINE_PRICE_BASIS,
+            CALCULATION_GROSS,
             CALCULATION_SOURCE_UNKNOWN,
             CALCULATION_SOURCE_FORBIDDEN,
         ] {

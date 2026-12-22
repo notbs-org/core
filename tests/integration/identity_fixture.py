@@ -102,7 +102,7 @@ BOOKSTORE_PEOPLE = {
         "master-data.article.read", "master-data.partner.read", "master-data.classification.read",
         "master-data.company-profile.read", "sales.quotation.read", "sales.quotation.draft.write",
         "sales.quotation.issue", "sales.quotation.record-decision", "sales.quotation.convert", "sales.order.read",
-        "sales.order.draft.create", "sales.order.confirm",
+        "sales.order.draft.create", "sales.order.confirm", "sales.invoice.issue", "sales.invoice.read",
         "inventory.reservation.read", "inventory.shipment.write", "inventory.warehouse.read",
         "inventory.warehouse-stock.read", "inventory.warehouse-stock.place"]),
     BACK_ROOM: ("b0c5f7a2-0002-4e39-8a41-2f7c9e1d3b65", [
@@ -286,6 +286,7 @@ def initialize():
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
                 "sales.quotation.read", "sales.quotation.draft.write", "sales.calculation.read",
                 "sales.calculation.write", "master-data.article.read", "manufacturing.plan.read",
+                "master-data.company-profile.read",
             ]},
         ]},
         "synthetic-directory-reader": {
