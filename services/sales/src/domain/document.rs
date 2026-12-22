@@ -340,7 +340,7 @@ impl Heading {
                     .profile
                     .contact
                     .iter()
-                    .map(|contact| format!("{attention} {contact}"))
+                    .map(|contact| format!("{attention} {}", person(contact)))
                     .chain([
                         address.street.clone(),
                         format!("{} {}", address.postal_code, address.city),
@@ -350,6 +350,11 @@ impl Heading {
             },
         }
     }
+}
+
+/// The contact without the email address it may carry: `Erika Beispiel <erika@example.com>`.
+fn person(contact: &str) -> &str {
+    contact.split_once(" <").map_or(contact, |(name, _)| name)
 }
 
 /// The address label of a parcel to the delivery address. The country prints only when the
@@ -371,7 +376,7 @@ pub(crate) fn parcel_label(
             .profile
             .contact
             .iter()
-            .map(|contact| format!("{attention} {contact}"))
+            .map(|contact| format!("{attention} {}", person(contact)))
             .chain([to.street.clone(), format!("{} {}", to.postal_code, to.city)])
             .chain(abroad.then(|| to.country.clone()))
             .collect(),
@@ -846,7 +851,7 @@ mod tests {
             "code": "CUS-SYNTH",
             "name": "Synthetische Kundin GmbH – Müller",
             "profile": {
-                "contact": "Synthetic Buyer",
+                "contact": "Synthetic Buyer <buyer@example.com>",
                 "address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
                 "delivery_address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
                 "payment_days": 30,
@@ -898,6 +903,7 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         for expected in [
             "(SQ-00000042)",
+            "Attn. Synthetic Buyer)",
             "(2027-01-13)",
             "(CUS-SYNTH)",
             "(7,096.50 EUR)",
@@ -1062,6 +1068,7 @@ mod tests {
             "(SO-00000007)",
             "(2027-01-20)",
             "(SQ-00000042)",
+            "Attn. Synthetic Buyer)",
             "(Requested delivery date: 2027-01-20.)",
             "(We confirm your order with the following lines.)",
             "(14,193.00 EUR)",

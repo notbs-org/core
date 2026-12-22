@@ -99,7 +99,13 @@ fn letter(order: &Printable) -> Letter {
             address
                 .contact
                 .iter()
-                .map(|contact| format!("{attention} {contact}"))
+                .map(|contact| {
+                    // An address names the person, not their email address.
+                    let person = contact
+                        .split_once(" <")
+                        .map_or(contact.as_str(), |(name, _)| name);
+                    format!("{attention} {person}")
+                })
                 .chain([
                     address.street.clone(),
                     format!("{} {}", address.postal_code, address.city),
