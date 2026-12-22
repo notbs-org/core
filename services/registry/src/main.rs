@@ -24,6 +24,11 @@ use serde_json::Value;
 use std::{env, io, net::Ipv4Addr, sync::Arc, time::Duration};
 use store::{Failure, Record, Store};
 use tokio::net::TcpListener;
+use tracing_subscriber::{
+    filter::{LevelFilter, Targets},
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 use uuid::Uuid;
 
 const MANAGE: &str = "registry.observer.manage";
@@ -231,7 +236,9 @@ async fn response_headers(mut response: Response) -> Response {
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
-    if response.status() == StatusCode::UNAUTHORIZED {
+    if response.status() == StatusCode::UNAUTHORIZED
+        && !response.headers().contains_key(header::WWW_AUTHENTICATE)
+    {
         response.headers_mut().insert(
             header::WWW_AUTHENTICATE,
             header::HeaderValue::from_static("Bearer"),
@@ -277,8 +284,15 @@ async fn main() -> io::Result<()> {
         return access_command(&arguments[1..]).await;
     }
     // The observer fixture discovers the ephemeral port from the JSON startup log on stdout.
-    tracing_subscriber::fmt()
-        .json()
+    // The MCP library reports every request with what the program says of itself; Registry logs
+    // each tool call itself.
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().json())
+        .with(
+            Targets::new()
+                .with_default(LevelFilter::INFO)
+                .with_target("rmcp", LevelFilter::WARN),
+        )
         .try_init()
         .map_err(|_| io::Error::other("Could not initialize Registry tracing"))?;
     match arguments.first().map(String::as_str) {

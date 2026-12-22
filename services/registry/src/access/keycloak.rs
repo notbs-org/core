@@ -33,6 +33,8 @@ pub(crate) struct Keycloak {
     realm: String,
     token_form: Bytes,
     token: Mutex<Option<(HeaderValue, Instant)>>,
+    /// The secret of the client that exchanges MCP tokens, read once from Keycloak.
+    exchange_secret: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +72,7 @@ impl Keycloak {
             realm: realm.to_owned(),
             token_form: Bytes::from(form),
             token: Mutex::new(None),
+            exchange_secret: Mutex::new(None),
         }
     }
 
@@ -489,6 +492,207 @@ impl Keycloak {
             self.admin(Method::DELETE, &format!("/clients/{id}"), None)
                 .await?,
         )
+    }
+}
+
+/// The client scope of people's AI programs and the client that exchanges their tokens; the
+/// platform sets up both.
+pub(crate) const MCP: &str = "nabs-mcp";
+
+/// Why a program's token gave none the owners accept.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoExchange {
+    /// The person's session with the program has ended: signed out, disconnected or expired.
+    Ended,
+    Unavailable,
+}
+
+/// A person's consent to a program: its client ID and when they gave it (Unix milliseconds).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Consent {
+    pub(crate) client_id: String,
+    #[serde(default)]
+    pub(crate) created_date: Option<i64>,
+    #[serde(default)]
+    granted_client_scopes: Vec<String>,
+}
+
+impl Keycloak {
+    /// Create a public client for an AI program: only the sign-in in the browser with PKCE
+    /// (S256) and the person's consent, only loopback addresses, and only the MCP scope. Its
+    /// default scopes are named here, so the realm's scope for API accesses is not among them.
+    /// A client that already exists is the same program again.
+    pub(crate) async fn create_program(
+        &self,
+        client_id: &str,
+        name: &str,
+        redirect_uris: &[String],
+    ) -> Result<(), Failure> {
+        let body = json!({
+            "clientId": client_id,
+            "name": name,
+            "description": "AI program of a person, read-only over MCP",
+            "protocol": "openid-connect",
+            "enabled": true,
+            "publicClient": true,
+            "standardFlowEnabled": true,
+            "implicitFlowEnabled": false,
+            "directAccessGrantsEnabled": false,
+            "serviceAccountsEnabled": false,
+            "consentRequired": true,
+            "fullScopeAllowed": false,
+            "redirectUris": redirect_uris,
+            "webOrigins": [],
+            "attributes": {"pkce.code.challenge.method": "S256"},
+            "defaultClientScopes": ["basic", MCP],
+            "optionalClientScopes": ["offline_access"],
+        });
+        match self.admin(Method::POST, "/clients", Some(body)).await? {
+            (StatusCode::CREATED | StatusCode::CONFLICT, _) => Ok(()),
+            _ => Err(Failure::Unavailable),
+        }
+    }
+
+    pub(crate) async fn delete_program(&self, client_id: &str) -> Result<(), Failure> {
+        let id = self.client(client_id).await?;
+        self.delete_client(id).await
+    }
+
+    /// Keycloak's ID of a client.
+    async fn client(&self, client_id: &str) -> Result<Uuid, Failure> {
+        #[derive(Deserialize)]
+        struct Found {
+            id: Uuid,
+        }
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("clientId", client_id)
+            .finish();
+        match self
+            .admin(Method::GET, &format!("/clients?{query}"), None)
+            .await?
+        {
+            (StatusCode::OK, body) => serde_json::from_slice::<Vec<Found>>(&body)
+                .map_err(|_| Failure::Unavailable)?
+                .into_iter()
+                .next()
+                .map(|client| client.id)
+                .ok_or(Failure::NotFound),
+            _ => Err(Failure::Unavailable),
+        }
+    }
+
+    /// The programs a person allowed to read over MCP.
+    pub(crate) async fn mcp_consents(&self, subject: Uuid) -> Result<Vec<Consent>, Failure> {
+        match self
+            .admin(Method::GET, &format!("/users/{subject}/consents"), None)
+            .await?
+        {
+            (StatusCode::OK, body) => {
+                let consents: Vec<Consent> =
+                    serde_json::from_slice(&body).map_err(|_| Failure::Unavailable)?;
+                Ok(consents
+                    .into_iter()
+                    .filter(|consent| {
+                        consent
+                            .granted_client_scopes
+                            .iter()
+                            .any(|scope| scope == MCP)
+                    })
+                    .collect())
+            }
+            _ => Err(Failure::Unavailable),
+        }
+    }
+
+    /// Take a person's consent back: Keycloak also ends the program's sessions and tokens.
+    pub(crate) async fn revoke_consent(
+        &self,
+        subject: Uuid,
+        client_id: &str,
+    ) -> Result<(), Failure> {
+        let client: String = form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
+        expect_no_content(
+            self.admin(
+                Method::DELETE,
+                &format!("/users/{subject}/consents/{client}"),
+                None,
+            )
+            .await?,
+        )
+    }
+
+    /// Exchange a token for the MCP endpoint for one of the same person that the owners accept
+    /// (OAuth 2.0 Token Exchange). The program never sees the new token. Keycloak checks that
+    /// the person's session with the program is still alive.
+    pub(crate) async fn exchange(
+        &self,
+        token: &str,
+    ) -> Result<(HeaderValue, Duration), NoExchange> {
+        #[derive(Deserialize)]
+        struct Exchanged {
+            access_token: String,
+            expires_in: u64,
+        }
+        let mut cached = self.exchange_secret.lock().await;
+        let secret = match cached.as_ref() {
+            Some(secret) => secret.clone(),
+            None => {
+                let id = self
+                    .client(MCP)
+                    .await
+                    .map_err(|_| NoExchange::Unavailable)?;
+                let secret = self
+                    .client_secret(id)
+                    .await
+                    .map_err(|_| NoExchange::Unavailable)?;
+                cached.insert(secret).clone()
+            }
+        };
+        drop(cached);
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair(
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            )
+            .append_pair("client_id", MCP)
+            .append_pair("client_secret", &secret)
+            .append_pair("subject_token", token)
+            .append_pair(
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            )
+            .finish();
+        let path = format!("/realms/{}/protocol/openid-connect/token", self.realm);
+        let (status, body) = self
+            .send(
+                Method::POST,
+                &path,
+                None,
+                Some(("application/x-www-form-urlencoded", Bytes::from(form))),
+            )
+            .await
+            .map_err(|_| NoExchange::Unavailable)?;
+        match status {
+            StatusCode::OK => {
+                let token: Exchanged =
+                    serde_json::from_slice(&body).map_err(|_| NoExchange::Unavailable)?;
+                let mut bearer = HeaderValue::from_str(&format!("Bearer {}", token.access_token))
+                    .map_err(|_| NoExchange::Unavailable)?;
+                bearer.set_sensitive(true);
+                Ok((bearer, Duration::from_secs(token.expires_in)))
+            }
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN => Err(NoExchange::Ended),
+            status => {
+                // Perhaps a new secret in Keycloak: read it again next time.
+                *self.exchange_secret.lock().await = None;
+                tracing::warn!(
+                    event = "mcp_token_exchange_refused",
+                    status = status.as_u16()
+                );
+                Err(NoExchange::Unavailable)
+            }
+        }
     }
 }
 

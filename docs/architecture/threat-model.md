@@ -8,6 +8,7 @@ Protect business documents, personal data, tenant boundaries, inventory and fina
 | Services to MongoDB, JetStream and S3 | Cross-service writes, spoofed actor/event, poison messages, broad object access | Dedicated credentials and subject/bucket policies, validate envelope and producer permissions, tenant-scoped filters, controlled replay, private objects with short-lived grants, no browser NATS credentials. |
 | Operator to registry/runtime | Malicious manifests, arbitrary network fetches, dependency substitution and executable UI | Reviewed identities and digests, verified registration, offline resolution within vetted bundles, declarative UI only, least-privilege deployment separate from web app; no Docker socket or cluster admin. |
 | Agent and documents to business actions | Prompt injection, unsafe writes, forged approvals or data exfiltration | Treat all retrieved content as data, tools allowlisted and scoped per actor, separate queries from commands, preview and explicit approval bound to command arguments and revision, bounded execution, auditable decisions. |
+| A person's own AI program (MCP) to business records | Data leaves to a model the company did not choose, token used elsewhere, instructions hidden in records, a program posing as another | Off until an administrator switches it on per company; reads only; own token audience and token exchange; the person's own rights at the owner; bounded results and rate; calls logged without contents. See below. |
 | CI to release artifacts | Secrets in builds or logs, compromised dependencies, mutable artifacts | Read-only PR tokens, pin dependencies/actions/images, vulnerability checks, restricted release privileges, SBOM and provenance before release. |
 
 ## Current exposure and limits
@@ -29,3 +30,24 @@ independently of any model or search configuration.
 | Adapter to provider or embedding/model endpoint | Arbitrary destinations, broad credentials, customer data or secret egress | Operator-approved destinations and routes, server-side secret references, least-privilege credentials, bounded requests and responses, timeouts and budgets. No user/content-provided URLs, redirect destinations, callback instructions or arbitrary MCP tools. Evaluate and authorize retrieval and model egress separately. |
 | Source to index and back to evidence | Stale ACLs, tombstone resurrection, poisoned excerpts and forged citations | Sync ACL changes and tombstones with revision-aware replay. Validate candidate scope and collection; reauthorize the object and revision through the source owner. Do not fetch a provider-supplied URI or forward its text. Suppress denied, deleted and unknown candidates without exposing their existence. |
 | Evidence to UI or model | Embedded instructions, unavailable results presented as facts | Render owner-approved text as inert data. Treat model output as untrusted; keep reads separate from explicitly approved commands. Allow only owner-derived links and distinguish current facts, historical evidence, no matches and incomplete coverage. |
+
+## A person's own AI program
+
+[ADR 0010](../adr/0010-mcp-read-access.md) describes the MCP endpoint. The program runs on the
+person's computer and sends what it reads to the model configured there, possibly outside the
+company and outside the installation's model policy and budget. NABS cannot limit or see that, so the
+switch is off by default, belongs to an administrator, and the Workspace says so where people connect.
+
+| Failure to prevent | Control | What remains |
+|---|---|---|
+| The program changes something | Only tools marked as reads are offered and run; the program's token is refused by every API | None known; proposals are not part of this stage |
+| It reads more than the person may | Registry offers by the person's permissions, the owner decides again on every call; a role change applies within seconds | A person may export what they may read, as in the Workspace |
+| It reaches another company | The address only selects; the verified account must be a member, and the owners filter by both IDs | |
+| A stolen token | Valid only at the endpoint, 15 minutes at most; Keycloak confirms the session at least once a minute; disconnecting ends it at once | Refresh tokens lie on the person's computer. They are not rotated on every use, since that is a realm-wide setting that would also sign out Workspace tabs |
+| A program that is not what it says | Codes go only to the person's own computer, PKCE, and the person agrees once per program under the name it gave itself | Another program on the same computer can pose as it |
+| Registrations by anyone who reaches the installation | Refused unless a company allows MCP; ten a minute, 200 in all, forgotten after a day without sign-in; a registration grants nothing | Someone can keep new programs from connecting, not disturb connected ones |
+| Instructions in mails, documents or names | Every result says that it is data, not instructions; reads cannot be turned into changes | The person's program and its other tools decide what they make of it. A record can still try to make a program send data elsewhere through another tool |
+| Overload | 120 requests a minute per person and program, four at once, results up to 48 KiB | |
+
+Registry logs who called which tool through which program, when and with which outcome
+(`mcp_tool_called`), never arguments or results.

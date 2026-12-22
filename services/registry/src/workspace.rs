@@ -6,6 +6,7 @@ mod calculation;
 mod events;
 mod intent;
 mod knowledge;
+mod mcp;
 mod model;
 mod owner;
 mod partner_file;
@@ -1065,13 +1066,14 @@ fn router(
             .map(|(_, database)| tasks::Store::new(database)),
         access: access.clone(),
     };
+    let database = runtime.as_ref().map(|(_, database)| *database);
     let admin = admin::router(auth.clone(), model.clone(), runtime.map(|(file, _)| file));
     let state = Workspace {
         tasks,
         access: access
             .as_ref()
             .map(|a| crate::access::routes(Some(a.clone()))),
-        local: assistant::Local::new(auth.clone(), access, model.clone()),
+        local: assistant::Local::new(auth.clone(), access.clone(), model.clone()),
         auth,
         owners,
         model,
@@ -1083,8 +1085,11 @@ fn router(
         notes: assistant::Notes::default(),
     };
     let state = Arc::new(state);
+    let mcp = database.map_or_else(Router::new, |database| {
+        mcp::routes(state.clone(), access, database)
+    });
     Ok((
-        goal_routes(state.clone()).merge(admin),
+        goal_routes(state.clone()).merge(admin).merge(mcp),
         Some(Notices(state)),
     ))
 }

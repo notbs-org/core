@@ -123,13 +123,26 @@ pub(super) async fn run(
     scope: Scope,
     bearer: &HeaderValue,
 ) -> Result<Table, StatusCode> {
+    find_and_run(owners, tool, arguments, scope, bearer)
+        .await?
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+/// Like [`run`]; `None` when the owner has no record the arguments name.
+pub(super) async fn find_and_run(
+    owners: &Owners,
+    tool: &Offered,
+    arguments: &Value,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> Result<Option<Table>, StatusCode> {
     let arguments = tool
         .spec
         .arguments(arguments)
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let mut table = match &tool.source {
         Source::Owner(owner) => {
-            let data = owners
+            let Some(data) = owners
                 .ask(
                     *owner,
                     &tool_path(&tool.spec.name),
@@ -138,7 +151,9 @@ pub(super) async fn run(
                     bearer,
                 )
                 .await?
-                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            else {
+                return Ok(None);
+            };
             serde_json::from_value::<Table>(data).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         }
         Source::Registry(local) => {
@@ -155,7 +170,7 @@ pub(super) async fn run(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     table.query.service = Some(tool.source.service().to_owned());
-    Ok(table)
+    Ok(Some(table))
 }
 
 /// The model's description of one tool: name, arguments and what it returns. A brief one

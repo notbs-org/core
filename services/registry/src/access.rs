@@ -9,7 +9,7 @@
 //! right to manage users and roles from the last enabled person who has it.
 pub(crate) mod catalog;
 pub(crate) mod cli;
-mod keycloak;
+pub(crate) mod keycloak;
 pub(crate) mod model;
 mod store;
 
@@ -56,6 +56,8 @@ pub(crate) struct Access {
     keycloak: Keycloak,
     catalog: &'static Catalog,
     principals_file: PathBuf,
+    /// The realm's issuer, without a trailing slash.
+    issuer: String,
     /// Where API accesses ask for tokens.
     token_url: String,
     /// Subjects and companies of the policy's principals that may manage users: the first
@@ -156,6 +158,7 @@ impl Access {
             keycloak: Keycloak::new(address, realm, client, secret.trim()),
             catalog: Catalog::release(),
             principals_file: file.clone(),
+            issuer: policy.issuer.trim_end_matches('/').to_owned(),
             token_url: format!(
                 "{}/protocol/openid-connect/token",
                 policy.issuer.trim_end_matches('/')
@@ -164,6 +167,14 @@ impl Access {
             changes: tokio::sync::Mutex::new(()),
             written: std::sync::Mutex::new(None),
         })))
+    }
+
+    pub(crate) fn keycloak(&self) -> &Keycloak {
+        &self.keycloak
+    }
+
+    pub(crate) fn issuer(&self) -> &str {
+        &self.issuer
     }
 
     /// Give the first administrators their role in companies without members, then write the

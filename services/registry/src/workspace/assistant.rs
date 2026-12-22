@@ -12,6 +12,7 @@ mod assembly;
 pub(super) mod confirmation;
 mod conversation;
 mod delivery;
+mod external;
 pub(super) mod from_mail;
 mod invoices;
 mod local;
@@ -60,6 +61,7 @@ pub(in crate::workspace) use actions::{
     recognize as recognize_command, stock_import as stock_import_command,
 };
 pub(in crate::workspace) use conversation::{Notes, answer_days, clean, days_asked, with_order};
+pub(in crate::workspace) use external::{Readable, readable};
 pub(in crate::workspace) use local::Local;
 pub(in crate::workspace) use lookup::{
     answer as answer_lookup, examples as lookup_examples, recognize as recognize_lookup,
@@ -470,6 +472,36 @@ impl Answer {
     }
 }
 
+/// The read tools a model gets for this caller: the owners' typed ones and Registry's own.
+fn select(
+    typed: &[Offered],
+    granted: &[Catalog],
+    context: &Context,
+    owners: &Owners,
+) -> (Vec<Offered>, Vec<Tool>) {
+    // Prefer the owner's article schema for both model and exact reads. The ranked
+    // search remains a fallback for older owners and internal command preparation.
+    let typed: Vec<Offered> = typed
+        .iter()
+        .filter(|offered| match Tool::from_name(&offered.spec.name) {
+            Some(Tool::ArticleSearch) => granted.contains(&Catalog::Article),
+            Some(_) => false,
+            None => true,
+        })
+        .cloned()
+        .collect();
+    let offered: Vec<Tool> = Tool::ALL
+        .into_iter()
+        .filter(|tool| {
+            tool.for_model()
+                && typed::find(&typed, tool.name()).is_none()
+                && granted.contains(&tool.catalog())
+                && tool.available(context, owners)
+        })
+        .collect();
+    (typed, offered)
+}
+
 /// The sources of the given steps, each record once, in the order they were read.
 fn cite<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Citation> {
     let mut sources: Vec<Citation> = Vec::new();
@@ -875,27 +907,7 @@ impl<P: ModelProvider> Assistant<P> {
         let context = Context {
             warehouse: request.warehouse,
         };
-        // Prefer the owner's article schema for both model and exact reads. The ranked
-        // search remains a fallback for older owners and internal command preparation.
-        let typed: Vec<Offered> = request
-            .typed
-            .iter()
-            .filter(|offered| match Tool::from_name(&offered.spec.name) {
-                Some(Tool::ArticleSearch) => request.granted.contains(&Catalog::Article),
-                Some(_) => false,
-                None => true,
-            })
-            .cloned()
-            .collect();
-        let offered: Vec<Tool> = Tool::ALL
-            .into_iter()
-            .filter(|tool| {
-                tool.for_model()
-                    && typed::find(&typed, tool.name()).is_none()
-                    && request.granted.contains(&tool.catalog())
-                    && tool.available(&context, owners)
-            })
-            .collect();
+        let (typed, offered) = select(request.typed, request.granted, &context, owners);
         let commands: Vec<Kind> = Kind::ALL
             .into_iter()
             .filter(|kind| request.granted.contains(&kind.catalog()) && kind.served(owners))

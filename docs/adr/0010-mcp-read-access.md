@@ -1,0 +1,30 @@
+# ADR 0010: A person's own AI program reads over MCP
+
+**Status:** accepted. Stage 1: read-only.
+
+People may ask about orders, articles, stock, partners and documents from an AI program of their
+own choice, with exactly their own rights. The program speaks the
+[Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28) (MCP).
+
+- **Registry runs the endpoint**, `/mcp/{tenant}/{organization}` over streamable HTTP. It already
+  selects the assistant's tools per person, asks the owners with the person's credentials and
+  manages the accounts. A separate gateway would need all three again.
+- **One tool definition.** The owners' published tools (`GET /v1/assistant/tools`) and Registry's
+  own reads are described once; the assistant and MCP get the same selection and run the same code.
+  The SDK crate `nabs-mcp` turns a description into the protocol with the official Rust library. It
+  offers only tools marked as reads. The assistant's commands are another type with no way in.
+- **Two tokens.** The program's token has the audience `https://<host>/mcp` and opens nothing else;
+  the APIs refuse it, and the endpoint refuses API tokens. Registry exchanges it at Keycloak (OAuth
+  2.0 Token Exchange) for one the owners accept and keeps that to itself, so the program's token is
+  never passed on. The company in the address is a selector; membership decides.
+- **Registry registers programs** (OAuth 2.0 Dynamic Client Registration) behind the realm's
+  registration address. Keycloak's own policy checks the program's home page rather than only
+  where the sign-in code goes, and gives new clients the realm's scope for API accesses. Registry
+  accepts only addresses on the person's own computer and creates a public client with PKCE, the
+  person's consent and the MCP scope. Client ID Metadata Documents replace this once Keycloak
+  supports them outside its experimental features.
+- **Off by default**, per company. What a program reads goes to the model configured in that
+  program; the installation's model settings do not reach it. An administrator
+  (`registry.mcp.manage`) decides.
+
+Proposals that a person confirms in the Workspace are a separate, later decision.

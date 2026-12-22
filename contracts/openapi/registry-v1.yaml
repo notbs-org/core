@@ -33,6 +33,8 @@ tags:
     closes the item. With one active person in an area (or when Registry does not manage users) everything open
     there is simply "mine": no take-over, no absence handling. Absent people''s take-overs count as open in the
     area again.'
+- name: AI programs (MCP)
+  description: People's own AI programs read with their rights over the Model Context Protocol. Off by default per company.
 - name: Inbox
   description: 'The workspace inbox: notifications the Workspace derives for any member of the company with
     their token from the open work of their areas and the owners'' logs (RecordNotification): nothing is stored but
@@ -1963,6 +1965,281 @@ paths:
           $ref: '#/components/responses/Problem'
       tags:
       - Users, roles and API accesses
+  /mcp/{tenantId}/{organizationId}:
+    parameters:
+    - name: tenantId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: organizationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: callMcp
+      description: 'The company''s Model Context Protocol endpoint (streamable HTTP, stateless, JSON answers): the
+        assistant''s read tools for the person signed in, never a change. Needs an access token with the audience
+        `https://<host>/mcp`, which only a program the person agreed to gets; the APIs refuse that token and this
+        endpoint refuses theirs. The IDs select a company the person must be a member of. Results carry a notice that
+        they are data, not instructions.'
+      security:
+      - mcp: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: One JSON-RPC message of the protocol.
+      responses:
+        '200':
+          description: The JSON-RPC answer.
+          content:
+            application/json:
+              schema:
+                type: object
+        '202':
+          description: A notification was accepted.
+        '401':
+          description: No valid token; WWW-Authenticate names the resource metadata and the scope.
+        '403':
+          description: Not a member, or reading with AI programs is switched off for the company; the problem says
+            which.
+        '429':
+          description: More than 120 requests in a minute; Retry-After says when to go on.
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
+  /.well-known/oauth-protected-resource/mcp/{tenantId}/{organizationId}:
+    parameters:
+    - name: tenantId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: organizationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: getMcpResourceMetadata
+      description: OAuth 2.0 Protected Resource Metadata (RFC 9728) of the endpoint. The same for any two IDs, so
+        it says nothing about a company.
+      security: []
+      responses:
+        '200':
+          description: The resource and its authorization server.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - resource
+                - authorization_servers
+                - scopes_supported
+                properties:
+                  resource:
+                    type: string
+                    format: uri
+                  authorization_servers:
+                    type: array
+                    items:
+                      type: string
+                      format: uri
+                  scopes_supported:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
+  /mcp/programs:
+    post:
+      operationId: registerMcpProgram
+      description: 'OAuth 2.0 Dynamic Client Registration (RFC 7591); the installation''s proxy serves it at the
+        realm''s registration endpoint. Creates a public client with PKCE (S256) and the person''s consent. Only
+        redirects to http://127.0.0.1 and http://localhost are kept, on any port. The same name and redirects get
+        the same client again.'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - redirect_uris
+              properties:
+                client_name:
+                  type: string
+                redirect_uris:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: The client, without a secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - client_id
+                - client_name
+                - redirect_uris
+                - token_endpoint_auth_method
+                properties:
+                  client_id:
+                    type: string
+                  client_name:
+                    type: string
+                  redirect_uris:
+                    type: array
+                    items:
+                      type: string
+                  token_endpoint_auth_method:
+                    const: none
+        '400':
+          description: Invalid metadata, or no redirect to the person's own computer.
+        '403':
+          description: No company of the installation allows AI programs.
+        '429':
+          description: More than ten registrations in a minute.
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
+  /v1/admin/mcp-access:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getMcpAccess
+      description: Whether people of the company may read with their own AI programs. Needs registry.mcp.manage. Off
+        until switched on.
+      responses:
+        '200':
+          $ref: '#/components/responses/McpAccess'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
+    put:
+      operationId: putMcpAccess
+      description: Switch it on or off, at once. What a program reads goes to the model configured in that program.
+        Needs registry.mcp.manage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpAccess'
+      responses:
+        '200':
+          $ref: '#/components/responses/McpAccess'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
+  /v1/workspace/mcp:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getMcpConnections
+      description: Any member of the company, for themselves. Whether the company allows it, the address for a program
+        and the programs the person connected, in any company.
+      responses:
+        '200':
+          description: The person's own programs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - enabled
+                - address
+                - programs
+                properties:
+                  enabled:
+                    type: boolean
+                  address:
+                    type: string
+                    format: uri
+                  programs:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - name
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                          description: The name the program gave itself.
+                        connected_at:
+                          type: string
+                          format: date-time
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
+  /v1/workspace/mcp/programs/{programId}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - name: programId
+      in: path
+      required: true
+      schema:
+        type: string
+    delete:
+      operationId: disconnectMcpProgram
+      description: Disconnect one of the person's own programs in every company. Its tokens stop working at once.
+      responses:
+        '204':
+          description: Disconnected.
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - AI programs (MCP)
   /v1/registry/observer:
     parameters:
     - $ref: '#/components/parameters/Tenant'
@@ -2107,6 +2384,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    mcp:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: An access token for the MCP endpoint only, see getMcpResourceMetadata.
   parameters:
     Tenant:
       in: header
@@ -2169,6 +2451,12 @@ components:
         type: string
         format: uuid
   responses:
+    McpAccess:
+      description: The company's switch.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/McpAccess'
     NotificationSettings:
       description: The caller's notification settings
       content:
@@ -2340,6 +2628,14 @@ components:
             quotation_number: {type: string}
             customer: {type: string}
             item: {type: string}
+    McpAccess:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
     GoalProblem:
       type: object
       required:

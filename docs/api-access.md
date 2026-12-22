@@ -37,3 +37,19 @@ registers missing Articles, fills only empty facts, creates draft revisions and 
 with conflicts and the plausibility check. A person releases the draft in the Workspace.
 [`tools/examples/bom-import-csv.py`](../tools/examples/bom-import-csv.py) sends a CSV file with
 the columns `level,sku,name,qty,unit` this way.
+
+## A person's own AI program
+
+This is not an API access: a person signs in, and the program reads with that person's rights over
+the Model Context Protocol. It never changes anything.
+
+1. An administrator switches it on in *Administration → Companies*
+   (`registry.mcp.manage`). It is off by default, because what a program reads goes to the model
+   configured in that program.
+2. Each person copies the address from *Own AI programs* in the account menu into their program as a remote
+   MCP server (streamable HTTP). The program opens the sign-in in the browser; the person agrees.
+3. The same page lists the connected programs and disconnects them.
+
+The program must run on the person's own computer and register itself (OAuth 2.0 Dynamic Client
+Registration). See [ADR 0010](adr/0010-mcp-read-access.md) and the
+[threat model](architecture/threat-model.md#a-persons-own-ai-program).

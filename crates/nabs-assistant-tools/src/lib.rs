@@ -389,7 +389,90 @@ impl Spec {
     }
 }
 
+/// The JSON Schema of an object with these parameters, for clients that are not the assistant.
+/// [`Spec::arguments`] stays the check.
+pub fn input_schema(parameters: &[Param]) -> Map<String, Value> {
+    let properties: Map<String, Value> = parameters
+        .iter()
+        .map(|param| (param.name.clone(), param.schema()))
+        .collect();
+    let required: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param.required)
+        .map(|param| param.name.as_str())
+        .collect();
+    let mut schema = Map::new();
+    schema.insert("type".into(), "object".into());
+    schema.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        schema.insert("required".into(), required.into());
+    }
+    schema.insert("additionalProperties".into(), false.into());
+    schema
+}
+
+impl Spec {
+    /// The JSON Schema of the tool's [`Table`]. Cells are described, not constrained: an owner's
+    /// unusual cell must not make a strict client drop the whole answer.
+    pub fn output_schema(&self) -> Map<String, Value> {
+        let cells: Map<String, Value> = self
+            .columns
+            .iter()
+            .map(|column| {
+                let format = match column.kind {
+                    ColumnType::Text => "",
+                    ColumnType::Number => ", a whole number",
+                    ColumnType::Money => ", {amount, currency} as an exact decimal",
+                    ColumnType::Quantity => ", {value, unit} as an exact decimal",
+                    ColumnType::Date => ", YYYY-MM-DD",
+                    ColumnType::Id => ", a record ID",
+                };
+                let text = format!("{}{format}", column.label);
+                (column.key.clone(), serde_json::json!({"description": text}))
+            })
+            .collect();
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "description": "The record kind of each row"},
+                "columns": {"type": "array"},
+                "rows": {"type": "array", "items": {"type": "object", "properties": cells}},
+                "total": {
+                    "type": "integer",
+                    "description": "Every match, also when fewer rows are returned"
+                },
+                "query": {"type": "object", "description": "What produced the table"},
+            },
+            "required": ["kind", "columns", "rows", "total", "query"],
+        });
+        match schema {
+            Value::Object(schema) => schema,
+            _ => Map::new(),
+        }
+    }
+}
+
 impl Param {
+    fn schema(&self) -> Value {
+        let mut schema = match self.kind {
+            ParamType::Text => serde_json::json!({
+                "type": "string", "minLength": 1, "maxLength": self.maximum.unwrap_or(100)
+            }),
+            ParamType::Integer => serde_json::json!({
+                "type": "integer", "minimum": 1, "maximum": self.maximum.unwrap_or(1000)
+            }),
+            ParamType::Boolean => serde_json::json!({"type": "boolean"}),
+            ParamType::Id => serde_json::json!({"type": "string", "format": "uuid"}),
+            ParamType::Texts => serde_json::json!({
+                "type": "array", "minItems": 1, "maxItems": self.maximum.unwrap_or(100),
+                "items": {"type": "string", "minLength": 1, "maxLength": 100}
+            }),
+            ParamType::Choice => serde_json::json!({"type": "string", "enum": self.choices}),
+        };
+        schema["description"] = self.description.clone().into();
+        schema
+    }
+
     /// Validate one supplied argument, so a caller can identify which field needs correction.
     pub fn check(&self, value: &Value) -> Result<Value, &'static str> {
         let invalid = "An argument has the wrong type or is out of bounds";
@@ -502,6 +585,28 @@ mod tests {
         ] {
             assert!(spec.arguments(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_schemas_say_what_the_checks_enforce() {
+        let spec = spec();
+        let input = Value::Object(input_schema(&spec.parameters));
+        assert_eq!(input["required"], json!(["sku"]));
+        assert_eq!(input["additionalProperties"], json!(false));
+        let properties = &input["properties"];
+        assert_eq!(properties["limit"]["maximum"], 50);
+        assert_eq!(properties["sort"]["enum"], json!(["price", "sku"]));
+        assert_eq!(properties["skus"]["items"]["type"], "string");
+        assert_eq!(
+            properties["text"]["description"],
+            "Words of the SKU or name"
+        );
+        let output = Value::Object(spec.output_schema());
+        assert_eq!(
+            output["properties"]["rows"]["items"]["properties"]["sku"]["description"],
+            "SKU"
+        );
+        assert_eq!(input_schema(&[]).get("required"), None);
     }
 
     #[test]

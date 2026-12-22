@@ -6,6 +6,7 @@ use super::super::{
     owner::{ArticleRanking, Missing, Observation, Owner, Owners},
 };
 use axum::http::{HeaderValue, StatusCode};
+use nabs_assistant_tools::{Param, ParamType};
 use nabs_identity::Scope;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -288,6 +289,49 @@ impl Tool {
             | Self::AssemblyOrders
             | Self::ReleasedBoms
             | Self::AssemblyStock => "",
+        }
+    }
+
+    /// What a tool offered to a model answers, without its arguments.
+    pub(super) fn purpose(self) -> &'static str {
+        self.description()
+            .split_once("}: ")
+            .map_or("", |(_, purpose)| purpose)
+    }
+
+    /// The arguments [`validate`] accepts, typed, for a tool offered to a model.
+    pub(super) fn parameters(self) -> Vec<Param> {
+        let text = |name: &str, description: &str| {
+            Param::new(name, ParamType::Text, description).maximum(MAX_QUERY_CHARS as u32)
+        };
+        let id = |name: &str, description: &str| {
+            vec![Param::new(name, ParamType::Id, description).required()]
+        };
+        let sku = || vec![text("sku", "The exact article number (SKU)").required()];
+        match self {
+            Self::ArticleSearch => vec![text("query", "Words of the SKU or name").required()],
+            Self::ArticleBySku | Self::ArticleStock => sku(),
+            Self::ArticleGet => id("article_id", "An article ID from an earlier result"),
+            Self::PartnerSearch => vec![
+                Param::new("role", ParamType::Choice, "Customers or suppliers")
+                    .choices(&["customer", "supplier"])
+                    .required(),
+                text("query", "Code or name; without it all are listed"),
+            ],
+            Self::PartnerGet => id("partner_id", "A partner ID from an earlier result"),
+            Self::StockBelow => vec![
+                Param::new("threshold", ParamType::Integer, "Pieces")
+                    .maximum(MAX_THRESHOLD)
+                    .required(),
+            ],
+            Self::SalesOrderByNumber => {
+                vec![text("order_number", "For example SO-00000042, or just 42").required()]
+            }
+            Self::SalesOrderStage | Self::OrderAvailability | Self::OrderPurchaseOrders => {
+                id("order_id", "A sales order ID from an earlier result")
+            }
+            Self::SearchDocuments => vec![text("query", "Words to find in documents").required()],
+            _ => Vec::new(),
         }
     }
 
@@ -1429,10 +1473,15 @@ fn searched(result: Result<(String, Value, bool), StatusCode>) -> Result<Execute
 /// Bound untrusted owner data before it enters a prompt or a response:
 /// drop scope and actor identifiers, limit depth, list length and string length. Returns whether anything was cut.
 pub(super) fn compact(value: &Value) -> (Value, bool) {
-    for items in [12, 6, 3, 1] {
+    compact_to(value, &[12, 6, 3, 1], MAX_RESULT_BYTES)
+}
+
+/// Like [`compact`], with the longest list of `lengths` that fits into `max_bytes`.
+pub(super) fn compact_to(value: &Value, lengths: &[usize], max_bytes: usize) -> (Value, bool) {
+    for &items in lengths {
         let mut cut = false;
         let compacted = shrink(value, items, 0, &mut cut);
-        if serde_json::to_vec(&compacted).is_ok_and(|bytes| bytes.len() <= MAX_RESULT_BYTES) {
+        if serde_json::to_vec(&compacted).is_ok_and(|bytes| bytes.len() <= max_bytes) {
             return (compacted, cut);
         }
     }
