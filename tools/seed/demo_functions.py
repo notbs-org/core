@@ -334,9 +334,9 @@ class Functions:
                 "expected_revision": saved["revision"], "expected_quotation_revision": quotation["revision"]})
             if key == "offered":
                 continue
-            # Nothing can be back-dated: the offer a customer let pass was valid for seconds only.
+            # Nothing can be back-dated: the offer a customer lets pass is valid through today only.
             issued = self.issue(quotation_id, offered["revision"],
-                                timedelta(seconds=3) if key == "expired" else timedelta(days=21))
+                                timedelta(seconds=30) if key == "expired" else timedelta(days=21))
             self.count("quotations")
             if key != "expired":
                 self.sales.call("POST", f"{path}/{'accept' if key == 'accepted' else 'decline'}",
