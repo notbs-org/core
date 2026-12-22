@@ -6,7 +6,7 @@ use crate::stock_admission;
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Database,
-    bson::{DateTime, Document, doc},
+    bson::{Bson, DateTime, Document, doc},
     error::{Error, Result},
 };
 use nabs_identity::Scope;
@@ -244,6 +244,28 @@ async fn relocate_once(
             Err(Error::custom(Reject::Conflict))
         };
     }
+    // Moves recorded before the locations were part of the stock.
+    let side =
+        |location: Option<Uuid>| location.map_or(Bson::Null, |at| Bson::String(at.to_string()));
+    let earlier = db
+        .collection::<Document>("shelf_moves")
+        .find_one(doc! {"_id": {
+            "tenantId": scope.tenant.to_string(), "organizationId": scope.organization.to_string(),
+            "commandId": command.command_id.to_string(),
+        }})
+        .session(&mut *session)
+        .await?;
+    if let Some(row) = earlier {
+        let same = doc! {
+            "pool": pool, "from": side(command.from), "to": side(command.to),
+            "pieces": command.pieces, "actor": scope.actor.to_string(),
+        };
+        return if row.get_document("intent") == Ok(&same) {
+            Ok(false)
+        } else {
+            Err(Error::custom(Reject::Conflict))
+        };
+    }
     stock_admission::legacy(db, pool, session).await?;
     store::reject_reused_movement_id(&ledger, session, &key, command.command_id).await?;
     if let Some(location) = command.to {
@@ -291,7 +313,11 @@ pub(crate) async fn of_warehouse(
         })
         .collect();
     let mut filter = store::scoped_warehouse(&store::key(scope, warehouse));
-    filter.extend(doc! {"_id.locationId": {"$exists": true}, "onHand": {"$gt": 0}});
+    filter.extend(doc! {
+        "_id.locationId": {"$exists": true}, "onHand": {"$gt": 0},
+        // Old rows that could not join are reported, not shown.
+        "schemaVersion": stock::LOCATED,
+    });
     let mut cursor = store::balances(db)
         .find(filter)
         .limit(2000)

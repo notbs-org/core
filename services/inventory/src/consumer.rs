@@ -527,18 +527,37 @@ async fn handle(
         Ok(None) => return FOREIGN,
         Err(_) => return Step::Retry,
     };
-    match sales_order::apply(db, warehouse, &fact).await {
+    apply(db, warehouse, &fact).await
+}
+
+/// Applies a permitted fact, or says what to do with its event.
+pub(super) async fn apply(
+    db: &mongodb::Database,
+    warehouse: preview::Warehouse,
+    fact: &OrderFact,
+) -> Step {
+    match sales_order::apply(db, warehouse, fact).await {
         Ok(_) => Step::Done,
         Err(error) => match error.get_custom::<Rule>() {
             Some(Rule::ConflictingLine | Rule::ConflictingMessage) => {
                 Step::Quarantine("conflicting-confirmation")
             }
-            _ => Step::Retry,
+            _ => {
+                let skus: Vec<&str> = fact.lines.iter().map(|line| line.sku.as_str()).collect();
+                match crate::warehouse::waits(db, warehouse.tenant, warehouse.organization, &skus)
+                    .await
+                {
+                    // Repeating it soon cannot help; it is applied once the stock has joined.
+                    Ok(true) => Step::Quarantine(quarantine::UNJOINED),
+                    _ => Step::Retry,
+                }
+            }
         },
     }
 }
 
 /// What became of one delivery.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Done,
     Retry,
@@ -628,11 +647,15 @@ pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
         .get_stream_no_info(STREAM)
         .await
         .map_err(unavailable)?;
-    quarantine::recover(&db, &stream, QUARANTINE, |subject, headers, payload| {
-        let db = &db;
-        async move { handle(db, warehouses, &subject, Some(&headers), &payload).await }
-    })
-    .await;
+    // Orders confirmed during the update wait in the stream until the old stock has joined.
+    crate::warehouse::join_first(&db).await;
+    let recheck = || {
+        quarantine::recover(&db, &stream, QUARANTINE, |subject, headers, payload| {
+            let db = &db;
+            async move { handle(db, warehouses, &subject, Some(&headers), &payload).await }
+        })
+    };
+    recheck().await;
     let durable: consumer::PullConsumer =
         stream.get_consumer(DURABLE).await.map_err(unavailable)?;
     let mut messages = durable
@@ -641,8 +664,19 @@ pub(super) async fn consume(warehouses: Warehouses) -> io::Result<()> {
         .messages()
         .await
         .map_err(unavailable)?;
-    while let Some(message) = messages.next().await {
-        let message = message.map_err(unavailable)?;
+    let mut due = tokio::time::Instant::now() + crate::warehouse::RECHECK;
+    loop {
+        if tokio::time::Instant::now() >= due {
+            if quarantine::stock_joined_since(&db, QUARANTINE).await {
+                recheck().await;
+            }
+            due = tokio::time::Instant::now() + crate::warehouse::RECHECK;
+        }
+        let message = match tokio::time::timeout_at(due, messages.next()).await {
+            Err(_) => continue,
+            Ok(None) => break,
+            Ok(Some(message)) => message.map_err(unavailable)?,
+        };
         let info = message.info().map_err(unavailable)?;
         let step = handle(
             &db,

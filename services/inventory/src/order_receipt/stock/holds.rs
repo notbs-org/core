@@ -276,6 +276,8 @@ impl Pool {
             return Err(invalid());
         }
         let id = before.get_document("_id").map_err(Error::custom)?;
-        crate::warehouse::settle(db, session, id, physical, available).await
+        crate::warehouse::settle(db, session, id, physical, available).await?;
+        let gone = before.get_i32("onHand").unwrap_or_default() - physical.unwrap_or_default();
+        crate::warehouse::drawn_left(db, session, before, gone).await
     }
 }

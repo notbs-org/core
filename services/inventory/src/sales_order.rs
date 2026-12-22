@@ -364,6 +364,7 @@ async fn apply_once(
                 // Released pieces go to waiting order lines first, as received goods do.
                 for stock in &released {
                     serve_waiting(session, db, warehouse, stock).await?;
+                    crate::warehouse::return_built(db, session, stock).await?;
                 }
                 let state = if fact.intent == Intent::Cancelled {
                     "cancelled"

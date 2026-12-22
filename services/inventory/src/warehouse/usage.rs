@@ -71,6 +71,7 @@ pub(super) async fn read(db: &Database, scope: Scope, warehouse: Uuid) -> Result
     let mut totals = HashMap::<String, i64>::new();
     let mut filter = store::scoped_warehouse(&key);
     filter.insert("_id.locationId", mongodb::bson::doc! {"$exists": true});
+    filter.insert("schemaVersion", stock::LOCATED);
     let mut cursor = store::balances(db)
         .find(filter)
         .session(&mut session)

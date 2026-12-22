@@ -21,8 +21,8 @@ mod usage;
 
 pub(super) use http::routes;
 pub(crate) use http::shelf as shelf_http;
-pub(crate) use one_stock::migrate;
-pub(crate) use stock::{draw_built, pool_row, settle};
+pub(crate) use one_stock::{RECHECK, join_first, keep_joined, migrate, waits};
+pub(crate) use stock::{draw_built, drawn_left, pool_row, return_built, settle};
 pub(crate) use store::{
     code_index, ensure_for_company, kept, lock_for_stock, of_company, provision,
 };

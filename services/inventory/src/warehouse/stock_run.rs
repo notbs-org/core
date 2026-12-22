@@ -3,7 +3,9 @@
 
 use super::{Reject, http::bounded_with, journal, stock, store};
 use crate::values::count_unit;
-use crate::{item, owner_http, preview, query::Inventory, stock_admission};
+use crate::{
+    item, order_receipt::releases, owner_http, preview, query::Inventory, stock_admission,
+};
 use axum::{
     Extension, Json, Router,
     body::to_bytes,
@@ -95,6 +97,8 @@ struct Batch {
     warehouse: Uuid,
     location: Uuid,
     deltas: Vec<Delta>,
+    /// The built article has its first release and no other.
+    only_first: bool,
 }
 
 struct Delta {
@@ -151,6 +155,7 @@ impl Completion {
             warehouse: self.warehouse_id,
             location: self.location_id,
             deltas,
+            only_first: false,
         })
     }
 }
@@ -374,7 +379,18 @@ async fn post_run(
         LIMIT,
     )
     .await?;
-    let batch = completion.batch(scope, run)?;
+    let output = completion
+        .unit_role_pins
+        .iter()
+        .find(|pin| pin.sku == completion.sku)
+        .map(|pin| pin.article_id)
+        .ok_or(UNAVAILABLE)?;
+    let mut batch = completion.batch(scope, run)?;
+    let owner = OwnerScope {
+        tenant_id: scope.tenant,
+        organization_id: scope.organization,
+    };
+    batch.only_first = releases::only_first(&headers, owner, output).await;
     bounded_with(post_batch(db, scope, run, key, batch), refused).await
 }
 
@@ -460,6 +476,7 @@ async fn apply(
             }
         } else if missing.is_empty() {
             let output = [(None, delta.quantity)];
+            stock::note_release(db, session, &pool, batch.only_first).await?;
             stock::gain(db, session, &pool, batch.location, &output).await?;
         }
         if !missing.is_empty() {

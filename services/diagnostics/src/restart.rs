@@ -342,6 +342,8 @@ enum Reason {
     OwnerUnavailable,
     /// Nothing to update to or roll back to.
     NoChange,
+    /// This service can only go back together with the whole installation.
+    NotAlone,
     /// The host has too little free disk space for the backup and the new images.
     InsufficientSpace,
 }
@@ -378,7 +380,7 @@ impl IntoResponse for Reason {
             Self::InvalidRequest | Self::ConfirmationRequired => StatusCode::BAD_REQUEST,
             Self::TargetDenied => StatusCode::FORBIDDEN,
             Self::PreviewGone => StatusCode::GONE,
-            Self::StateChanged | Self::NoChange => StatusCode::CONFLICT,
+            Self::StateChanged | Self::NoChange | Self::NotAlone => StatusCode::CONFLICT,
             Self::InsufficientSpace => StatusCode::INSUFFICIENT_STORAGE,
         };
         (
@@ -450,6 +452,10 @@ impl Boundary {
 
     async fn preview(&self, actor: Uuid, target: Target) -> Result<Preview, Reason> {
         self.check_target(target)?;
+        // Older Inventory versions cannot read stock at locations once it is part of the pools.
+        if target.operation == Operation::Rollback && target.service_id == ServiceId::Inventory {
+            return Err(Reason::NotAlone);
+        }
         let snapshot = self.host.snapshot(target).await?;
         if !snapshot.fits(target.operation) {
             return Err(Reason::HostUnavailable);

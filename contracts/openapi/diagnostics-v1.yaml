@@ -373,7 +373,8 @@ paths:
       description: >
         operation update moves the service to the image that images.lock names;
         operation rollback moves it back to its previous image. The preview carries the
-        change (from, to). 409 no_change when there is nothing to update or roll back to.
+        change (from, to). 409 no_change when there is nothing to update or roll back to,
+        409 not_alone for a rollback of inventory: older versions cannot read its stock.
       requestBody:
         required: true
         content:
@@ -495,6 +496,13 @@ components:
                 pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
                 maxLength: 32
                 description: Observed release version when available, otherwise null. Not an image identity.
+              unjoined_articles:
+                type: integer
+                minimum: 1
+                description: >
+                  Only for inventory, and only when there are any: articles whose stock from an
+                  older release could not be taken over. The service's log names each with the
+                  cause; it is tried again every five minutes.
     MongoDiagnostics:
       type: object
       additionalProperties: false
@@ -1153,7 +1161,7 @@ components:
             reason:
               enum: [invalid_request, confirmation_required, target_denied, preview_gone,
                      state_changed, host_unavailable, owner_unavailable, no_change,
-                     insufficient_space]
+                     not_alone, insufficient_space]
       properties:
         state: { type: string }
         reason: { type: string }

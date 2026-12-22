@@ -281,6 +281,17 @@ impl Pool {
         Ok(lots)
     }
 
+    /// Takes up to `wanted` free pieces of exactly this release and returns how many.
+    pub(crate) fn take_of(&mut self, version: Option<&ArticleVersion>, wanted: i32) -> i32 {
+        let Some(layer) = self.0.iter_mut().find(|l| l.version.as_ref() == version) else {
+            return 0;
+        };
+        let quantity = layer.available.min(wanted).max(0);
+        layer.available -= quantity;
+        layer.on_hand = layer.on_hand.map(|n| n - quantity);
+        quantity
+    }
+
     /// Adds pieces. Without a release that fits this stock they count as its oldest one, never
     /// as a newer one. Returns the release unversioned stock became.
     pub(crate) fn put(

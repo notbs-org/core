@@ -96,7 +96,14 @@ struct Report {
     article_relay_heartbeat: heartbeat::Report,
 }
 
-async fn http_probe(host: &str, port: u16, path: &str) -> Option<(StatusCode, Option<String>)> {
+struct Answer {
+    status: StatusCode,
+    version: Option<String>,
+    /// Articles whose stock from an older release Inventory could not take over.
+    unjoined_articles: Option<u32>,
+}
+
+async fn http_probe(host: &str, port: u16, path: &str) -> Option<Answer> {
     let stream = TcpStream::connect((host, port)).await.ok()?;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
@@ -115,7 +122,12 @@ async fn http_probe(host: &str, port: u16, path: &str) -> Option<(StatusCode, Op
         (Some(value), None) => value.to_str().ok().and_then(release_version),
         _ => None,
     };
-    Some((response.status(), version))
+    let unjoined = response.headers().get("x-nabs-unjoined-articles");
+    Some(Answer {
+        status: response.status(),
+        version,
+        unjoined_articles: unjoined.and_then(|value| value.to_str().ok()?.parse().ok()),
+    })
 }
 
 fn release_version(value: &str) -> Option<String> {
@@ -134,7 +146,7 @@ async fn observe(target: Target) -> Observation {
     .await
     .ok()
     .flatten()
-    .map(|(code, _)| code);
+    .map(|answer| answer.status);
     let readiness = match status {
         Some(code) if code == target.healthy_status => Readiness::Ready,
         Some(_) => Readiness::Unready,

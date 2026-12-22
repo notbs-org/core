@@ -88,8 +88,8 @@ impl Probe {
             && (200..300).contains(ready_status)
     }
 
-    async fn observe(&self, state: &Diagnostics) -> (Status, Option<String>) {
-        match self {
+    async fn observe(&self, state: &Diagnostics) -> (Status, Option<String>, Option<u32>) {
+        let (status, version) = match self {
             Self::None {} => (Status::Unknown, None),
             Self::Diagnostics {} => (Status::Ready, Some(env!("CARGO_PKG_VERSION").into())),
             Self::Jetstream {} => (jetstream::readiness(&state.broker).await.into(), None),
@@ -102,8 +102,9 @@ impl Probe {
                 port,
                 path,
                 ready_status,
-            } => observe_http(host, *port, path, *ready_status).await,
-        }
+            } => return observe_http(host, *port, path, *ready_status).await,
+        };
+        (status, version, None)
     }
 }
 
@@ -112,15 +113,17 @@ async fn observe_http(
     port: u16,
     path: &str,
     ready_status: u16,
-) -> (Status, Option<String>) {
+) -> (Status, Option<String>, Option<u32>) {
     match timeout(PROBE_TIMEOUT, http_probe(host, port, path))
         .await
         .ok()
         .flatten()
     {
-        Some((code, version)) if code.as_u16() == ready_status => (Status::Ready, version),
-        Some(_) => (Status::Unready, None),
-        None => (Status::Unavailable, None),
+        Some(answer) if answer.status.as_u16() == ready_status => {
+            (Status::Ready, answer.version, answer.unjoined_articles)
+        }
+        Some(_) => (Status::Unready, None, None),
+        None => (Status::Unavailable, None, None),
     }
 }
 
@@ -201,6 +204,8 @@ struct Observation<'a> {
     display_name: &'a str,
     readiness: Status,
     version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unjoined_articles: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -220,12 +225,13 @@ pub(super) async fn services(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
         let services = join_all(catalog.services.iter().map(|entry| async {
-            let (readiness, version) = entry.probe.observe(&state).await;
+            let (readiness, version, unjoined_articles) = entry.probe.observe(&state).await;
             Observation {
                 id: &entry.id,
                 display_name: &entry.display_name,
                 readiness,
                 version,
+                unjoined_articles,
             }
         }))
         .await;
@@ -275,7 +281,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let task = tokio::spawn(async move {
             for response in [
-                "HTTP/1.1 200 OK\r\nX-Nabs-Service-Version: 1.2.3\r\nContent-Length: 6\r\n\r\nsecret",
+                "HTTP/1.1 200 OK\r\nX-Nabs-Service-Version: 1.2.3\r\nX-Nabs-Unjoined-Articles: 2\r\nContent-Length: 6\r\n\r\nsecret",
                 "HTTP/1.1 200 OK\r\nX-Nabs-Service-Version: secret\r\nContent-Length: 0\r\n\r\n",
                 "HTTP/1.1 200 OK\r\nX-Nabs-Service-Version: 1.0.0\r\nX-Nabs-Service-Version: 2.0.0\r\nContent-Length: 0\r\n\r\n",
                 "HTTP/1.1 302 Found\r\nLocation: /health/other\r\nContent-Length: 0\r\n\r\n",
@@ -287,11 +293,14 @@ mod tests {
             }
         });
         let observe = || observe_http("127.0.0.1", port, "/health/ready", 200);
-        assert_eq!(observe().await, (Status::Ready, Some("1.2.3".into())));
-        assert_eq!(observe().await, (Status::Ready, None));
-        assert_eq!(observe().await, (Status::Ready, None));
-        assert_eq!(observe().await, (Status::Unready, None));
+        assert_eq!(
+            observe().await,
+            (Status::Ready, Some("1.2.3".into()), Some(2))
+        );
+        assert_eq!(observe().await, (Status::Ready, None, None));
+        assert_eq!(observe().await, (Status::Ready, None, None));
+        assert_eq!(observe().await, (Status::Unready, None, None));
         task.await.unwrap();
-        assert_eq!(observe().await, (Status::Unavailable, None));
+        assert_eq!(observe().await, (Status::Unavailable, None, None));
     }
 }

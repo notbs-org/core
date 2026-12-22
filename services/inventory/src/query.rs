@@ -20,7 +20,7 @@ use nabs_service_runtime::{
 };
 use serde::Serialize;
 use std::{io, sync::Arc, time::Duration};
-use tokio::sync::OnceCell;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -140,20 +140,22 @@ async fn lookup(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-/// Joins stock of older releases before the first answer, once per process. Until the database
-/// answers, requests are refused and the next one tries again.
+/// No answer before the stock of older releases has joined: a request waits a moment for it.
 async fn joined(
-    State((db, done)): State<(mongodb::Database, Arc<OnceCell<()>>)>,
+    State(mut state): State<watch::Receiver<Option<usize>>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let join = done.get_or_try_init(|| crate::warehouse::migrate(&db));
-    if let Err(error) = join.await {
-        tracing::warn!(%error, "Inventory could not join located stock and shelves yet");
+    let ready = state.wait_for(Option::is_some);
+    if !matches!(tokio::time::timeout(JOIN_WAIT, ready).await, Ok(Ok(_))) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     next.run(request).await
 }
+
+const JOIN_WAIT: Duration = Duration::from_secs(5);
+/// Tells system health how many articles have old stock that could not join.
+const UNJOINED: &str = "x-nabs-unjoined-articles";
 
 pub(super) async fn serve() -> io::Result<()> {
     let auth = Auth::load(
@@ -165,6 +167,8 @@ pub(super) async fn serve() -> io::Result<()> {
     let lifecycle = Lifecycle::default();
     let probe_lifecycle = lifecycle.clone();
     let ping = Arc::new(Ping::new(db.clone()));
+    let stock = crate::warehouse::keep_joined(db.clone());
+    let refused = stock.clone();
     let health = Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
         .merge(nabs_service_runtime::version::router("inventory"))
@@ -176,9 +180,15 @@ pub(super) async fn serve() -> io::Result<()> {
                     .await
                     .is_ok()
                 {
-                    StatusCode::NO_CONTENT
+                    let mut ready = StatusCode::NO_CONTENT.into_response();
+                    if let Some(articles) = refused.borrow().filter(|articles| *articles > 0) {
+                        ready
+                            .headers_mut()
+                            .insert(UNJOINED, HeaderValue::from(articles));
+                    }
+                    ready
                 } else {
-                    StatusCode::SERVICE_UNAVAILABLE
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
                 }
             }),
         );
@@ -197,10 +207,7 @@ pub(super) async fn serve() -> io::Result<()> {
     let router = crate::stock_import::routes(router, warehouses);
     let router = crate::warehouse::stock_run::routes(crate::warehouse::routes(router))?;
     let router = router
-        .route_layer(middleware::from_fn_with_state(
-            (db.clone(), Arc::new(OnceCell::new())),
-            joined,
-        ))
+        .route_layer(middleware::from_fn_with_state(stock, joined))
         .merge(health)
         .layer(DefaultBodyLimit::max(1024))
         .layer(middleware::from_fn(crate::refusal::explain))

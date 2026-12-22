@@ -138,7 +138,11 @@ fn pipeline(
     let mut base = doc! {
         "_id.tenantId": scope.tenant.to_string(),
         "_id.organizationId": scope.organization.to_string(),
-        "$nor": [exact_stock::pool_shape()],
+        "$nor": [
+            exact_stock::pool_shape(),
+            // Old rows that could not join are reported, not shown.
+            {"_id.locationId": {"$exists": true}, "schemaVersion": {"$ne": super::stock::LOCATED}},
+        ],
     };
     if let Some(warehouse) = filter.warehouse {
         base.insert("_id.warehouseId", warehouse.to_string());

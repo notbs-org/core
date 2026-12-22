@@ -681,6 +681,15 @@ async fn one_service_is_updated_rolled_back_and_a_failed_update_returns_to_its_i
         Reason::NoChange
     );
 
+    // Older Inventory versions cannot read today's stock.
+    let inventory = Target {
+        service_id: ServiceId::Inventory,
+        ..ROLLBACK
+    };
+    assert_eq!(
+        boundary.preview(ACTOR, inventory).await.unwrap_err(),
+        Reason::NotAlone
+    );
     let rollback = boundary.preview(ACTOR, ROLLBACK).await.unwrap();
     assert_eq!(rollback.snapshot.change.as_ref().unwrap().to, OLD);
     assert_eq!(

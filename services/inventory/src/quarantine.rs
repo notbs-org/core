@@ -1,6 +1,7 @@
 //! Events a consumer could not apply. They are kept by their place in the stream, with a reason.
 //! Before a company got its first warehouse by itself, the orders it placed earlier landed
-//! here as foreign; each consumer applies those again when it starts.
+//! here as foreign; each consumer applies those again when it starts, and events for an
+//! article whose old stock could not join also while it runs.
 use crate::consumer::Step;
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -12,6 +13,9 @@ use std::future::Future;
 
 /// The reason of an event that names no valid fact of a company Inventory serves.
 pub(crate) const FOREIGN: &str = "invalid-or-forbidden-envelope";
+
+/// The reason of an event for an article whose stock from an older release could not join.
+pub(crate) const UNJOINED: &str = "stock-not-joined";
 
 pub(crate) async fn keep(
     db: &Database,
@@ -33,8 +37,18 @@ pub(crate) async fn keep(
         .map(|_| ())
 }
 
-/// Applies the events kept as [`FOREIGN`] once more, oldest first. Applied ones leave the
-/// quarantine; those of a company Inventory does not serve stay for the next start, which finds
+/// Whether events wait for old stock to join, after trying to join it once more: an administrator
+/// may have corrected it.
+pub(crate) async fn stock_joined_since(db: &Database, collection: &str) -> bool {
+    let waiting = db
+        .collection::<Document>(collection)
+        .find_one(doc! {"reason": UNJOINED})
+        .await;
+    matches!(waiting, Ok(Some(_))) && crate::warehouse::migrate(db).await.is_ok()
+}
+
+/// Applies the events kept as [`FOREIGN`] or [`UNJOINED`] once more, oldest first. Applied ones
+/// leave the quarantine; those of a company Inventory does not serve stay for the next start, which finds
 /// them if it is served by then. An unreachable broker or database postpones this, too.
 pub(crate) async fn recover<F: Future<Output = Step>>(
     db: &Database,
@@ -55,7 +69,7 @@ async fn recover_all<F: Future<Output = Step>>(
 ) -> Result<(), &'static str> {
     let rows = db.collection::<Document>(collection);
     let kept: Vec<Document> = rows
-        .find(doc! {"reason": FOREIGN})
+        .find(doc! {"reason": {"$in": [FOREIGN, UNJOINED]}})
         .await
         .map_err(|_| "read")?
         .try_collect()

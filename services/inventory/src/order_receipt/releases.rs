@@ -34,6 +34,12 @@ struct Version {
 }
 
 impl Versions {
+    /// A draft has no label yet; it is no release.
+    fn only_first(&self) -> bool {
+        let mut labels = self.items.iter().filter_map(|item| item.label.as_deref());
+        labels.next() == Some(INITIAL) && labels.next().is_none()
+    }
+
     fn checked(
         self,
         article: Uuid,
@@ -171,6 +177,28 @@ pub(crate) async fn resolve(
         }
     }
     Ok(verified)
+}
+
+/// Whether the first release of an article is its only one, read with the caller's grants. If
+/// that cannot be read, nobody knows: false.
+pub(crate) async fn only_first(headers: &HeaderMap, scope: Scope, article: Uuid) -> bool {
+    let answer = async {
+        let bearer = headers.get(header::AUTHORIZATION)?;
+        let request = Request {
+            method: Method::Get,
+            path: format!("/v1/articles/{article}/versions"),
+            query: None,
+            body: None,
+        };
+        let peer = owner_http::peer("master-data:8080", "master-data").ok()?;
+        let reply = peer.send(bearer, scope, request, LIMIT, &[200]).await;
+        check_no_store_json_response::<Versions>(reply, LIMIT, &[200]).ok()
+    };
+    let Some(versions) = answer.await else {
+        tracing::warn!(%article, "Inventory could not read the releases of a built article");
+        return false;
+    };
+    versions.article_id == article && versions.only_first()
 }
 
 /// Stock kept before article versions counts as the first release. When neither the
