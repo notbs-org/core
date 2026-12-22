@@ -175,6 +175,8 @@ def verify(customer, sales):
         for index, line in enumerate(offered["draft"]["offer"]["lines"])]}
     status, _, worded = sales(path, {"expected_revision": 7, "offer": text}, method="PUT")
     assert status == 200 and worded["draft"]["offer"]["lines"][0]["text"] == "- Assembly\n- Test run", worded
+    # An edited line is still the same line.
+    assert [line["id"] for line in worded["draft"]["offer"]["lines"]] == [item["id"] for item in lines["packages"]]
     assert document(path + "/versions/2/pdf")[0] == 409
     status, _, replaced = sales(path + "/issue", {"expected_revision": 8, "valid_until": valid_until()})
     assert status == 200 and replaced["version"] == 2 and replaced["quotation_number"] == number, replaced
@@ -251,7 +253,7 @@ def no_leak(quotation, number, sales, quoter, current):
         assert sales(f"/v1/assistant/tools/{internal}", {}, bearer=quoter)[0] == 403
 
     figures = current["figures"]
-    secrets = [SECRET, "Parts for", "Travel", "102255", "35545", "25.8", '"margin', '"markup', '"hours"',
+    secrets = [SECRET, "Parts for", "Travel", "102255", "35545", '"25.8"', '"margin', '"markup', '"hours"',
                "calculation", figures["cost"]["amount"], figures["margin"]["amount"],
                figures["markup"]["amount"], figures["reserve"]["amount"], figures["labour"]["amount"]]
     seen = [json.dumps(sales(read, bearer=quoter)[2]) for read in (

@@ -2269,10 +2269,10 @@ components:
         title: { $ref: '#/components/schemas/LineTitle', description: Required without sku. }
         sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])', description: The article; not for other. }
         bom_revision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])', description: 'With sku, material only: the cost of this bill of materials, released or draft.' }
-        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity', description: 'More than 0 and up to 1,000,000; absent for other.' }
+        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity', description: 'More than 0 and up to 1,000,000; absent for other, and as long as nobody knows it (a gap keeps the offer back).' }
         cost_rate: { $ref: '#/components/schemas/UnitPrice', description: 'EUR; overrides the purchase price or cost rate.' }
         charge_rate: { $ref: '#/components/schemas/UnitPrice', description: 'EUR, labour only; overrides the charge rate.' }
-        amount: { $ref: '#/components/schemas/Money', description: 'EUR, required for other and only there.' }
+        amount: { $ref: '#/components/schemas/Money', description: 'EUR, for other only; absent as long as nobody knows it (a gap keeps the offer back).' }
         note: { type: string, minLength: 1, maxLength: 200, description: 'For colleagues, for example where an estimate is from.' }
     CalculationInput:
       type: object
@@ -2385,7 +2385,7 @@ components:
           enum: [hours, value, equal]
           description: How the project's costs were split in the end. Without any hours in the packages the value decides, without any value every package gets the same.
         gaps:
-          description: Lines without a price or cost; absent when there are none. A missing price keeps the offer from being written, a missing cost hides the margin.
+          description: Lines without a price, quantity or cost; absent when there are none. A missing price or quantity keeps the offer from being written, a missing cost hides the margin.
           type: array
           items:
             type: object
@@ -2393,7 +2393,7 @@ components:
             properties:
               cost_id: { $ref: '#/components/schemas/DirectoryUuid' }
               name: { type: string }
-              missing: { enum: [cost, price] }
+              missing: { enum: [cost, price, quantity] }
     CalculationChanges:
       type: object
       required: [costs, before, after]
@@ -2437,6 +2437,8 @@ components:
         name: { type: string }
         sku: { type: string }
         quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+        cost_rate: { $ref: '#/components/schemas/UnitPrice', description: Entered on the earlier line. }
+        charge_rate: { $ref: '#/components/schemas/UnitPrice', description: Entered on the earlier line. }
         amount: { $ref: '#/components/schemas/Money' }
         quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The earlier quotation. }
         version: { type: integer, minimum: 1 }

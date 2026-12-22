@@ -1,7 +1,7 @@
 //! Earlier calculations as a memory: what a similar package needed last time. Nothing is
 //! computed here; a suggestion repeats one line of one earlier calculation and names it.
 use super::calculation::{Calculation, Cost, CostKind};
-use nabs_values::{Money, Quantity};
+use nabs_values::{Money, Quantity, UnitPrice};
 use serde::Serialize;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -42,6 +42,11 @@ pub(crate) struct Suggestion {
     pub sku: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quantity: Option<Quantity>,
+    /// Rates the line had of its own, where it named no article.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_rate: Option<UnitPrice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_rate: Option<UnitPrice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount: Option<Money>,
     pub quotation_id: Uuid,
@@ -123,6 +128,8 @@ fn suggestion(
         name: cost.name.clone(),
         sku: cost.input.sku.clone(),
         quantity: cost.input.quantity.clone(),
+        cost_rate: cost.input.cost_rate.clone(),
+        charge_rate: cost.input.charge_rate.clone(),
         amount: cost.input.amount,
         quotation_id: earlier.quotation_id,
         version: earlier.version,

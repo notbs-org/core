@@ -2,6 +2,7 @@
 mod admin;
 mod assistant;
 mod attention;
+mod calculation;
 mod events;
 mod intent;
 mod knowledge;
@@ -1119,5 +1120,13 @@ fn goal_routes(state: Arc<Workspace>) -> Router {
         )
         .route("/v1/admin/workspace-model-health", get(health))
         .layer(DefaultBodyLimit::max(2048))
+        .merge(
+            Router::new()
+                .route(
+                    "/v1/workspace/calculation-suggestions",
+                    post(calculation::suggest),
+                )
+                .layer(DefaultBodyLimit::max(calculation::BODY_LIMIT)),
+        )
         .with_state(state)
 }

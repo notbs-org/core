@@ -1,7 +1,7 @@
 use crate::{
     PageQuery, Sales, catalog, command_rejection,
     domain::{
-        Offer, OfferChanges, OfferInput, OrderView, Replaced, offer_changes, parse_date,
+        Offer, OfferChanges, OfferInput, OrderView, Replaced, keep_ids, offer_changes, parse_date,
         valid_delivery_date,
     },
     named_scope,
@@ -604,7 +604,10 @@ async fn update(
     if !saved.can_edit(input.expected_revision) {
         return Err(StatusCode::CONFLICT.into());
     }
-    let offer = price(&input.offer, &headers, scope).await?;
+    let mut offer = price(&input.offer, &headers, scope).await?;
+    if let Some((_, before)) = saved.working() {
+        offer = keep_ids(before, offer);
+    }
     Ok(app
         .orders
         .update_quotation(scope, id, input.expected_revision, offer)

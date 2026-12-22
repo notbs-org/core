@@ -1098,6 +1098,50 @@ impl<P: ModelProvider> Assistant<P> {
         partial(tables, steps, usage, request.language)
     }
 
+    /// One answer to a fixed instruction, for a suggestion outside a conversation. It is
+    /// admitted, limited and charged like every other call.
+    pub(super) async fn word(
+        &self,
+        scope: Scope,
+        bearer: &HeaderValue,
+        system: &str,
+        user: &str,
+    ) -> Result<String, Clarification> {
+        if !self.admission.allowed.includes(scope) {
+            return Err(Clarification::ModelDisabled);
+        }
+        let _slot = self
+            .admission
+            .slots
+            .try_acquire()
+            .map_err(|_| Clarification::ModelBudget)?;
+        let progress = super::events::Progress::default();
+        let request = Request {
+            progress: &progress,
+            question: user,
+            language: Language::German,
+            scope,
+            session: uuid::Uuid::nil(),
+            effort: Effort::Standard,
+            granted: &[],
+            denied: &[],
+            warehouse: None,
+            bearer,
+            typed: &[],
+            previous: None,
+        };
+        let deadline = Instant::now() + Duration::from_millis(self.admission.limits.deadline_ms);
+        self.call(
+            &self.standard,
+            system,
+            user,
+            &request,
+            deadline,
+            &mut Usage::default(),
+        )
+        .await
+    }
+
     /// Admit and run one model call. Session and rate limits are reserved at their worst
     /// case first; the cost ledger is applied by the metered provider. A dropped or
     /// failed call is never refunded.

@@ -45,10 +45,25 @@ fn side(line: &Line) -> LineSide {
     }
 }
 
-/// A line keeps its ID when a version is copied or written from the calculation. After it was
-/// edited by hand, the same article under the same name is the same line.
+/// The same article under the same name is the same line, also after its price or text was
+/// edited. A renamed one is still found by its ID when a version was copied or written from the
+/// calculation.
 fn same(before: &Line, after: &Line) -> bool {
     before.article() == after.article() && before.name() == after.name()
+}
+
+/// The offer with the IDs of the lines it had before, so an edited line can still be followed.
+pub(crate) fn keep_ids(before: &Offer, after: Offer) -> Offer {
+    let mut left: Vec<&Line> = before.lines().iter().collect();
+    let ids: Vec<_> = after
+        .lines()
+        .iter()
+        .map(|line| {
+            let known = left.iter().position(|old| same(old, line));
+            known.map_or(line.id, |index| left.remove(index).id)
+        })
+        .collect();
+    after.with_line_ids(ids)
 }
 
 pub(crate) fn changes(before: &Offer, after: &Offer) -> OfferChanges {
@@ -102,5 +117,87 @@ pub(crate) fn changes(before: &Offer, after: &Offer) -> OfferChanges {
         lines,
         total_before: *before.total_amount(),
         total_after: *after.total_amount(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::OfferInput;
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    fn offer(lines: &[(&str, &str, Option<&str>)]) -> Offer {
+        let customer = serde_json::from_value(json!({
+            "id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10", "revision": 1, "code": "CUS-SYNTH",
+            "name": "Synthetic Customer", "profile": {
+                "address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
+                "delivery_address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
+                "payment_days": 30, "currency": "EUR", "language": "de"},
+        }))
+        .unwrap();
+        let lines: Vec<Value> = lines
+            .iter()
+            .map(|(title, amount, text)| {
+                let one = json!({"value": "1", "unit": "LS"});
+                json!({"title": title, "quantity": one, "text": text,
+                       "unit_price": {"amount": amount, "currency": "EUR", "per": one}})
+            })
+            .collect();
+        let input: OfferInput = serde_json::from_value(
+            json!({"customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10", "lines": lines}),
+        )
+        .unwrap();
+        assert!(input.is_valid());
+        Offer::new(&input, customer, &[]).unwrap()
+    }
+
+    #[test]
+    fn names_what_a_later_version_changes_for_the_customer() {
+        let before = offer(&[
+            ("Robot", "55200", None),
+            ("Gripper", "27200", None),
+            ("Fence", "10500", None),
+        ]);
+        let after = offer(&[
+            ("Robot", "55200", Some("With base")),
+            ("Gripper", "29400", None),
+            ("Test run", "900", None),
+        ]);
+        let after = keep_ids(&before, after);
+        assert_eq!(after.lines()[1].id, before.lines()[1].id);
+        let found = changes(&before, &after);
+        let brief: Vec<_> = found
+            .lines
+            .iter()
+            .map(|line| {
+                let side = line.after.as_ref().or(line.before.as_ref()).unwrap();
+                (line.kind, side.name.as_str(), line.text_changed)
+            })
+            .collect();
+        assert_eq!(
+            brief,
+            [
+                (ChangeKind::Changed, "Robot", true),
+                (ChangeKind::Changed, "Gripper", false),
+                (ChangeKind::Added, "Test run", false),
+                (ChangeKind::Removed, "Fence", false),
+            ]
+        );
+        assert_eq!(found.total_before.amount(), "92900.00");
+        assert_eq!(found.total_after.amount(), "85500.00");
+        // A renamed line is found by the ID it kept.
+        let ids: Vec<Uuid> = before.lines().iter().map(|line| line.id).collect();
+        let renamed = offer(&[
+            ("Robot cell", "55200", None),
+            ("Gripper", "27200", None),
+            ("Fence", "10500", None),
+        ]);
+        let found = changes(&before, &renamed.with_line_ids(ids));
+        assert_eq!(
+            (found.lines.len(), found.lines[0].kind),
+            (1, ChangeKind::Changed)
+        );
+        assert!(changes(&before, &before).lines.is_empty());
     }
 }

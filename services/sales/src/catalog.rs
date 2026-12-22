@@ -381,7 +381,12 @@ pub(crate) async fn cost_sources(
         .into_iter()
         .filter_map(|line| {
             let (sku, revision) = line.reference()?;
-            Some((line.id, sku, revision, line.quantity.as_ref()?.value))
+            let one = Decimal::new(1, 0).ok()?;
+            let quantity = line
+                .quantity
+                .as_ref()
+                .map_or(one, |quantity| quantity.value);
+            Some((line.id, sku, revision, quantity))
         })
         .collect();
     let found = stream::iter(lines)

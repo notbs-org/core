@@ -270,6 +270,7 @@ pub(crate) fn print(heading: &Heading, calculation: &Calculation) -> Vec<u8> {
                 "kein Kostensatz oder Einkaufspreis",
             ),
             Missing::Price => say("no price", "kein Preis"),
+            Missing::Quantity => say("no quantity", "keine Menge"),
         };
         sum(
             &mut pages,

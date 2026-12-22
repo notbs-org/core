@@ -74,7 +74,8 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
         "reservation.read", "purchase-receipt.write", "shipment.write", "instance.read", "instance.change")),
     *(f"sales.{grant}" for grant in (
         "quotation.read", "quotation.draft.write", "quotation.issue", "quotation.record-decision",
-        "quotation.convert", "order.read", "order.draft.create", "order.confirm", "order.service-done",
+        "quotation.convert", "calculation.read", "calculation.write",
+        "order.read", "order.draft.create", "order.confirm", "order.service-done",
         "invoice.issue", "invoice.read", "payment.record")),
     *(f"procurement.purchase-order.{grant}" for grant in ("read", "draft.write", "issue", "confirmation.write")),
     *(f"procurement.supplier-invoice.{grant}" for grant in ("read", "receive", "approve", "export")),

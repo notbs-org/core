@@ -246,6 +246,74 @@ paths:
           $ref: '#/components/responses/GoalProblemResponse'
       tags:
       - Goals and proposals
+  /v1/workspace/calculation-suggestions:
+    post:
+      operationId: suggestCalculation
+      description: >-
+        Requires sales.calculation.read and sales.calculation.write. Suggestions for the internal
+        calculation of a quotation; nothing is saved, a person takes each one over. The model only
+        sorts and words: hours and amounts are repeated from the earlier calculation named in
+        source, a quantity only when the request states it, and texts for the customer never hold
+        money or a number the model did not read in the titles or the request. The model reads
+        neither hours, cost nor prices. Without a usable model answer, reason says why and there
+        are no suggestions.
+      parameters:
+      - {in: header, name: X-Nabs-Tenant, required: true, schema: {type: string, format: uuid}}
+      - {in: header, name: X-Nabs-Organization, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [task]
+              properties:
+                task:
+                  description: 'packages: sort a customer request into packages with cost lines. texts: write the customer text of each package of a saved calculation.'
+                  enum: [packages, texts]
+                text: {type: string, description: 'The request, for packages; the first 6000 characters are read.'}
+                document_id: {type: string, format: uuid, description: 'An uploaded file with the request, for packages; read with the caller''s own rights.'}
+                quotation_id: {type: string, format: uuid, description: For texts.}
+      responses:
+        '200':
+          description: The suggestions, or why there are none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reason: {type: string, description: 'For example model_disabled, model_unavailable, model_timed_out, model_budget or model_invalid.'}
+                  subject: {type: string, maxLength: 80}
+                  packages:
+                    type: array
+                    maxItems: 12
+                    items:
+                      type: object
+                      required: [title, costs]
+                      properties:
+                        title: {type: string, maxLength: 120}
+                        text: {type: string, maxLength: 2000}
+                        costs: {type: array, items: {$ref: '#/components/schemas/SuggestedCost'}}
+                  shared: {type: array, items: {$ref: '#/components/schemas/SuggestedCost'}}
+                  texts:
+                    type: array
+                    items:
+                      type: object
+                      required: [package_id, text]
+                      properties:
+                        package_id: {type: string, format: uuid}
+                        text: {type: string, maxLength: 2000}
+        '400': {description: Malformed request or scope}
+        '401': {description: Missing or invalid access token}
+        '403': {description: 'Missing a grant, or the file or calculation may not be read'}
+        '404': {description: No such file or calculation in the authorized scope}
+        '413': {description: The body is larger than 64 KiB}
+        '422': {description: 'Nothing to read: an empty request, or a calculation without packages'}
+        '429': {description: Too many assistant requests at the moment}
+        '503': {description: An owner is unavailable}
+      tags:
+      - Goals and proposals
   /v1/workspace/attention-today:
     get:
       operationId: getWorkspaceAttentionToday
@@ -2254,6 +2322,24 @@ components:
 
         '
   schemas:
+    SuggestedCost:
+      type: object
+      required: [kind, title]
+      properties:
+        kind: {enum: [material, labour, other]}
+        title: {type: string, maxLength: 120}
+        sku: {type: string, description: The service article of the earlier line.}
+        quantity: {$ref: '../schemas/business-values-v1.json#/$defs/Quantity'}
+        amount: {$ref: '../schemas/business-values-v1.json#/$defs/Money'}
+        source:
+          description: The earlier calculation the quantity or amount is repeated from.
+          type: object
+          required: [quotation_id, customer, item]
+          properties:
+            quotation_id: {type: string, format: uuid}
+            quotation_number: {type: string}
+            customer: {type: string}
+            item: {type: string}
     GoalProblem:
       type: object
       required:

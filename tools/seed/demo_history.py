@@ -67,6 +67,41 @@ TEXTS = {
             "Einbaulage und Anschlusspunkte für {article}", "Synthetische Demo-Zeichnung, nicht maßstäblich"],
     },
 }
+# Two project quotations with their internal calculation: an earlier one the assistant can learn from,
+# and one whose second version is being written. Per package: title, text, own material in EUR and the
+# hours of installation and commissioning.
+PROJECTS = {
+    "en": {
+        "earlier": ("Unloading a milling machine", [
+            ("Gripper and tool change", "Double gripper with quick-change plate.", "8400", 32, 12),
+            ("Safety fence", "Fence with service door and light curtain.", "2600", 24, 4)],
+            [("Project management", 40), ("Programming", 60)], [("Transport", "890.00"), ("Travel", "640.00")]),
+        "project": ("Loading cell for a milling machine", [
+            ("Robot and base", "Six-axis robot on a welded base, painted and levelled:\n\n"
+                               "- Delivery and installation\n- Reference run with your parts", "34050", 60, 24),
+            ("Gripper", "Gripper for **two sheet sizes** with part monitoring.", "11400", 64, 16),
+            ("Safety fence", None, "2000", 40, 8),
+            ("Conveyor", None, "3790", 52, 16),
+            ("Control cabinet", "Cabinet with operating panel, wired and tested.", "6760", 92, 32)],
+            [("Project management", 92), ("Programming", 80)], [("Travel", "1055.00")]),
+        "parts": "Bought-in parts for {package}", "changed": 48,
+    },
+    "de": {
+        "earlier": ("Entladung eines Fräszentrums", [
+            ("Greifer und Werkzeugwechsel", "Doppelgreifer mit Schnellwechselplatte.", "8400", 32, 12),
+            ("Schutzzaun", "Zaun mit Servicetür und Lichtvorhang.", "2600", 24, 4)],
+            [("Projektleitung", 40), ("Programmierung", 60)], [("Transport", "890.00"), ("Reisekosten", "640.00")]),
+        "project": ("Maschinenbeladung", [
+            ("Roboter und Sockel", "Sechsachsroboter auf geschweißtem Sockel, lackiert und ausgerichtet:\n\n"
+                                   "- Lieferung und Aufbau\n- Referenzlauf mit Ihren Teilen", "34050", 60, 24),
+            ("Greifer", "Greifer für **zwei Blechformate** mit Teileüberwachung.", "11400", 64, 16),
+            ("Schutzzaun", None, "2000", 40, 8),
+            ("Zuführband", None, "3790", 52, 16),
+            ("Schaltschrank", "Schrank mit Bedienpanel, verdrahtet und geprüft.", "6760", 92, 32)],
+            [("Projektleitung", 92), ("Programmierung", 80)], [("Reisekosten", "1055.00")]),
+        "parts": "Zukaufteile für {package}", "changed": 48,
+    },
+}
 # Rising and falling purchase prices, relative to the article's price, for successive orders.
 PRICE_STEPS = ([Decimal("0.91"), Decimal("0.95"), Decimal("1"), Decimal("1.06")],
                [Decimal("1.09"), Decimal("1.04"), Decimal("1"), Decimal("0.94")])
@@ -515,6 +550,62 @@ class History:
             _, current = self.sales.call("POST", f"{path}/{decision}", {"expected_revision": current["revision"]})
         return current
 
+    def calculated(self, key, customer, services):
+        """A project quotation issued from its internal calculation; returns it with the calculation."""
+        words = PROJECTS[self.language]
+        subject, packages, shared, other = words[key]
+        installation, commissioning = services[0], services[1]
+
+        def labour(name, sku, value, title=None):
+            return {"id": self.uuid("cost", f"{key}-{name}"), "kind": "labour", "sku": sku,
+                    "quantity": hours(value), **({"title": title} if title else {})}
+
+        quotation_id = self.uuid("quotation", key)
+        path = f"/v1/sales/quotations/{quotation_id}"
+        self.sales.call("POST", "/v1/sales/quotations", {"id": quotation_id, "offer": {
+            "customer_id": self.ids[customer], "lines": [], "subject": subject}}, expect=(201,))
+        calculation = {
+            "settings": {"material_markup_percent": "15", "reserve_percent": "5",
+                         "rounding_step": {"amount": "100.00", "currency": "EUR"}},
+            "packages": [{
+                "id": self.uuid("package", f"{key}-{index}"), "title": title, **({"text": text} if text else {}),
+                "costs": [{"id": self.uuid("cost", f"{key}-{index}-parts"), "kind": "material",
+                           "title": words["parts"].format(package=title), "quantity": each(1),
+                           "cost_rate": {"amount": material, "currency": "EUR", "per": each(1)}},
+                          labour(f"{index}-installation", installation, first),
+                          labour(f"{index}-commissioning", commissioning, second)],
+            } for index, (title, text, material, first, second) in enumerate(packages)],
+            "shared": [labour(f"shared-{index}", commissioning, value, title)
+                       for index, (title, value) in enumerate(shared)]
+                      + [{"id": self.uuid("cost", f"{key}-other-{index}"), "kind": "other", "title": title,
+                          "amount": {"amount": value, "currency": "EUR"}}
+                         for index, (title, value) in enumerate(other)],
+        }
+        _, saved = self.sales.call("PUT", f"{path}/calculation", {"expected_revision": 0, "calculation": calculation})
+        self.sales.call("POST", f"{path}/calculation/offer", {"expected_revision": saved["revision"],
+                                                              "expected_quotation_revision": 1})
+        valid_until = datetime.combine(self.today + timedelta(days=30), clock(16), timezone.utc)
+        _, issued = self.sales.call("POST", f"{path}/issue", {"expected_revision": 2,
+                                                              "valid_until": valid_until.isoformat()})
+        self.count("quotations")
+        self.count("quotations_open")
+        self.count("calculations")
+        return issued, calculation
+
+    def projects(self, roles):
+        customers, services = roles["customers"], roles["services"]
+        self.calculated("earlier", customers[17], services)
+        issued, calculation = self.calculated("project", customers[19], services)
+        # The customer wants a larger control cabinet: the second version is being written.
+        path = f"/v1/sales/quotations/{issued['id']}"
+        self.sales.call("POST", f"{path}/versions", {"expected_revision": issued["revision"]}, expect=(201,))
+        cabinet = calculation["packages"][-1]["costs"]
+        cabinet[2] = {**cabinet[2], "quantity": hours(PROJECTS[self.language]["changed"])}
+        self.sales.call("PUT", f"{path}/calculation", {"expected_revision": 1, "calculation": calculation})
+        self.sales.call("POST", f"{path}/calculation/offer", {"expected_revision": 2,
+                                                              "expected_quotation_revision": issued["revision"] + 1})
+        self.count("quotation_versions_open")
+
     def order(self, key, customer, lines, delivery_days):
         """An accepted quotation converted into its order, which is confirmed at once."""
         order_id = self.uuid("order", key)
@@ -915,7 +1006,8 @@ class History:
         self.change_sales_prices([roles["order_spares"][0], roles["order_spares"][1], roles["order_parts"][0],
                                   roles["machines"][0], roles["machines"][1]])
         # Extras: a company without the permission, or an owner that refuses one, still gets the rest.
-        for name, step in (("supplier_invoices", self.supplier_invoices),
+        for name, step in (("projects", lambda: self.projects(roles)),
+                           ("supplier_invoices", self.supplier_invoices),
                            ("stock_count", lambda: self.stock_count(roles["minimum_above"][0])),
                            ("exports", self.exports)):
             try:

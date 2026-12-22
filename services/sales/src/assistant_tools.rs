@@ -177,6 +177,7 @@ fn calculation_tools() -> [Spec; 3] {
             columns: vec![
                 Column::new("item", "Item", ColumnType::Text),
                 Column::new("package", "Package", ColumnType::Text),
+                Column::new("sku", "SKU", ColumnType::Text),
                 Column::new("quantity", "Quantity", ColumnType::Quantity),
                 Column::new("amount", "Amount", ColumnType::Money),
                 Column::new("quotation_number", "Quotation", ColumnType::Text),
@@ -306,6 +307,7 @@ async fn calculation_rows(
                 Some(cells([
                     ("item", Some(fit.cost.name.clone().into())),
                     ("package", fit.package.map(Into::into)),
+                    ("sku", fit.cost.input.sku.clone().map(Into::into)),
                     ("quantity", fit.cost.input.quantity.as_ref().map(count)),
                     ("amount", fit.cost.input.amount.as_ref().map(amount)),
                     ("quotation_number", number.clone().map(Into::into)),

@@ -25,7 +25,7 @@ pub(crate) use document::{
     Heading, render as render_document, render_delivery_note, render_invoice,
 };
 pub(crate) use letterhead::Letterhead;
-pub(crate) use version::{OfferChanges, changes as offer_changes};
+pub(crate) use version::{OfferChanges, changes as offer_changes, keep_ids};
 
 /// A synthetic letterhead with a logo, for store tests.
 #[cfg(test)]

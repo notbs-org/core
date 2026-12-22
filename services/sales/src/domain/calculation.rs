@@ -86,7 +86,7 @@ pub(crate) struct CostInput {
     /// With an article: the cost of this bill of materials instead of the article's price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bom_revision: Option<String>,
-    /// Absent for other costs.
+    /// Absent for other costs, and as long as nobody knows it: the line is then a reminder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantity: Option<Quantity>,
     /// Overrides the cost per unit: the purchase price of material, the cost rate of labour.
@@ -95,7 +95,7 @@ pub(crate) struct CostInput {
     /// Overrides the charge rate of labour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charge_rate: Option<UnitPrice>,
-    /// The amount of other costs.
+    /// The amount of other costs; absent as long as nobody knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<Money>,
     /// Where an estimate comes from, for the colleagues.
@@ -172,7 +172,7 @@ impl CostInput {
                     && (!sold || valid_price(rate))
             })
         };
-        let quantity = self.quantity.as_ref().is_some_and(|quantity| {
+        let quantity = self.quantity.as_ref().is_none_or(|quantity| {
             quantity.value.is_positive()
                 && Decimal::new(MAX_QUANTITY, 0).is_ok_and(|max| quantity.value <= max)
                 && match self.kind {
@@ -196,7 +196,7 @@ impl CostInput {
                     && self.quantity.is_none()
                     && self.cost_rate.is_none()
                     && self.charge_rate.is_none()
-                    && self.amount.as_ref().is_some_and(|amount| {
+                    && self.amount.as_ref().is_none_or(|amount| {
                         amount.currency() == Currency::EUR && amount.minor_units() >= 0
                     })
             }
@@ -342,6 +342,8 @@ pub(crate) struct Package {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Missing {
+    /// No hours or amount of material yet: the price is too low.
+    Quantity,
     /// No purchase price or cost rate: there is no margin.
     Cost,
     /// No charge rate, or no price for material: the price is too low.
@@ -603,7 +605,9 @@ impl Calculation {
             .flat_map(|package| &package.costs)
             .chain(&shared)
             .filter_map(|line| {
+                let open = line.input.quantity.is_none() && line.input.kind != CostKind::Other;
                 let missing = match (&line.value, &line.cost) {
+                    _ if open => Missing::Quantity,
                     (None, _) => Missing::Price,
                     (_, None) => Missing::Cost,
                     _ => return None,
@@ -679,7 +683,7 @@ impl Calculation {
     /// Whether every package has a price to offer.
     pub(crate) fn offerable(&self) -> bool {
         !self.packages.is_empty()
-            && self.gaps.iter().all(|gap| gap.missing != Missing::Price)
+            && self.gaps.iter().all(|gap| gap.missing == Missing::Cost)
             && self
                 .packages
                 .iter()
@@ -1089,6 +1093,18 @@ pub(crate) mod tests {
         let without_price = source(Some("70"), None);
         assert_eq!(without_price.gaps[0].missing, Missing::Price);
         assert!(!without_price.offerable());
+        // A line somebody still has to fill in keeps the offer back, too.
+        let mut open = reference();
+        open.packages[0].costs[1].quantity = None;
+        open.packages[0].costs[1].cost_rate = None;
+        open.packages[0].costs[1].charge_rate = None;
+        assert!(open.valid());
+        let open = Calculation::new(&open, &HashMap::new()).unwrap();
+        assert_eq!(
+            (open.gaps.len(), open.gaps[0].missing),
+            (1, Missing::Quantity)
+        );
+        assert!(open.figures.margin.is_none() && !open.offerable());
     }
 
     #[test]

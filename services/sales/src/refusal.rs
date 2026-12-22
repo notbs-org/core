@@ -237,7 +237,7 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/quotations/{id}/calculation/recalculate", CONFLICT, "sales-calculation-changed", "Calculation not saved", CALCULATION_CHANGED),
     ("POST", "/v1/sales/quotations/{id}/calculation/offer", CONFLICT, "sales-calculation-changed", "Offer not written", CALCULATION_CHANGED),
     ("POST", "/v1/sales/quotations/{id}/calculation/offer", INVALID, "sales-calculation-incomplete", "Calculation incomplete",
-     "Every package needs a price before the offer can be written. Enter the missing charge rates and purchase prices."),
+     "Every package needs a price before the offer can be written. Enter the missing quantities, charge rates and purchase prices."),
     ("POST", "/v1/sales/quotations/{id}/calculation/copy", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
      "This quotation ID already belongs to another quotation. Copy the calculation with a new ID."),
     ("POST", "/v1/sales/quotations/{id}/calculation/copy", INVALID, "sales-quotation-lines", "Customer cannot be quoted",
