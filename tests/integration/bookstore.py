@@ -68,8 +68,9 @@ def load_company():
     def run():
         result = subprocess.run(
             [sys.executable, str(SEED), "--base-url", MASTER_DATA, "--inventory-url", INVENTORY,
-             "--sales-url", SALES, "--procurement-url", PROCUREMENT, "--tenant", BOOKSTORE_TENANT,
-             "--organization", ORGANIZATION, "--profile", "bookstore", "--into-empty-company", "--json"],
+             "--sales-url", SALES, "--procurement-url", PROCUREMENT,
+             "--manufacturing-url", MANUFACTURING, "--tenant", BOOKSTORE_TENANT, "--organization", ORGANIZATION,
+             "--profile", "bookstore", "--into-empty-company", "--json"],
             env={**os.environ, "NABS_SEED_TOKEN": bearer}, capture_output=True, text=True, timeout=600,
             check=False)
         assert result.returncode == 0, result.stderr[-3000:]
@@ -196,7 +197,9 @@ def move(sku, source, target, pieces, ids):
 
 def nothing_of_manufacturing(skus):
     status, _, settings = back_room(MANUFACTURING, "/v1/manufacturing/settings")
+    # The seed switched it off; without that a company that never chose keeps manufacturing in view.
     assert status == 200 and settings["assembly"] is False and not settings["released_boms"], settings
+    assert settings["revision"] == 1, settings
     status, _, answer = back_room(MANUFACTURING, f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': ','.join(skus)})}")
     assert status == 200 and not any(item["assemblable"] for item in answer["items"]), answer
 

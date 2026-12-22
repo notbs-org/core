@@ -19,7 +19,7 @@ six customers, eight books, four stationery articles and a gift card, all of the
 belong to the class "Buch" with ISBN, author and publisher; stationery to "Schreibwaren" with colour
 and brand; the gift card to no class. The one warehouse ("Laden") has five shelves (sales floor and
 back room) and the opening stock lies on them. Every article has a minimum stock; a few are below it.
-One customer's order waits at the counter. Own assembly stays off.
+One customer's order waits at the counter. With `--manufacturing-url` own assembly is switched off.
 
 With Sales, Inventory and Procurement as well, a short history through the same helpers as the machine
 builders' (`demo_history.py`):

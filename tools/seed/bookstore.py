@@ -4,7 +4,7 @@ machines: books and pens are ordinary articles of the kind `goods`; ISBN, author
 attributes of the article class "Buch", colour and brand those of "Schreibwaren"; a gift card has
 none. The shop's one warehouse has shelves (the locations of its layout), and most of the opening
 stock lies on them. A wholesaler supplies books and stationery; below its minimum stock an article
-is proposed for reordering. Own assembly stays off, so nothing of manufacturing shows.
+is proposed for reordering. Own assembly is switched off, so nothing of manufacturing shows.
 
 With Sales, Inventory and Procurement the shop also gets a short history (`Bookstore.history`), through
 the same public APIs and helpers as the machine builders' (demo_history.py): orders handed over from the
@@ -370,10 +370,20 @@ class Bookstore:
             self.procurement.call("POST", f"{path}/payment", {
                 "expected_revision": invoice["revision"], "paid_on": history.day(0)})
 
+    def no_assembly(self):
+        """Switched off by hand, as a trader would: only then the Workspace hides manufacturing."""
+        if "manufacturing" not in self.clients:
+            return
+        path = "/v1/manufacturing/settings"
+        _, saved = self.clients["manufacturing"].call("GET", path)
+        if saved["revision"] == 0:
+            self.clients["manufacturing"].call("PUT", path, {"expected_revision": 0, "assembly": False})
+
     def run(self, data, warehouse):
         for item in data["articles"]:
             self.set_commercial(item)
         self.classes()
+        self.no_assembly()
         if self.inventory is not None and warehouse:
             shelves = self.shelves(warehouse)
             self.shelve(warehouse, shelves)
