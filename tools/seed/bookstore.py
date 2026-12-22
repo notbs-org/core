@@ -314,6 +314,9 @@ class Bookstore:
         history.quotation("offer", customer, [{"sku": sku, "quantity": each(pieces)}
                                               for sku, pieces in lines.items()], valid_days=14)
         history.count("quotations_open")
+        from demo_functions import Functions
+        Functions(history, PROFILE, ("K-10003", "K-10005", "K-10002", "K-10004"),
+                  ("BUCH-1001", "BUCH-1005", "BUCH-1003"), WHOLESALER).run()
         self.counts.update(history.counts)
 
     def hand_over(self, history, order, key, taken, shelves):

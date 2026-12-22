@@ -1,0 +1,380 @@
+"""Something to try for every newer function, in each demo company, through the public APIs.
+
+An article bought in cartons of twelve, a flat-rate service, sales texts, quotations with formatted
+line texts and a free line, an order without a quotation, files waiting in the document inbox, kanban
+points in every state, look-alike articles and partners, a machine with only a draft bill of materials,
+and a calculation in each status with its own margin, one of them without a customer. demo_history.py runs this for the machine builders,
+bookstore.py for the shop. Everything is invented and the same on every run; dates count from today.
+"""
+from datetime import datetime, timedelta, timezone
+
+# Calculations: status → subject and packages (title, material in EUR, hours of the first and the
+# second service).
+TEXTS = {
+    "de": {
+        "carton": ("PRT-3906", "Fettkartusche 400 g", "5.4", "8.9"),
+        "flat": ("SRV-5004", "Anfahrtspauschale", "120", "180"),
+        "flat_text": "An- und Abreise eines Monteurs bis 150 km, **einschließlich Fahrzeug**.",
+        "goods_text": "**Komplett montiert und geprüft.**\n\n- Aufstellung und Abnahme bei Ihnen\n"
+                      "- Betriebsanleitung und CE-Erklärung\n- 24 Monate Gewährleistung",
+        "line_text": "*Lieferung frei Haus.* Enthalten sind:\n\n- Aufbau und Verdrahtung\n- Abnahme mit Ihren Teilen",
+        "offer": ("Prüfzelle mit Anpassung", "Anpassung an Ihre Fördertechnik", "2400",
+                  "Wir passen Höhe und Übergabe an:\n\n1. Aufmaß vor Ort\n2. Übergabeblech nach Maß\n3. Probelauf"),
+        "draft": ("Ersatzteile und Wartung", "Wartung nach Aufwand", "650",
+                  "Einmal im Jahr: **Sichtprüfung, Schmierung, Protokoll.**"),
+        "inbox": (("Anfrage Falkenmuster Anlagenbau GmbH", "anfrage-falkenmuster.pdf",
+                   ["Falkenmuster Anlagenbau GmbH", "Musterallee 8", "12345 Beispielstadt",
+                    "Bitte senden Sie uns ein Angebot für folgende Teile:", "4 x {first}", "2 x {second}",
+                    "Synthetisches Demo-Dokument"]),
+                  ("Preisliste Schmierstoffe", "preisliste-schmierstoffe.pdf",
+                   ["Fettkartusche 400 g, Karton mit 12 Stück", "Preise je Karton, gültig bis Jahresende",
+                    "Synthetisches Demo-Dokument"]),
+                  ("Lieferschein ohne Bestellnummer", "lieferschein-unklar.pdf",
+                   ["Zwei Pakete, angenommen vom Lager", "Bestellnummer fehlt, bitte zuordnen",
+                    "Synthetisches Demo-Dokument"])),
+        "places": (("MP-01", "Montageplatz 1"), ("MP-02", "Montageplatz 2")),
+        "kanban": (("PRT-3907", "Sechskantmutter M8, verzinkt", "0.04", "0.09"),
+                   ("PRT-3908", "Kabelbinder 200 mm, schwarz", "0.03", "0.07"),
+                   ("PRT-3909", "Aderendhülse 1,5 mm² mit Kragen", "0.02", "0.05")),
+        "opening": "Anfangsbestand",
+        "drafted": "Etikettierstation ES 20",
+        "material": "Material für {package}",
+        "calculations": {
+            "offered": ("Teilezuführung für eine Presse",
+                        [("Zuführung", "5200", 40, 16), ("Steuerung", "2900", 36, 20)]),
+            "accepted": ("Umbau einer Verpackungslinie",
+                         [("Umbau", "8800", 90, 24), ("Neue Greifer", "3100", 28, 8)]),
+            "declined": ("Schutzhaube mit Absaugung", [("Schutzhaube", "4600", 30, 6)]),
+            "expired": ("Nachrüstung Bildverarbeitung", [("Kamera und Halter", "7400", 20, 30)]),
+            "in_work": ("Palettierer, Richtpreis nach Stückliste", [("Palettierer", "MCH-1902/A", 60, 24)]),
+        },
+    },
+    "en": {
+        "carton": ("PRT-3906", "Grease cartridge 400 g", "5.4", "8.9"),
+        "flat": ("SRV-5004", "Travel flat rate", "120", "180"),
+        "flat_text": "Travel of one fitter up to 150 km, **including the vehicle**.",
+        "goods_text": "**Assembled and tested.**\n\n- Set up and accepted at your site\n"
+                      "- Operating manual and CE declaration\n- 24 months warranty",
+        "line_text": "*Delivered free of charge.* It includes:\n\n- Assembly and wiring\n- Acceptance with your parts",
+        "offer": ("Test cell with adaptation", "Adaptation to your conveyors", "2400",
+                  "We adapt height and transfer:\n\n1. Measuring on site\n2. Transfer plate made to measure\n"
+                  "3. Trial run"),
+        "draft": ("Spare parts and maintenance", "Maintenance by effort", "650",
+                  "Once a year: **visual check, lubrication, report.**"),
+        "inbox": (("Inquiry Falconsample Plants Ltd", "inquiry-falconsample.pdf",
+                   ["Falconsample Plants Ltd", "Sample Road 8", "12345 Exampletown",
+                    "Please send us a quotation for these parts:", "4 x {first}", "2 x {second}",
+                    "Synthetic demo document"]),
+                  ("Price list lubricants", "price-list-lubricants.pdf",
+                   ["Grease cartridge 400 g, carton of 12", "Prices per carton, valid until the end of the year",
+                    "Synthetic demo document"]),
+                  ("Delivery note without order number", "delivery-note-unclear.pdf",
+                   ["Two parcels, accepted by the warehouse", "Order number missing, please assign",
+                    "Synthetic demo document"])),
+        "places": (("MP-01", "Assembly station 1"), ("MP-02", "Assembly station 2")),
+        "kanban": (("PRT-3907", "Hexagon nut M8, galvanized", "0.04", "0.09"),
+                   ("PRT-3908", "Cable tie 200 mm, black", "0.03", "0.07"),
+                   ("PRT-3909", "Wire ferrule 1.5 mm² with collar", "0.02", "0.05")),
+        "opening": "Opening stock",
+        "drafted": "Labelling station LS 20",
+        "material": "Material for {package}",
+        "calculations": {
+            "offered": ("Part feeder for a press", [("Feeder", "5200", 40, 16), ("Controls", "2900", 36, 20)]),
+            "accepted": ("Conversion of a packaging line",
+                         [("Conversion", "8800", 90, 24), ("New grippers", "3100", 28, 8)]),
+            "declined": ("Safety hood with extraction", [("Safety hood", "4600", 30, 6)]),
+            "expired": ("Vision retrofit", [("Camera and bracket", "7400", 20, 30)]),
+            "in_work": ("Palletizer, guide price from the BOM", [("Palletizer", "MCH-1902/A", 60, 24)]),
+        },
+    },
+    "bookstore": {
+        "carton": ("SW-2003", None, None, None),
+        "flat": ("DL-4001", "Geschenkverpackung", "0.8", "2.5"),
+        "flat_text": "Papier nach Wahl, **Schleife und Grußkarte** inbegriffen.",
+        "goods_text": "**Neu im Programm.** Ein ruhiger Roman über einen Hafen im Winter.\n\n"
+                      "- Gebunden, mit Lesebändchen\n- Auf Wunsch signiert",
+        "line_text": "*Auf Wunsch als Geschenk verpackt.*",
+        "offer": ("Büchertisch für das Schulfest", "Büchertisch mit Betreuung", "90",
+                  "Wir bringen den Tisch mit:\n\n1. Aufbau ab 13 Uhr\n2. Beratung und Verkauf\n3. Abbau"),
+        "draft": ("Lesekreis im Frühjahr", "Raum für den Leseabend", "45", "Zwei Stunden, **mit Getränken**."),
+        "inbox": (("Anfrage Grundschule am Musterbach gGmbH", "anfrage-grundschule.pdf",
+                   ["Grundschule am Musterbach gGmbH", "Bachweg 5", "79100 Freiburg",
+                    "Bitte senden Sie uns ein Angebot für folgende Artikel:", "20 x {first}", "10 x {second}",
+                    "Synthetisches Demo-Dokument"]),
+                  ("Verlagsvorschau Frühjahr", "verlagsvorschau.pdf",
+                   ["Neuerscheinungen im Frühjahr", "Synthetisches Demo-Dokument"])),
+        "places": (("VR-PACKTISCH", "Verkaufsraum · Packtisch"),),
+        "kanban": (("SW-2101", "Papiertragetasche, mittel", "0.18", "0.4"),
+                   ("SW-2102", "Geschenkband, Rolle 10 m", "0.95", "2.2")),
+        "opening": "Anfangsbestand",
+        "material": "Bücher und Material für {package}",
+        "calculations": {
+            "offered": ("Büchertisch Stadtfest", [("Stand und Betreuung", "180", None, None)]),
+            "accepted": ("Lesung mit Bewirtung", [("Abend", "320", None, None)]),
+            "declined": ("Bücherkisten für Schulen", [("Zehn Kisten", "640", None, None)]),
+            "expired": ("Adventskalender mit Büchern", [("Kalender", "410", None, None)]),
+            "in_work": ("Lesereihe im Sommer, erste Schätzung", [("Vier Abende", "900", None, None)]),
+        },
+    },
+}
+# Material markup and reserve in percent, so every calculation has its own margin.
+MARKUPS = {"offered": ("18", "5"), "accepted": ("30", "5"), "declined": ("8", "0"), "expired": ("12", "3"),
+           "in_work": ("25", "10")}
+# Kanban keeps its containers by material revision.
+REVISION = "A"
+CARTON, FLAT = "CASE", "LS"
+
+
+def each(value):
+    return {"value": str(value), "unit": "EA"}
+
+
+def eur(amount, unit="EA"):
+    return {"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": unit}}
+
+
+class Functions:
+    """`history` is the company's demo_history.History, `customers` four of its EUR customers, `goods`
+    the main article and two articles in stock, `services` two services sold by the hour."""
+
+    def __init__(self, history, company, customers, goods, supplier, services=()):
+        self.history, self.text, self.shop = history, TEXTS[company], company == "bookstore"
+        self.master, self.sales, self.inventory = history.master, history.sales, history.inventory
+        self.customers = [history.ids[code] for code in customers]
+        self.original, self.goods, self.services = customers[0], goods, services
+        self.supplier = history.ids[supplier]
+        self.warehouse = self.inventory.call("GET", "/v1/inventory/warehouses?limit=1")[1]["rows"][0]["id"]
+        self.path = f"/v1/inventory/warehouses/{self.warehouse}"
+
+    def uuid(self, kind, key):
+        return self.history.uuid(f"function-{kind}", key)
+
+    def count(self, key, by=1):
+        self.history.count(key, by)
+
+    # -- articles --------------------------------------------------------------------------------
+    def article(self, sku, name):
+        self.master.call("POST", "/v1/articles:register", {"sku": sku, "name": name}, expect=(201, 409))
+        return self.history.article(sku)
+
+    def commercial(self, sku, name, kind, purchase, sales, **facts):
+        article = self.article(sku, name)
+        self.master.call("POST", f"/v1/articles/{article['id']}/set-commercial", {
+            "expected_revision": article["revision"], "kind": kind, "purchase_price": purchase,
+            "sales_price": sales, **facts})
+
+    def flat_rate(self):
+        """A service sold as a flat rate instead of by the hour."""
+        self.master.call("POST", "/v1/units:register", {"code": FLAT}, expect=(201, 409))
+        sku, name, cost, sales = self.text["flat"]
+        article = self.article(sku, name)
+        self.master.call("POST", f"/v1/articles/{article['id']}/unit-roles", {
+            "expected_revision": 0, "stock": {"unit": FLAT, "increment": "1"}}, expect=(201,))
+        self.commercial(sku, name, "service", eur(cost, FLAT), eur(sales, FLAT))
+        self.count("flat_rate_services")
+
+    def cartons(self):
+        """Kept and sold by the piece, bought in cartons: 1 carton is 12 pieces. The article is below
+        its minimum stock, so the reorder proposal shows whole cartons."""
+        self.master.call("POST", "/v1/units:register", {"code": CARTON}, expect=(201, 409))
+        sku, name, cost, sales = self.text["carton"]
+        if name:
+            self.commercial(sku, name, "bought_in_part", eur(cost), eur(sales), minimum_stock=each(24),
+                            preferred_supplier={"partner_id": self.supplier, "lead_time_days": 4})
+            self.stock([(sku, 5, "")])
+        roles = f"/v1/articles/{self.history.article(sku)['id']}"
+        _, rule = self.master.call("POST", f"{roles}/purchase-pack-rule", {
+            "expected_revision": 0, "purchase_unit": CARTON, "purchase_scale": 0,
+            "stock_per_purchase": {"unit": "EA", "value": "12"}, "stock_scale": 0}, expect=(201,))
+        self.master.call("POST", f"{roles}/unit-roles", {
+            "expected_revision": 0, "stock": {"unit": "EA", "increment": "1"},
+            "purchase": {"pack_rule_revision": rule["revision"], "increment": "1"}}, expect=(201,))
+        self.count("articles_in_cartons")
+
+    def sales_texts(self):
+        for sku, text in ((self.goods[0], self.text["goods_text"]), (self.text["flat"][0], self.text["flat_text"])):
+            article = self.history.article(sku)
+            self.master.call("PUT", f"/v1/articles/{article['id']}/sales-text",
+                             {"expected_revision": article["revision"], "text": text})
+            self.count("sales_texts")
+
+    def look_alikes(self):
+        """An article and a customer entered twice, the second time in capitals."""
+        shouted = lambda name: "".join(letter if letter == "ß" else letter.upper() for letter in name)
+        article = self.history.articles[self.goods[1]]
+        self.commercial(f"{self.goods[1]}-2", shouted(article["name"]), article["kind"],
+                        article["purchase_price"], article["sales_price"])
+        partner = next(p for p in self.history.data["partners"] if p["code"] == self.original)
+        self.master.call("POST", "/v1/partners:register", {
+            "code": f"{partner['code']}-2", "name": shouted(partner["name"]), "roles": ["customer"],
+            "profile": partner["profile"]}, expect=(201,))
+        self.count("look_alikes", 2)
+
+    # -- warehouse -------------------------------------------------------------------------------
+    def stock(self, rows):
+        """(SKU, pieces, material revision or "") as opening stock."""
+        lines = ["sku,quantity,product_revision,reason",
+                 *(f"{sku},{quantity},{revision},{self.text['opening']}" for sku, quantity, revision in rows)]
+        _, checked = self.inventory.call("POST", "/v1/inventory/stock-imports", "\n".join(lines).encode() + b"\n",
+                                         expect=(201,), content_type="text/csv")
+        self.inventory.call("POST", f"/v1/inventory/stock-imports/{checked['id']}/apply")
+
+    def kanban(self):
+        """Containers refilled from the shelf: one refilled, one reported empty; at the machine
+        builders also one reported empty at a point that is switched off, and one still full."""
+        parts = self.text["kanban"]
+        for sku, name, cost, sales in parts:
+            self.commercial(sku, name, "goods" if self.shop else "bought_in_part", eur(cost), eur(sales),
+                            preferred_supplier={"partner_id": self.supplier, "lead_time_days": 5})
+        self.stock([(sku, 600, REVISION) for sku, *_ in parts])
+        _, page = self.inventory.call("GET", f"{self.path}/locations?limit=50")
+        revision, bins = page["warehouse_revision"], {row["code"]: row["id"] for row in page["rows"]}
+        for code, name in self.text["places"]:
+            _, place = self.inventory.call("POST", f"{self.path}/locations", {
+                "expected_revision": revision, "code": code, "name": name,
+                **({"parent_id": bins["GENERAL"]} if self.shop and "GENERAL" in bins else {})}, expect=(201,))
+            revision, bins[code] = place["warehouse_revision"], place["id"]
+        shelf = bins["LAGER" if self.shop else "B-01"]
+        for sku, *_ in parts:
+            self.inventory.call("POST", f"{self.path}/stock-placements", {
+                "movement_id": self.uuid("placement", sku), "location_id": shelf, "expected_revision": revision,
+                "sku": sku, "revision": REVISION, "direction": "put_away", "quantity": "400"}, expect=(201,))
+
+        def snapshot(sku, location):
+            query = f"location_id={location}&sku={sku}&revision={REVISION}"
+            _, found = self.inventory.call("GET", f"{self.path}/stock?{query}")
+            return found.get("count_snapshot") or {"warehouse_revision": revision, "stock_revision": 0}
+        places = [bins[code] for code, _ in self.text["places"]]
+        for index, state in enumerate(("refilled", "empty") if self.shop else ("refilled", "empty", "paused", "full")):
+            sku, place = parts[index % len(parts)][0], places[index // 2 % len(places)]
+            point, request = self.uuid("kanban-point", state), self.uuid("kanban-request", state)
+            terms = {"source": {"warehouse_id": self.warehouse, "location_id": shelf},
+                     "destination": {"warehouse_id": self.warehouse, "location_id": place},
+                     "sku": sku, "revision": REVISION, "unit": "EA", "container_quantity": "100"}
+            path = f"/v1/inventory/kanban/replenishment-points/{point}"
+            self.inventory.call("PUT", path, {"expected_revision": 0, "active": True, "terms": terms}, expect=(201,))
+            self.count("kanban_points")
+            if state != "full":
+                self.inventory.call("POST", "/v1/inventory/kanban/requests", {
+                    "request_id": request, "point_id": point, "expected_point_revision": 1}, expect=(201,))
+            if state == "refilled":
+                self.inventory.call("PUT", f"/v1/inventory/kanban/requests/{request}/fulfillment", {
+                    "source_snapshot": snapshot(sku, shelf), "destination_snapshot": snapshot(sku, place)},
+                    expect=(201,))
+            if state == "paused":
+                self.inventory.call("PUT", path, {"expected_revision": 1, "active": False, "terms": terms})
+
+    # -- sales -----------------------------------------------------------------------------------
+    def issue(self, quotation_id, revision, valid):
+        until = datetime.now(timezone.utc) + valid
+        return self.sales.call("POST", f"/v1/sales/quotations/{quotation_id}/issue",
+                               {"expected_revision": revision, "valid_until": until.isoformat()})[1]
+
+    def quotations(self):
+        """An issued quotation and a draft, each with formatted texts and a line without an article."""
+        flat = {"value": "1", "unit": FLAT}
+        for key, customer, sku in (("offer", self.customers[1], self.goods[0]),
+                                   ("draft", self.customers[2], self.goods[2])):
+            subject, title, amount, text = self.text[key]
+            _, draft = self.sales.call("POST", "/v1/sales/quotations", {"id": self.uuid("quotation", key), "offer": {
+                "customer_id": customer, "subject": subject, "lines": [
+                    {"sku": sku, "quantity": each(1), "text": self.text["line_text"]},
+                    {"title": title, "quantity": flat, "unit_price": eur(amount, FLAT), "text": text},
+                    {"sku": self.text["flat"][0], "quantity": flat, "text": self.text["flat_text"]}]}}, expect=(201,))
+            if key == "offer":
+                self.issue(draft["id"], draft["revision"], timedelta(days=28))
+                self.count("quotations_open")
+            self.count("quotations")
+            self.count("quotations_with_free_lines")
+
+    def direct_order(self):
+        """Ordered by phone: goods from the shelf and a flat rate still to do, without a quotation."""
+        order_id = self.uuid("order", "direct")
+        _, order = self.sales.call("POST", "/v1/sales/orders", {"id": order_id, "offer": {
+            "customer_id": self.customers[3], "delivery_date": self.history.day(5), "lines": [
+                {"sku": self.goods[1], "quantity": each(1)},
+                {"sku": self.text["flat"][0], "quantity": {"value": "1", "unit": FLAT}}]}}, expect=(201,))
+        self.sales.call("POST", f"/v1/sales/orders/{order_id}/confirmation", {
+            "command_id": self.uuid("confirmation", "direct"), "expected_revision": order["revision"]})
+        self.count("orders_without_quotation")
+
+    def costs(self, key, title, material, hours):
+        cost = lambda name, **facts: {"id": self.uuid("cost", f"{key}-{title}-{name}"), **facts}
+        if "/" in material:
+            sku, bom = material.split("/")
+            found = [cost("bom", kind="material", sku=sku, bom_revision=bom, quantity=each(1))]
+        else:
+            found = [cost("material", kind="material", title=self.text["material"].format(package=title),
+                          quantity=each(1), cost_rate=eur(material))]
+        return found + [cost(sku, kind="labour", sku=sku, quantity={"value": str(value), "unit": "H"})
+                        for sku, value in zip(self.services, hours) if value]
+
+    def calculations(self):
+        """One calculation in each status; the one in work has no customer yet."""
+        for index, (key, (subject, packages)) in enumerate(self.text["calculations"].items()):
+            if any("/" in material for _, material, *_ in packages) and self.history.manufacturing is None:
+                continue
+            markup, reserve = MARKUPS[key]
+            quotation_id = self.uuid("calculation", key)
+            path = f"/v1/sales/quotations/{quotation_id}"
+            _, quotation = self.sales.call("POST", "/v1/sales/calculations", {
+                "quotation_id": quotation_id, "subject": subject,
+                **({} if key == "in_work" else {"customer_id": self.customers[index % len(self.customers)]}),
+                "calculation": {
+                    "settings": {"material_markup_percent": markup, "reserve_percent": reserve,
+                                 "rounding_step": {"amount": "10.00", "currency": "EUR"}},
+                    "packages": [{"id": self.uuid("package", f"{key}-{title}"), "title": title,
+                                  "costs": self.costs(key, title, material, hours)}
+                                 for title, material, *hours in packages]}}, expect=(201,))
+            self.count("calculations")
+            if key == "in_work":
+                continue
+            _, saved = self.sales.call("GET", f"{path}/calculation")
+            _, offered = self.sales.call("POST", f"{path}/calculation/offer", {
+                "expected_revision": saved["revision"], "expected_quotation_revision": quotation["revision"]})
+            if key == "offered":
+                continue
+            # Nothing can be back-dated: the offer a customer let pass was valid for seconds only.
+            issued = self.issue(quotation_id, offered["revision"],
+                                timedelta(seconds=3) if key == "expired" else timedelta(days=21))
+            self.count("quotations")
+            if key != "expired":
+                self.sales.call("POST", f"{path}/{'accept' if key == 'accepted' else 'decline'}",
+                                {"expected_revision": issued["revision"]})
+
+    # -- bills of materials ----------------------------------------------------------------------
+    def drafted_machine(self):
+        """A machine that has only a draft bill of materials: just the people who edit them see it."""
+        part = self.history.article(self.goods[2])
+        self.history.manufacturing.call("POST", "/v1/manufacturing/boms:import", {
+            "sku": "MCH-1950", "name": self.text["drafted"], "revision": "A", "components": [
+                {"sku": "BG-4003", "name": self.history.article("BG-4003")["name"], "revision": "A",
+                 "quantity": "1", "unit": "EA"},
+                {"sku": part["sku"], "name": part["name"], "quantity": "2", "unit": "EA"}]}, expect=(201,))
+        self.count("machines_only_drafted")
+
+    # -- documents -------------------------------------------------------------------------------
+    def inbox(self):
+        """Files nobody filed yet; the inquiry comes from a company that is no customer."""
+        from demo_history import pdf
+        for index, (title, name, lines) in enumerate(self.text["inbox"]):
+            lines = [line.format(first=self.goods[1], second=self.goods[2]) for line in lines]
+            self.history.upload(f"inbox-{index}", title, name, pdf(lines[0], lines[1:]), [])
+            self.count("documents_in_inbox")
+
+    def run(self):
+        offer = f"/v1/sales/quotations/{self.uuid('quotation', 'offer')}"
+        if self.sales.call("GET", offer, expect=(200, 404))[0] == 200:
+            return
+        steps = [self.flat_rate, self.sales_texts, self.quotations, self.direct_order, self.calculations,
+                 self.cartons, self.look_alikes, self.kanban]
+        if self.history.documents is not None:
+            steps.append(self.inbox)
+        if self.history.manufacturing is not None and not self.shop:
+            steps.append(self.drafted_machine)
+        # Each is an extra: an owner that refuses one leaves the others standing.
+        for step in steps:
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - reported in the summary
+                self.history.counts[f"{step.__name__}_error"] = str(error)[:300]

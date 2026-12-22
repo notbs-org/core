@@ -976,6 +976,13 @@ class History:
                         [{"kind": "article", "id": article["id"]}, {"kind": "sales-order", "id": order["id"]}])
             self.count("documents_linked_to_orders")
 
+    def functions(self, roles):
+        """Something to try for each newer function (demo_functions.py)."""
+        from demo_functions import Functions
+        Functions(self, self.language, roles["customers"][2:6],
+                  (roles["machines"][0], roles["order_spares"][3], roles["order_parts"][2]),
+                  roles["machine_supplier"], roles["services"][:2]).run()
+
     # -- all -------------------------------------------------------------------------------------
     def marker(self):
         return self.uuid("order", "invoiced")
@@ -1024,7 +1031,8 @@ class History:
         for name, step in (("projects", lambda: self.projects(roles)),
                            ("supplier_invoices", self.supplier_invoices),
                            ("stock_count", lambda: self.stock_count(roles["minimum_above"][0])),
-                           ("exports", self.exports)):
+                           ("exports", self.exports),
+                           ("functions", lambda: self.functions(roles))):
             try:
                 step()
             except Exception as error:  # noqa: BLE001 - reported in the summary
