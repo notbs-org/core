@@ -94,25 +94,76 @@ def second_warehouse():
     return row["id"]
 
 
-def set_aside(company):
-    """Older releases put purchase orders of a company without a warehouse aside. The worker
-    applies them when it starts."""
-    eventually(lambda: expected_in_inventory(company), f"{company.name} issued purchase order in Inventory")
+def inventory_db(code):
+    return mongo_eval(COMPOSE, f"""const d = db.getSiblingDB("inventory");
+        const scope = {{tenantId: "{SECOND.tenant}", organizationId: "{ORGANIZATION}"}};
+        {code}""")
+
+
+def issued_event(company):
+    """The company's last issued purchase order as JetStream keeps it: its sequence and message ID."""
     subject = f"v1.business.{company.tenant}.procurement.event.purchase-order.issued.v1"
     message = js_query("MSG.GET", {"last_by_subj": subject})["message"]
     event = json.loads(base64.b64decode(message["data"]))
     assert event["payload"]["purchaseOrderId"] == company.purchase_order, event
-    place = json.dumps({"_id": f"NABS_BUSINESS_EVENTS_V1:{message['seq']}"})
-    mongo_eval(COMPOSE, f"""const d = db.getSiblingDB("inventory");
-        d.purchase_order_receipts.deleteOne({{"_id.purchaseOrderId": "{company.purchase_order}"}});
-        d.purchase_order_inbox.deleteOne({{"_id.messageId": "{event['messageId']}"}});
-        d.purchase_order_quarantine.insertOne({{...{place}, reason: "invalid-or-forbidden-envelope"}});
+    return {"order": company.purchase_order, "message": event["messageId"],
+            "place": f"NABS_BUSINESS_EVENTS_V1:{message['seq']}"}
+
+
+def record_of(event):
+    """What Inventory keeps of a purchase order, and how often it applied its issue."""
+    return inventory_db(f"""const row = d.purchase_order_receipts.findOne(
+            {{_id: {{...scope, purchaseOrderId: "{event['order']}"}}}});
+        print(JSON.stringify({{state: row?.state, lines: row?.lines?.length,
+            applied: d.purchase_order_inbox.countDocuments({{"_id.messageId": "{event['message']}"}}),
+            aside: d.purchase_order_quarantine.countDocuments({{_id: "{event['place']}"}})}}));""")
+
+
+def recovered_after_update(company):
+    """Older releases put the purchase orders of a company without a warehouse aside. A person then
+    created the warehouse, cancelled the lost order and issued a replacement, or left it as it was.
+    The worker applies what was put aside when it starts: once, and nothing cancelled comes back."""
+    eventually(lambda: expected_in_inventory(company), f"{company.name} issued purchase order in Inventory")
+    lost = issued_event(company)
+    path = f"/v1/procurement/order-purchase-orders/{company.purchase_order}"
+    revision = company.get(PROCUREMENT, path, BUYER)["revision"]
+    status, _, cancelled = company.call(PROCUREMENT, f"{path}/cancellation", command(
+        expected_revision=revision, reason="Never arrived in goods receipt"))
+    assert status == 200 and cancelled["state"] == "cancelled", (status, cancelled)
+    eventually(lambda: record_of(lost)["state"] == "cancelled", "cancellation in Inventory")
+    purchase(company)  # The replacement.
+    assert company.purchase_order != lost["order"]
+    eventually(lambda: expected_in_inventory(company), f"{company.name} replacement in Inventory")
+    waiting = issued_event(company)
+    # As the older release left it: the cancellation kept a record without lines, the replacement
+    # of a second lost order would have none at all.
+    aside = f"""for (const [order, message, place] of {json.dumps(
+        [[event['order'], event['message'], event['place']] for event in (lost, waiting)])}) {{
+            d.purchase_order_inbox.deleteOne({{"_id.messageId": message}});
+            d.purchase_order_quarantine.insertOne({{_id: place, reason: "invalid-or-forbidden-envelope"}});
+        }}"""
+    inventory_db(aside + f"""
+        d.purchase_order_receipts.updateOne({{_id: {{...scope, purchaseOrderId: "{lost['order']}"}}}},
+            {{$set: {{lines: []}}}});
+        d.purchase_order_receipts.deleteOne({{_id: {{...scope, purchaseOrderId: "{waiting['order']}"}}}});
         print(1);""")
     assert not expected_in_inventory(company)
-    subprocess.run([*COMPOSE, "restart", "inventory-purchase-worker"], check=True, timeout=60)
-    eventually(lambda: expected_in_inventory(company), f"{company.name} purchase order from the quarantine")
-    left = f"print(db.getSiblingDB('inventory').purchase_order_quarantine.countDocuments({place}))"
-    eventually(lambda: mongo_eval(COMPOSE, left) == 0, "empty quarantine")
+
+    def restarted():
+        subprocess.run([*COMPOSE, "restart", "inventory-purchase-worker"], check=True, timeout=60)
+        eventually(lambda: not record_of(lost)["aside"] and not record_of(waiting)["aside"], "empty quarantine")
+        assert record_of(lost) == {"state": "cancelled", "lines": 0, "applied": 1, "aside": 0}, record_of(lost)
+        assert record_of(waiting) == {"state": "open", "lines": 1, "applied": 1, "aside": 0}, record_of(waiting)
+        body = company.get(INVENTORY, f"/v1/inventory/purchase-orders/{waiting['order']}/receipts", RECEIVER)
+        assert body["state"] == "open" and body["receipts"] == [], body
+        company.get(INVENTORY, f"/v1/inventory/purchase-orders/{lost['order']}/receipts", RECEIVER, 404)
+
+    restarted()
+    # The worker stopped before it cleared the quarantine: the same events come once more.
+    inventory_db(f"""d.purchase_order_quarantine.insertMany({json.dumps(
+        [{'_id': event['place'], 'reason': 'invalid-or-forbidden-envelope'} for event in (lost, waiting)])});
+        print(1);""")
+    restarted()
 
 
 def order(company):
@@ -291,7 +342,7 @@ def main():
         for company in COMPANIES:
             step(company)
         if step is purchase:
-            set_aside(SECOND)
+            recovered_after_update(SECOND)
     for company in COMPANIES:
         eventually(lambda: shipped(company), f"{company.name} shipment in Sales")
     assert FIRST.order != SECOND.order and FIRST.purchase_order != SECOND.purchase_order
