@@ -522,8 +522,10 @@ async fn handle(
     let Some(fact) = permitted((tenant, organization), &event) else {
         return FOREIGN;
     };
-    let Ok(warehouse) = warehouses.ensure(db, tenant, organization).await else {
-        return Step::Retry;
+    let warehouse = match warehouses.for_event(db, tenant, organization).await {
+        Ok(Some(warehouse)) => warehouse,
+        Ok(None) => return FOREIGN,
+        Err(_) => return Step::Retry,
     };
     match sales_order::apply(db, warehouse, &fact).await {
         Ok(_) => Step::Done,

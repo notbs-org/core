@@ -16,13 +16,13 @@ import sys
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from delivery import eventually
+from delivery import broker_probe, eventually
 from identity_fixture import ORGANIZATION, SECOND_TENANT, TENANT, second_tenant, token
 from machine_builder import MACHINE, SEED, command, each, pick, seed_master_data
 from order_purchasing import INVENTORY, PROCUREMENT, call
 from sales_confirmation import js_query
 from sales_drafts import ORDERS, ORIGIN as SALES
-from smoke import base as MASTER_DATA, mongo_eval, wait_until_ready
+from smoke import base as MASTER_DATA, env, mongo_eval, wait_until_ready
 
 COMPOSE = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.delivery.yaml", "-f", "compose.inventory.yaml"]
 STEWARD, SELLER, BUYER = "synthetic-mb-steward", "synthetic-mb-sales", "synthetic-order-buyer"
@@ -87,11 +87,50 @@ def prepare(company):
 
 
 def second_warehouse():
-    """The second company's first warehouse, which nobody created. The first company keeps its
-    configured default."""
-    page = SECOND.get(INVENTORY, "/v1/inventory/warehouses?limit=50", "synthetic-warehouse-admin")
-    [row] = page["rows"]
+    """The second company's one warehouse. These workers are configured for the first company, so
+    they serve another one only once a person has created a warehouse there."""
+    subprocess.run([*COMPOSE, "exec", "-T", "inventory", "/usr/local/bin/inventory", "provision-warehouse"],
+                   check=True, timeout=60)
+    admin = "synthetic-warehouse-admin"
+    status, _, body = SECOND.call(INVENTORY, "/v1/inventory/warehouses",
+                                  {"code": "MAIN", "name": "Second company warehouse"}, role=admin)
+    if status == 201:
+        return body["id"]
+    assert status == 409, (status, body)
+    page = SECOND.get(INVENTORY, "/v1/inventory/warehouses?limit=50", admin)
+    [row] = [row for row in page["rows"] if row["code"] == "MAIN"]
     return row["id"]
+
+
+def check_producers():
+    """An event is evidence of its company because nobody but its owner can publish it: Sales and
+    Procurement accept a command only from a person with a grant in the company, and the broker
+    accepts their events only from their own relays."""
+    unknown = str(uuid4())
+    draft = {"id": str(uuid4()), "offer": {"customer_id": SECOND.customer["id"],
+                                            "lines": [{"sku": MACHINE, "quantity": each(1)}]}}
+    for origin, path, body, role in (
+        (SALES, "/v1/sales/quotations", draft, SELLER),
+        (PROCUREMENT, "/v1/procurement/reorder-purchase-orders", command(), BUYER),
+    ):
+        status, _, _ = call(path, body, origin=origin, subject=SECOND.person(role), scope=(SECOND.tenant, unknown))
+        assert status in (403, 404), (path, status)
+    subjects = [f"v1.business.{SECOND.tenant}.{name}" for name in (
+        "sales.event.order.confirmed.v2", "sales.event.order.changed.v1", "sales.event.order.cancelled.v1",
+        "procurement.event.purchase-order.issued.v1", "procurement.event.purchase-order.cancelled.v1")]
+    for user, secret, own in (
+        ("sales_relay", "SALES_RELAY", "sales."), ("procurement_relay", "PROCUREMENT_RELAY", "procurement."),
+        ("sales_inventory", "SALES_INVENTORY", None), ("procurement_inventory", "PROCUREMENT", None),
+        ("inventory_sales", "INVENTORY", None), ("inventory_relay", "INVENTORY_RELAY", None),
+        ("article_relay", "RELAY", None), ("article_replay", "REPLAY", None),
+        ("article_receipts", "RECEIPTS", None), ("article_config_reader", "CONFIG_READER", None),
+        ("platform_diagnostics", "DIAGNOSTICS", None),
+    ):
+        foreign = [subject for subject in subjects if not own or f".{own}event." not in subject]
+        output = broker_probe(COMPOSE, user, env[f"DEV_NATS_{secret}_PASSWORD"],
+                              [part for subject in foreign for part in (f"PUB {subject} 2", "{}")])
+        denied = [line for line in output.splitlines() if "Permissions Violation" in line]
+        assert all(any(subject in line for line in denied) for subject in foreign), (user, denied)
 
 
 def inventory_db(code):
@@ -341,6 +380,8 @@ def main():
     for step in (prepare, order, purchase, receive, ship):
         for company in COMPANIES:
             step(company)
+        if step is prepare:
+            check_producers()
         if step is purchase:
             recovered_after_update(SECOND)
     for company in COMPANIES:

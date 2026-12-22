@@ -444,8 +444,10 @@ async fn handle(
     else {
         return Step::Quarantine(quarantine::FOREIGN);
     };
-    let Ok(warehouse) = warehouses.ensure(db, tenant, organization).await else {
-        return Step::Retry;
+    let warehouse = match warehouses.for_event(db, tenant, organization).await {
+        Ok(Some(warehouse)) => warehouse,
+        Ok(None) => return Step::Quarantine(quarantine::FOREIGN),
+        Err(_) => return Step::Retry,
     };
     match super::apply(db, warehouse, message_id, &fact).await {
         Ok(Applied::Applied | Applied::Ignored) => Step::Done,

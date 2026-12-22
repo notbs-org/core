@@ -393,6 +393,14 @@ pub(crate) async fn of_company(
     })
 }
 
+/// Whether the company has an active warehouse that is stored.
+pub(crate) async fn kept(db: &Database, tenant: Uuid, organization: Uuid) -> Result<bool> {
+    Ok(matches!(
+        chosen(db, tenant, organization).await?,
+        Chosen::Kept(..)
+    ))
+}
+
 /// Whether the company has no warehouse yet. Its first one then reads as if it existed and is
 /// written with the first change to it.
 async fn keeps_none(
@@ -676,11 +684,34 @@ mod tests {
             active: true,
         };
         edit(&db, key(scope, first), 1, change).await.unwrap();
-        let kept = load(&db, &key(scope, first)).await.unwrap();
+        let renamed = load(&db, &key(scope, first)).await.unwrap();
         assert_eq!(
-            (kept.warehouse.name.as_str(), kept.primary),
+            (renamed.warehouse.name.as_str(), renamed.primary),
             ("Werkstatt", true)
         );
+        // An installation for one company refuses the events of another one, which gets no
+        // warehouse from them, until a person has created one there.
+        let other = (Uuid::new_v4(), Uuid::new_v4());
+        let served = preview::Warehouses::of_one_company(Some(preview::Warehouse {
+            tenant,
+            organization,
+            id: first,
+        }));
+        let of = async |company: (Uuid, Uuid)| {
+            let found = served.for_event(&db, company.0, company.1).await.unwrap();
+            found.map(|warehouse| warehouse.id)
+        };
+        assert_eq!(of((tenant, organization)).await, Some(first));
+        assert_eq!(of(other).await, None);
+        assert!(!kept(&db, other.0, other.1).await.unwrap());
+        let own = ensure_for_company(&db, other.0, other.1).await.unwrap();
+        assert_eq!(of(other).await, Some(own));
+        // Without that setting every company an event names is served.
+        let third = (Uuid::new_v4(), Uuid::new_v4());
+        let served = preview::Warehouses::of_one_company(None);
+        let found = served.for_event(&db, third.0, third.1).await.unwrap();
+        assert!(found.is_some() && kept(&db, third.0, third.1).await.unwrap());
+
         // Another company's first warehouse stays hidden.
         let foreign = Scope {
             tenant: Uuid::new_v4(),

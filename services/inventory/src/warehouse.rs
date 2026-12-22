@@ -19,7 +19,9 @@ mod usage;
 
 pub(super) use http::routes;
 pub(crate) use http::shelf as shelf_http;
-pub(crate) use store::{code_index, ensure_for_company, lock_for_stock, of_company, provision};
+pub(crate) use store::{
+    code_index, ensure_for_company, kept, lock_for_stock, of_company, provision,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

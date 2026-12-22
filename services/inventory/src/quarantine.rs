@@ -34,8 +34,8 @@ pub(crate) async fn keep(
 }
 
 /// Applies the events kept as [`FOREIGN`] once more, oldest first. Applied ones leave the
-/// quarantine; the others stay and are not tried again. An unreachable broker or database only
-/// postpones this to the next start.
+/// quarantine; those of a company Inventory does not serve stay for the next start, which finds
+/// them if it is served by then. An unreachable broker or database postpones this, too.
 pub(crate) async fn recover<F: Future<Output = Step>>(
     db: &Database,
     stream: &stream::Stream<()>,
@@ -55,7 +55,7 @@ async fn recover_all<F: Future<Output = Step>>(
 ) -> Result<(), &'static str> {
     let rows = db.collection::<Document>(collection);
     let kept: Vec<Document> = rows
-        .find(doc! {"reason": FOREIGN, "recheckedAt": {"$exists": false}})
+        .find(doc! {"reason": FOREIGN})
         .await
         .map_err(|_| "read")?
         .try_collect()
@@ -81,7 +81,7 @@ async fn recover_all<F: Future<Output = Step>>(
             }
             // The stream keeps events for a limited time.
             Err(error) if error.kind() == stream::RawMessageErrorKind::NoMessageFound => {
-                Step::Quarantine(FOREIGN)
+                Step::Quarantine("no-longer-in-stream")
             }
             Err(_) => return Err("stream"),
         };
@@ -92,6 +92,7 @@ async fn recover_all<F: Future<Output = Step>>(
                     .map_err(|_| "clear")?;
                 tracing::info!(event = id, "Inventory applied a quarantined event");
             }
+            Step::Quarantine(FOREIGN) => {}
             Step::Quarantine(reason) => {
                 rows.update_one(
                     doc! {"_id": &id},
