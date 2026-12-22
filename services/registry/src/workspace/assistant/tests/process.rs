@@ -21,7 +21,7 @@ const DIRECTORY: &str = "/v1/sales/order-directory/combined?order_number=SO-0000
 const AVAILABILITY: &str =
     "/v1/procurement/sales-orders/00000000-0000-4000-8000-0000000000c1/availability";
 const ORDER_PURCHASES: &str = "/v1/procurement/order-purchase-orders?sales_order_id=00000000-0000-4000-8000-0000000000c1&limit=50";
-const STAGE: &str = "/v1/sales/stage/order/00000000-0000-4000-8000-0000000000c1";
+const STAGE: &str = "/v1/sales/stage/sales-order/00000000-0000-4000-8000-0000000000c1";
 const LATE: &str = "/v1/procurement/order-purchase-orders?overdue=true&limit=50";
 
 fn each(value: &str) -> Value {

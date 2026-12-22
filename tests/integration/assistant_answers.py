@@ -55,7 +55,7 @@ def owner_facts(path, query):
             "fulfillment": {"status": "not_shipped", "shipments": [], "lines": [
                 {"line_id": LINE_ID, "ordered": each(3), "shipped": each(0), "open": each(3)}]},
         }}], "next_after": None}
-    if path == f"/v1/sales/stage/order/{ORDER_ID}":
+    if path == f"/v1/sales/stage/sales-order/{ORDER_ID}":
         return 200, {"item": {
             "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
             "stage": "procurement", "severity": "blocked", "next_step": None,
@@ -306,7 +306,7 @@ def verify_permissions(port, seen):
     assert answer["missing_permissions"] == ["procurement.purchase-order.read",
                                              "inventory.reservation.read"], answer
     assert [path for _, path in seen[before:]] == ["/v1/sales/order-directory/combined",
-                                                   f"/v1/sales/stage/order/{ORDER_ID}"]
+                                                   f"/v1/sales/stage/sales-order/{ORDER_ID}"]
     before = len(seen)
     ask(port, "What do we have in stock of part NM-1000?", subject="synthetic-editor", status=(403,))
     call(port, (403,), GOAL, body={"text": "Which purchase orders are late?"},

@@ -1141,7 +1141,7 @@ pub(super) async fn execute(
             .await;
         }
         Tool::SalesOrderStage => {
-            let evidence = format!("/v1/sales/stage/order/{}", argument("order_id"));
+            let evidence = format!("/v1/sales/stage/sales-order/{}", argument("order_id"));
             return read(owners, Owner::Sales, evidence, scope, bearer, |data| {
                 data["item"].is_object()
             })
