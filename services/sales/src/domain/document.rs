@@ -538,17 +538,21 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
         offer.customer().profile.payment_days,
         offer.total_amount().currency(),
     );
-    let taxes = if gross {
-        say(", including VAT", " inklusive Umsatzsteuer")
+    // "Net" of a payment term would read as the price next to amounts with VAT.
+    let (term, taxes) = if gross {
+        ("", say(", including VAT", " inklusive Umsatzsteuer"))
     } else {
-        say(", excluding taxes", " zuzüglich Steuern")
+        (
+            say(" net", " netto"),
+            say(", excluding taxes", " zuzüglich Steuern"),
+        )
     };
     let payment = match language {
         Language::English => {
-            format!("Payment within {days} days net. All amounts in {currency}{taxes}.")
+            format!("Payment within {days} days{term}. All amounts in {currency}{taxes}.")
         }
         Language::German => {
-            format!("Zahlbar innerhalb von {days} Tagen netto. Alle Beträge in {currency}{taxes}.")
+            format!("Zahlbar innerhalb von {days} Tagen{term}. Alle Beträge in {currency}{taxes}.")
         }
     };
     for text in heading.terms.iter().chain([&payment]) {
