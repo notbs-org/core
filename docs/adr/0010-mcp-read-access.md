@@ -13,8 +13,8 @@ their own rights. The program speaks the
 - **One tool definition.** The owners' published tools (`GET /v1/assistant/tools`) and Registry's
   own reads are described once; the assistant and MCP run the same code. MCP offers those on an
   explicit list (`OFFERED` in Registry's `assistant/external.rs`): a new tool stays inside until
-  someone adds it there and to what the person agrees to. Reads about colleagues and about the
-  installation's AI budget are not on it.
+  someone adds it there and to what the person agrees to. Reads about colleagues, the
+  installation's AI budget and internal calculations (hours, costs, markup, margin) are not on it.
   The SDK crate `nabs-mcp` turns a description into the protocol with the official Rust library. It
   offers only tools marked as reads. The assistant's commands are another type with no way in.
 - **Two tokens.** The program's token has the audience `https://<host>/mcp` and opens nothing else;

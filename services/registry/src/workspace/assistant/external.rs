@@ -18,8 +18,9 @@ const MAX_DATA_BYTES: usize = 32 * 1024;
 
 /// The tools a program may be offered. A new tool of an owner or of Registry stays inside until it
 /// is named here, together with what the person agrees to: the consent text (platform), the
-/// page "Own AI programs" (ui) and ADR 0010. Reads about colleagues (`active_users`) or the
-/// installation's AI budget (`ai_spend`) are left out on purpose.
+/// page "Own AI programs" (ui) and ADR 0010. Left out on purpose: reads about
+/// colleagues (`active_users`), the installation's AI budget (`ai_spend`) and everything about
+/// internal calculations, so that hours, costs, markup and margin stay in the house.
 const OFFERED: [&str; 33] = [
     // Articles, prices, stock and production
     "article_by_sku",
@@ -270,6 +271,53 @@ mod tests {
             .map(|tool| tool.name().to_owned())
             .collect();
         assert_eq!(names, ["open_quotations"]);
+    }
+
+    #[test]
+    fn internal_calculations_stay_inside_even_for_those_who_may_read_them() {
+        // Sales offers these to a person with `sales.calculation.read`.
+        let calculations = [
+            "similar_calculations",
+            "quotation_calculation",
+            "calculation_changes",
+        ]
+        .map(|name| Offered {
+            source: Source::Owner(crate::workspace::owner::Owner::Sales),
+            spec: nabs_assistant_tools::Spec {
+                name: name.into(),
+                description: "Synthetic.".into(),
+                permission: "sales.calculation.read".into(),
+                kind: "calculation".into(),
+                parameters: Vec::new(),
+                columns: ["hours", "cost", "margin"]
+                    .map(|key| {
+                        nabs_assistant_tools::Column::new(
+                            key,
+                            key,
+                            nabs_assistant_tools::ColumnType::Text,
+                        )
+                    })
+                    .to_vec(),
+            },
+        });
+        // The assistant gets them for this person, a program does not.
+        let (inside, _) = select(&calculations, &EVERYTHING, &CONTEXT, &owners());
+        assert_eq!(inside.len(), calculations.len());
+        for tool in readable(&calculations, &EVERYTHING, &owners()) {
+            let described = tool.describe();
+            assert!(
+                !described.name.contains("calculation"),
+                "{}",
+                described.name
+            );
+            assert!(
+                !described
+                    .permissions
+                    .iter()
+                    .any(|permission| permission.contains("calculation"))
+            );
+        }
+        assert!(!OFFERED.iter().any(|name| name.contains("calculation")));
     }
 
     #[test]
