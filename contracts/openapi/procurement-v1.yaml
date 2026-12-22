@@ -588,6 +588,23 @@ paths:
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '409': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/order-purchase-orders/export:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportPurchaseOrders
+      description: >-
+        The purchase orders of `GET /v1/procurement/order-purchase-orders` as a file. Takes the filters of the list, without limit and cursor, and holds every matching row. `open=true` keeps ordered ones that have not fully arrived. Totals are left out where the list leaves them out.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/procurement/material-needs:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -618,6 +635,25 @@ paths:
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '404': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/material-needs/export:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { name: sku, in: query, required: true, schema: { type: string } }
+      - { name: product_revision, in: query, required: true, schema: { type: string } }
+      - { name: quantity, in: query, schema: { type: string, default: '1' } }
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+    get:
+      operationId: exportMissingParts
+      description: >-
+        The parts of `GET /v1/procurement/material-needs` that are neither in stock nor on order, with the supplier they would be bought from. No prices.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/procurement/material-needs/purchase-orders:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -1143,6 +1179,23 @@ paths:
         '415': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '422': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/supplier-invoices/export:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportSupplierInvoices
+      description: >-
+        The invoices of `GET /v1/procurement/supplier-invoices` as a file. Takes the filters of the list, without limit and cursor, and holds every matching row. `q` finds a text in number, supplier and purchase order, `overdue` keeps overdue ones, `to_check` those waiting for a decision.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/procurement/supplier-invoices/from-mail:
     parameters: *supplierInvoiceScope
     post:
@@ -1431,6 +1484,14 @@ components:
   securitySchemes:
     AccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
   parameters:
+    ExportFormat: { name: format, in: query, schema: { type: string, enum: [xlsx, csv], default: xlsx } }
+    ExportLanguage:
+      name: language
+      in: query
+      description: Of headings, words and, in CSV, separators, decimals and dates (de - semicolon and decimal comma).
+      schema: { type: string, enum: [de, en], default: de }
+    ExportCount: { name: count, in: query, description: Answer only how many rows the file would have (204), schema: { type: boolean, default: false } }
+    ExportColumns: { name: columns, in: query, description: 'The wanted columns of the list, separated by commas; the numbers that name a record are always there. Unknown ones are ignored.', schema: { type: string } }
     ReceiptTenant:
       in: header
       name: X-Nabs-Tenant
@@ -1454,6 +1515,25 @@ components:
       required: true
       schema: { type: string, const: no-store }
   responses:
+    TableFile:
+      description: >
+        The file, as an attachment. In CSV, a text that a spreadsheet program would run as a formula
+        has an apostrophe in front; numbers stay numbers. Who exported which table with how many
+        rows is written to the service's log.
+      headers:
+        Content-Disposition: { required: true, schema: { type: string } }
+        Nabs-Rows: { required: true, description: How many rows the file has, schema: { type: integer, minimum: 0 } }
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+      content:
+        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+          schema: { type: string, format: binary }
+        text/csv:
+          schema: { type: string }
+    TableRows:
+      description: With `count=true`, no file but its number of rows
+      headers:
+        Nabs-Rows: { required: true, schema: { type: integer, minimum: 0 } }
+    TableTooLarge: { description: 'Problem `urn:nabs:problem:export-too-large`: more than 10000 rows' }
     OrderPurchaseProblem:
       description: RFC 9457 problem details.
       content:

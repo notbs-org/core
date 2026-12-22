@@ -451,6 +451,27 @@ pub(crate) async fn existing(
     Ok(found)
 }
 
+/// The codes of these partners.
+pub(crate) async fn codes(
+    store: &Store,
+    scope: Scope,
+    ids: &[Uuid],
+) -> mongodb::error::Result<std::collections::BTreeMap<Uuid, String>> {
+    let mut found = std::collections::BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(found);
+    }
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    let mut filter = Store::scope_selector(scope);
+    filter.insert("_id", doc! { "$in": ids });
+    let mut cursor = collection(store.database()).find(filter).await?;
+    while cursor.advance().await? {
+        let partner = cursor.deserialize_current()?;
+        found.insert(partner.id, partner.details.code);
+    }
+    Ok(found)
+}
+
 pub(crate) async fn supplier_exists(
     store: &Store,
     scope: Scope,

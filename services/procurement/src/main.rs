@@ -1,6 +1,7 @@
 //! Procurement: purchase orders, supplier quotes and supplier invoices.
 mod db;
 mod documents_owner;
+mod export;
 mod letterhead;
 mod manual_drafts;
 mod master_data;

@@ -2027,6 +2027,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-service-runtime",
  "nabs-spreadsheet",
+ "nabs-table-export",
  "nabs-values",
  "serde",
  "serde_json",
@@ -2366,6 +2367,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-record-tags",
  "nabs-service-runtime",
+ "nabs-table-export",
  "nabs-values",
  "serde",
  "serde_json",
@@ -2395,6 +2397,7 @@ dependencies = [
  "nabs-s3",
  "nabs-service-runtime",
  "nabs-spreadsheet",
+ "nabs-table-export",
  "nabs-values",
  "num-bigint",
  "serde",
@@ -2790,6 +2793,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nabs-table-export"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "csv",
+ "nabs-identity",
+ "nabs-owner-http",
+ "nabs-spreadsheet",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "zip",
+]
+
+[[package]]
 name = "nabs-values"
 version = "0.1.0"
 source = "git+https://github.com/notbs-org/sdk?rev=828a810b22964f9a7360de71427677d76b3669ac#828a810b22964f9a7360de71427677d76b3669ac"
@@ -3113,6 +3134,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-record-tags",
  "nabs-service-runtime",
+ "nabs-table-export",
  "nabs-values",
  "num-bigint",
  "num-integer",
@@ -3504,6 +3526,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-record-tags",
  "nabs-service-runtime",
+ "nabs-table-export",
  "nabs-values",
  "pdf-writer",
  "png",

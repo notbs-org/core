@@ -3,11 +3,14 @@
 //! and minimum stock are changed like `set-commercial`. An empty cell or a missing column keeps the stored value,
 //! so re-importing an export with gaps loses nothing; only the marker `-` in a price or
 //! `supplier_code` cell clears that value. `supplier_article_number` belongs to the preferred
-//! supplier: an empty cell keeps the stored number while the supplier stays the same.
+//! supplier: an empty cell keeps the stored number while the supplier stays the same. Where the
+//! purchase price is quoted in another way than the sales price, `purchase_currency`,
+//! `purchase_price_per` and `purchase_unit` say so.
 use super::{Report, Row, Status, decimal, repeated, whole};
 use crate::{
     article_commercial::{self, Commercial, Facts, Kind, PreferredSupplier, PriceBreak},
     domain::{Article, RegisterArticle, Scope, validate_article_name, validate_sku},
+    export::KINDS,
     http::SeesPurchasePrices,
     store::{InsertError, Store},
 };
@@ -30,6 +33,9 @@ pub(crate) const COLUMNS: &[&str] = &[
     "lead_time_days",
     "minimum_stock",
     "supplier_article_number",
+    "purchase_currency",
+    "purchase_price_per",
+    "purchase_unit",
 ];
 
 const PURCHASE_PRICE_REFUSED: &str =
@@ -143,8 +149,18 @@ fn key(row: &Row) -> String {
     row.get("sku").unwrap_or_default().to_uppercase()
 }
 
+/// A kind by its code or by the word an export writes.
 fn kind(text: &str) -> Option<Kind> {
-    match text.to_lowercase().replace([' ', '-'], "_").as_str() {
+    let code = text.to_lowercase().replace([' ', '-'], "_");
+    let code = KINDS
+        .iter()
+        .find(|(_, word)| {
+            [word.en, word.de]
+                .iter()
+                .any(|word| super::name(word) == code)
+        })
+        .map_or(code.as_str(), |(code, _)| code);
+    match code {
         "goods" => Some(Kind::Goods),
         "machine" => Some(Kind::Machine),
         "spare_part" => Some(Kind::SparePart),
@@ -184,12 +200,22 @@ fn wanted(
             kind
         }
     };
-    let unit = row.get("unit").unwrap_or("EA").to_uppercase();
-    let per = decimal(row.get("price_per").unwrap_or("1"))
-        .and_then(|per| Quantity::parse(&per, &unit).ok())
-        .filter(|per| per.value.is_positive());
-    let currency = row.get("currency").map(str::to_uppercase);
-    let mut price = |column: &str| match row.get(column) {
+    // How a price is quoted: the columns of its own, else the shared ones.
+    let quoted = |own: [&str; 3]| {
+        let [currency, per, unit] = own;
+        let unit = row.get(unit).or(row.get("unit")).unwrap_or("EA");
+        let per = row.get(per).or(row.get("price_per")).unwrap_or("1");
+        let per = decimal(per)
+            .and_then(|per| Quantity::parse(&per, &unit.to_uppercase()).ok())
+            .filter(|per| per.value.is_positive());
+        let currency = row.get(currency).or(row.get("currency"));
+        (currency.map(str::to_uppercase), per)
+    };
+    let sales = quoted(["currency", "price_per", "unit"]);
+    let purchase = quoted(["purchase_currency", "purchase_price_per", "purchase_unit"]);
+    let mut price = |column: &str, (currency, per): &(Option<String>, Option<Quantity>)| match row
+        .get(column)
+    {
         None => Cell::Keep,
         Some(CLEAR) => Cell::Clear,
         Some(amount) => {
@@ -216,8 +242,8 @@ fn wanted(
             }
         }
     };
-    let sales_price = price("sales_price");
-    let purchase_price = price("purchase_price");
+    let sales_price = price("sales_price", &sales);
+    let purchase_price = price("purchase_price", &purchase);
     let preferred_supplier = match (row.get("supplier_code"), row.get("lead_time_days")) {
         (None, None) => Cell::Keep,
         (Some(CLEAR), None | Some(CLEAR)) => Cell::Clear,

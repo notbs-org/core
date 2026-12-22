@@ -1411,6 +1411,39 @@ paths:
         '415': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:catalog/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ClassificationTypes'
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportArticles
+      description: >-
+        The Articles of `POST /v1/articles:catalog` as a file: the same body without `limit` and `after`, or a GET with only a text as `q`. It has the columns `POST /v1/imports` reads, so the edited file can be imported again. Purchase prices need master-data.purchase-price.read; without it their columns are left out.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
+    post:
+      operationId: exportArticlesByFilter
+      description: >-
+        The Articles of `POST /v1/articles:catalog` as a file: the same body without `limit` and `after`, or a GET with only a text as `q`. It has the columns `POST /v1/imports` reads, so the edited file can be imported again. Purchase prices need master-data.purchase-price.read; without it their columns are left out.
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/articles:duplicates:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2280,6 +2313,23 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners/export:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ExportFormat'
+      - $ref: '#/components/parameters/ExportLanguage'
+      - $ref: '#/components/parameters/ExportCount'
+      - $ref: '#/components/parameters/ExportColumns'
+    get:
+      operationId: exportPartners
+      description: >-
+        The partners of `GET /v1/partners` as a file. Takes the filters of the list, without limit and cursor, and holds every matching row. It has the columns `POST /v1/imports` reads, so the edited file can be imported again.
+      responses:
+        '200': { $ref: '#/components/responses/TableFile' }
+        '204': { $ref: '#/components/responses/TableRows' }
+        '422': { $ref: '#/components/responses/TableTooLarge' }
+        default: { description: What the exported read answers }
   /v1/partners:search:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2635,18 +2685,21 @@ paths:
         Article is written before the import is applied. The header row names the template
         columns in any order, case-insensitive (spaces and hyphens read as underscores); other
         columns are ignored and listed. A header with `sku` makes an Article file, one with `code`
-        a partner file.
+        a partner file. The German and English headings and words of an export are read as well, so
+        an exported file can be edited and imported again; what stays the same changes nothing. Edit
+        it as XLSX: a spreadsheet program drops leading zeros when it opens a CSV file.
 
 
         Partners: `code`, `name`, `roles` (customer, supplier or both) and, all or none of them,
         `contact`, `street`, `postal_code`, `city`, `country` (DE), `payment_days`, `currency`
         (EUR), `language` (de). A new partner gets the address as billing and delivery address.
-        Roles are only added, never removed.
+        Roles are only added, never removed. For a partner that exists, an empty cell keeps the stored value.
 
 
         Articles: `sku`, `name` and the commercial facts: `kind` (goods, machine, spare_part,
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
-        and `unit` (default EA), `supplier_code` with `lead_time_days` together, optionally
+        and `unit` (default EA), where the purchase price is quoted in another way also `purchase_currency`,
+        `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together, optionally
         `supplier_article_number` (kept while the supplier stays the same), and `minimum_stock` in whole pieces. A missing
         column or an empty cell keeps the stored value, so re-importing an export with gaps
         changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number` or `minimum_stock` clears that value, and the dry
@@ -2907,6 +2960,14 @@ components:
       bearerFormat: JWT
       description: RS256 OAuth access token issued for the configured resource audience.
   parameters:
+    ExportFormat: { name: format, in: query, schema: { type: string, enum: [xlsx, csv], default: xlsx } }
+    ExportLanguage:
+      name: language
+      in: query
+      description: Of headings, words and, in CSV, separators, decimals and dates (de - semicolon and decimal comma).
+      schema: { type: string, enum: [de, en], default: de }
+    ExportCount: { name: count, in: query, description: Answer only how many rows the file would have (204), schema: { type: boolean, default: false } }
+    ExportColumns: { name: columns, in: query, description: 'The wanted columns of the list, separated by commas; the numbers that name a record are always there. Unknown ones are ignored.', schema: { type: string } }
     ClassificationLocale:
       in: query
       name: locale
@@ -2987,6 +3048,25 @@ components:
       required: true
       schema: { type: string, format: uuid }
   responses:
+    TableFile:
+      description: >
+        The file, as an attachment. In CSV, a text that a spreadsheet program would run as a formula
+        has an apostrophe in front; numbers stay numbers. Who exported which table with how many
+        rows is written to the service's log.
+      headers:
+        Content-Disposition: { required: true, schema: { type: string } }
+        Nabs-Rows: { required: true, description: How many rows the file has, schema: { type: integer, minimum: 0 } }
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+      content:
+        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+          schema: { type: string, format: binary }
+        text/csv:
+          schema: { type: string }
+    TableRows:
+      description: With `count=true`, no file but its number of rows
+      headers:
+        Nabs-Rows: { required: true, schema: { type: integer, minimum: 0 } }
+    TableTooLarge: { description: 'Problem `urn:nabs:problem:export-too-large`: more than 10000 rows' }
     ArticleSalesText:
       description: The Article's revision and its sales text; without one, text, updated_at and updated_by are absent.
       content:

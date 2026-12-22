@@ -16,6 +16,7 @@ nabs-record-file.workspace = true
 nabs-record-tags.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }
 nabs-service-runtime.workspace = true
+nabs-table-export.workspace = true
 nabs-values.workspace = true
 http-body-util = "=0.1.5"
 hyper = { version = "=1.12.0", features = ["client", "http1"] }

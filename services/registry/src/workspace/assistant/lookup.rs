@@ -2,10 +2,11 @@
 //! used, what an assembly consists of, what an article costs at which supplier, what arrives
 //! tomorrow and when an article comes, the top customers, how many users there are and what
 //! the AI has cost, which orders are overdue, which supplier invoices are open or to be checked,
-//! what is overdue on both sides and the tax-advisor export of a month; and two follow-ups on the conversation's last result: the cheapest, and
+//! what is overdue on both sides, the tax-advisor export of a month and exports of lists and
+//! records as files; and two follow-ups on the conversation's last result: the cheapest, and
 //! only those in stock.
 use super::{
-    Answer, Grounding, Step, Usage, amount, invoices, partner,
+    Answer, Grounding, Step, Usage, amount, export, invoices, partner,
     process::{Language, de_date},
     tools::{self, Outcome, compact},
     typed::{self, Offered},
@@ -57,6 +58,8 @@ pub(in crate::workspace) enum Question {
         code: String,
         reliability: bool,
     },
+    /// A list or record as a file, with the arguments of the tool.
+    Export(Value),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +81,7 @@ impl Lookup {
     /// Whether the answer becomes the result the next follow-up refers to. Picking the
     /// cheapest one names a single row; "only those in stock" still means the whole list.
     pub(in crate::workspace) fn kept(&self) -> bool {
-        !matches!(self.question, Question::Cheapest)
+        !matches!(self.question, Question::Cheapest | Question::Export(_))
     }
 }
 
@@ -779,6 +782,14 @@ const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        tool: export::TOOL,
+        german: "Exportiere alle offenen Aufträge als Excel",
+        english: "Export all open orders as Excel",
+        topics: &[
+            "export", "excel", "csv", "xlsx", "datei", "download", "herunter", "file",
+        ],
+    },
+    Example {
         tool: "monthly_revenue",
         german: "Umsatz diesen Monat",
         english: "Revenue this month",
@@ -1052,6 +1063,14 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
         };
         return found(Question::PartnerFile { code, reliability }, language);
     }
+    if let Some((asked, english)) = export::recognize(text) {
+        let language = if english {
+            Language::English
+        } else {
+            Language::German
+        };
+        return found(Question::Export(asked), language);
+    }
     if let Some(language) = open_offers(text) {
         return found(Question::OpenQuotations, language);
     }
@@ -1155,6 +1174,16 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             (invoice_export_text(&table, english), table)
+        }
+        Question::Export(asked) => {
+            let offers = |tool: &Offered| export::offers(&tool.spec, &asked);
+            if !typed::find(offered, export::TOOL).is_some_and(offers) {
+                return Ok(Err(Clarification::Unsupported));
+            }
+            let Some(table) = run.call(export::TOOL, asked).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (export::text(&table, english), table)
         }
         Question::PartnerFile { code, reliability } => {
             let Some(table) = run.call(partner::TOOL, json!({"partner": code})).await? else {

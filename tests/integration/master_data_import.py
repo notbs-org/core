@@ -195,7 +195,63 @@ def main():
     commercial = request(f"/v1/articles:find-by-sku?sku={part}")[2]["commercial"]
     assert commercial["kind"] == "bought_in_part" and commercial["sales_price"]["amount"] == "18.9", commercial
     assert commercial.get("purchase_price") is None and commercial.get("preferred_supplier") is None, commercial
+    round_trip(run, customer, supplier, part)
     print("Master Data import checks passed")
+
+
+def export(path, body=None, **options):
+    """The file of a list and how many rows it says it has."""
+    request_ = Request(base + path, data=body and json.dumps(body).encode(), headers={
+        "Authorization": f"Bearer {options.get('bearer') or token()}", "Content-Type": "application/json",
+        "X-Nabs-Tenant": TENANT, "X-Nabs-Organization": ORGANIZATION})
+    with urlopen(request_, timeout=60) as response:
+        return response.read(), int(response.headers["Nabs-Rows"])
+
+
+def round_trip(run, customer, supplier, part):
+    """An exported file imported again changes nothing; an edited one changes only the edit."""
+    # A price quoted in another way than the other, a name that looks like a formula, a tag.
+    odd = f"IMPR-{run}"
+    status, check = upload(xlsx([
+        ["SKU", "Name", "Kind", "Currency", "Sales price", "Price per", "Purchase price", "Purchase price per",
+         "Supplier code", "Lead time days", "Supplier article number", "Minimum stock"],
+        [odd, "-20 °C seal; \"flat\"", "bought_in_part", "EUR", "0.125", 1, "1234.5", 1000, supplier, 14, "0012", 5],
+    ]), XLSX)
+    status, _, applied = apply(check["id"])
+    assert statuses(applied["result"]) == {2: "created"}, applied
+    before = request(f"/v1/articles:find-by-sku?sku={odd}")[2]
+    for format, media_type in (("csv", CSV), ("xlsx", XLSX)):
+        for language in ("de", "en"):
+            wanted = f"format={format}&language={language}"
+            files = [export(f"/v1/articles:catalog/export?{wanted}", {"query": sku}) for sku in (part, odd)]
+            files += [export(f"/v1/partners/export?{wanted}&query={code}") for code in (customer, supplier)]
+            # The search also finds similar numbers; whatever it finds comes back unchanged.
+            for sought, (file, rows) in zip((part, odd, customer, supplier), files):
+                status, check = upload(file, media_type)
+                assert status == 201 and set(statuses(check["check"]).values()) == {"unchanged"}, check
+                assert rows == len(check["check"]["rows"]), (rows, check)
+                assert sought in [row["key"] for row in check["check"]["rows"]], check
+    file, _ = export("/v1/articles:catalog/export?format=csv&language=de", {"query": odd})
+    text = file.decode("utf-8-sig")
+    assert ";\"'-20 °C seal; \"\"flat\"\"\";" in text and ";1234,50;" in text, text
+    status, check = upload(text.replace("1234,50", "1300", 1).encode("utf-8-sig"), CSV)
+    changed = [row for row in check["check"]["rows"] if row["status"] != "unchanged"]
+    assert [(row["key"], row["changes"]) for row in changed] == [(odd, ["purchase_price"])], check
+    status, _, applied = apply(check["id"])
+    after = request(f"/v1/articles:find-by-sku?sku={odd}")[2]
+    before["commercial"]["purchase_price"]["amount"] = "1300"
+    for article in (before, after):
+        del article["revision"], article["commercial"]["updated_at"]
+    assert after == before, (before, after)
+    # Who may not see purchase prices gets a file without them, and imports it without a change.
+    clerk = {"bearer": token(subject="synthetic-article-clerk")}
+    file, _ = export("/v1/articles:catalog/export?format=csv", {"query": odd}, **clerk)
+    assert odd in file.decode("utf-8-sig") and "Purchase price" not in file.decode("utf-8-sig"), file
+    status, check = upload(file, CSV, **clerk)
+    assert set(statuses(check["check"]).values()) == {"unchanged"}, check
+    # Only the number of rows, without a file.
+    file, rows = export("/v1/partners/export?count=true&role=supplier&query=" + supplier)
+    assert file == b"" and rows >= 1, rows
 
 
 if __name__ == "__main__":

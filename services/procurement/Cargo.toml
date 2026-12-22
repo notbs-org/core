@@ -21,6 +21,7 @@ nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-h
 nabs-partner-catalog.workspace = true
 nabs-record-file.workspace = true
 nabs-service-runtime.workspace = true
+nabs-table-export.workspace = true
 nabs-values.workspace = true
 futures-util = "=0.3.32"
 hex = "=0.4.3"

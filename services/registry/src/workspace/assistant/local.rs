@@ -1,6 +1,7 @@
 //! Registry's typed reads: today's work, the access directory, the budget ledger, and what is
 //! overdue or to export across Sales and Procurement.
 use super::{
+    export,
     invoices::{self, Sides},
     partner,
     typed::{Offered, Source},
@@ -114,6 +115,8 @@ pub(in crate::workspace) enum Tool {
     /// Reads only the sides the caller may read; each owner checks again.
     OverdueItems(Sides),
     InvoiceExport(Sides),
+    /// A list or record as a file.
+    TableExport,
     /// One customer's or supplier's file.
     PartnerFile,
 }
@@ -150,6 +153,9 @@ impl Local {
         }
         if let Some(sides) = Sides::granted(owners, may, true) {
             offered.push((invoices::export_spec(sides), Tool::InvoiceExport(sides)));
+        }
+        if let Some(spec) = export::spec(owners, may) {
+            offered.push((spec, Tool::TableExport));
         }
         offered
             .into_iter()
@@ -246,6 +252,7 @@ impl Tool {
             Self::InvoiceExport(sides) => {
                 invoices::export(spec, arguments, *sides, owners, scope, bearer).await
             }
+            Self::TableExport => export::run(spec, arguments, scope, owners, bearer).await,
             Self::PartnerFile => partner::run(spec, arguments, scope, owners, bearer).await,
         }
     }

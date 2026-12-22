@@ -4,6 +4,7 @@ mod catalog;
 mod delivery;
 mod directory;
 mod domain;
+mod export;
 mod invoice;
 mod invoice_export;
 mod letterhead;
@@ -403,9 +404,10 @@ async fn serve() -> io::Result<()> {
             },
         ))
         .with_state(Sales {
-            auth,
+            auth: auth.clone(),
             orders: orders.clone(),
         });
+    let router = nabs_table_export::with_exports(router, &auth, export::LISTS, export::RECORDS);
     let earlier = orders;
     lifecycle.mark_started();
     tokio::spawn(async move {

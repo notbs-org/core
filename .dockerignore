@@ -8,6 +8,8 @@
 !crates/nabs-article-code/src/**
 !crates/nabs-spreadsheet/Cargo.toml
 !crates/nabs-spreadsheet/src/**
+!crates/nabs-table-export/Cargo.toml
+!crates/nabs-table-export/src/**
 !crates/nabs-booking-batch/Cargo.toml
 !crates/nabs-booking-batch/src/**
 !crates/nabs-assistant-tools/Cargo.toml

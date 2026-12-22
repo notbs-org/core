@@ -13,6 +13,7 @@ mod classification;
 mod company_profile;
 mod domain;
 mod duplicates;
+mod export;
 mod http;
 mod identity_directory;
 mod image_format;
@@ -63,7 +64,13 @@ async fn main() -> io::Result<()> {
     let sweeper = tokio::spawn(article_images::sweep_forever(store.clone()));
     let result = axum::serve(
         listener,
-        http::router(store, auth, session, users).layer(axum::middleware::map_response(
+        nabs_table_export::with_exports(
+            http::router(store, auth.clone(), session, users),
+            &auth,
+            export::LISTS,
+            &[],
+        )
+        .layer(axum::middleware::map_response(
             nabs_owner_http::problem::fill_empty_errors,
         )),
     )

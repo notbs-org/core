@@ -18,6 +18,7 @@ mod assembly;
 mod cancellation;
 mod consumer;
 mod exact_stock;
+mod export;
 mod item;
 mod legacy_stock;
 mod order_coverage;

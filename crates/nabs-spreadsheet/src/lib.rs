@@ -8,7 +8,7 @@ pub const CSV: &str = "text/csv";
 pub const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 /// Uncompressed size of all parts of a workbook; a larger one is refused before parsing.
 const MAX_UNPACKED_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_CELL_CHARS: usize = 500;
+const MAX_CELL_CHARS: usize = 1000;
 
 /// The first non-empty row and every later row with at least one value.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ fn table(rows: Vec<(u32, Vec<String>)>) -> Result<Table, Unreadable> {
         .chain(header.iter().cloned())
         .any(|cell| cell.chars().count() > MAX_CELL_CHARS)
     {
-        return Err(Unreadable::Content("A cell is longer than 500 characters"));
+        return Err(Unreadable::Content("A cell is longer than 1000 characters"));
     }
     Ok(Table {
         header,
@@ -102,10 +102,20 @@ fn csv_rows(bytes: &[u8]) -> Result<Vec<(u32, Vec<String>)>, Unreadable> {
             .ok_or(Unreadable::Content("The file has too many rows"))?;
         rows.push((
             number,
-            record.iter().map(|cell| cell.trim().to_owned()).collect(),
+            record.iter().map(|cell| unquoted(cell.trim())).collect(),
         ));
     }
     Ok(rows)
+}
+
+/// An export writes an apostrophe before CSV text that would run as a formula
+/// (`nabs-table-export`); it is not part of the value.
+fn unquoted(cell: &str) -> String {
+    match cell.strip_prefix('\'') {
+        Some(text) if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\'']) => text,
+        _ => cell,
+    }
+    .to_owned()
 }
 
 fn xlsx_rows(bytes: &[u8]) -> Result<Vec<(u32, Vec<String>)>, Unreadable> {
@@ -203,6 +213,21 @@ mod tests {
     }
 
     #[test]
+    fn takes_off_the_apostrophe_of_an_export() {
+        let table = read(
+            CSV,
+            "code;name\nK-1;'+1 GmbH\nK-2;'s Eck\nK-3;''=x\n".as_bytes(),
+        )
+        .unwrap();
+        let names: Vec<&str> = table
+            .rows
+            .iter()
+            .map(|(_, cells)| cells[1].as_str())
+            .collect();
+        assert_eq!(names, ["+1 GmbH", "'s Eck", "'=x"]);
+    }
+
+    #[test]
     fn reads_windows_1252_text() {
         let table = read(CSV, b"code;name\nK-1;M\xfcller AG\n").unwrap();
         assert_eq!(rows(&table), [(2, vec!["K-1", "Müller AG"])]);
@@ -216,7 +241,7 @@ mod tests {
             read(XLSX, b"PK\x03\x04"),
             Err(Unreadable::Content(_))
         ));
-        let long = format!("sku\n{}\n", "A".repeat(501));
+        let long = format!("sku\n{}\n", "A".repeat(1001));
         assert!(matches!(
             read(CSV, long.as_bytes()),
             Err(Unreadable::Content(_))

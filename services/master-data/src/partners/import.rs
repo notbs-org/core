@@ -75,7 +75,27 @@ fn key(row: &Row) -> String {
     row.get("code").unwrap_or_default().to_uppercase()
 }
 
-fn wanted(row: &Row) -> Result<Wanted, Vec<String>> {
+/// What a partner has in a profile column.
+fn stored(partner: &Partner, column: &str) -> Option<String> {
+    let profile = partner.details.profile.as_ref();
+    let address = profile
+        .map(|stored| &stored.address)
+        .or(partner.addresses.as_ref().map(|stored| &stored.billing));
+    match column {
+        "contact" => profile?.contact.clone(),
+        "street" => Some(address?.street.clone()),
+        "postal_code" => Some(address?.postal_code.clone()),
+        "city" => Some(address?.city.clone()),
+        "country" => Some(address?.country.clone()),
+        "payment_days" => Some(profile?.payment_days.to_string()),
+        "currency" => Some(profile?.currency.clone()),
+        "language" => Some(profile?.language.clone()),
+        _ => None,
+    }
+}
+
+/// The partner as a row wants it. An empty cell keeps what the matched partner has.
+fn wanted(row: &Row, current: Option<&Partner>) -> Result<Wanted, Vec<String>> {
     let mut errors = Vec::new();
     let code = key(row);
     if !valid_code(&code) {
@@ -89,26 +109,31 @@ fn wanted(row: &Row) -> Result<Wanted, Vec<String>> {
         errors.push("roles: customer, supplier or both".to_owned());
         Vec::new()
     });
-    let given: Vec<&str> = PROFILE
+    let kept = |column: &str| current.and_then(|partner| stored(partner, column));
+    let changes = PROFILE.iter().any(|column| {
+        row.get(column)
+            .is_some_and(|given| kept(column).as_deref() != Some(given))
+    });
+    let known = |column: &str| row.get(column).map(str::to_owned).or_else(|| kept(column));
+    // A partner may be kept without a contact; a new one is imported with it.
+    let no_contact = current.is_some_and(|partner| {
+        (partner.details.profile.as_ref()).is_some_and(|profile| profile.contact.is_none())
+    });
+    let missing: Vec<&str> = PROFILE
         .iter()
         .copied()
-        .filter(|column| row.get(column).is_some())
+        .filter(|column| known(column).is_none() && !(no_contact && *column == "contact"))
         .collect();
-    let profile = if given.is_empty() {
+    let profile = if !changes {
         None
-    } else if given.len() < PROFILE.len() {
-        let missing: Vec<&str> = PROFILE
-            .iter()
-            .copied()
-            .filter(|column| !given.contains(column))
-            .collect();
+    } else if !missing.is_empty() {
         errors.push(format!(
             "Fill in all of contact, address, payment days, currency and language or none; missing {}",
             missing.join(", ")
         ));
         None
     } else {
-        let cell = |column| row.get(column).unwrap_or_default().to_owned();
+        let cell = |column| known(column).unwrap_or_default();
         let address = Address {
             street: cell("street"),
             postal_code: cell("postal_code"),
@@ -126,7 +151,7 @@ fn wanted(row: &Row) -> Result<Wanted, Vec<String>> {
             0
         });
         let profile = Profile {
-            contact: Some(cell("contact")),
+            contact: known("contact"),
             delivery_address: address.clone(),
             address,
             payment_days,
@@ -351,7 +376,7 @@ pub(crate) async fn run(
             reports.push(Report::error(number, &code, vec![repeat.clone()]));
             continue;
         }
-        let wanted = match wanted(row) {
+        let wanted = match wanted(row, existing.get(&code)) {
             Ok(wanted) => wanted,
             Err(errors) => {
                 reports.push(Report::error(number, &code, errors));
@@ -436,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_full_row_becomes_a_partner_with_a_normalized_profile() {
-        let wanted = wanted(&row(&full())).unwrap();
+        let wanted = wanted(&row(&full()), None).unwrap();
         assert_eq!(wanted.code, "K-10001");
         let profile = wanted.profile.unwrap();
         assert_eq!(profile.address.country, "DE");
@@ -450,7 +475,7 @@ mod tests {
     }
 
     fn wanted_of(cells: &[(&str, &str)]) -> Result<Wanted, Vec<String>> {
-        wanted(&row(cells))
+        wanted(&row(cells), None)
     }
 
     #[test]
@@ -466,7 +491,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_row_changes_nothing_and_roles_are_only_added() {
-        let wanted = wanted(&row(&full())).unwrap();
+        let wanted = wanted(&row(&full()), None).unwrap();
         let scope = Scope {
             tenant: Uuid::from_u128(1),
             organization: Uuid::from_u128(2),

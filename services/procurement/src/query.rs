@@ -226,74 +226,81 @@ pub(super) async fn serve() -> io::Result<()> {
             tracing::warn!(%error, "Procurement keeps the documents issued before later");
         }
     });
+    let exports = auth.clone();
+    let router = Router::new()
+        .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
+        .merge(nabs_service_runtime::version::router("procurement"))
+        .route(
+            "/health/ready",
+            get(move || async move {
+                bounded(
+                    &ready_operations,
+                    Instant::now() + LOOKUP_TIMEOUT,
+                    async move {
+                        if ready.ready().await {
+                            Ok(StatusCode::NO_CONTENT)
+                        } else {
+                            Err(StatusCode::SERVICE_UNAVAILABLE)
+                        }
+                    },
+                )
+                .await
+            }),
+        )
+        .merge(assistant_tools_http::routes(supplier_invoices.clone()))
+        .merge(manual_draft_http::routes())
+        .merge(manual_preview_http::routes())
+        .merge(supplier_quote_http::routes())
+        .merge(supplier_invoice_export_http::routes(
+            supplier_invoices.clone(),
+            invoice_exports,
+        ))
+        .merge(supplier_invoice_http::routes(
+            supplier_invoices,
+            documents,
+            mail_intake,
+        ))
+        .merge(delivery_date_http::routes())
+        .merge(material_needs_http::routes())
+        .merge(
+            order_purchasing_http::routes()
+                .merge(stock_purchasing_http::routes())
+                .route_layer(middleware::from_fn_with_state(auth.clone(), prices::layer)),
+        )
+        .layer(middleware::from_fn(refusal::explain))
+        .layer(middleware::from_fn(
+            |request: Request, next: Next| async move {
+                let mut response = next.run(request).await;
+                set_no_store_bearer_headers(&mut response);
+                response
+            },
+        ))
+        .with_state(Api {
+            manual_drafts,
+            supplier_quotes,
+            configured_supplier_quotes,
+            supplier_quote_review_key,
+            order_purchases,
+            letterheads,
+            inventory,
+            manufacturing,
+            guard,
+            numbers,
+            assembly_lead_time_days,
+            auth,
+            operations,
+        });
     axum::serve(
         listener,
-        Router::new()
-            .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
-            .merge(nabs_service_runtime::version::router("procurement"))
-            .route(
-                "/health/ready",
-                get(move || async move {
-                    bounded(
-                        &ready_operations,
-                        Instant::now() + LOOKUP_TIMEOUT,
-                        async move {
-                            if ready.ready().await {
-                                Ok(StatusCode::NO_CONTENT)
-                            } else {
-                                Err(StatusCode::SERVICE_UNAVAILABLE)
-                            }
-                        },
-                    )
-                    .await
-                }),
-            )
-            .merge(assistant_tools_http::routes(supplier_invoices.clone()))
-            .merge(manual_draft_http::routes())
-            .merge(manual_preview_http::routes())
-            .merge(supplier_quote_http::routes())
-            .merge(supplier_invoice_export_http::routes(
-                supplier_invoices.clone(),
-                invoice_exports,
-            ))
-            .merge(supplier_invoice_http::routes(
-                supplier_invoices,
-                documents,
-                mail_intake,
-            ))
-            .merge(delivery_date_http::routes())
-            .merge(material_needs_http::routes())
-            .merge(
-                order_purchasing_http::routes()
-                    .merge(stock_purchasing_http::routes())
-                    .route_layer(middleware::from_fn_with_state(auth.clone(), prices::layer)),
-            )
-            .layer(middleware::from_fn(refusal::explain))
-            .layer(middleware::from_fn(
-                |request: Request, next: Next| async move {
-                    let mut response = next.run(request).await;
-                    set_no_store_bearer_headers(&mut response);
-                    response
-                },
-            ))
-            .with_state(Api {
-                manual_drafts,
-                supplier_quotes,
-                configured_supplier_quotes,
-                supplier_quote_review_key,
-                order_purchases,
-                letterheads,
-                inventory,
-                manufacturing,
-                guard,
-                numbers,
-                assembly_lead_time_days,
-                auth,
-                operations,
-            })
-            .layer(axum::middleware::map_response(
-                nabs_owner_http::problem::fill_empty_errors,
-            )),
+        nabs_table_export::with_exports(
+            router,
+            &exports,
+            crate::export::LISTS,
+            crate::export::RECORDS,
+        )
+        .layer(axum::middleware::map_response(
+            nabs_owner_http::problem::fill_empty_errors,
+        )),
     )
     .await
 }
