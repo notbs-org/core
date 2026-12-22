@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 import os
 from urllib.parse import urlencode
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from delivery import broker_probe, eventually
 from identity_fixture import ORGANIZATION, OTHER_ORGANIZATION, OTHER_TENANT, TENANT, token
@@ -84,10 +84,10 @@ def verify_combined_directory(order):
     first = combined(order_id=order_id, limit=1)
     assert first["items"] == [legacy] and first["next_after"] is not None
     assert combined(order_id=order_id, limit=1, after=first["next_after"]) == expected_partial
-    before_id = UUID(int=UUID(order_id).int - 1)
-    first_in_list = combined(limit=1, after=f"{before_id}:partial-delivery")
-    assert first_in_list == first
-    assert combined(limit=1, after=first_in_list["next_after"])["items"] == [partial]
+    # The whole list is newest first after the late orders.
+    listed = [item for item in combined(limit=50)["items"] if not item["late"]]
+    assert listed[:2] == [legacy, partial]
+    assert combined(limit=1, after=first["next_after"])["items"] == [partial]
     for query in ({"customer_id": order["customer"]["id"]}, {"customer_code": order["customer"]["code"]},
                   {"sku": order["lines"][1]["sku"]}):
         assert combined(limit=1, after=first["next_after"], **query)["items"] == [partial]

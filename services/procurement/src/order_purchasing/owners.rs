@@ -1,7 +1,10 @@
 //! Reads from the owners of the facts a purchase proposal needs: Inventory (what an order needs
 //! and has reserved) and Master Data (article prices and preferred suppliers). Every call
 //! forwards the caller's bearer and verified scope; nothing is read from another database.
-use super::{ArticleFacts, ArticleVersion, Coverage, Part, Pieces, PreferredSupplier, PriceBreak};
+use super::{
+    ArticleFacts, ArticleVersion, Coverage, Part, Pieces, PreferredSupplier, PriceBreak,
+    PurchaseUnit,
+};
 use crate::{Scope, master_data, owner_http, partners::Supplier, wire::canonical_id};
 use axum::http::{HeaderValue, StatusCode};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -9,11 +12,19 @@ use nabs_owner_http::hyper_transport::Peer;
 use nabs_values::{Quantity, UnitPrice};
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::HashMap, env, io, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    env, io,
+    sync::Arc,
+};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 const INVENTORY_SETTING: &str = "NABS_PROCUREMENT_INVENTORY_AUTHORITY";
+const MANUFACTURING_SETTING: &str = "NABS_PROCUREMENT_MANUFACTURING_AUTHORITY";
+const MAX_ASSEMBLABLE_BYTES: usize = 128 * 1024;
+/// SKUs Manufacturing answers for in one read.
+const ASSEMBLABLE_PAGE: usize = 50;
 const MAX_COVERAGE_BYTES: usize = 256 * 1024;
 /// Up to 10 warehouses with 500 waiting lines and 500 purchase order lines each.
 const MAX_ARTICLE_STOCK_BYTES: usize = 4 * 1024 * 1024;
@@ -23,19 +34,88 @@ const PARALLEL_LOOKUPS: usize = 8;
 #[derive(Clone)]
 pub(crate) struct Inventory(Option<Arc<Peer>>);
 
+fn configured(setting: &str) -> io::Result<Option<Arc<Peer>>> {
+    let invalid = || io::Error::other(format!("{setting} must be a private host:port"));
+    match env::var(setting) {
+        Err(env::VarError::NotPresent) => Ok(None),
+        Ok(authority) if !authority.is_empty() && !authority.contains(['@', '/']) => {
+            let peer = Peer::new(&authority, &authority, owner_http::OWNER_TIMEOUT)
+                .map_err(|_| invalid())?;
+            Ok(Some(Arc::new(peer)))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// The Manufacturing owner, configured by operators. Absent: nothing is assembled.
+#[derive(Clone)]
+pub(crate) struct Manufacturing(Option<Arc<Peer>>);
+
+impl Manufacturing {
+    pub(crate) fn from_env() -> io::Result<Self> {
+        configured(MANUFACTURING_SETTING).map(Self)
+    }
+
+    /// The articles among `skus` the company builds from a released bill of materials. None
+    /// for someone who may not read assembly orders and while Manufacturing does not answer (an
+    /// installation may run without it): then they are proposed like any other part, and the
+    /// person reviews the proposal.
+    pub(crate) async fn assembled(
+        &self,
+        bearer: &HeaderValue,
+        scope: Scope,
+        skus: &[String],
+    ) -> Result<HashSet<String>, StatusCode> {
+        #[derive(Deserialize)]
+        struct Answer {
+            items: Vec<Row>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            sku: String,
+            assemblable: bool,
+        }
+        let mut found = HashSet::new();
+        let Some(peer) = &self.0 else {
+            return Ok(found);
+        };
+        for page in skus.chunks(ASSEMBLABLE_PAGE) {
+            let read = owner_http::get_from(
+                peer,
+                bearer,
+                scope,
+                "/v1/manufacturing/assemblable-articles".into(),
+                Some(json!({"skus": page.join(",")})),
+                MAX_ASSEMBLABLE_BYTES,
+            )
+            .await;
+            let body = match read {
+                Err(owner_http::Failure::Forbidden) => return Ok(HashSet::new()),
+                Err(owner_http::Failure::Unavailable) => {
+                    tracing::warn!("Manufacturing did not say which articles are assembled");
+                    return Ok(HashSet::new());
+                }
+                read => read
+                    .map_err(status)?
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
+            };
+            let answer: Answer =
+                serde_json::from_slice(&body).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            found.extend(
+                answer
+                    .items
+                    .into_iter()
+                    .filter(|row| row.assemblable)
+                    .map(|row| row.sku),
+            );
+        }
+        Ok(found)
+    }
+}
+
 impl Inventory {
     pub(crate) fn from_env() -> io::Result<Self> {
-        let invalid =
-            || io::Error::other(format!("{INVENTORY_SETTING} must be a private host:port"));
-        match env::var(INVENTORY_SETTING) {
-            Err(env::VarError::NotPresent) => Ok(Self(None)),
-            Ok(authority) if !authority.is_empty() && !authority.contains(['@', '/']) => {
-                let peer = Peer::new(&authority, &authority, owner_http::OWNER_TIMEOUT)
-                    .map_err(|_| invalid())?;
-                Ok(Self(Some(Arc::new(peer))))
-            }
-            _ => Err(invalid()),
-        }
+        configured(INVENTORY_SETTING).map(Self)
     }
 
     /// The order's stock coverage, or `404` if Inventory has no confirmed lines for it.
@@ -335,7 +415,95 @@ fn decode_article(body: &[u8], scope: Scope, sku: &str) -> Result<ArticleFacts, 
             .and_then(|facts| facts.minimum_stock)
             .and_then(|quantity| Pieces::counted(&quantity))
             .filter(|pieces| pieces.0 > 0),
+        assembled: false,
+        purchase_unit: None,
     })
+}
+
+#[derive(Deserialize)]
+struct UnitRoles {
+    #[serde(with = "canonical_id")]
+    article_id: Uuid,
+    stock: StockUnit,
+    purchase: TradeUnit,
+}
+
+#[derive(Deserialize)]
+struct StockUnit {
+    unit: String,
+}
+
+#[derive(Deserialize)]
+struct TradeUnit {
+    unit: String,
+    increment: String,
+    stock_per_unit: String,
+}
+
+impl UnitRoles {
+    /// The purchase unit as whole pieces; anything else is not one Procurement can order in.
+    fn purchase_unit(self) -> Option<PurchaseUnit> {
+        let Self {
+            stock, purchase, ..
+        } = self;
+        let pieces = Pieces::counted(&Quantity::parse(&purchase.stock_per_unit, &stock.unit).ok()?)
+            .filter(|pieces| pieces.0 > 1)?;
+        (purchase.unit != stock.unit).then(|| PurchaseUnit {
+            pieces,
+            increment: purchase
+                .increment
+                .parse()
+                .ok()
+                .filter(|increment| (1..=1000).contains(increment))
+                .unwrap_or(1),
+            unit: purchase.unit,
+        })
+    }
+}
+
+/// Adds the purchase unit of each of these articles. Without the permission to read units, or
+/// where none is configured, the article is ordered by the piece.
+pub(crate) async fn add_purchase_units(
+    bearer: &HeaderValue,
+    scope: Scope,
+    facts: &mut HashMap<String, Option<ArticleFacts>>,
+    skus: &[String],
+) -> Result<(), StatusCode> {
+    let wanted: Vec<(String, Uuid)> = skus
+        .iter()
+        .filter_map(|sku| Some((sku.clone(), facts.get(sku)?.as_ref()?.article_id)))
+        .collect();
+    let found: Vec<(String, Option<PurchaseUnit>)> = timeout(
+        master_data::OWNER_DEADLINE,
+        stream::iter(wanted)
+            .map(|(sku, id)| async move {
+                let path = format!("/v1/articles/{id}/unit-roles");
+                let body = match master_data::get(bearer, scope, path, None).await {
+                    Err(owner_http::Failure::Forbidden) => None,
+                    read => read.map_err(status)?,
+                };
+                let unit = body
+                    .map(|body| {
+                        serde_json::from_slice::<UnitRoles>(&body)
+                            .ok()
+                            .filter(|roles| roles.article_id == id)
+                            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+                    })
+                    .transpose()?
+                    .and_then(UnitRoles::purchase_unit);
+                Ok::<_, StatusCode>((sku, unit))
+            })
+            .buffer_unordered(PARALLEL_LOOKUPS)
+            .try_collect(),
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    for (sku, unit) in found {
+        if let Some(Some(article)) = facts.get_mut(&sku) {
+            article.purchase_unit = unit;
+        }
+    }
+    Ok(())
 }
 
 /// Article facts per SKU; `None` where Master Data has no article with that SKU.

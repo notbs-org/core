@@ -14,6 +14,7 @@ mod conversation;
 mod delivery;
 mod external;
 pub(super) mod from_mail;
+mod import_rows;
 mod invoices;
 mod local;
 mod lookup;

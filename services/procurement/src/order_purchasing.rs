@@ -174,6 +174,9 @@ pub(super) struct PartAvailability {
     pub in_assembly: Pieces,
     pub drafted: Pieces,
     pub ordered: Pieces,
+    /// The order itself sells it; otherwise only its assembly orders need it.
+    #[serde(skip)]
+    pub sold: bool,
     /// Needed, minus reserved, in assembly, drafted and ordered for this order; never negative.
     pub missing: Pieces,
 }
@@ -216,12 +219,14 @@ pub(super) fn availability(
                     in_assembly: Pieces(0),
                     drafted: Pieces(0),
                     ordered: Pieces(0),
+                    sold: false,
                     missing: Pieces(0),
                 },
             )
         });
         let row = &mut entry.1;
         row.line_ids.push(line.line_id);
+        row.sold |= line.assembly_order_id.is_none();
         row.needed = row.needed.checked_add(line.needed).ok_or(Inconsistent)?;
         row.reserved = row
             .reserved
@@ -274,6 +279,47 @@ pub(super) struct ArticleFacts {
     pub purchase_price_breaks: Vec<PriceBreak>,
     pub preferred_supplier: Option<PreferredSupplier>,
     pub minimum_stock: Option<Pieces>,
+    /// The company builds it from a released bill of materials instead of buying it.
+    pub assembled: bool,
+    /// The unit it is bought in, when that is not the piece.
+    pub purchase_unit: Option<PurchaseUnit>,
+}
+
+/// The unit an article is bought in, such as a carton of 100 pieces.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PurchaseUnit {
+    pub unit: String,
+    pub pieces: Pieces,
+    /// Only whole multiples of this many units can be ordered.
+    pub increment: i64,
+}
+
+/// A line's quantity in the article's purchase unit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Packed {
+    /// Whole purchase units, such as 1 carton.
+    pub quantity: Quantity,
+    pub pieces_per_unit: Pieces,
+    /// What was needed before it was rounded up to whole purchase units.
+    pub needed: Pieces,
+}
+
+impl PurchaseUnit {
+    /// The whole purchase units that cover `needed`, and their pieces.
+    fn cover(&self, needed: Pieces) -> Option<(Pieces, Packed)> {
+        let step = self.pieces.0.checked_mul(self.increment)?;
+        let units = Pieces((needed.0 + step - 1) / step * self.increment);
+        let pieces = Pieces(units.0.checked_mul(self.pieces.0)?);
+        let quantity = Quantity::parse(&units.0.to_string(), &self.unit).ok()?;
+        (pieces.0 <= MAX_PIECES).then_some((
+            pieces,
+            Packed {
+                quantity,
+                pieces_per_unit: self.pieces,
+                needed,
+            },
+        ))
+    }
 }
 
 /// From `from` on (pieces in the price's unit), `price` applies (#803).
@@ -373,6 +419,8 @@ pub(super) struct PreferredSupplier {
 pub(super) enum Unresolved {
     UnknownArticle,
     Discontinued,
+    /// The company builds it itself; it needs an assembly order.
+    Assembled,
     IncompatibleVersion,
     NoPreferredSupplier,
     SupplierUnavailable,
@@ -412,6 +460,9 @@ pub(super) struct ProposedLine {
     /// A higher quantity break that would make this line cheaper overall, as a hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cheaper_break: Option<CheaperBreak>,
+    /// The quantity in the article's purchase unit, which a proposal rounds up to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed: Option<Packed>,
 }
 
 #[cfg(test)]
@@ -512,6 +563,10 @@ fn group<'a>(
             skip(Unresolved::Discontinued);
             continue;
         }
+        if article.assembled {
+            skip(Unresolved::Assembled);
+            continue;
+        }
         // The supplier and price belong to the current release. Never reuse
         // them to quote an older major when the new one cannot fulfil the order.
         if matches!(purpose, Purpose::SalesOrder)
@@ -531,7 +586,12 @@ fn group<'a>(
             skip(Unresolved::SupplierUnavailable);
             continue;
         };
-        let quantity = missing.quantity().map_err(|_| Inconsistent)?;
+        let (ordered, packed) = article
+            .purchase_unit
+            .as_ref()
+            .and_then(|unit| unit.cover(missing))
+            .map_or((missing, None), |(pieces, packed)| (pieces, Some(packed)));
+        let quantity = ordered.quantity().map_err(|_| Inconsistent)?;
         let Some((price, price_break_from)) = article.price_for(&quantity) else {
             skip(Unresolved::NoPurchasePrice);
             continue;
@@ -547,7 +607,7 @@ fn group<'a>(
             .push(ProposedLine {
                 part: Some(part.clone()),
                 name: article.name.clone(),
-                quantity: missing,
+                quantity: ordered,
                 unit_price: price,
                 net,
                 lead_time_days: preferred.lead_time_days,
@@ -555,6 +615,7 @@ fn group<'a>(
                 article_version: article.version.clone(),
                 price_break_from,
                 cheaper_break,
+                packed,
             });
     }
     let mut purchase_orders = Vec::with_capacity(groups.len());
@@ -623,7 +684,7 @@ pub(super) struct BelowMinimum {
     pub available: Pieces,
     pub on_order: Pieces,
     pub waiting: Pieces,
-    /// Up to the minimum stock again.
+    /// Up to the minimum stock again; the purchase order rounds up to whole purchase units.
     pub reorder: Pieces,
 }
 
@@ -789,6 +850,7 @@ pub(super) fn stated(
             article_version: version,
             price_break_from,
             cheaper_break,
+            packed: None,
         });
     }
     let currency = lines
@@ -880,7 +942,43 @@ pub(super) mod tests {
                 supplier_article_number: None,
             }),
             minimum_stock: None,
+            assembled: false,
+            purchase_unit: None,
         })
+    }
+
+    #[test]
+    fn a_proposal_orders_whole_purchase_units_and_never_what_the_company_builds() {
+        let mut screw = facts(Some(price("0.1", "1")), Some((1, 2))).unwrap();
+        screw.purchase_unit = Some(PurchaseUnit {
+            unit: "CARTON".into(),
+            pieces: Pieces(100),
+            increment: 1,
+        });
+        let mut machine = facts(Some(price("9000", "1")), Some((1, 2))).unwrap();
+        machine.assembled = true;
+        let known = HashMap::from([
+            ("MB-BOLT".into(), Some(screw)),
+            ("MB-CELL".into(), Some(machine)),
+        ]);
+        let (bolt, cell) = (part("MB-BOLT"), part("MB-CELL"));
+        for (needed, cartons, pieces) in [(40, "1", 100), (100, "1", 100), (101, "2", 200)] {
+            let (orders, skipped) = group(
+                Purpose::SalesOrder,
+                [(&bolt, Pieces(needed)), (&cell, Pieces(1))].into_iter(),
+                &known,
+                &HashMap::from([(Uuid::from_u128(1), supplier(1, "SUP-A"))]),
+                Date::constant(2026, 12, 20),
+            )
+            .unwrap();
+            let line = &orders[0].lines[0];
+            assert_eq!(line.quantity, Pieces(pieces));
+            let packed = line.packed.as_ref().unwrap();
+            assert_eq!(packed.quantity.value.to_string(), cartons);
+            assert_eq!(packed.needed, Pieces(needed));
+            assert_eq!(skipped[0].part.sku, "MB-CELL");
+            assert_eq!(skipped[0].reason, Unresolved::Assembled);
+        }
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub(crate) struct Search<C> {
     customer_id: Option<Uuid>,
     customer_code: Option<String>,
     sku: Option<String>,
+    /// The order a delivery note belongs to.
+    delivery_note_number: Option<String>,
     /// Orders carrying this tag (any case); like the other filters, alone.
     tag: Option<String>,
     after: Option<C>,
@@ -79,7 +81,11 @@ impl<C> Search<C> {
                 .customer_code
                 .as_deref()
                 .is_some_and(|code| code.len() > 32 || !valid_sku(code))
-            || self.sku.as_deref().is_some_and(|sku| !valid_sku(sku));
+            || self.sku.as_deref().is_some_and(|sku| !valid_sku(sku))
+            || self
+                .delivery_note_number
+                .as_deref()
+                .is_some_and(|number| !valid_note(number));
         if malformed {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -89,6 +95,7 @@ impl<C> Search<C> {
             self.customer_id.map(Filter::CustomerId),
             self.customer_code.map(Filter::CustomerCode),
             self.sku.map(Filter::Sku),
+            self.delivery_note_number.map(Filter::DeliveryNote),
         ]
         .into_iter()
         .flatten();
@@ -101,7 +108,15 @@ impl<C> Search<C> {
 }
 
 pub(crate) fn valid_number(number: &str) -> bool {
-    number.strip_prefix("SO-").is_some_and(|digits| {
+    numbered(number, "SO-")
+}
+
+fn valid_note(number: &str) -> bool {
+    numbered(number, "DN-")
+}
+
+fn numbered(number: &str, prefix: &str) -> bool {
+    number.strip_prefix(prefix).is_some_and(|digits| {
         (8..=19).contains(&digits.len())
             && digits.bytes().all(|byte| byte.is_ascii_digit())
             && digits != "00000000"

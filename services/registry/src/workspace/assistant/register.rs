@@ -302,8 +302,41 @@ pub(super) fn recognize(original: &str, lower: &str) -> Option<(Command, Languag
         .or_else(|| partner(original, lower))
 }
 
-/// What a question about an attached file asks for: a partner when it names one, else an
-/// Article (the usual case: a datasheet or a supplier's quotation).
+/// Whether a file is a customer asking for a quotation, and not a supplier answering ours.
+fn inquiry(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    has(&[
+        "anfrage",
+        "um ein angebot",
+        "um ihr angebot",
+        "bieten sie uns",
+        "angebot für folgende",
+        "request for quotation",
+        "request for quote",
+        "please quote",
+        "send us a quotation",
+        "send us an offer",
+        "inquiry",
+        "enquiry",
+    ]) && !has(&[
+        "ihre anfrage",
+        "unser angebot",
+        "angebotsnummer",
+        "angebots-nr",
+        "einzelpreis",
+        "listenpreis",
+        "your inquiry",
+        "your enquiry",
+        "your request",
+        "our quotation",
+        "unit price",
+    ])
+}
+
+/// What a question about an attached file asks for: a partner when it names one, a quotation
+/// when the file is a customer's inquiry and the question names no article, else an Article
+/// (the usual case: a datasheet or a supplier's quotation).
 pub(in crate::workspace) fn from_attached(
     question: &str,
     attached: Attached,
@@ -363,7 +396,9 @@ pub(in crate::workspace) fn from_attached(
     } else {
         None
     };
+    let names_article = lower.contains("artikel") || lower.contains("article");
     let command = match role {
+        None if !names_article && inquiry(&attached.text) => Command::Inquiry(attached),
         Some(role) => Command::Partner {
             role,
             name: None,
@@ -630,6 +665,29 @@ const LEGAL_FORMS: &[&str] = &[
     " gmbh", " ag", " kg", " ohg", " ug", " e.k.", " gbr", " se", " ltd", " inc", " llc", " mbh",
 ];
 
+/// The lines of a letter that name a company, each once, at most five.
+fn companies(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for name in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| names_company(line))
+        .filter_map(clean)
+    {
+        if !found.contains(&name) && found.len() < 5 {
+            found.push(name);
+        }
+    }
+    found
+}
+
+fn names_company(line: &str) -> bool {
+    let lower = format!("{} ", line.to_lowercase());
+    LEGAL_FORMS
+        .iter()
+        .any(|form| lower.contains(&format!("{form} ")))
+}
+
 pub(super) fn partner_facts(text: &str) -> PartnerFacts {
     let lines: Vec<&str> = text
         .lines()
@@ -639,12 +697,7 @@ pub(super) fn partner_facts(text: &str) -> PartnerFacts {
     let mut facts = PartnerFacts {
         name: lines
             .iter()
-            .find(|line| {
-                let lower = format!("{} ", line.to_lowercase());
-                LEGAL_FORMS
-                    .iter()
-                    .any(|form| lower.contains(&format!("{form} ")))
-            })
+            .find(|line| names_company(line))
             .and_then(|line| clean(line)),
         mail: text
             .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';' | '(' | ')'))
@@ -1289,6 +1342,66 @@ async fn latest_for(run: &mut Run<'_>, customer: &str) -> Result<Option<Value>, 
     Ok(latest)
 }
 
+/// A quotation for a customer's inquiry: the articles and quantities written in it, for the
+/// company in it that is one of our customers. The letter also names us, the addressee.
+pub(super) async fn prepare_inquiry(
+    run: &mut Run<'_>,
+    attached: &Attached,
+) -> Result<(), StatusCode> {
+    say_source(run, attached);
+    run.say(
+        "This is a customer's inquiry.".to_owned(),
+        "Das ist eine Kundenanfrage.".to_owned(),
+    );
+    let lines = super::from_mail::wanted_lines(&attached.text);
+    if lines.is_empty() {
+        run.say(
+            "I found no article numbers with quantities in it (such as 5 x NM-1000). Create the quotation yourself and add the articles there.".to_owned(),
+            "Ich habe darin keine Artikelnummern mit Mengen gefunden (etwa 5 x NM-1000). Lege das Angebot selbst an und trage die Artikel dort ein.".to_owned(),
+        );
+        return Ok(());
+    }
+    let mut customer = None;
+    for name in companies(&attached.text) {
+        let (outcome, found) = run
+            .read(
+                Tool::PartnerSearch,
+                json!({"role": Role::Customer.as_str(), "query": name}),
+            )
+            .await?;
+        let matches = match outcome {
+            Outcome::Found => found["matches"].as_array().cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if let [only] = matches.as_slice()
+            && let Some(id) = text(&only["id"]).and_then(|id| uuid::Uuid::try_parse(id).ok())
+        {
+            customer = Some(id);
+            break;
+        }
+    }
+    let Some(customer) = customer else {
+        run.say(
+            "None of the companies named in it is one of our customers. Create the customer first, or create the quotation yourself.".to_owned(),
+            "Keine der darin genannten Firmen ist bei uns als Kunde angelegt. Lege zuerst den Kunden an oder schreib das Angebot selbst.".to_owned(),
+        );
+        return Ok(());
+    };
+    let wanted = lines
+        .into_iter()
+        .map(|(quantity, sku)| actions::Wanted::new(quantity, actions::Item::Text(sku)))
+        .collect();
+    actions::prepare_quotation(run, actions::Party::Id(customer), wanted).await?;
+    if let Some(details) = run
+        .prepared
+        .as_mut()
+        .and_then(|prepared| prepared.details.as_object_mut())
+    {
+        details.insert("source".into(), attached.source.clone());
+    }
+    Ok(())
+}
+
 pub(super) async fn prepare_like(run: &mut Run<'_>, like: Like) -> Result<(), StatusCode> {
     let quotation = match &like {
         Like::Number(number) => {
@@ -1578,6 +1691,37 @@ mod tests {
             Some(Command::Like(Like::LastFor("K-10001".into())))
         );
         assert_eq!(recognized("Artikel aus dem PDF anlegen"), None);
+    }
+
+    #[test]
+    fn a_customer_inquiry_is_not_read_as_an_article() {
+        let attached = |text: &str| Attached {
+            source: json!({"kind": "document"}),
+            file_name: "anfrage.txt".into(),
+            text: text.into(),
+            sender: None,
+        };
+        let letter = "Beispiel Maschinen AG\nAn Muster GmbH\n\nAnfrage\nBitte senden Sie uns ein Angebot für:\n5 x NM-1000\n";
+        assert_eq!(
+            companies(letter),
+            ["Beispiel Maschinen AG", "An Muster GmbH"]
+        );
+        let command = |question: &str, text: &str| from_attached(question, attached(text)).0;
+        assert!(matches!(
+            command("Bereite daraus etwas vor", letter),
+            Command::Inquiry(_)
+        ));
+        // Words that name an article win, and a supplier answering us is no inquiry.
+        for (question, text) in [
+            ("Lege aus dieser Datei einen Artikel an", letter),
+            ("", "Vielen Dank für Ihre Anfrage\nEinzelpreis: 4,00 €"),
+            ("", "Datenblatt Servoantrieb"),
+        ] {
+            assert!(
+                matches!(command(question, text), Command::Article { .. }),
+                "{text}"
+            );
+        }
     }
 
     #[test]

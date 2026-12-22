@@ -45,6 +45,7 @@ pub(crate) fn routes() -> Router<App> {
             "/v1/manufacturing/boms",
             get(directory::list).post(drafts::create),
         )
+        .route("/v1/manufacturing/bom-articles", get(directory::articles))
         .route("/v1/manufacturing/boms:tag", post(tags::tag))
         .route(
             "/v1/manufacturing/boms:import",
@@ -308,6 +309,11 @@ pub(crate) fn parse_as_of(as_of: Option<&str>) -> Reply<Option<&str>> {
         )),
         other => Ok(other),
     }
+}
+
+pub(crate) fn today() -> String {
+    let now = DateTime::now().try_to_rfc3339_string().unwrap_or_default();
+    now.get(..10).unwrap_or_default().to_owned()
 }
 
 /// The released revisions reachable downward from `roots`.

@@ -64,7 +64,7 @@ async fn current_reorder(
 ) -> Result<(ReorderView, HashMap<String, Pieces>), StatusCode> {
     let (skus, complete) = owners::stocked_articles(bearer, scope).await?;
     before(deadline)?;
-    let facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
+    let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
     before(deadline)?;
     let parts: Vec<Part> = skus
         .iter()
@@ -126,6 +126,7 @@ async fn current_reorder(
             below.push(level.part.sku.clone());
         }
     }
+    owners::add_purchase_units(bearer, scope, &mut facts, &below).await?;
     let partners: Vec<Uuid> = below
         .iter()
         .filter_map(|sku| facts.get(sku)?.as_ref()?.preferred_supplier.as_ref())

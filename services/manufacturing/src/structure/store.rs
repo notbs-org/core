@@ -254,12 +254,13 @@ pub(crate) async fn closure(
     Ok(found)
 }
 
-/// Released revisions with a line matching any `(sku, pinned revision)` condition;
-/// at most `limit` documents are read.
+/// Released revisions with a line matching any `(sku, pinned revision)` condition, drafts too
+/// when `drafts`; at most `limit` documents are read.
 pub(crate) async fn using(
     boms: &Collection<BomDoc>,
     scope: Scope,
     conditions: &[(String, Option<String>)],
+    drafts: bool,
     limit: usize,
 ) -> Result<Vec<BomDoc>> {
     let mut found = Vec::new();
@@ -279,7 +280,9 @@ pub(crate) async fn using(
             })
             .collect();
         let mut filter = base(scope);
-        filter.insert("status", Status::Released.name());
+        if !drafts {
+            filter.insert("status", Status::Released.name());
+        }
         filter.insert("$or", any);
         found.extend(collect_limited(boms, filter, remaining).await?);
     }
@@ -313,6 +316,29 @@ pub(crate) async fn pinned_skus(
         if let Ok(sku) = cursor.current().get_str("_id") {
             found.insert(sku.to_owned());
         }
+    }
+    Ok(found)
+}
+
+/// The revisions of these articles, without their lines; drafts too when `drafts`.
+pub(crate) async fn revisions(
+    boms: &Collection<BomDoc>,
+    scope: Scope,
+    skus: &[&str],
+    drafts: bool,
+) -> Result<Vec<BomDoc>> {
+    let mut filter = base(scope);
+    if !drafts {
+        filter.insert("status", Status::Released.name());
+    }
+    filter.insert("sku", doc! { "$in": skus });
+    let mut cursor = boms
+        .find(filter)
+        .projection(doc! { "lines": 0, "origin": 0 })
+        .await?;
+    let mut found = Vec::new();
+    while cursor.advance().await? {
+        found.push(cursor.deserialize_current()?);
     }
     Ok(found)
 }

@@ -59,7 +59,7 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<FromMail> {
 
 /// Quantities and article numbers as people write them in a mail: `5 x NM-1000`,
 /// `5 Stück NM-1000`, `20 pcs NM-1000`. Each article once, at most 50.
-fn wanted_lines(text: &str) -> Vec<(u32, String)> {
+pub(super) fn wanted_lines(text: &str) -> Vec<(u32, String)> {
     const UNITS: &[&str] = &[
         "x", "stk", "stk.", "stück", "st.", "pcs", "pcs.", "pc", "pieces", "ea", "units", "mal",
     ];

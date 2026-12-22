@@ -1,4 +1,4 @@
-use super::{SavedOrder, Sequence, Store, duplicate_key, order_filter, scoped};
+use super::{SavedOrder, Sequence, Store, duplicate_key, older, order_filter, scoped};
 use crate::{
     domain::{
         Draft, Heading, Letterhead, OfferInput, Prospect, QuotationSource, QuotedOffer, Replaced,
@@ -496,6 +496,9 @@ pub(super) async fn open(
                 .build(),
         )
         .await?;
+    quotations
+        .create_index(super::newest_first("created_at", "id"))
+        .await?;
     // The last texts of an article's lines.
     quotations
         .create_index(
@@ -632,6 +635,7 @@ impl Store {
         Ok((items, total))
     }
 
+    /// A page of quotations, newest first.
     pub(crate) async fn quotation_page(
         &self,
         scope: Scope,
@@ -644,9 +648,8 @@ impl Store {
         let mut filter = scoped(scope);
         // What is still only a calculation is listed with the calculations.
         filter.insert("calculation_only", doc! { "$ne": true });
-        let mut by_id = Document::new();
         if let Some(ids) = ids {
-            by_id.insert("$in", ids);
+            filter.insert("id", doc! { "$in": ids });
         }
         if let Some(customer) = customer {
             filter.insert("offer.customer.id", customer.to_string());
@@ -682,15 +685,16 @@ impl Store {
             None => {}
         }
         if let Some(after) = after {
-            by_id.insert("$gt", after.to_string());
-        }
-        if !by_id.is_empty() {
-            filter.insert("id", by_id);
+            let Some(last) = self.get_quotation(scope, after).await? else {
+                return Ok((Vec::new(), None));
+            };
+            let position = older(("created_at", &last.created_at), ("id", after), "$lt");
+            filter.insert("$and", vec![position]);
         }
         let mut cursor = self
             .quotations
             .find(filter)
-            .sort(doc! { "id": 1 })
+            .sort(doc! { "created_at": -1, "id": -1 })
             .limit(limit as i64 + 1)
             .await?;
         let now = OffsetDateTime::now_utc();

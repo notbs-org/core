@@ -29,6 +29,7 @@ services:
       <<: *procurement-env
       NABS_BIND: 0.0.0.0:8094
       NABS_PROCUREMENT_INVENTORY_AUTHORITY: inventory:8093
+      NABS_PROCUREMENT_MANUFACTURING_AUTHORITY: manufacturing:8090
       NABS_IDENTITY_POLICY: /etc/nabs/identity-policy.json
       NABS_ISSUER_JWKS: /etc/nabs/issuer-jwks.json
     volumes:

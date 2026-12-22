@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Procurement drafts
-  version: 1.33.0
+  version: 1.34.0
   description: Propose and keep purchase orders from sales-order needs, reorder points and stated stock orders as drafts per supplier, issue, cancel and record supplier confirmations; save non-binding manual drafts and supplier quotes; receive supplier invoices. This API does not contact suppliers or receive goods. Refusals (409) of purchase order commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example procurement-purchase-order-not-issuable) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -391,8 +391,11 @@ paths:
         each article's preferred supplier in Master Data into one proposed purchase order per
         supplier and currency, priced with the article's purchase_price or the purchase quantity
         break the missing quantity reaches (price_break_from, with a cheaper_break hint when a
-        higher break costs less overall). The SKU of the order
-        line is what is bought; no bill of materials is exploded. expected_date is today (UTC)
+        higher break costs less overall). An article bought in a larger unit is proposed in whole
+        purchase units (packed), so quantity can be more than what is missing. The SKU of the order
+        line is what is bought; no bill of materials is exploded. An order line whose article the
+        company builds from a released bill of materials (Manufacturing assemblable-articles) is
+        not bought: it is in unresolved with the reason assembled. expected_date is today (UTC)
         plus the longest lead time of the order. Missing parts that cannot be proposed are
         listed in unresolved with the reason, never dropped. A read; nothing is written.
       responses:
@@ -512,7 +515,7 @@ paths:
       operationId: listOrderPurchaseOrders
       description: >
         Requires procurement.purchase-order.read. Purchase orders raised for Sales orders and
-        for stock, sorted by ascending purchase order ID. overdue=true selects issued or partly received
+        for stock, newest first by creation time and then by ID. overdue=true selects issued or partly received
         orders whose due date (the confirmed delivery date, else the expected date; UTC) has
         passed. unconfirmed=true selects issued or partly received orders without a supplier
         confirmation. Filters intersect. purchase_order_number selects the issued order with that number. Pass
@@ -2164,6 +2167,19 @@ components:
             kept as proposed. Absent for the single price, a stated price and text lines; cleared when a
             supplier confirmation changes the line's quantity or price.
           $ref: '#/components/schemas/CountQuantity'
+        packed:
+          description: >
+            The quantity in the article's purchase unit from Master Data, for an article that is bought in
+            whole larger units such as cartons. A proposal rounds what is needed up to them; quantity stays
+            the pieces. Cleared when a supplier confirmation changes the line's quantity.
+          type: object
+          additionalProperties: false
+          required: [quantity, pieces_per_unit, needed]
+          properties:
+            quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+            pieces_per_unit: { $ref: '#/components/schemas/CountQuantity' }
+            needed: { $ref: '#/components/schemas/CountQuantity', description: What was needed before rounding up. }
+          example: { quantity: { value: '1', unit: CARTON }, pieces_per_unit: { value: '100', unit: EA }, needed: { value: '40', unit: EA } }
         cheaper_break:
           description: >
             A hint: buying the quantity of a higher break at its price costs less overall than this line
@@ -2278,7 +2294,7 @@ components:
             name: { oneOf: [{ type: string }, { type: 'null' }] }
             missing: { $ref: '#/components/schemas/CountQuantity' }
             reason:
-              enum: [unknown_article, discontinued, incompatible_version, no_preferred_supplier, supplier_unavailable, no_purchase_price, price_unit_mismatch]
+              enum: [unknown_article, discontinued, assembled, incompatible_version, no_preferred_supplier, supplier_unavailable, no_purchase_price, price_unit_mismatch]
       unevaluatedProperties: false
     SalesOrderPurchaseProposal:
       type: object

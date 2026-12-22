@@ -76,6 +76,9 @@ impl Workspace {
                 .proposals
                 .store(scope, prepared)
                 .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+            if let Some(id) = view["id"].as_str().and_then(|id| id.parse().ok()) {
+                tokio::spawn(self.proposals.keep(id));
+            }
             answer.propose(view);
         }
         Ok(())
@@ -1012,6 +1015,11 @@ pub(crate) fn notice_codes() -> &'static [&'static str] {
 pub(crate) struct Notices(Arc<Workspace>);
 
 impl Notices {
+    /// Reads back the proposals that waited for a person before a restart.
+    pub(crate) async fn restore_proposals(&self) -> mongodb::error::Result<()> {
+        self.0.proposals.restore().await
+    }
+
     pub(crate) async fn derive(
         &self,
         headers: &axum::http::HeaderMap,
@@ -1080,7 +1088,7 @@ fn router(
         article_retrieval_fixture,
         requests: Semaphore::new(4),
         reads: Semaphore::new(crate::READ_SLOTS),
-        proposals: proposal::Proposals::default(),
+        proposals: proposal::Proposals::new(database),
         memory: assistant::Memory::default(),
         notes: assistant::Notes::default(),
     };

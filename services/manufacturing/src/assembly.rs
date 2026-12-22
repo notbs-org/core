@@ -30,6 +30,7 @@ use nabs_owner_http::{
     Method, Request as OwnerRequest, ResponseWithMetadata, Scope as OwnerScope,
     hyper_transport::Peer,
 };
+use nabs_record_file::{Entry, Link, RecordRef, Source, Timeline};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{env, sync::OnceLock, time::Duration};
 use uuid::Uuid;
@@ -51,6 +52,7 @@ pub(crate) fn routes() -> Router<App> {
         .route("/v1/manufacturing/assembly-orders", get(list).post(create))
         .route("/v1/manufacturing/assemblable-articles", get(assemblable))
         .route("/v1/manufacturing/assembly-orders/{id}", get(read))
+        .route("/v1/manufacturing/timeline/sales-order/{id}", get(timeline))
         .route(
             "/v1/manufacturing/assembly-orders/{id}/completions",
             post(complete),
@@ -1037,6 +1039,87 @@ async fn list(
         Ok(Json(
             serde_json::json!({"items": items, "next_after": next_after.flatten()}),
         ))
+    })
+    .await
+}
+
+const RECORD: &str = "assembly-order";
+
+/// What happened to one assembly order: created, and each completion.
+fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
+    let number = number_text(saved.number);
+    let pieces = |quantity: u32| format!("{quantity} x {}", saved.sku);
+    let created = Entry::new(
+        record,
+        "created",
+        &saved.created_at,
+        Source::User,
+        "assembly-order.created",
+        format!("Assembly order {number}: {}", pieces(saved.quantity)),
+    )
+    .by(Some(&saved.created_by), None)
+    .param("number", &number)
+    .param("lines", pieces(saved.quantity));
+    let completions = saved.completions.iter().map(|done| {
+        Entry::new(
+            record,
+            &format!("completed:{}", done.command_id),
+            &done.completed_at,
+            Source::User,
+            "assembly-order.completed",
+            format!(
+                "Assembly order {number}: finished {}",
+                pieces(done.quantity)
+            ),
+        )
+        .by(Some(&done.completed_by), None)
+        .param("number", &number)
+        .param("lines", pieces(done.quantity))
+    });
+    std::iter::once(created).chain(completions).collect()
+}
+
+/// Manufacturing's part of a Sales order's file: its assembly orders.
+async fn timeline(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<Timeline>> {
+    let scope = structure::require(&app, &headers, READ)?;
+    let id = path_id(&id)?;
+    let bearer = structure::bearer(&headers)?;
+    structure::within(async {
+        let mut cursor = app
+            .assembly
+            .orders
+            .find(doc! {
+                "_id.tenant_id": scope.tenant.to_string(),
+                "_id.organization_id": scope.organization.to_string(),
+                "sales_order_id": id.to_string(),
+            })
+            .sort(doc! {"number": 1})
+            .limit(PAGE)
+            .await?;
+        let mut orders: Vec<Saved> = Vec::new();
+        while cursor.advance().await? {
+            orders.push(cursor.deserialize_current()?);
+        }
+        let gone = cancelled(&bearer, scope, &orders).await?;
+        let mut timeline = Timeline::new(RecordRef::new("sales-order", id, None));
+        for saved in &orders {
+            let order = canonical_id(&saved.key.assembly_order_id).ok_or_else(unavailable)?;
+            let record = RecordRef::new(RECORD, order, Some(&number_text(saved.number)));
+            timeline.entries.extend(entries(saved, &record));
+            let state = saved
+                .view(gone.contains(&saved.key.assembly_order_id))
+                .state;
+            timeline.links.push(Link {
+                record,
+                state: Some(state.to_owned()),
+                timeline: format!("/v1/manufacturing/timeline/sales-order/{id}"),
+            });
+        }
+        Ok(Json(timeline.finish()))
     })
     .await
 }

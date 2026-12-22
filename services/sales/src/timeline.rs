@@ -3,8 +3,8 @@
 //! `GET /v1/sales/timeline/{kind}/{id}` serves the own timeline of an order, quotation or
 //! invoice. `GET /v1/sales/orders/{id}/file` is the order file: the order's timeline merged
 //! with its quotation and invoices (Sales' own records), Procurement's part (the purchase orders
-//! raised for it), Inventory's part (the goods received for it) and Documents' part (the mail
-//! and the documents at each of these records). Other owners are read
+//! raised for it), Inventory's part (the goods received for it), Manufacturing's part (its
+//! assembly orders) and Documents' part (the mail and the documents at each of these records). Other owners are read
 //! through their published timeline APIs with the caller's own token, so each part needs the
 //! caller's read permission there; a part that cannot be read is named in `incomplete`.
 use crate::{
@@ -33,6 +33,7 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const PROCUREMENT: (&str, &str) = ("procurement:8094", "procurement");
 const DOCUMENTS: (&str, &str) = ("documents:8100", "documents");
 const INVENTORY: (&str, &str) = ("inventory:8093", "inventory");
+const MANUFACTURING: (&str, &str) = ("manufacturing:8090", "manufacturing");
 /// The records whose mail an order file shows at most.
 const MAX_MAIL_RECORDS: usize = 20;
 
@@ -165,7 +166,7 @@ async fn file(
         tenant_id: scope.tenant,
         organization_id: scope.organization,
     };
-    let (procurement, inventory) = tokio::join!(
+    let (procurement, inventory, manufacturing) = tokio::join!(
         fetch(
             PROCUREMENT,
             format!("/v1/procurement/timeline/{ORDER}/{id}"),
@@ -180,8 +181,19 @@ async fn file(
             bearer,
             owner,
         ),
+        fetch(
+            MANUFACTURING,
+            format!("/v1/manufacturing/timeline/{ORDER}/{id}"),
+            None,
+            bearer,
+            owner,
+        ),
     );
-    for (part, name) in [(procurement, "procurement"), (inventory, "inventory")] {
+    for (part, name) in [
+        (procurement, "procurement"),
+        (inventory, "inventory"),
+        (manufacturing, "manufacturing"),
+    ] {
         match part {
             Some(part) => file.merge(part),
             None => file.missing(name),

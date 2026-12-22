@@ -354,5 +354,3 @@ class Structure:
         self.units(roles)
         self.classes()
         self.lifecycle(roles)
-        if self.manufacturing is not None:
-            self.boms(roles)

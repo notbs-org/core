@@ -1,4 +1,4 @@
-use super::{SavedOrder, Store, partial};
+use super::{SavedOrder, Store, older, partial};
 use crate::domain::OrderView;
 use mongodb::{
     Collection, IndexModel,
@@ -15,9 +15,12 @@ struct Fields {
     tenant: &'static str,
     organization: &'static str,
     id: &'static str,
+    created_at: &'static str,
     number: &'static str,
     customer_id: &'static str,
     customer_code: &'static str,
+    /// Where the order keeps its delivery note numbers; partial-delivery orders keep none.
+    delivery_note: Option<&'static str>,
     /// Every path an article code can have; orders stored with one line used `draft.line`.
     sku: &'static [&'static str],
 }
@@ -26,9 +29,11 @@ const LEGACY: Fields = Fields {
     tenant: "tenant_id",
     organization: "organization_id",
     id: "draft.id",
+    created_at: "draft.created_at",
     number: "confirmation.order_number",
     customer_id: "draft.customer.id",
     customer_code: "draft.customer.code",
+    delivery_note: Some("shipments.delivery_note_number"),
     sku: &["draft.lines.sku", "draft.line.sku"],
 };
 
@@ -36,9 +41,11 @@ const PARTIAL: Fields = Fields {
     tenant: "_id.tenant_id",
     organization: "_id.organization_id",
     id: "_id.id",
+    created_at: "created_at",
     number: "confirmation.number",
     customer_id: "customer.id",
     customer_code: "customer.code",
+    delivery_note: None,
     sku: &["lines.sku"],
 };
 
@@ -50,6 +57,8 @@ pub(crate) enum Filter {
     CustomerId(Uuid),
     CustomerCode(String),
     Sku(String),
+    /// The delivery note of one of the order's shipments.
+    DeliveryNote(String),
 }
 
 #[derive(Serialize)]
@@ -65,7 +74,7 @@ pub(crate) enum Kind {
 }
 
 /// Where a page of the combined directory ends. Late orders come first, by delivery date and
-/// ID; then every other order by ID, legacy before partial-delivery.
+/// ID; then every other order, newest first.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Cursor {
     Late { delivery_date: String, id: Uuid },
@@ -157,6 +166,13 @@ impl CombinedEntry {
         }
     }
 
+    fn created_at(&self) -> &str {
+        match self {
+            Self::Legacy { order, .. } => order.created_at(),
+            Self::PartialDelivery { order, .. } => &order.created_at,
+        }
+    }
+
     fn rest_position(&self) -> (Uuid, Kind) {
         match self {
             Self::Legacy { order, .. } => (order.id(), Kind::Legacy),
@@ -195,6 +211,12 @@ impl Fields {
         doc! { self.tenant: 1, self.organization: 1, field: 1 }
     }
 
+    fn newest_first(&self) -> IndexModel {
+        let mut keys = doc! { self.tenant: 1, self.organization: 1, self.created_at: -1 };
+        keys.insert(self.id, -1);
+        IndexModel::builder().keys(keys).build()
+    }
+
     fn search_indexes(&self) -> impl Iterator<Item = IndexModel> + '_ {
         [self.customer_id, self.customer_code]
             .into_iter()
@@ -219,6 +241,10 @@ impl Fields {
             Some(Filter::Ids(ids)) => query.insert(self.id, doc! { "$in": ids }),
             Some(Filter::CustomerId(value)) => query.insert(self.customer_id, value.to_string()),
             Some(Filter::CustomerCode(value)) => query.insert(self.customer_code, value),
+            Some(Filter::DeliveryNote(value)) => match self.delivery_note {
+                Some(path) => query.insert(path, value),
+                None => query.insert(self.id, doc! { "$in": [] }),
+            },
             Some(Filter::Sku(value)) => match self.sku {
                 [path] => query.insert(*path, value),
                 paths => query.insert(
@@ -238,15 +264,15 @@ impl Fields {
         &self,
         scope: Scope,
         filter: Option<&Filter>,
-        after: Option<(Uuid, Kind)>,
+        after: Option<&(String, Uuid, Kind)>,
         kind: Kind,
     ) -> Document {
         let mut query = self.query(scope, filter);
-        if let Some((id, after_kind)) = after {
-            let comparison = if kind > after_kind { "$gte" } else { "$gt" };
+        if let Some((created_at, id, after_kind)) = after {
+            let same = if kind > *after_kind { "$lte" } else { "$lt" };
             query.insert(
                 "$and",
-                vec![doc! { self.id: { comparison: id.to_string() } }],
+                vec![older((self.created_at, created_at), (self.id, *id), same)],
             );
         }
         query
@@ -264,7 +290,11 @@ pub(super) async fn create_indexes(orders: &Collection<SavedOrder>) -> Result<()
         )
         .build();
     orders
-        .create_indexes([number].into_iter().chain(LEGACY.search_indexes()))
+        .create_indexes(
+            [number, LEGACY.newest_first()]
+                .into_iter()
+                .chain(LEGACY.search_indexes()),
+        )
         .await?;
     Ok(())
 }
@@ -274,7 +304,7 @@ pub(super) fn partial_indexes() -> impl Iterator<Item = IndexModel> {
     let mut keys = PARTIAL.keys(PARTIAL.number);
     keys.insert(PARTIAL.id, 1);
     let by_number = IndexModel::builder().keys(keys).build();
-    [by_id, by_number]
+    [by_id, by_number, PARTIAL.newest_first()]
         .into_iter()
         .chain(PARTIAL.search_indexes())
 }
@@ -282,12 +312,12 @@ pub(super) fn partial_indexes() -> impl Iterator<Item = IndexModel> {
 async fn read_rows<T: DeserializeOwned + Send + Sync>(
     orders: &Collection<T>,
     query: Document,
-    id_field: &str,
+    fields: &Fields,
     cap: usize,
 ) -> Result<Vec<T>, Error> {
     let mut cursor = orders
         .find(query)
-        .sort(doc! { id_field: 1 })
+        .sort(doc! { fields.created_at: -1, fields.id: -1 })
         .limit(cap as i64)
         .max_time(Duration::from_secs(2))
         .await?;
@@ -307,7 +337,7 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<Entry>, Option<Uuid>), Error> {
         let query = LEGACY.query(scope, filter.as_ref());
-        let (orders, next) = self.page_orders(query, after, limit).await?;
+        let (orders, next) = self.page_orders(scope, query, after, limit).await?;
         Ok((
             orders
                 .into_iter()
@@ -356,8 +386,8 @@ impl Store {
         if matches!(filter, Some(Filter::Number(_))) {
             // A second candidate is sufficient to detect ambiguity even at limit=1.
             let partials = partial::collection(self.database());
-            let legacy = read_rows(&self.orders, LEGACY.query(scope, filter), LEGACY.id, 2);
-            let partial = read_rows(&partials, PARTIAL.query(scope, filter), PARTIAL.id, 2);
+            let legacy = read_rows(&self.orders, LEGACY.query(scope, filter), &LEGACY, 2);
+            let partial = read_rows(&partials, PARTIAL.query(scope, filter), &PARTIAL, 2);
             let (legacy, partial) = tokio::try_join!(legacy, partial)?;
             if legacy.len() + partial.len() > 1 {
                 return Ok(CombinedRead::AmbiguousNumber);
@@ -429,7 +459,7 @@ impl Store {
         Ok(CombinedRead::Page { items, next })
     }
 
-    /// Every order that is not late, by ID, legacy before partial-delivery.
+    /// Every order that is not late, newest first.
     async fn rest_page(
         &self,
         scope: Scope,
@@ -439,16 +469,32 @@ impl Store {
         late_ids: &[String],
         today: &str,
     ) -> Result<Vec<CombinedEntry>, Error> {
-        let mut legacy_query = LEGACY.rest_query(scope, filter, after, Kind::Legacy);
+        let after = match after {
+            None => None,
+            Some((id, kind)) => {
+                let created_at = match kind {
+                    Kind::Legacy => self
+                        .get(scope, id)
+                        .await?
+                        .map(|order| order.draft.created_at().to_owned()),
+                    Kind::PartialDelivery => partial::created_at(self, scope, id).await?,
+                };
+                let Some(created_at) = created_at else {
+                    return Ok(Vec::new());
+                };
+                Some((created_at, id, kind))
+            }
+        };
+        let mut legacy_query = LEGACY.rest_query(scope, filter, after.as_ref(), Kind::Legacy);
         if !late_ids.is_empty() {
             legacy_query.insert(LEGACY.id, doc! {"$nin": late_ids});
         }
         let partials = partial::collection(self.database());
-        let legacy = read_rows(&self.orders, legacy_query, LEGACY.id, cap);
+        let legacy = read_rows(&self.orders, legacy_query, &LEGACY, cap);
         let partial = read_rows(
             &partials,
-            PARTIAL.rest_query(scope, filter, after, Kind::PartialDelivery),
-            PARTIAL.id,
+            PARTIAL.rest_query(scope, filter, after.as_ref(), Kind::PartialDelivery),
+            &PARTIAL,
             cap,
         );
         let (legacy, partial) = tokio::try_join!(legacy, partial)?;
@@ -457,7 +503,12 @@ impl Store {
             .map(|order| CombinedEntry::legacy(order, today))
             .chain(partial.into_iter().map(partial_entry))
             .collect();
-        items.sort_unstable_by_key(CombinedEntry::rest_position);
+        items.sort_unstable_by(|a, b| {
+            let ((a_id, a_kind), (b_id, b_kind)) = (a.rest_position(), b.rest_position());
+            (b.created_at(), b_id)
+                .cmp(&(a.created_at(), a_id))
+                .then(a_kind.cmp(&b_kind))
+        });
         items.truncate(cap);
         Ok(items)
     }

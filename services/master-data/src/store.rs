@@ -87,6 +87,37 @@ impl Store {
         &self.outbox
     }
 
+    /// Articles saved before a printed number was found without its hyphens get that key.
+    async fn add_number_codes(articles: &Collection<Article>) -> mongodb::error::Result<()> {
+        let articles = articles.clone_with_type::<Document>();
+        let pattern = doc! { "$regex": article_search::NUMBER_CODE };
+        let mut cursor = articles
+            .find(doc! { "$or": [
+                { "sku": pattern.clone() }, { "name": pattern.clone() }, { ATTRIBUTE_TEXT: pattern },
+            ] })
+            .projection(doc! { "sku": 1, "name": 1, ATTRIBUTE_TEXT: 1, SEARCH_KEYS: 1 })
+            .await?;
+        while cursor.advance().await? {
+            let row = cursor.deserialize_current()?;
+            let (Some(id), Ok(sku), Ok(name)) =
+                (row.get("_id"), row.get_str("sku"), row.get_str("name"))
+            else {
+                continue;
+            };
+            let keys = article_search::index_keys_with(sku, name, &attribute_texts(&row));
+            let saved = row.get_array(SEARCH_KEYS).map_or(0, Vec::len);
+            if saved != keys.len() {
+                articles
+                    .update_one(
+                        doc! { "_id": id, "name": name },
+                        doc! { "$set": { SEARCH_KEYS: keys } },
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn open(database: Database) -> mongodb::error::Result<Self> {
         crate::partners::ensure_index(&database).await?;
         crate::duplicates::ensure_index(&database).await?;
@@ -176,6 +207,7 @@ impl Store {
                     .build(),
             )
             .await?;
+        Self::add_number_codes(&articles).await?;
         crate::article_catalog::ensure_indexes(&articles).await?;
         crate::tags::ensure_index(&database).await?;
         let article_tags = nabs_record_tags::RecordTags::open(&database, "article").await?;

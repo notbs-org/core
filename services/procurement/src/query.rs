@@ -47,6 +47,7 @@ struct Api {
     order_purchases: crate::order_purchasing::store::Store,
     letterheads: crate::letterhead::Letterheads,
     inventory: crate::order_purchasing::owners::Inventory,
+    manufacturing: crate::order_purchasing::owners::Manufacturing,
     /// Serializes the commands on one purchase order or on one Sales order's drafts.
     guard: WriteGuard,
     numbers: Numbers,
@@ -205,6 +206,7 @@ pub(super) async fn serve() -> io::Result<()> {
     let invoice_exports =
         crate::supplier_invoices::exports::Exports::open(store.database()).await?;
     let inventory = crate::order_purchasing::owners::Inventory::from_env()?;
+    let manufacturing = crate::order_purchasing::owners::Manufacturing::from_env()?;
     let assembly_lead_time_days = assembly_lead_time_days()?;
     crate::master_data::configure()?;
     let letterheads = crate::letterhead::Letterheads::open(store.database()).await?;
@@ -270,6 +272,7 @@ pub(super) async fn serve() -> io::Result<()> {
                 order_purchases,
                 letterheads,
                 inventory,
+                manufacturing,
                 guard,
                 numbers,
                 assembly_lead_time_days,

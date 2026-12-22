@@ -102,7 +102,7 @@ pub(crate) struct View {
     pub(super) id: Uuid,
     status: &'static str,
     revision: u32,
-    created_at: String,
+    pub(super) created_at: String,
     customer: Customer,
     shipment_terms: PartialDelivery,
     lines: Vec<Line>,
@@ -188,6 +188,17 @@ fn key(scope: Scope, id: Uuid) -> Document {
     let mut key = scoped(scope);
     key.insert("id", id.to_string());
     key
+}
+
+pub(super) async fn created_at(
+    store: &Store,
+    scope: Scope,
+    id: Uuid,
+) -> MongoResult<Option<String>> {
+    Ok(collection(store.database())
+        .find_one(doc! {"_id": key(scope, id)})
+        .await?
+        .map(|order| order.created_at))
 }
 
 async fn load(store: &Store, scope: Scope, id: Uuid) -> Result<Order, StatusCode> {

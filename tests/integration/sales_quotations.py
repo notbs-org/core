@@ -174,7 +174,8 @@ def verify_terminal_offers(offer, accepted_number):
     all_quotes = sales(QUOTES)[2]["items"]
     assert first["items"] + page["items"] == all_quotes[:3]
     assert page["next_after"] == page["items"][-1]["id"]
-    assert [item["id"] for item in all_quotes] == sorted(item["id"] for item in all_quotes)
+    created = [item["created_at"] for item in all_quotes]
+    assert created == sorted(created, reverse=True), "newest first"
     assert sales(QUOTES + "?limit=51")[0] == 400
 
     # Issued quotations by number, exactly or by its beginning, paged like the plain list.
@@ -189,7 +190,8 @@ def verify_terminal_offers(offer, accepted_number):
     prefixed = sales(f"{QUOTES}?number_prefix=sq-0")[2]["items"]
     assert {item["quotation_number"] for item in prefixed} >= set(numbers)
     assert all(item["quotation_number"].startswith("SQ-0") for item in prefixed)
-    assert [item["id"] for item in prefixed] == sorted(item["id"] for item in prefixed)
+    created = [item["created_at"] for item in prefixed]
+    assert created == sorted(created, reverse=True), "newest first"
     head = sales(f"{QUOTES}?number_prefix=SQ-&limit=1")[2]
     rest = sales(f"{QUOTES}?number_prefix=SQ-&limit=50&after={head['next_after']}")[2]["items"]
     assert len(head["items"]) == 1 and head["items"] + rest == sales(f"{QUOTES}?number_prefix=SQ&limit=50")[2]["items"]

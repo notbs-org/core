@@ -165,26 +165,35 @@ struct Keys {
 }
 
 /// Lowercase letters and digits of each word, umlauts folded, legal forms left out for
-/// partners, sorted, so "Muster GmbH & Co. KG" and "muster kg" meet.
+/// partners, sorted, so "Muster GmbH & Co. KG" and "muster kg" meet. Numbers keep their
+/// decimals, order and repeats: "5 kW" is not "1,5 kW", and "20 x 2" is not "2 x 20".
 fn name_key(name: &str, partner: bool) -> String {
-    let folded: String = name
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
+    let characters: Vec<char> = name.to_lowercase().chars().collect();
+    let digit = |index: Option<usize>| {
+        index
+            .and_then(|index| characters.get(index))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let folded: String = characters
+        .iter()
+        .enumerate()
+        .map(|(index, c)| match c {
             'ä' => 'a',
             'ö' => 'o',
             'ü' => 'u',
             'ß' => 's',
-            c if c.is_alphanumeric() => c,
+            ',' | '.' if digit(index.checked_sub(1)) && digit(Some(index + 1)) => '.',
+            c if c.is_alphanumeric() => *c,
             _ => ' ',
         })
         .collect();
-    let mut words: Vec<&str> = folded
+    let (numbers, mut words): (Vec<&str>, Vec<&str>) = folded
         .split_whitespace()
         .filter(|word| !partner || !LEGAL_FORMS.contains(word))
-        .collect();
+        .partition(|word| word.chars().all(|c| c.is_ascii_digit() || c == '.'));
     words.sort_unstable();
     words.dedup();
+    words.extend(numbers);
     words.join(" ")
 }
 
@@ -629,6 +638,22 @@ mod tests {
         assert_eq!(found[1].reasons, [Reason::SameSupplierArticleNumber]);
         let ignored = HashSet::from([pair_key(Uuid::from_u128(2), Uuid::from_u128(1))]);
         assert_eq!(candidates(Kind::Article, &records, &ignored).len(), 1);
+    }
+
+    #[test]
+    fn numbers_in_a_name_tell_articles_apart() {
+        let key = |name| name_key(name, false);
+        for (left, right) in [
+            (
+                "Servoantrieb 5 kW 3000 1/min",
+                "Servoantrieb 1,5 kW 3000 1/min",
+            ),
+            ("Rohr 20 x 2", "Rohr 2 x 20"),
+            ("Blech 10 x 10 x 5", "Blech 10 x 5 x 5"),
+        ] {
+            assert_ne!(key(left), key(right), "{left}");
+        }
+        assert_eq!(key("Servoantrieb 1,5 kW"), key("servoantrieb 1.5 KW"));
     }
 
     #[test]

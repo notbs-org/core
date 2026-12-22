@@ -647,6 +647,9 @@ fn revised_lines(
             line.line.price_break_from = None;
             line.line.cheaper_break = None;
         }
+        if line.line.quantity != change.quantity {
+            line.line.packed = None;
+        }
         line.line.quantity = change.quantity;
         line.line.unit_price = price.clone();
         let quantity = change.quantity.quantity().map_err(|_| Failure::Invalid)?;
@@ -710,7 +713,7 @@ impl Store {
                 index(doc! {"tenantId": 1, "organizationId": 1, "salesOrderId": 1, "_id": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "state": 1, "expectedDate": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "supplier.id": 1, "_id": 1}),
-                index(doc! {"tenantId": 1, "organizationId": 1, "_id": 1}),
+                index(doc! {"tenantId": 1, "organizationId": 1, "createdAt": -1, "_id": -1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "state": 1, "confirmedDate": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "issued.number": 1}),
                 IndexModel::builder()
@@ -1180,7 +1183,7 @@ impl Store {
             .ok_or(Failure::Unavailable)
     }
 
-    /// One page, ordered by purchase order ID, plus one more row if there is a next page.
+    /// One page, newest first, plus one more row if there is a next page.
     pub(crate) async fn list(
         &self,
         scope: Scope,
@@ -1219,20 +1222,33 @@ impl Store {
                 bson::to_bson(&state).map_err(|_| Failure::Unavailable)?,
             );
         }
-        let mut by_id = Document::new();
         if let Some(ids) = &selection.ids {
-            by_id.insert("$in", ids);
+            filter.insert("_id", doc! {"$in": ids});
         }
         if let Some(after) = selection.after {
-            by_id.insert("$gt", after.to_string());
-        }
-        if !by_id.is_empty() {
-            filter.insert("_id", by_id);
+            let mut last = scoped(scope);
+            last.insert("_id", after.to_string());
+            let Some(last) = self
+                .orders
+                .find_one(last)
+                .max_time(DB_TIMEOUT)
+                .await
+                .map_err(|_| Failure::Unavailable)?
+            else {
+                return Ok(Vec::new());
+            };
+            filter.insert(
+                "$and",
+                vec![doc! {"$or": [
+                    {"createdAt": {"$lt": last.created_at}},
+                    {"createdAt": last.created_at, "_id": {"$lt": after.to_string()}},
+                ]}],
+            );
         }
         let records: Vec<Record> = self
             .orders
             .find(filter)
-            .sort(doc! {"_id": 1})
+            .sort(doc! {"createdAt": -1, "_id": -1})
             .limit(selection.limit as i64 + 1)
             .max_time(DB_TIMEOUT)
             .await

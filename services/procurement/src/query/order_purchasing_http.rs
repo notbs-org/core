@@ -162,6 +162,7 @@ async fn current_availability(
 }
 
 async fn current_proposal(
+    api: &Api,
     bearer: &HeaderValue,
     view: &Availability,
     scope: Scope,
@@ -175,7 +176,25 @@ async fn current_proposal(
         .collect();
     skus.sort();
     skus.dedup();
-    let facts = owners::articles(bearer, scope, skus.into_iter()).await?;
+    let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
+    before(deadline)?;
+    // What the order sells and the company builds itself needs an assembly order, not a
+    // supplier. A part of an assembly order is bought, whatever it is made of.
+    let sold: Vec<String> = skus
+        .iter()
+        .filter(|sku| {
+            view.parts
+                .iter()
+                .any(|part| part.sold && part.part.sku == **sku)
+        })
+        .cloned()
+        .collect();
+    for sku in api.manufacturing.assembled(bearer, scope, &sold).await? {
+        if let Some(Some(article)) = facts.get_mut(&sku) {
+            article.assembled = true;
+        }
+    }
+    owners::add_purchase_units(bearer, scope, &mut facts, &skus).await?;
     before(deadline)?;
     let suppliers = owners::suppliers(
         bearer,
@@ -222,7 +241,7 @@ async fn read_proposal(
         let (view, _) = current_availability(&api, &bearer, scope, order_id).await?;
         before(deadline)?;
         Ok(Json(
-            current_proposal(&bearer, &view, scope, deadline).await?,
+            current_proposal(&api, &bearer, &view, scope, deadline).await?,
         ))
     })
     .await
@@ -277,7 +296,7 @@ async fn create_drafts(
             None => {
                 let (view, basis) = current_availability(&api, &bearer, scope, order_id).await?;
                 before(deadline)?;
-                let proposal = current_proposal(&bearer, &view, scope, deadline).await?;
+                let proposal = current_proposal(&api, &bearer, &view, scope, deadline).await?;
                 before(deadline)?;
                 api.order_purchases
                     .create_drafts(

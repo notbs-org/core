@@ -2364,6 +2364,7 @@ dependencies = [
  "nabs-identity",
  "nabs-manufacturing",
  "nabs-owner-http",
+ "nabs-record-file",
  "nabs-record-tags",
  "nabs-service-runtime",
  "nabs-values",

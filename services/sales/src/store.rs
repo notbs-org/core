@@ -698,6 +698,22 @@ fn scoped(scope: Scope) -> Document {
     doc! { "tenant_id": scope.tenant.to_string(), "organization_id": scope.organization.to_string() }
 }
 
+/// The records after this one in a list sorted newest first, each part as (field, value). For
+/// records created at the same moment `same` (`$lt` or `$lte`) compares the ID.
+fn older((created_at, moment): (&str, &str), (id_field, id): (&str, Uuid), same: &str) -> Document {
+    doc! { "$or": [
+        { created_at: { "$lt": moment } },
+        { created_at: moment, id_field: { same: id.to_string() } },
+    ] }
+}
+
+/// The index of a list sorted newest first.
+fn newest_first(created_at: &str, id: &str) -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! { "tenant_id": 1, "organization_id": 1, created_at: -1, id: -1 })
+        .build()
+}
+
 impl Store {
     pub(crate) async fn open(db: Database) -> Result<Self, Error> {
         let orders = db.collection_with_options(
@@ -875,7 +891,7 @@ impl Store {
         after: Option<Uuid>,
         limit: usize,
     ) -> Result<(Vec<OrderView>, Option<Uuid>), Error> {
-        let (items, next) = self.page_orders(scoped(scope), after, limit).await?;
+        let (items, next) = self.page_orders(scope, scoped(scope), after, limit).await?;
         Ok((items.into_iter().map(SavedOrder::view).collect(), next))
     }
 
@@ -969,23 +985,32 @@ impl Store {
         Ok((items, total))
     }
 
+    /// A page of orders, newest first.
     async fn page_orders(
         &self,
+        scope: Scope,
         mut filter: Document,
         after: Option<Uuid>,
         limit: usize,
     ) -> Result<(Vec<SavedOrder>, Option<Uuid>), Error> {
         if let Some(after) = after {
+            let Some(last) = self.get(scope, after).await? else {
+                return Ok((Vec::new(), None));
+            };
             filter.insert(
                 "$and",
-                vec![doc! { "draft.id": { "$gt": after.to_string() } }],
+                vec![older(
+                    ("draft.created_at", last.draft.created_at()),
+                    ("draft.id", after),
+                    "$lt",
+                )],
             );
         }
         let mut items: Vec<SavedOrder> = Vec::with_capacity(limit);
         let mut cursor = self
             .orders
             .find(filter)
-            .sort(doc! {"draft.id": 1})
+            .sort(doc! {"draft.created_at": -1, "draft.id": -1})
             .limit(limit as i64 + 1)
             .await?;
         while cursor.advance().await? {

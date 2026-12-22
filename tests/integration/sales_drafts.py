@@ -118,10 +118,11 @@ def main():
 
     second = {**draft, "id": str(uuid4()), "quantity": {"value": "1", "unit": "EA"}}
     assert post(second)[0] == 201
-    first, second = sorted((draft["id"], second["id"]))
-    status, _, page = request(f"{ORDERS}?limit=1&after={first}", origin=ORIGIN)
-    assert status == 200 and page["items"][0]["id"] > first
-    assert page["items"][0]["id"] <= second
+    # Newest first; the next page goes on with what was created before.
+    status, _, page = request(f"{ORDERS}?limit=1", origin=ORIGIN)
+    assert status == 200 and page["items"][0]["id"] == second["id"] == page["next_after"]
+    status, _, page = request(f"{ORDERS}?limit=1&after={second['id']}", origin=ORIGIN)
+    assert status == 200 and page["items"][0]["id"] == draft["id"]
 
     status, _, first_page = directory(customer_code=atlas["code"], limit=1)
     assert status == 200 and len(first_page["items"]) == 1
@@ -129,7 +130,7 @@ def main():
     assert first_page["next_after"] == after
     status, _, second_page = directory(customer_code=atlas["code"], limit=1, after=after)
     assert status == 200 and len(second_page["items"]) == 1
-    assert second_page["items"][0]["order"]["id"] > after
+    assert [after, second_page["items"][0]["order"]["id"]] == [second["id"], draft["id"]]
     expected = {"items": [{"order_number": None, "order": saved}], "next_after": None}
     assert directory(order_id=draft["id"])[2] == expected
     assert directory(order_id=draft["id"], after=draft["id"])[2] == {"items": [], "next_after": None}

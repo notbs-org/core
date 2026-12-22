@@ -29,6 +29,7 @@ pub(super) struct Params {
     as_of: Option<String>,
     limit: Option<usize>,
     after: Option<String>,
+    include: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,15 +45,19 @@ struct Assembly {
     revision: String,
     identifier: String,
     name: String,
+    /// The assembly is not released yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    draft: bool,
 }
 
 impl Assembly {
-    fn new(key: &Key, name: &str) -> Self {
+    fn new(key: &Key, name: &str, draft: bool) -> Self {
         Self {
             sku: key.0.clone(),
             revision: key.1.clone(),
             identifier: label(key),
             name: name.to_owned(),
+            draft,
         }
     }
 }
@@ -136,12 +141,21 @@ pub(super) async fn list(
         return Err(invalid("limit must be between 1 and 100"));
     }
     let wanted = params.revision.as_deref();
+    let drafts = match params.include.as_deref() {
+        None => false,
+        Some("drafts") => {
+            require(&app, &headers, super::DRAFT)?;
+            true
+        }
+        Some(_) => return Err(invalid("include must be drafts")),
+    };
     within(async {
         let mut graph = Graph::default();
         for document in recipes(&app, scope, Vec::new()).await?.values() {
             graph.add(document, as_of);
         }
-        let mut incomplete = load_parents(&app, scope, &mut graph, &sku, wanted, as_of).await?;
+        let mut incomplete =
+            load_parents(&app, scope, &mut graph, (&sku, wanted), drafts, as_of).await?;
         let mut items = match mode {
             Mode::Direct => direct(&graph, &sku, wanted),
             Mode::Paths | Mode::TopLevel => {
@@ -180,13 +194,13 @@ pub(super) async fn list(
     .await
 }
 
-/// Loads released parents one level per indexed query until no new parent appears.
+/// Loads parents, drafts too when `drafts`, one level per indexed query until no new parent appears.
 async fn load_parents(
     app: &App,
     scope: nabs_identity::Scope,
     graph: &mut Graph,
-    sku: &str,
-    revision: Option<&str>,
+    (sku, revision): (&str, Option<&str>),
+    drafts: bool,
     as_of: Option<&str>,
 ) -> Reply<Option<Limit>> {
     let mut frontier = vec![(sku.to_owned(), revision.map(str::to_owned))];
@@ -197,6 +211,7 @@ async fn load_parents(
             &app.boms,
             scope,
             &frontier,
+            drafts,
             (MAX_DOCUMENTS + 1).saturating_sub(graph.len()),
         )
         .await?
@@ -220,7 +235,11 @@ fn direct(graph: &Graph, sku: &str, revision: Option<&str>) -> Vec<Item> {
         .map(|edge| Item::Direct {
             cursor: label(&edge.parent),
             relation: "direct",
-            parent: Assembly::new(&edge.parent, graph.name(&edge.parent).unwrap_or("")),
+            parent: Assembly::new(
+                &edge.parent,
+                graph.name(&edge.parent).unwrap_or(""),
+                graph.is_draft(&edge.parent),
+            ),
             pieces: edge.pieces,
         })
         .collect();
@@ -233,7 +252,7 @@ fn direct(graph: &Graph, sku: &str, revision: Option<&str>) -> Vec<Item> {
 }
 
 fn assembly(step: &super::graph::Step) -> Assembly {
-    Assembly::new(&step.key, &step.name)
+    Assembly::new(&step.key, &step.name, step.draft)
 }
 
 fn path_item(path: &UsePath) -> Item {
@@ -259,12 +278,12 @@ fn path_item(path: &UsePath) -> Item {
 }
 
 fn top_level(found: &[UsePath]) -> Reply<Vec<Item>> {
-    let mut groups: BTreeMap<Key, (String, usize, u64)> = BTreeMap::new();
+    let mut groups: BTreeMap<Key, (Assembly, usize, u64)> = BTreeMap::new();
     for path in found {
         let top = &path.steps[0];
         let entry = groups
             .entry(top.key.clone())
-            .or_insert_with(|| (top.name.clone(), 0, 0));
+            .or_insert_with(|| (assembly(top), 0, 0));
         entry.1 += 1;
         entry.2 = entry.2.checked_add(path.quantity).ok_or_else(|| {
             Api::invalid("quantity_overflow", "Quantities exceed the supported range")
@@ -272,9 +291,9 @@ fn top_level(found: &[UsePath]) -> Reply<Vec<Item>> {
     }
     let mut items: Vec<Item> = groups
         .into_iter()
-        .map(|(key, (name, path_count, quantity))| Item::Top {
+        .map(|(key, (top_level, path_count, quantity))| Item::Top {
             cursor: label(&key),
-            top_level: Assembly::new(&key, &name),
+            top_level,
             path_count,
             quantity_per_top_level_piece: quantity.to_string(),
         })

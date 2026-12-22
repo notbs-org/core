@@ -36,6 +36,7 @@ pub(crate) struct Query {
     terms: Vec<String>,
     normalized_name: String,
     normalized_sku: Option<String>,
+    code: Option<String>,
     exact_sku_first: bool,
 }
 
@@ -80,6 +81,7 @@ impl Query {
         Some(Self {
             normalized_name: terms.join(" "),
             normalized_sku: validate_sku(&sku).is_ok().then(|| sku.to_ascii_lowercase()),
+            code: number_code(&text),
             exact_sku_first,
             text,
             terms,
@@ -92,6 +94,7 @@ impl Query {
         let binary = vec![key('b', &self.text)];
         let normalized = std::iter::once(self.normalized_name.as_str())
             .chain(self.normalized_sku.as_deref())
+            .chain(self.code.as_deref())
             .map(|value| key('e', value))
             .collect();
         let terms: BTreeSet<&str> = self
@@ -132,7 +135,12 @@ impl Query {
         }
         let name_terms = tokenize(name);
         let article_sku = sku.to_ascii_lowercase();
-        if self.normalized_name == name_terms.join(" ") || sku_exact {
+        let same_code = |value| self.code.is_some() && self.code == number_code(value);
+        if self.normalized_name == name_terms.join(" ")
+            || sku_exact
+            || same_code(name)
+            || same_code(sku)
+        {
             return Some(Rank::NormalizedExact);
         }
         let name_rank = self
@@ -171,6 +179,9 @@ impl Query {
             keys.insert(key('e', &self.normalized_name));
             if let Some(sku) = &self.normalized_sku {
                 keys.insert(key('e', sku));
+            }
+            if let Some(code) = &self.code {
+                keys.insert(key('e', code));
             }
         }
         if matches!(rank, None | Some(Rank::Token | Rank::Prefix | Rank::Fuzzy)) {
@@ -222,6 +233,22 @@ pub(crate) fn tokenize(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// The digits of a printed number such as an ISBN or EAN: a scanner reads them without the
+/// hyphens or spaces a person sees and types.
+fn number_code(value: &str) -> Option<String> {
+    let digits: String = value
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let body = digits.strip_suffix('x').unwrap_or(&digits);
+    ((8..=14).contains(&digits.len()) && body.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+/// Texts that can have a [`number_code`], as a database pattern.
+pub(crate) const NUMBER_CODE: &str = "^ *[0-9][0-9 -]{6,}[0-9Xx] *$";
+
 fn key(kind: char, value: &str) -> String {
     format!("{kind}:{value}")
 }
@@ -235,6 +262,12 @@ pub(crate) fn index_keys(sku: &str, name: &str) -> Vec<String> {
         key('e', &sku_normalized),
         key('e', &terms.join(" ")),
     ]);
+    keys.extend(
+        [sku, name]
+            .into_iter()
+            .filter_map(number_code)
+            .map(|code| key('e', &code)),
+    );
     for term in terms.iter().chain(std::iter::once(&sku_normalized)) {
         keys.insert(key('t', term));
         for (byte, _) in term.char_indices().skip(MIN_PREFIX) {
@@ -337,6 +370,8 @@ mod tests {
         let keys = index_keys_with("BK-1001", "Der stille Hafen", &texts);
         for (text, expected) in [
             ("978-3-00-000001-1", Rank::BinaryExact),
+            ("9783000000011", Rank::NormalizedExact),
+            ("978 3 00 0000011", Rank::NormalizedExact),
             ("beispiel", Rank::Token),
             ("Hafen", Rank::Token),
         ] {

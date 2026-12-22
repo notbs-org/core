@@ -182,7 +182,7 @@ async fn run(
                 let Ok(scope) = super::require(&app, &headers, PLAN_READ) else {
                     return Api::from(StatusCode::FORBIDDEN).into_response();
                 };
-                let today = today();
+                let today = super::today();
                 match explosion::released(&app, scope, &sku, None, Some(&today)).await {
                     Ok(document) => document.revision,
                     Err(error) => return error.into_response(),
@@ -312,13 +312,6 @@ fn parts(exploded: &Value, view: &str) -> Vec<Map<String, Value>> {
             }))
         })
         .collect()
-}
-
-fn today() -> String {
-    let now = mongodb::bson::DateTime::now()
-        .try_to_rfc3339_string()
-        .unwrap_or_default();
-    now.get(..10).unwrap_or_default().to_owned()
 }
 
 /// One row per finding, with the reference it compares with.

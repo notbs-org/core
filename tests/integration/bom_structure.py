@@ -190,6 +190,7 @@ def where_used_checks(call):
     first = paths["items"][0]
     assert first["top_level"]["name"] == "Machine A"
     assert [(s["identifier"], s["pieces"]) for s in first["steps"]] == [("MACHINE-A/A", 2), ("DRIVE/A", 8)]
+    expect(call, 403, "GET", "/v1/manufacturing/where-used/DRIVE?include=drafts", subject=READER)
     direct = usage("SCREW-M8", mode="direct")
     assert [(i["parent"]["identifier"], i["pieces"]) for i in direct["items"]] == [
         ("DRIVE/A", 8), ("FRAME/A", 16), ("GRIPPER/A", 4)]
@@ -611,6 +612,15 @@ def directory_checks(call):
     assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=machine-b/b", subject=READER)["items"]] == ["MACHINE-B/B"]
     assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=gripper", subject=READER)["items"]] == ["GRIPPER/A"]
     assert expect(call, 200, "GET", f"{BOMS}?q=.*", subject=READER)["items"] == []
+    # Which articles of a list are assemblies, drafts only for those who may draft.
+    marked = "/v1/manufacturing/bom-articles?skus=KIT,DRIVE,SCREW-M8"
+    revisions = {row["sku"]: [(r["revision"], r["status"]) for r in row["revisions"]]
+                 for row in expect(call, 200, "GET", marked, subject=AUTHOR)["items"]}
+    assert set(revisions) == {"KIT", "DRIVE"} and ("B", "draft") in revisions["KIT"], revisions
+    assert revisions["KIT"][-1] == ("B", "draft"), "released revisions come first"
+    seen = expect(call, 200, "GET", marked, subject=READER)["items"]
+    assert all(r["status"] == "released" for row in seen for r in row["revisions"])
+    expect(call, 400, "GET", "/v1/manufacturing/bom-articles?skus=not%20valid")
     drafts = expect(call, 200, "GET", f"{BOMS}?status=draft", subject=AUTHOR)
     assert [i["identifier"] for i in drafts["items"]] == ["KIT/B"]
     assert {i["status"] for i in expect(call, 200, "GET", f"{BOMS}?status=all&limit=100", subject=AUTHOR)["items"]} == {"draft", "released"}

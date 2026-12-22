@@ -1,4 +1,6 @@
-use super::{Sequence, Store, after_timestamp, duplicate_key, order_filter, scoped};
+use super::{
+    Sequence, Store, after_timestamp, duplicate_key, newest_first, older, order_filter, scoped,
+};
 mod outbox;
 use crate::domain::{
     Status,
@@ -84,6 +86,9 @@ impl SavedInvoice {
 }
 
 pub(super) async fn indexes(db: &Database) -> Result<(), Error> {
+    db.collection::<SavedInvoice>("invoices")
+        .create_index(newest_first("invoice.issued_at", "invoice.id"))
+        .await?;
     db.collection::<SavedInvoice>("invoices")
         .create_indexes(["invoice.issued_at", "invoice.order_id"].map(|field| {
             let mut keys = doc! {"tenant_id": 1, "organization_id": 1};
@@ -231,6 +236,7 @@ impl Store {
             .map(|saved| saved.invoice))
     }
 
+    /// A page of invoices, newest first.
     pub(crate) async fn items(
         &self,
         scope: Scope,
@@ -241,12 +247,20 @@ impl Store {
     ) -> Result<(Vec<Item>, Option<Uuid>), Error> {
         let mut query = balances(scope, today, wanted);
         if let Some(after) = after {
-            query.insert("invoice.id", doc! {"$gt":after.to_string()});
+            let Some(last) = self.invoice(scope, after).await? else {
+                return Ok((Vec::new(), None));
+            };
+            let position = older(
+                ("invoice.issued_at", &last.invoice.issued_at),
+                ("invoice.id", after),
+                "$lt",
+            );
+            query.insert("$and", vec![position]);
         }
         let mut cursor = self
             .invoices()
             .find(query)
-            .sort(doc! {"invoice.id":1})
+            .sort(doc! {"invoice.issued_at":-1,"invoice.id":-1})
             .limit((limit + 1) as i64)
             .await?;
         let mut items: Vec<Item> = Vec::new();

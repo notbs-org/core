@@ -5,7 +5,7 @@
 //! Every distinct path to a top-level structure is kept; none is merged by SKU.
 use super::{
     engine::{MAX_DEPTH, label},
-    model::{BomDoc, Key},
+    model::{BomDoc, Key, Status},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +21,8 @@ pub(crate) struct UpEdge {
 
 #[derive(Default)]
 pub(crate) struct Graph {
-    parents: BTreeMap<Key, String>,
+    /// Name, and whether the revision is still a draft.
+    parents: BTreeMap<Key, (String, bool)>,
     up: BTreeMap<String, Vec<UpEdge>>,
 }
 
@@ -35,7 +36,8 @@ impl Graph {
         if !doc.applicable(as_of) || self.parents.contains_key(&doc.key()) {
             return;
         }
-        self.parents.insert(doc.key(), doc.name.clone());
+        let draft = doc.status == Status::Draft;
+        self.parents.insert(doc.key(), (doc.name.clone(), draft));
         for line in &doc.lines {
             self.up.entry(line.sku.clone()).or_default().push(UpEdge {
                 child_revision: line.revision.clone(),
@@ -46,7 +48,11 @@ impl Graph {
     }
 
     pub(crate) fn name(&self, key: &Key) -> Option<&str> {
-        self.parents.get(key).map(String::as_str)
+        self.parents.get(key).map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn is_draft(&self, key: &Key) -> bool {
+        self.parents.get(key).is_some_and(|(_, draft)| *draft)
     }
 
     /// Edges using `sku`; a revision restricts the match to lines pinning exactly it.
@@ -65,6 +71,7 @@ impl Graph {
 pub(crate) struct Step {
     pub(crate) key: Key,
     pub(crate) name: String,
+    pub(crate) draft: bool,
     /// Pieces of the next element per one piece of this assembly.
     pub(crate) pieces: u32,
 }
@@ -177,6 +184,7 @@ impl<'a> Climb<'a> {
             steps.push(Step {
                 key: (*key).clone(),
                 name,
+                draft: self.graph.is_draft(key),
                 pieces: *pieces,
             });
         }

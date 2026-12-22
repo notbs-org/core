@@ -17,7 +17,7 @@ use crate::workspace::{
 };
 use axum::http::StatusCode;
 use nabs_values::{Money, Quantity, Rounding, UnitPrice, line_net};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ const MAX_QUANTITY: u32 = 1000;
 const MAX_NAME_CHARS: usize = 120;
 
 /// What a prepared command does, in the owner's terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::workspace) enum Kind {
     SalesQuotation,
@@ -395,6 +395,8 @@ pub(super) enum Command {
     },
     /// A quotation with the lines of an earlier one, at today's prices.
     Like(Like),
+    /// A quotation for the customer inquiry in a file.
+    Inquiry(Attached),
     /// "Tagge die Servoantriebe mit #Antrieb": Articles, or partners of a role.
     Tagging {
         role: Option<Role>,
@@ -425,7 +427,7 @@ impl Command {
             Self::AssemblyCompletion(_) => Kind::AssemblyCompletion,
             Self::Article { .. } => Kind::ArticleRegistration,
             Self::Partner { .. } => Kind::PartnerRegistration,
-            Self::Like(_) => Kind::SalesQuotation,
+            Self::Like(_) | Self::Inquiry(_) => Kind::SalesQuotation,
             Self::Tagging { .. } => Kind::RecordTagging,
         }
     }
@@ -1273,6 +1275,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
             attached,
         } => register::prepare_partner(run, role, name, contact, attached).await,
         Command::Like(like) => register::prepare_like(run, like).await,
+        Command::Inquiry(attached) => register::prepare_inquiry(run, &attached).await,
         Command::Tagging { role, subject, tag } => tagging::prepare(run, role, subject, tag).await,
     }
 }
@@ -2177,11 +2180,15 @@ fn error_rows(rows: &Value, language: Language) -> String {
         .iter()
         .take(SHOWN)
         .map(|row| {
-            let errors: Vec<&str> = row["errors"]
+            let errors: Vec<String> = row["errors"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(text)
+                .map(|error| match language {
+                    Language::English => error.to_owned(),
+                    Language::German => super::import_rows::german(error),
+                })
                 .collect();
             match text(&row["key"]).filter(|key| !key.is_empty()) {
                 Some(key) => format!("{word} {} ({key}: {})", row["row"], errors.join("; ")),

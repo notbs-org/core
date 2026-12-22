@@ -585,6 +585,10 @@ impl OrderView {
         self.order.id
     }
 
+    pub(crate) fn created_at(&self) -> &str {
+        &self.order.created_at
+    }
+
     pub(crate) fn with_tags(mut self, tags: Vec<String>) -> Self {
         self.tags = Some(tags);
         self

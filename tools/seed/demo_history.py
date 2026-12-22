@@ -997,13 +997,21 @@ class History:
         # The structure is an extra like the supplier invoices below.
         try:
             import demo_structure
-            demo_structure.Structure(self, self.language, self.manufacturing).run(roles)
+            demo_structure.Structure(self, self.language).run(roles)
         except Exception as error:  # noqa: BLE001 - reported in the summary
             self.counts["structure_error"] = str(error)[:300]
         self.bins(placed)
         self.price_history(roles)
         self.purchase_states(roles)
         orders = self.sales_history(roles)
+        # The bills of materials come after the past orders: those bought their machine as a whole,
+        # and what has a released one is built, not bought.
+        if self.manufacturing is not None:
+            try:
+                import demo_structure
+                demo_structure.Structure(self, self.language, self.manufacturing).boms(roles)
+            except Exception as error:  # noqa: BLE001 - reported in the summary
+                self.counts["structure_error"] = str(error)[:300]
         self.release_version(roles["machines"][0], self.text["machine_version"])
         try:
             import demo_structure

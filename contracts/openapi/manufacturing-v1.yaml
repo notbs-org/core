@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.15.0
+  version: 1.16.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -138,6 +138,54 @@ paths:
         '413': { description: Body exceeds 32768 bytes }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Article owner or storage unavailable }
+  /v1/manufacturing/bom-articles:
+    get:
+      operationId: listBomArticles
+      description: >
+        Requires manufacturing.plan.read. For up to 100 SKUs, typically one page of the article list: the
+        articles that have a bill of materials, with their revisions. Released revisions come first, those
+        effective today before the others, then the newest; drafts follow, and only for a caller with
+        manufacturing.bom-revision.draft. Articles without a revision the caller may read are left out.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: query, name: skus, required: true, schema: { type: string, minLength: 1 }, description: 'Article SKUs separated by commas, at most 100' }
+      responses:
+        '200':
+          description: The articles with a bill of materials, by SKU
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [sku, revisions]
+                      properties:
+                        sku: { $ref: '#/components/schemas/ArticleSku' }
+                        revisions:
+                          type: array
+                          minItems: 1
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [revision, status, effective]
+                            properties:
+                              revision: { $ref: '#/components/schemas/BomRevisionCode' }
+                              status: { $ref: '#/components/schemas/BomStatus' }
+                              effective: { type: boolean, description: Its validity dates include today (UTC). }
+              example:
+                items:
+                  - { sku: MACHINE-A, revisions: [{ revision: B, status: released, effective: true }, { revision: C, status: draft, effective: true }] }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
   /v1/manufacturing/boms:import:
     post:
       operationId: importBom
@@ -530,7 +578,8 @@ paths:
         queries. mode paths (default) returns every maximal top-level to component path with its quantity per
         top-level piece; direct lists parents only; top-level groups paths by finished product. Results are
         ordered by cursor and paged with after. complete false states that a limit (depth 16, 5000 paths,
-        20000 documents) stopped the search; it is never silently truncated.
+        20000 documents) stopped the search; it is never silently truncated. include=drafts (also requires
+        manufacturing.bom-revision.draft) follows draft revisions too and marks them with draft true.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -540,6 +589,7 @@ paths:
         - { in: query, name: as_of, schema: { type: string, format: date } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
         - { in: query, name: after, schema: { type: string } }
+        - { in: query, name: include, schema: { type: string, enum: [drafts] } }
       responses:
         '200':
           description: Usage items for the component.
@@ -630,6 +680,28 @@ paths:
         '415': { description: Expected application/json }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Inventory or assembly orders unavailable; retry with the same id }
+  /v1/manufacturing/timeline/sales-order/{id}:
+    get:
+      operationId: getSalesOrderAssemblyTimeline
+      description: >
+        Requires manufacturing.assembly-order.read. Manufacturing's part of a Sales order's file: its
+        assembly orders as record-timeline entries (kind assembly-order, keys assembly-order.created and
+        assembly-order.completed with number and lines) and as links with their state; empty when there
+        are none. A read only.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The assembly orders of the Sales order.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/record-timeline-v1.json' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing read permission }
+        '503': { description: Assembly orders or Inventory unavailable }
   /v1/manufacturing/assemblable-articles:
     get:
       operationId: listAssemblableArticles
@@ -1704,6 +1776,7 @@ components:
         revision: { type: string }
         identifier: { type: string }
         name: { type: string }
+        draft: { type: boolean, description: 'Present and true for a revision that is not released, with include=drafts' }
     WhereUsed:
       type: object
       required: [component, mode, items, next_after, complete]

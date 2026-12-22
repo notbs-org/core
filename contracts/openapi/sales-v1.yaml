@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.24.0
+  version: 4.25.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -66,7 +66,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     get:
       operationId: listSalesInvoices
-      description: Requires sales.invoice.read. Sorted by invoice ID. Overdue means a balance remains after the due date (UTC), including on partially paid invoices. paid together with unpaid or overdue is 400.
+      description: Requires sales.invoice.read. Newest first, by issue time and then by ID; after is the ID of the last invoice of the previous page. Overdue means a balance remains after the due date (UTC), including on partially paid invoices. paid together with unpaid or overdue is 400.
       parameters:
         - {name: after, in: query, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 25}}
@@ -339,7 +339,7 @@ paths:
         default: { $ref: '#/components/responses/QuotationFailure' }
     get:
       operationId: listSalesQuotations
-      description: Requires sales.quotation.read. The exclusive cursor sorts by quotation UUID within the verified scope. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list. customer_id selects one customer's quotations and combines with the other filters. Quotations that are still only a calculation are left out; GET /v1/sales/calculations lists them.
+      description: Requires sales.quotation.read. Newest first, by creation time and then by ID; after is the ID of the last quotation of the previous page, and new quotations never move a later page. quotation_number selects the one issued quotation with that number (an empty page if there is none; GET /v1/sales/quotations/by-number/{number} reads it directly). number_prefix selects the issued quotations whose number starts with it (S, SQ, SQ- or SQ- and up to 19 digits, case ignored), paged like the plain list. At most one of the two is accepted. pending selects the quotations waiting for a step, paged like the plain list. customer_id selects one customer's quotations and combines with the other filters. Quotations that are still only a calculation are left out; GET /v1/sales/calculations lists them.
       parameters:
         - in: query
           name: customer_id
@@ -993,7 +993,7 @@ paths:
         '503': { description: Storage or owning service unavailable }
     get:
       operationId: listSalesOrderDrafts
-      description: Requires sales.order.read. The exclusive cursor sorts by order ID and cannot change the authorized scope.
+      description: Requires sales.order.read. Newest first, by creation time and then by ID; after is the ID of the last order of the previous page and cannot change the authorized scope.
       parameters:
         - in: query
           name: after
@@ -1419,7 +1419,7 @@ paths:
         case-sensitive filter. With no filter, lists all single-line orders in the authorized scope. Customer
         code and SKU come from the captured snapshots. Use order_number for exact business-number
         lookup, or order_id to recover the projection by technical ID. A missing or foreign order
-        returns an empty page. Results are ordered by technical order ID; continue with next_after
+        returns an empty page. Results are ordered newest first, by creation time and then by ID; continue with next_after
         and the same scope and filter. The cursor is exclusive. Pages do not represent a frozen
         snapshot of concurrent writes; newly matching rows before the cursor require a fresh search.
       externalDocs:
@@ -1442,6 +1442,10 @@ paths:
         - in: query
           name: sku
           schema: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
+        - in: query
+          name: delivery_note_number
+          description: The order one of whose shipments has this delivery note.
+          schema: { type: string, pattern: '^DN-[0-9]{8,19}$' }
         - in: query
           name: tag
           schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
@@ -1480,7 +1484,7 @@ paths:
         lookup needs no technical ID and cannot be paginated. An unknown or out-of-scope value
         returns an empty page. Late orders come first on every list: confirmed, past their delivery
         date (UTC) and goods still to ship, earliest delivery date first (`late: true`). Then every
-        other order by canonical order UUID ascending, legacy before partial-delivery for equal IDs.
+        other order, newest first by creation time and then by ID.
         Continue with the exclusive next_after cursor, the same scope and the same filter. Pages are
         not a frozen snapshot: an order that becomes late or ships meanwhile can move.
       externalDocs:
@@ -1503,6 +1507,10 @@ paths:
         - in: query
           name: sku
           schema: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
+        - in: query
+          name: delivery_note_number
+          description: The order one of whose shipments has this delivery note.
+          schema: { type: string, pattern: '^DN-[0-9]{8,19}$' }
         - in: query
           name: tag
           schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }

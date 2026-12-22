@@ -667,6 +667,7 @@ mod tests {
                     article_version: None,
                     price_break_from: None,
                     cheaper_break: None,
+                    packed: None,
                 },
                 received: Pieces(*received),
                 due_date: None,

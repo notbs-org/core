@@ -200,6 +200,11 @@ def main():
     assert ship(order["id"], [(line_id, 1)])[0] == 422
     shipped = eventually(lambda: sales_order(order["id"], "shipped", 2), "complete shipment in Sales")
     assert shipped["fulfillment"]["lines"][0]["open"] == each(0)
+    # The order is found by either of its delivery notes.
+    for note in (first, second):
+        found = request(f"/v1/sales/order-directory?delivery_note_number={note['delivery_note_number']}",
+                        origin=SALES)[2]["items"]
+        assert [row["order"]["id"] for row in found] == [order["id"]]
     status, _, pdf = delivery_note(order["id"], second_id)
     assert status == 200 and printed("Mit dieser Lieferung ist Ihr Auftrag vollständig geliefert.") in pdf
     print("Shipment checks passed")

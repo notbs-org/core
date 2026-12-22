@@ -22,6 +22,68 @@ const MAX_LIMIT: usize = 100;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ArticlesQuery {
+    skus: String,
+}
+
+/// At most the rows of one page of the article list.
+const MAX_ARTICLES: usize = 100;
+
+/// Which of these articles have a bill of materials and in which revisions, so an article list
+/// marks its assemblies and an article page opens its tree with one request.
+pub(super) async fn articles(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Reply<Json<serde_json::Value>> {
+    let scope = require(&app, &headers, PLAN_READ)?;
+    let params: ArticlesQuery = query(&uri)?;
+    let invalid = |detail: &'static str| Api::new(StatusCode::BAD_REQUEST, "invalid_query", detail);
+    let mut skus: Vec<&str> = params.skus.split(',').collect();
+    if !skus.iter().all(|sku| valid_sku(sku)) {
+        return Err(invalid("skus lists article SKUs, separated by commas"));
+    }
+    skus.sort_unstable();
+    skus.dedup();
+    if skus.len() > MAX_ARTICLES {
+        return Err(invalid("At most 100 SKUs at a time"));
+    }
+    let today = super::today();
+    let drafts = may_draft(&app, &headers);
+    within(async {
+        let mut found = store::revisions(&app.boms, scope, &skus, drafts).await?;
+        // Released before drafts, what applies today before the rest, then the newest.
+        let rank = |document: &BomDoc| {
+            (
+                document.status == Status::Released,
+                document.applicable(Some(&today)),
+                document.released_at.or(document.updated_at),
+            )
+        };
+        found.sort_by(|a, b| (&a.sku, rank(b), &b.revision).cmp(&(&b.sku, rank(a), &a.revision)));
+        let items: Vec<_> = found
+            .chunk_by(|a, b| a.sku == b.sku)
+            .map(|revisions| {
+                serde_json::json!({
+                    "sku": revisions[0].sku,
+                    "revisions": revisions
+                        .iter()
+                        .map(|document| serde_json::json!({
+                            "revision": document.revision,
+                            "status": document.status,
+                            "effective": document.applicable(Some(&today)),
+                        }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        Ok(Json(serde_json::json!({ "items": items })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ListQuery {
     q: Option<String>,
     sku: Option<String>,

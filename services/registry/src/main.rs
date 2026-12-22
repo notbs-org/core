@@ -326,6 +326,11 @@ async fn main() -> io::Result<()> {
         access.start().await?;
     }
     let (workspace, notices) = workspace::load(registry.auth.clone(), &database, access.clone())?;
+    if let Some(notices) = &notices
+        && let Err(error) = notices.restore_proposals().await
+    {
+        tracing::warn!(%error, "Waiting assistant proposals could not be read back");
+    }
     let preferences = preferences::routes(registry.auth.clone(), &database);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let port = listener.local_addr()?.port();
