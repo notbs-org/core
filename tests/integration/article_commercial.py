@@ -278,7 +278,7 @@ def assistant_tools(supplier, foreign):
     assert table["query"] == {"tool": "article_prices", "arguments": {"sku": motor["sku"].lower()}}
     assert [column["key"] for column in table["columns"]][:2] == ["sku", "name"]
     assert table["rows"] == [{
-        "sku": motor["sku"], "name": "Synthetic tool motor", "sales_price": price("48.5"),
+        "sku": motor["sku"], "name": "Synthetic tool motor", "sales_price": price("48.5"), "sales_price_vat": "net",
         "purchase_price": price("31.2"), "supplier": "Synthetic Drive Parts",
         "supplier_article_number": "SDP-48", "lead_time_days": 9}]
 
