@@ -206,14 +206,8 @@ pub(super) async fn provision(db: &Database) -> Result<()> {
                 .build()
         }))
         .await?;
-    // Both collections must be provisioned before first transactional writes.
     // The points collection only needs Mongo's unique _id index.
-    db.create_collection(points(db).name())
-        .await
-        .or_else(|error| match &*error.kind {
-            mongodb::error::ErrorKind::Command(command) if command.code == 48 => Ok(()),
-            _ => Err(error),
-        })
+    store::ensure_collection(db, points(db).name()).await
 }
 
 fn key(scope: Scope, id: Uuid) -> Document {

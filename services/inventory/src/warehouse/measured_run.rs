@@ -234,6 +234,10 @@ fn postings(db: &Database) -> Collection<Saved> {
     majority(db, "measured_run_postings")
 }
 
+pub(super) async fn provision(db: &Database) -> Result<()> {
+    store::ensure_collection(db, postings(db).name()).await
+}
+
 fn majority<T: Send + Sync>(db: &Database, name: &str) -> Collection<T> {
     db.collection_with_options(
         name,

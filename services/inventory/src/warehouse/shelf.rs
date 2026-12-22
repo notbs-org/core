@@ -97,6 +97,10 @@ fn moves(db: &Database) -> Collection<Document> {
     db.collection("shelf_moves")
 }
 
+pub(super) async fn provision(db: &Database) -> Result<()> {
+    store::ensure_collection(db, moves(db).name()).await
+}
+
 fn warehouse_of(pool: &Document) -> Result<Uuid> {
     pool.get_str("warehouseId")
         .ok()

@@ -237,6 +237,10 @@ fn postings(db: &Database) -> Collection<Saved> {
     db.collection("stock_run_postings")
 }
 
+pub(super) async fn provision(db: &Database) -> Result<()> {
+    store::ensure_collection(db, postings(db).name()).await
+}
+
 pub(super) fn posting_key(scope: Scope, run_id: Uuid) -> Document {
     let mut key = preview::scoped(scope.tenant, scope.organization);
     key.insert("runId", run_id.to_string());

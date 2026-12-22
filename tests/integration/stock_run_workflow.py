@@ -92,6 +92,10 @@ def measure_expect(call, method, run, status, body=None, subject=SUPERVISOR, sco
 def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
     blank, finished, mass_only = definitions
     subprocess.run([binary, "provision-warehouse"], env=env, check=True, timeout=30)
+    # Created before the first posting: two simultaneous first postings must not race its creation.
+    mongo(f'const names = new Mongo({json.dumps(internal)}).getDB("inventory").getCollectionNames();'
+          'for (const name of ["stock_run_postings", "measured_run_postings", "shelf_moves"])'
+          '  if (!names.includes(name)) throw Error(name + " is not provisioned");')
     with inventory_http(binary, {**env, "INVENTORY_STOCK_RUN_MANUFACTURING_PEER": f"127.0.0.1:{mfg_port}"},
                         shutdown_signal=signal.SIGTERM) as port:
         def inv(path, status, **kwargs):

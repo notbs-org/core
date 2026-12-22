@@ -128,11 +128,29 @@ pub(crate) async fn provision() -> io::Result<()> {
             .await?;
         super::stock_count::provision(&db).await?;
         super::kanban::provision(&db).await?;
+        super::stock_run::provision(&db).await?;
+        super::measured_run::provision(&db).await?;
+        super::shelf::provision(&db).await?;
         Ok::<(), Error>(())
     })
     .await
     .map_err(|_| io::Error::other("Inventory warehouse index provision timed out"))?
     .map_err(|_| io::Error::other("Inventory warehouse index provision failed"))
+}
+
+/// Create a collection that a transaction asks first whether something already happened.
+///
+/// While the first of two simultaneous transactions commits and thereby creates the collection,
+/// the other can read it as empty although it already sees everything else the first one wrote
+/// (seen with MongoDB 8.0.38). A repeated posting then finds no posting, only stock that is
+/// already used, and is refused. With a collection that exists this does not happen.
+pub(super) async fn ensure_collection(db: &Database, name: &str) -> Result<()> {
+    db.create_collection(name)
+        .await
+        .or_else(|error| match &*error.kind {
+            ErrorKind::Command(command) if command.code == 48 => Ok(()),
+            _ => Err(error),
+        })
 }
 
 pub(super) async fn load(db: &Database, key: &Document) -> Result<Layout> {
