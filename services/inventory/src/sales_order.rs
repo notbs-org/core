@@ -12,7 +12,7 @@ use crate::{
     line_key,
     order_receipt::{
         ArticleVersion,
-        stock::{Hold, Pool, adopt_holds},
+        stock::{self, Drawn, Hold, Pool, adopt_holds},
     },
     preview::{Rule, Warehouse, reservations, scoped},
     stock_admission,
@@ -28,7 +28,7 @@ use uuid::Uuid;
 const ACTOR: &str = "inventory.sales-order";
 
 /// Reservation fields of a line no warehouse step has touched yet.
-const PLAIN_LINE: [&str; 15] = [
+const PLAIN_LINE: [&str; 16] = [
     "_id",
     "stock",
     "articleVersion",
@@ -45,6 +45,8 @@ const PLAIN_LINE: [&str; 15] = [
     "updatedAt",
     // A component row of an assembly order (see `assembly`).
     "assemblyOrderId",
+    // Which of its pieces were built from a revision.
+    stock::DRAWN,
 ];
 
 /// What applying one event did.
@@ -377,17 +379,28 @@ async fn apply_once(
                     .await?;
                 }
                 let mut released: Vec<Document> = Vec::new();
+                let mut returned: Vec<Document> = Vec::new();
                 for step in steps {
-                    if let Some(stock) = run(session, db, warehouse, fact, &rows, step).await?
-                        && !released.contains(&stock)
-                    {
+                    let Some((stock, drawn)) =
+                        run(session, db, warehouse, fact, &rows, step).await?
+                    else {
+                        continue;
+                    };
+                    for home in crate::warehouse::return_built(db, session, &stock, drawn).await? {
+                        if !returned.contains(&home) {
+                            returned.push(home);
+                        }
+                    }
+                    if !released.contains(&stock) {
                         released.push(stock);
                     }
                 }
                 // Released pieces go to waiting order lines first, as received goods do.
                 for stock in &released {
                     serve_waiting(session, db, warehouse, stock).await?;
-                    crate::warehouse::return_built(db, session, stock).await?;
+                }
+                for home in &returned {
+                    crate::warehouse::serve_built(db, session, home).await?;
                 }
                 let state = if fact.intent == Intent::Cancelled {
                     "cancelled"
@@ -436,6 +449,8 @@ async fn apply_once(
     Ok(outcome)
 }
 
+/// Applies one step. Returns the stock that got pieces back, and which of them were built from
+/// a revision.
 async fn run(
     session: &mut ClientSession,
     db: &Database,
@@ -443,7 +458,7 @@ async fn run(
     fact: &OrderFact,
     rows: &[Document],
     step: Step,
-) -> Result<Option<Document>> {
+) -> Result<Option<(Document, Vec<Drawn>)>> {
     let revision = i64::from(fact.revision);
     match step {
         Step::Allocate(index) => {
@@ -454,7 +469,7 @@ async fn run(
             // Sales names only articles it sells, so the first order for an article opens its
             // stock, as its first receipt does.
             let offered = line.article_version.as_ref();
-            draw(session, db, &stock, line.requested, offered).await?;
+            let drawn = draw(session, db, &stock, line.requested, offered).await?;
             allocate(
                 session,
                 db,
@@ -473,16 +488,18 @@ async fn run(
                     doc! {"_id": &key, "sourceEventId": {"$exists": false}},
                     doc! {"$set": metadata},
                 )
-                .session(session)
+                .session(&mut *session)
                 .await?;
+            crate::warehouse::note_drawn(db, session, &key, drawn).await?;
         }
         Step::Adjust { row, requested } => {
             let row = &rows[row];
             let before = row.get_i32("reserved").map_err(Error::custom)?;
             let offered = ArticleVersion::read(row, "offeredVersion")?;
             let stock = row.get_document("stock").map_err(Error::custom)?;
-            draw(session, db, stock, requested - before, offered.as_ref()).await?;
-            let hold = rebalance(session, db, warehouse, row, requested).await?;
+            let drawn = draw(session, db, stock, requested - before, offered.as_ref()).await?;
+            let mut hold = rebalance(session, db, warehouse, row, requested).await?;
+            hold.draw(drawn);
             let set = doc! {
                 "requested": requested,
                 "outstanding": requested - hold.reserved, "salesRevision": revision,
@@ -490,7 +507,8 @@ async fn run(
             };
             guarded(session, db, row, hold.update(set)?).await?;
             if hold.reserved < before {
-                return Ok(Some(stock_of(row)?));
+                let back = Hold::read(row)?.give_back(before - hold.reserved);
+                return Ok(Some((stock_of(row)?, back)));
             }
         }
         Step::Release(row) => {
@@ -510,11 +528,12 @@ async fn run(
                     "recordedAt": DateTime::now(), "actor": ACTOR,
                     "kind": fact.intent.name(), "salesRevision": revision,
                     "messageId": fact.message_id.to_string(),
-                }}},
+                }}, "$unset": {stock::DRAWN: ""}},
             )
             .await?;
             if released > 0 {
-                return Ok(Some(stock_of(row)?));
+                let back = Hold::read(row)?.give_back(released);
+                return Ok(Some((stock_of(row)?, back)));
             }
         }
     }
@@ -557,7 +576,7 @@ async fn draw(
     stock: &Document,
     wanted: i32,
     offered: Option<&ArticleVersion>,
-) -> Result<()> {
+) -> Result<Vec<Drawn>> {
     let free = match crate::warehouse::pool_row(db, session, stock, true).await? {
         Some(row) => {
             let mut pool = Pool::read(&row)?;

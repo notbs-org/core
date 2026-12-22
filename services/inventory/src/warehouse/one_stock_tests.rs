@@ -218,6 +218,33 @@ impl Shop {
         .await
         .unwrap();
     }
+
+    /// What posting a run books: pieces reported as `version` of an article that began with
+    /// `initial`.
+    async fn build(
+        &self,
+        pool: &Document,
+        quantity: i32,
+        version: &ArticleVersion,
+        initial: &ArticleVersion,
+    ) {
+        let at = self.bench;
+        let context = (&self.db, pool, version, initial);
+        stock_admission::transaction(
+            &self.db,
+            context,
+            |session, (db, pool, version, initial)| {
+                async move {
+                    let known =
+                        stock::built_as(db, session, pool, Some(version), Some(initial)).await?;
+                    stock::gain(db, session, pool, at, &[(known, quantity)]).await
+                }
+                .boxed()
+            },
+        )
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -712,6 +739,132 @@ async fn a_built_piece_never_claims_a_release_nobody_knows() {
     let open = shop.order("MACHINE", 1, Some(first)).await;
     assert_eq!(shop.reserved(open).await, 0);
     assert_eq!(shop.stock(&built).await.0, (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn a_built_piece_serves_the_release_it_was_reported_as() {
+    let shop = shop().await;
+    let article = Uuid::new_v4();
+    let (first, second) = (release(article, "v1.0"), release(article, "v2.0"));
+    let (built, sold) = (shop.pool("MACHINE", Some("A")), shop.pool("MACHINE", None));
+    // Pieces from before releases were recorded: one built, one bought.
+    shop.gain(&built, shop.bench, 1).await;
+    shop.gain(&sold, shop.general, 1).await;
+    let waiting = shop.order("MACHINE", 1, Some(second.clone())).await;
+    assert_eq!(shop.reserved(waiting).await, 0);
+    shop.build(&built, 2, &second, &first).await;
+    assert_eq!(shop.reserved(waiting).await, 1);
+    let later = shop.order("MACHINE", 2, Some(second.clone())).await;
+    assert_eq!(shop.reserved(later).await, 1);
+    // The older pieces are the first release and still serve it.
+    let old = shop.order("MACHINE", 3, Some(first.clone())).await;
+    assert_eq!(shop.reserved(old).await, 2);
+    assert_eq!(shop.stock(&built).await.0, (0, 0));
+    assert_eq!(shop.stock(&sold).await.0, (4, 0));
+
+    // Work that names the revision takes what was built from it, whatever release it is.
+    let part = shop.pool("SUB", Some("A"));
+    shop.build(&part, 2, &second, &first).await;
+    let mut named = shop.fact("SUB", 2, None);
+    named.lines[0].product_revision = Some("A".into());
+    let named = shop.apply(&named).await;
+    assert_eq!(shop.reserved(named).await, 2);
+    assert_eq!(shop.stock(&part).await.0, (2, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn unknown_pieces_keep_new_ones_unknown_until_they_are_gone() {
+    let shop = shop().await;
+    let article = Uuid::new_v4();
+    let (first, second) = (release(article, "v1.0"), release(article, "v2.0"));
+    let built = shop.pool("MACHINE", Some("A"));
+    shop.gain(&built, shop.bench, 1).await;
+    stock_admission::transaction(&shop.db, (&shop.db, &built), |session, (db, pool)| {
+        stock::note_release(db, session, pool, false).boxed()
+    })
+    .await
+    .unwrap();
+    shop.build(&built, 1, &second, &first).await;
+    let order = shop.order("MACHINE", 2, Some(first.clone())).await;
+    assert_eq!(shop.reserved(order).await, 0);
+    assert_eq!(shop.stock(&built).await.0, (2, 2));
+    stock_admission::transaction(&shop.db, (&shop, &built), |session, (shop, pool)| {
+        async move { stock::lose(&shop.db, session, pool, shop.bench, 2, true).await }.boxed()
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    shop.build(&built, 2, &first, &first).await;
+    assert_eq!(shop.reserved(order).await, 2);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn only_the_order_that_drew_a_built_piece_returns_it() {
+    let shop = shop().await;
+    let (built, sold) = (shop.pool("SUB", Some("A")), shop.pool("SUB", None));
+    let mut bought = shop.fact("SUB", 2, None);
+    shop.apply(&bought).await;
+    shop.gain(&sold, shop.general, 2).await;
+    // Ordered first, built later.
+    let mut drew = shop.fact("SUB", 2, None);
+    let line = shop.apply(&drew).await;
+    shop.gain(&built, shop.bench, 2).await;
+    assert_eq!(shop.reserved(line).await, 2);
+    (bought.message_id, bought.revision) = (Uuid::new_v4(), 3);
+    bought.intent = Intent::Cancelled;
+    (drew.message_id, drew.revision) = (Uuid::new_v4(), 3);
+    (drew.intent, drew.lines[0].requested) = (Intent::Changed, 1);
+    // Both at once, each message twice.
+    join_all([&bought, &drew, &bought, &drew].map(|fact| shop.apply(fact))).await;
+    assert_eq!(shop.stock(&built).await.0, (1, 1));
+    assert_eq!(shop.stock(&sold).await.0, (3, 2));
+    (drew.message_id, drew.revision) = (Uuid::new_v4(), 4);
+    drew.intent = Intent::Cancelled;
+    shop.apply(&drew).await;
+    // Everything is free again, and every place holds what it held.
+    let (built, sold) = (shop.stock(&built).await, shop.stock(&sold).await);
+    assert_eq!((built.0, sold.0), ((2, 2), (2, 2)));
+    for place in [shop.general, shop.bench] {
+        let rows = built.1.iter().chain(&sold.1).filter(|row| row.0 == place);
+        assert_eq!(rows.map(|row| row.1).sum::<i32>(), 2);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn notes_on_the_stock_move_to_the_orders_that_hold_the_pieces() {
+    let shop = shop().await;
+    let (built, sold) = (shop.pool("SUB", Some("A")), shop.pool("SUB", None));
+    let mut fact = shop.fact("SUB", 2, None);
+    shop.gain(&sold, shop.general, 3).await;
+    let line = shop.apply(&fact).await;
+    let note = doc! {"drawn": [
+        {"revision": "A", "was": null, "countsAs": null, "quantity": 3}
+    ]};
+    let change = doc! {"$set": note};
+    let balances = store::balances(&shop.db);
+    balances
+        .update_one(doc! {"_id": &sold}, change)
+        .await
+        .unwrap();
+    super::migrate(&shop.db).await.unwrap();
+    super::migrate(&shop.db).await.unwrap();
+    let row = balances
+        .find_one(doc! {"_id": &sold})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.contains_key("drawn"));
+    assert!(shop.line(line).await.contains_key("drawn"));
+    (fact.message_id, fact.revision) = (Uuid::new_v4(), 3);
+    fact.intent = Intent::Cancelled;
+    shop.apply(&fact).await;
+    assert!(!shop.line(line).await.contains_key("drawn"));
+    assert_eq!(shop.stock(&built).await.0, (2, 2));
+    assert_eq!(shop.stock(&sold).await.0, (1, 1));
 }
 
 #[tokio::test]

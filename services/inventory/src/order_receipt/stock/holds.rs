@@ -5,13 +5,29 @@ use mongodb::{
     bson::{self, Document, doc},
     error::{Error, Result},
 };
+use serde::{Deserialize, Serialize};
 
 /// A legacy line can have a quantity without release evidence.
 #[derive(Default)]
 pub(crate) struct Hold {
     pub reserved: i32,
     picks: Vec<Pick>,
+    drawn: Vec<Drawn>,
 }
+
+/// Held pieces that were built from a revision; they return to it when the order gives them back.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Drawn {
+    pub revision: String,
+    /// The release recorded with the pieces before and after, if any.
+    pub was: Option<ArticleVersion>,
+    pub counts_as: Option<ArticleVersion>,
+    pub quantity: i32,
+}
+
+/// The field of a reservation with its drawn pieces.
+pub(crate) const DRAWN: &str = "drawn";
 
 fn invalid() -> Error {
     reject(Rejected::Inconsistent)
@@ -28,6 +44,10 @@ impl Hold {
             .ok()
             .filter(|n| *n >= 0)
             .ok_or_else(invalid)?;
+        let drawn = match row.get(DRAWN) {
+            Some(stored) => bson::from_bson(stored.clone()).map_err(|_| invalid())?,
+            None => Vec::new(),
+        };
         let version = ArticleVersion::read(row, "articleVersion")?;
         let mut picks = if let Some(value) = row.get("reservedVersions") {
             if version.is_some() {
@@ -43,14 +63,15 @@ impl Hold {
             return Ok(Self {
                 reserved,
                 picks: Vec::new(),
+                drawn,
             });
         };
-        let offered = ArticleVersion::read(row, "offeredVersion")?;
+        let takes = ArticleVersion::taken_by(row)?;
         picks.sort_by_key(|pick| pick.article_version.numbers());
         let mut total = 0_i32;
         for (i, pick) in picks.iter().enumerate() {
             if pick.quantity <= 0
-                || !ArticleVersion::satisfies(Some(&pick.article_version), offered.as_ref())
+                || !takes(Some(&pick.article_version))
                 || picks[..i].iter().any(|other| {
                     other.article_version.version_id == pick.article_version.version_id
                 })
@@ -62,7 +83,44 @@ impl Hold {
         if total != reserved {
             return Err(invalid());
         }
-        Ok(Self { reserved, picks })
+        Ok(Self {
+            reserved,
+            picks,
+            drawn,
+        })
+    }
+
+    /// Notes that some of the held pieces were drawn from a revision.
+    pub(crate) fn draw(&mut self, drawn: Vec<Drawn>) {
+        for new in drawn {
+            match self.drawn.iter_mut().find(|note| {
+                note.revision == new.revision
+                    && note.was == new.was
+                    && note.counts_as == new.counts_as
+            }) {
+                Some(note) => note.quantity += new.quantity,
+                None => self.drawn.push(new),
+            }
+        }
+    }
+
+    /// Takes the notes of `gone` pieces. Drawn ones go first, so that a bought piece never goes
+    /// "back" to a revision it was not built from.
+    pub(crate) fn give_back(&mut self, mut gone: i32) -> Vec<Drawn> {
+        let mut back = Vec::new();
+        for note in &mut self.drawn {
+            let quantity = note.quantity.min(gone);
+            if quantity > 0 {
+                note.quantity -= quantity;
+                gone -= quantity;
+                back.push(Drawn {
+                    quantity,
+                    ..note.clone()
+                });
+            }
+        }
+        self.drawn.retain(|note| note.quantity > 0);
+        back
     }
 
     pub(crate) fn quantity(&self, version: Option<&ArticleVersion>) -> i32 {
@@ -87,6 +145,7 @@ impl Hold {
             .checked_add(delta)
             .filter(|n| *n >= 0)
             .ok_or_else(invalid)?;
+        self.give_back(-delta);
         if let Some(version) = version {
             self.picks.retain(|p| &p.article_version != version);
             if new > 0 {
@@ -115,13 +174,16 @@ impl Hold {
                 );
             }
         }
+        if !self.drawn.is_empty() {
+            set.insert(DRAWN, bson::to_bson(&self.drawn).map_err(Error::custom)?);
+        }
         Ok(())
     }
 
     pub(crate) fn update(&self, mut set: Document) -> Result<Document> {
         self.write(&mut set)?;
         let mut unset = Document::new();
-        for key in ["articleVersion", "reservedVersions"] {
+        for key in ["articleVersion", "reservedVersions", DRAWN] {
             if !set.contains_key(key) {
                 unset.insert(key, "");
             }
@@ -177,12 +239,12 @@ impl Pool {
         if requested < 0 || self.totals().1.checked_add(old.reserved).is_none() {
             return Err(invalid());
         }
-        let offered = ArticleVersion::read(row, "offeredVersion")?;
+        let takes = ArticleVersion::taken_by(row)?;
         let mut hold = Hold::default();
         for layer in &mut self.0 {
             let restored = old.quantity(layer.version.as_ref());
             layer.available = layer.available.checked_add(restored).ok_or_else(invalid)?;
-            if !ArticleVersion::satisfies(layer.version.as_ref(), offered.as_ref()) {
+            if !takes(layer.version.as_ref()) {
                 continue;
             }
             let quantity = layer.available.min(requested - hold.reserved);
@@ -197,6 +259,8 @@ impl Pool {
                 });
             }
         }
+        hold.drawn = old.drawn;
+        hold.give_back(old.reserved - hold.reserved);
         Ok(hold)
     }
 
@@ -241,6 +305,7 @@ impl Pool {
             return Err(invalid());
         }
         hold.reserved -= quantity;
+        hold.give_back(quantity);
         hold.picks.retain(|p| p.quantity > 0);
         Ok((hold, shipped))
     }
@@ -276,8 +341,6 @@ impl Pool {
             return Err(invalid());
         }
         let id = before.get_document("_id").map_err(Error::custom)?;
-        crate::warehouse::settle(db, session, id, physical, available).await?;
-        let gone = before.get_i32("onHand").unwrap_or_default() - physical.unwrap_or_default();
-        crate::warehouse::drawn_left(db, session, before, gone).await
+        crate::warehouse::settle(db, session, id, physical, available).await
     }
 }

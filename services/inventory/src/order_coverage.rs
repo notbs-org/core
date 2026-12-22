@@ -105,7 +105,7 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
     let (in_stock, available) = match balance {
         Some(balance) => Pool::read(balance)
             .map_err(|_| ())?
-            .compatible(offered.as_ref()),
+            .taken_by(ArticleVersion::taken_by(row).map_err(|_| ())?),
         None => (None, 0),
     };
     Ok(Some(Line {

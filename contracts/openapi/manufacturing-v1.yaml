@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.17.0
+  version: 1.18.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -38,6 +38,10 @@ paths:
         It is expressed in output EA and is not mass balance, scrap, residue or a stock movement.
         One completion per scoped run ID; only the same actor and exact intent (regardless of input
         order) can replay it. A new physical batch needs a new run ID. No Inventory effects occur here.
+        The completion records the article version that was built: the only released one, or the one
+        named with article_version_id once the article has several (else 422 article_version_required).
+        It is read from Master Data with the caller's master-data.article.read; without that
+        permission a completion that names no version is recorded without it.
       requestBody:
         required: true
         content:
@@ -55,7 +59,7 @@ paths:
         '409': { description: BOM version changed or run ID already used for a different intent or actor }
         '413': { description: Body too large }
         '415': { description: Expected application/json }
-        '422': { description: 'Unsupported unit, identity, quantity or variance; an article not kept in whole pieces; or other inputs than the direct parts' }
+        '422': { description: 'Unsupported unit, identity, quantity or variance; an article not kept in whole pieces; other inputs than the direct parts; or an article with several released versions and none named (article_version_required) or an unknown one (article_version_unknown)' }
         '503': { description: Owner evidence or confirmed outcome unavailable; read by run ID or retry exactly }
   /v1/manufacturing/stock-runs:
     get:
@@ -1301,6 +1305,14 @@ components:
                   sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
                   article_id: { type: string, format: uuid }
                   unit_roles_revision: { type: integer, minimum: 0 }
+            article_version:
+              description: The article version that was built. Left out for runs of older releases and when the caller could not read it.
+              type: object
+              required: [article_id, version_id, label]
+              properties:
+                article_id: { type: string, format: uuid }
+                version_id: { type: string, format: uuid }
+                label: { type: string, pattern: '^v[1-9][0-9]*\.(0|[1-9][0-9]*)$' }
     StockRunActuals:
       type: object
       required: [sku, revision, bom_version, warehouse_id, location_id, unit, planned_output, good_output, unexplained_shortfall, inputs]
@@ -1314,6 +1326,7 @@ components:
         planned_output: { $ref: '#/components/schemas/StockRunPieces' }
         good_output: { $ref: '#/components/schemas/StockRunPieces' }
         unexplained_shortfall: { type: string, pattern: '^(0|[1-9][0-9]{0,5})(?![\s\S])' }
+        article_version_id: { type: string, format: uuid, description: The released article version that was built. Needed once the article has more than one. }
         inputs:
           type: array
           minItems: 1

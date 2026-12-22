@@ -1461,7 +1461,7 @@ paths:
       operationId: listPartnerDuplicates
       description: >
         Requires master-data.partner.read. Likely duplicate partners: the same name once case, punctuation,
-        word order and legal forms (GmbH, KG, ...) are ignored, or the same company mail domain in the contact
+        word order and legal forms (GmbH, KG, ...) are ignored, or the same company mail domain (one that at most three partners share) in the contact
         (shared mail providers do not count). Dismissed pairs are left out; bounds as for Articles.
       responses:
         '200':

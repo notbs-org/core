@@ -150,6 +150,17 @@ impl ArticleVersion {
                     .is_some_and(|(line, order)| major == line && minor > order))
     }
 
+    /// Which releases the demand of a reservation row takes. A row that names the bill of
+    /// materials revision and no release takes every piece built from that revision.
+    pub(crate) fn taken_by(row: &Document) -> Result<impl Fn(Option<&Self>) -> bool + use<>> {
+        let offered = Self::read(row, "offeredVersion")?;
+        let any = offered.is_none()
+            && row
+                .get_document("stock")
+                .is_ok_and(|stock| stock.get_str("productRevision").is_ok());
+        Ok(move |stock: Option<&Self>| any || Self::satisfies(stock, offered.as_ref()))
+    }
+
     pub(crate) fn document(&self) -> Document {
         doc! {
             "articleId": self.article_id.to_string(),
@@ -867,6 +878,44 @@ pub(crate) struct Served {
     pub(crate) delivery_date: Option<String>,
 }
 
+/// The lines waiting for this stock with their rows, in the order they are served.
+pub(crate) async fn in_turn(
+    session: &mut ClientSession,
+    db: &Database,
+    (tenant, organization): (Uuid, Uuid),
+    stock: &Document,
+) -> Result<Vec<(Waiting, Document)>> {
+    let rows: Vec<Document> = preview::reservations(db)
+        .find(waiting_filter(stock, true))
+        .limit(MAX_WAITING)
+        .session(&mut *session)
+        .await?
+        .stream(&mut *session)
+        .try_collect()
+        .await?;
+    let order_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|row| row_ids(row).map(|ids| ids.0))
+        .collect();
+    let dates = delivery_dates(
+        db,
+        tenant,
+        organization,
+        order_ids.into_iter(),
+        Some(session),
+    )
+    .await?;
+    let mut waiting = waiting_lines(&rows, &dates)?;
+    priority(&mut waiting);
+    Ok(waiting
+        .into_iter()
+        .map(|line| {
+            let row = rows[line.row].clone();
+            (line, row)
+        })
+        .collect())
+}
+
 /// Hands the free stock after a receipt or a release to the waiting
 /// Sales order lines: the earliest delivery date first, then the earliest reservation. The
 /// caller holds the pool's admission guard in `session`.
@@ -894,33 +943,9 @@ pub(crate) async fn serve(
             stock::adopt_holds(db, stock, &offered.document(), session).await?;
         }
     }
-    let rows: Vec<Document> = preview::reservations(db)
-        .find(waiting_filter(stock, true))
-        .limit(MAX_WAITING)
-        .session(&mut *session)
-        .await?
-        .stream(&mut *session)
-        .try_collect()
-        .await?;
-    let order_ids: Vec<Uuid> = rows
-        .iter()
-        .filter_map(|row| row_ids(row).map(|ids| ids.0))
-        .collect();
-    let dates = delivery_dates(
-        db,
-        tenant,
-        organization,
-        order_ids.into_iter(),
-        Some(&mut *session),
-    )
-    .await?;
-    let mut waiting = waiting_lines(&rows, &dates)?;
-    priority(&mut waiting);
     let mut served = Vec::new();
-    for line_waiting in waiting {
-        let row = &rows[line_waiting.row];
-        let offered = ArticleVersion::read(row, "offeredVersion")?;
-        if pool.compatible(offered.as_ref()).1 == 0 {
+    for (line_waiting, row) in &in_turn(session, db, (tenant, organization), stock).await? {
+        if pool.taken_by(ArticleVersion::taken_by(row)?).1 == 0 {
             continue;
         }
         let reserved = row

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.28.0
+  version: 1.29.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -119,7 +119,16 @@ paths:
                 type: object
                 required: [rows, next_after]
                 properties:
-                  rows: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/KanbanRequest' } }
+                  rows:
+                    type: array
+                    maxItems: 50
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/KanbanRequest'
+                        - type: object
+                          required: [point_active]
+                          properties:
+                            point_active: { type: boolean, description: False while the replenishment point is paused; it refuses refills until it is active again. }
                   next_after: { $ref: '#/components/schemas/NullableLocationId' }
         '400': { description: 'Invalid scope, filter or cursor.' }
         '401': { description: Missing or invalid bearer token. }

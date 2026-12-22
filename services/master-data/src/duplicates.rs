@@ -38,6 +38,8 @@ const MAX_RECORDS: i64 = 5000;
 const MAX_CANDIDATES: usize = 100;
 /// A bucket this large is a common word, not a duplicate.
 const MAX_BUCKET: usize = 8;
+/// A mail domain more partners than this share is a provider's or a group's, not one company's.
+const MAX_DOMAIN: usize = 3;
 const DB_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Mail domains many unrelated people share; the same one says nothing about the company.
@@ -235,16 +237,17 @@ fn pair_key(left: Uuid, right: Uuid) -> String {
 fn candidates(kind: Kind, records: &[Keys], dismissed: &HashSet<String>) -> Vec<Candidate> {
     let mut reasons: BTreeMap<(usize, usize), BTreeSet<Reason>> = BTreeMap::new();
     let mut bucket = |reason: Reason, key: fn(&Keys) -> Option<&str>| {
+        let most = match reason {
+            Reason::SameMailDomain => MAX_DOMAIN,
+            _ => MAX_BUCKET,
+        };
         let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (index, record) in records.iter().enumerate() {
             if let Some(value) = key(record).filter(|value| !value.is_empty()) {
                 groups.entry(value).or_default().push(index);
             }
         }
-        for members in groups
-            .values()
-            .filter(|members| members.len() <= MAX_BUCKET)
-        {
+        for members in groups.values().filter(|members| members.len() <= most) {
             for (position, left) in members.iter().enumerate() {
                 for right in &members[position + 1..] {
                     reasons.entry((*left, *right)).or_default().insert(reason);
@@ -672,5 +675,18 @@ mod tests {
             [vec![Reason::SameMailDomain], vec![Reason::SimilarName]]
         );
         assert_eq!(found[1].id, pair_id(Uuid::from_u128(2), Uuid::from_u128(1)));
+    }
+
+    #[test]
+    fn a_domain_many_partners_share_is_no_reason() {
+        let mut records: Vec<_> = ["Buchvertrieb", "Kartenverlag", "Papierhof"]
+            .iter()
+            .zip(1..)
+            .map(|(name, id)| partner(id, name, "post@sammel.example"))
+            .collect();
+        let pairs = |records: &[Keys]| candidates(Kind::Partner, records, &HashSet::new()).len();
+        assert_eq!(pairs(&records), 3);
+        records.push(partner(4, "Papierhof GmbH", "post@sammel.example"));
+        assert_eq!(pairs(&records), 1);
     }
 }

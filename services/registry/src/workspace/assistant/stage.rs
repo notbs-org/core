@@ -73,6 +73,9 @@ fn next(step: &Value) -> Option<(String, String)> {
             p("sku"),
             p("missing")
         ),
+        "sales-order.next.ask-buyer" => {
+            "die fehlenden Teile kann jemand aus dem Einkauf bestellen".to_owned()
+        }
         "sales-order.next.issue-purchase-order" => {
             format!("den Bestellentwurf an {} senden", p("supplier"))
         }

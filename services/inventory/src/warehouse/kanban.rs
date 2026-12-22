@@ -11,6 +11,7 @@ use mongodb::{
 };
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 const SCHEMA: i32 = 1;
@@ -387,8 +388,16 @@ pub(super) async fn read_request(db: &Database, scope: Scope, id: Uuid) -> Resul
 }
 
 #[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    request: Request,
+    /// A paused point refuses its refills.
+    point_active: bool,
+}
+
+#[derive(Serialize)]
 pub(super) struct Page {
-    rows: Vec<Request>,
+    rows: Vec<Listed>,
     next_after: Option<Uuid>,
 }
 
@@ -434,6 +443,25 @@ pub(super) async fn list(
     let has_more = rows.len() > limit;
     rows.truncate(limit);
     let next_after = rows.last().filter(|_| has_more).map(|row| row.request_id);
+    let asked: Vec<Document> = rows.iter().map(|row| key(scope, row.point_id)).collect();
+    let mut cursor = points(db)
+        .find(doc! {"_id": {"$in": asked}})
+        .session(&mut session)
+        .await?;
+    let mut paused = HashSet::new();
+    while let Some(row) = cursor.next(&mut session).await {
+        let point: Point = decode(row?)?;
+        if !point.active {
+            paused.insert(point.point_id);
+        }
+    }
+    let rows = rows
+        .into_iter()
+        .map(|request| Listed {
+            point_active: !paused.contains(&request.point_id),
+            request,
+        })
+        .collect();
     Ok(Page { rows, next_after })
 }
 
