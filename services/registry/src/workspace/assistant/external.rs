@@ -16,6 +16,58 @@ use serde_json::{Map, Value, json};
 /// The most a result may hold; larger ones lose rows or list entries and say so.
 const MAX_DATA_BYTES: usize = 32 * 1024;
 
+/// The tools a program may be offered. A new tool of an owner or of Registry stays inside until it
+/// is named here, together with what the person agrees to: the consent text (platform), the
+/// page "Own AI programs" (ui) and ADR 0010. Reads about colleagues (`active_users`) or the
+/// installation's AI budget (`ai_spend`) are left out on purpose.
+const OFFERED: [&str; 33] = [
+    // Articles, prices, stock and production
+    "article_by_sku",
+    "article_get",
+    "article_prices",
+    "article_search",
+    "article_stock",
+    "bin_usage",
+    "bom_components",
+    "bom_plausibility",
+    "bom_where_used",
+    "delivered_instances",
+    "instance_components",
+    "stock_age",
+    // Partners
+    "partner_file",
+    "partner_get",
+    "partner_search",
+    // Quotations, orders and purchase orders
+    "attention_today",
+    "late_purchase_orders",
+    "open_po_lines",
+    "open_quotations",
+    "order_availability",
+    "order_purchase_orders",
+    "overdue_orders",
+    "sales_order_by_number",
+    "sales_order_stage",
+    // Invoices, open items and revenue
+    "invoice_export",
+    "monthly_revenue",
+    "open_invoices",
+    "open_supplier_invoices",
+    "overdue_invoices",
+    "overdue_items",
+    "supplier_invoices_to_check",
+    "top_customers",
+    // Documents
+    "search_documents",
+];
+
+/// A program selects no warehouse, and its document searches stay with the keyword index: they
+/// would otherwise go to the installation's embedding model and its budget.
+const CONTEXT: Context = Context {
+    warehouse: None,
+    keywords_only: true,
+};
+
 /// One read tool a program may run for this person.
 pub(in crate::workspace) struct Readable(Read);
 
@@ -24,23 +76,31 @@ enum Read {
     Record(Tool),
 }
 
-/// The read tools the assistant would offer to its model for the same person.
+/// Of the read tools the assistant would offer to its model for the same person, those a
+/// program may have.
 pub(in crate::workspace) fn readable(
     typed: &[Offered],
     granted: &[Catalog],
     owners: &Owners,
 ) -> Vec<Readable> {
-    // No program selects a warehouse, so the tool that needs one is left out.
-    let (typed, records) = select(typed, granted, &Context { warehouse: None }, owners);
+    let (typed, records) = select(typed, granted, &CONTEXT, owners);
     typed
         .into_iter()
         .map(Read::Typed)
         .chain(records.into_iter().map(Read::Record))
         .map(Readable)
+        .filter(|tool| OFFERED.contains(&tool.name()))
         .collect()
 }
 
 impl Readable {
+    fn name(&self) -> &str {
+        match &self.0 {
+            Read::Typed(tool) => &tool.spec.name,
+            Read::Record(tool) => tool.name(),
+        }
+    }
+
     pub(in crate::workspace) fn describe(&self) -> Description {
         match &self.0 {
             Read::Typed(tool) => Description {
@@ -98,8 +158,7 @@ impl Readable {
                 arguments.values().for_each(|value| seen.record(value));
                 let invocation = tools::validate(tool.name(), &arguments, &[*tool], &seen)
                     .map_err(|_| Refusal::InvalidArguments)?;
-                let context = Context { warehouse: None };
-                let executed = tools::execute(&invocation, &context, owners, scope, bearer)
+                let executed = tools::execute(&invocation, &CONTEXT, owners, scope, bearer)
                     .await
                     .map_err(|status| match status {
                         StatusCode::FORBIDDEN => Refusal::Forbidden,
@@ -185,6 +244,32 @@ mod tests {
         assert!(!names.contains(&Tool::PurchaseProposal.name()));
         // Without a right there is no tool.
         assert!(readable(&[], &[], &owners()).is_empty());
+    }
+
+    #[test]
+    fn a_new_tool_is_not_exposed_by_accident() {
+        let offered = |name: &str| Offered {
+            source: Source::Owner(crate::workspace::owner::Owner::Sales),
+            spec: nabs_assistant_tools::Spec {
+                name: name.into(),
+                description: "Synthetic.".into(),
+                permission: "sales.order.read".into(),
+                kind: "synthetic".into(),
+                parameters: Vec::new(),
+                columns: Vec::new(),
+            },
+        };
+        let typed = [
+            offered("open_quotations"),
+            offered("brand_new_tool"),
+            offered("active_users"),
+            offered("ai_spend"),
+        ];
+        let names: Vec<String> = readable(&typed, &[], &owners())
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect();
+        assert_eq!(names, ["open_quotations"]);
     }
 
     #[test]

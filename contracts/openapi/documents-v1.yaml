@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.19.0
+  version: 1.20.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed. A document uploaded without references waits in the inbox; only its owner (the uploader, or the person a mail to the assistant came from) and callers with documents.inbox.manage see, file or delete it; adding the first reference files it.
 security:
   - AccessToken: []
@@ -1533,6 +1533,11 @@ components:
       properties:
         query: { type: string, minLength: 1, maxLength: 300 }
         limit: { type: integer, minimum: 1, maximum: 10, default: 5 }
+        ranking:
+          type: string
+          enum: [keyword, hybrid]
+          default: hybrid
+          description: keyword ranks by keywords only, so that the query goes to no embedding model.
     DocumentSearchResult:
       type: object
       required: [passages, mails, ranking, incomplete]

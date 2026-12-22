@@ -355,6 +355,10 @@ def semantic_search(docs, seen, name):
     result = eventually(ready, f"embeddings of {name}")
     assert result["ranking"] == "hybrid", result
     assert result["passages"][0]["page"] == 2, result
+    # A search by keywords only reaches no embedding model.
+    asked = len(seen["embeddings"])
+    assert docs.search(SEMANTIC, ranking="keyword")["ranking"] == "keyword"
+    assert [text for _, text in seen["embeddings"][asked:] if text == SEMANTIC] == []
     embedded = {text for model, text in seen["embeddings"] if model == name and text != SEMANTIC}
     assert any("Max. torque: 15 Nm" in text for text in embedded), embedded
     return result

@@ -39,7 +39,10 @@ pub(super) const ASSEMBLY: (&str, &str) = (
     "Montageaufträge und Stücklisten",
 );
 
-pub(super) const NO_CONTEXT: Context = Context { warehouse: None };
+pub(super) const NO_CONTEXT: Context = Context {
+    warehouse: None,
+    keywords_only: false,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::workspace) enum Language {

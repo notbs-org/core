@@ -75,6 +75,8 @@ pub(super) enum Tool {
 #[derive(Clone, Copy)]
 pub(super) struct Context {
     pub(super) warehouse: Option<Uuid>,
+    /// Search documents by keywords only: no question goes to the configured embedding model.
+    pub(super) keywords_only: bool,
 }
 
 impl Tool {
@@ -1122,7 +1124,10 @@ pub(super) async fn execute(
             let provider =
                 knowledge::Provider::configured(owners).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             return Ok(
-                match provider.search(argument("query"), scope, bearer).await {
+                match provider
+                    .search(argument("query"), context.keywords_only, scope, bearer)
+                    .await
+                {
                     Ok(retrieved) => Executed {
                         evidence: retrieved.evidence,
                         outcome: if retrieved.passages.is_empty() {

@@ -906,6 +906,7 @@ impl<P: ModelProvider> Assistant<P> {
         .ok_or(Stop::Clarify(ModelDisabled))?;
         let context = Context {
             warehouse: request.warehouse,
+            keywords_only: false,
         };
         let (typed, offered) = select(request.typed, request.granted, &context, owners);
         let commands: Vec<Kind> = Kind::ALL

@@ -5,6 +5,7 @@
 //! request checks that token, the person's membership and the company's switch, then exchanges
 //! the token for one the owners accept, so they decide with the person's own rights. The
 //! program never sees that second token, and no command is reachable.
+mod limits;
 mod programs;
 mod store;
 
@@ -20,6 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, delete, get, post},
 };
+use limits::{Limiter, Turns};
 use nabs_identity::{Auth, ORGANIZATION_HEADER, Scope, Session, TENANT_HEADER};
 use nabs_mcp::{Called, Output, Refusal, Server, Tool, Tools};
 use nabs_owner_http::problem::Problem;
@@ -28,27 +30,25 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    hash::Hash,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
-use store::Store;
-use tokio::sync::Semaphore;
+use store::{Store, Used};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const MANAGE: &str = "registry.mcp.manage";
-const MINUTE: Duration = Duration::from_secs(60);
 /// Requests of one person with one program per minute.
 const REQUESTS_PER_MINUTE: u32 = 120;
-/// Requests served at once, so that programs never starve the Workspace.
-const SLOTS: usize = 4;
+/// The longest a call may run: a few owners in a row, each with its own shorter limit.
+const LONGEST_CALL: Duration = Duration::from_secs(30);
 /// How long an exchanged token is reused before Keycloak confirms the session again.
 const REUSE: Duration = Duration::from_secs(60);
 const MAX_RESULT_BYTES: usize = 48 * 1024;
 const INSTRUCTIONS: &str = "Reads the business records of one company in Not Another Business \
-    System with the rights of the person signed in: articles, stock, customers and suppliers, \
-    quotations, orders, purchase orders, invoices and documents. It cannot change anything. IDs \
+    System with the rights of the person signed in: articles, prices, stock, customers and \
+    suppliers, quotations, orders, purchase orders, invoices, open items, revenue and \
+    documents. It cannot change anything. IDs \
     come from earlier results; money and quantities are exact decimals and must be repeated \
     exactly.";
 
@@ -62,28 +62,12 @@ struct Mcp {
     store: Store,
     /// `https://host` as people reach the installation.
     origin: String,
-    slots: Semaphore,
+    turns: Turns,
     requests: Limiter<(Uuid, String)>,
     registrations: Limiter<()>,
+    /// Refusals already logged this minute: the kind and whose request it was.
+    refusals: Limiter<(&'static str, Option<Uuid>)>,
     exchanged: Exchanged,
-}
-
-/// Counts per key in the current minute.
-struct Limiter<K>(Mutex<HashMap<K, (Instant, u32)>>);
-
-impl<K: Eq + Hash> Limiter<K> {
-    fn new() -> Self {
-        Self(Mutex::new(HashMap::new()))
-    }
-
-    fn allow(&self, key: K, maximum: u32) -> bool {
-        let now = Instant::now();
-        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        counts.retain(|_, (since, _)| now.duration_since(*since) < MINUTE);
-        let (_, count) = counts.entry(key).or_insert((now, 0));
-        *count += 1;
-        *count <= maximum
-    }
 }
 
 /// The owners' token per person and program, for as long as the same MCP token is presented.
@@ -122,6 +106,12 @@ impl Exchanged {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(key);
     }
+}
+
+/// Why a verified person's program gets nothing.
+enum NoAccess {
+    Exchange(NoExchange),
+    TooManyPrograms,
 }
 
 /// A verified person with their program, as the tools see them.
@@ -229,6 +219,19 @@ impl Mcp {
         response
     }
 
+    /// Log a refusal, once a minute per kind and person.
+    fn refused(&self, reason: &'static str, company: &(String, String), actor: Option<Uuid>) {
+        if self.refusals.allow((reason, actor), 1) {
+            tracing::warn!(
+                event = "mcp_refused",
+                reason,
+                tenant = company.0,
+                organization = company.1,
+                actor = actor.map(|actor| actor.to_string()),
+            );
+        }
+    }
+
     /// The caller of one request, or the answer that refuses it.
     async fn caller(
         &self,
@@ -255,7 +258,12 @@ impl Mcp {
         let scope = membership(&self.auth, &headers).map_err(|status| {
             Box::new(match status {
                 StatusCode::UNAUTHORIZED => self.challenge(path, true),
-                StatusCode::FORBIDDEN => problem(status, "You are not a member of this company."),
+                StatusCode::FORBIDDEN => {
+                    let session = self.auth.session(&headers).ok();
+                    let actor = session.map(|session| session.principal.actor_id());
+                    self.refused("not_a_member", company, actor);
+                    problem(status, "You are not a member of this company.")
+                }
                 status => status.into_response(),
             })
         })?;
@@ -273,6 +281,7 @@ impl Mcp {
             .await
             .map_err(|status| Box::new(status.into_response()))?
         {
+            self.refused("switched_off", company, Some(scope.actor));
             return Err(problem(
                 StatusCode::FORBIDDEN,
                 "Reading with your own AI program is switched off for this company. An \
@@ -284,6 +293,7 @@ impl Mcp {
             .requests
             .allow((scope.actor, client.clone()), REQUESTS_PER_MINUTE)
         {
+            self.refused("too_many_requests", company, Some(scope.actor));
             let mut response = problem(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many requests from this program. Wait a minute.",
@@ -298,8 +308,17 @@ impl Mcp {
             .await
             .map_err(|failure| {
                 Box::new(match failure {
-                    NoExchange::Ended => self.challenge(path, true),
-                    NoExchange::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    NoAccess::Exchange(NoExchange::Ended) => self.challenge(path, true),
+                    NoAccess::Exchange(NoExchange::Unavailable) => {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                    NoAccess::TooManyPrograms => {
+                        self.refused("too_many_programs", company, Some(scope.actor));
+                        problem(
+                            StatusCode::FORBIDDEN,
+                            "You connected too many different programs in the last months.",
+                        )
+                    }
                 })
             })?;
         headers.insert(header::AUTHORIZATION, bearer.clone());
@@ -317,20 +336,29 @@ impl Mcp {
         subject: &str,
         client: &str,
         authorization: &HeaderValue,
-    ) -> Result<(HeaderValue, Option<String>), NoExchange> {
+    ) -> Result<(HeaderValue, Option<String>), NoAccess> {
         let token = authorization
             .to_str()
             .ok()
             .and_then(|value| value.split_once(' '))
             .map(|(_, token)| token)
-            .ok_or(NoExchange::Ended)?;
+            .ok_or(NoAccess::Exchange(NoExchange::Ended))?;
         let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         let key = (subject.to_owned(), client.to_owned());
         if let Some(held) = self.exchanged.get(&key, &presented) {
             return Ok(held);
         }
-        let (bearer, lifetime) = self.access.keycloak().exchange(token).await?;
-        let program = self.store.used(client).await.unwrap_or_default();
+        let (bearer, lifetime) = self
+            .access
+            .keycloak()
+            .exchange(token)
+            .await
+            .map_err(NoAccess::Exchange)?;
+        let program = match self.store.used(client, subject).await {
+            Ok(Used::Program(name)) => name,
+            Ok(Used::TooMany) => return Err(NoAccess::TooManyPrograms),
+            Err(_) => return Err(NoAccess::Exchange(NoExchange::Unavailable)),
+        };
         self.exchanged.put(
             key,
             Held {
@@ -348,7 +376,7 @@ impl Mcp {
 async fn endpoint(
     State((mcp, service)): State<(Arc<Mcp>, Service)>,
     Path(ids): Path<(String, String)>,
-    mut request: Request,
+    request: Request,
 ) -> Response {
     let Some(path) = company(&ids) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -357,16 +385,26 @@ async fn endpoint(
         Ok(caller) => caller,
         Err(refused) => return *refused,
     };
-    let _slot = match tokio::time::timeout(Duration::from_secs(5), mcp.slots.acquire()).await {
-        Ok(Ok(slot)) => slot,
-        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    // Read first: only a complete request may take a turn.
+    let mut request = match limits::received(request).await {
+        Ok(request) => request,
+        Err(status) => return status.into_response(),
+    };
+    let actor = caller.scope.actor;
+    let Some(_turn) = mcp.turns.take(actor).await else {
+        mcp.refused("busy", &ids, Some(actor));
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // The tools see the verified caller; the program's token goes no further.
     request.headers_mut().remove(header::AUTHORIZATION);
     request.extensions_mut().insert(caller);
-    match service.oneshot(request).await {
-        Ok(response) => response,
-        Err(never) => match never {},
+    match tokio::time::timeout(LONGEST_CALL, service.oneshot(request)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(never)) => match never {},
+        Err(_) => {
+            mcp.refused("took_too_long", &ids, Some(actor));
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
     }
 }
 
@@ -550,9 +588,10 @@ pub(super) fn routes(
         access,
         store: Store::new(database),
         origin,
-        slots: Semaphore::new(SLOTS),
+        turns: Turns::new(),
         requests: Limiter::new(),
         registrations: Limiter::new(),
+        refusals: Limiter::new(),
         exchanged: Exchanged::default(),
     });
     Router::new()
@@ -574,18 +613,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_program_is_limited_per_minute_and_person() {
-        let limiter = Limiter::new();
-        let (alice, bob) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        for _ in 0..3 {
-            assert!(limiter.allow((alice, "p".to_owned()), 3));
-        }
-        assert!(!limiter.allow((alice, "p".to_owned()), 3));
-        assert!(limiter.allow((bob, "p".to_owned()), 3));
-        assert!(limiter.allow((alice, "q".to_owned()), 3));
-    }
-
-    #[test]
     fn an_exchanged_token_is_reused_only_for_the_same_token() {
         let exchanged = Exchanged::default();
         let key = ("subject".to_owned(), "program".to_owned());
@@ -595,7 +622,7 @@ mod tests {
                 presented: [1; 32],
                 bearer: HeaderValue::from_static("Bearer synthetic"),
                 program: None,
-                until: Instant::now() + MINUTE,
+                until: Instant::now() + REUSE,
             },
         );
         assert!(exchanged.get(&key, &[1; 32]).is_some());

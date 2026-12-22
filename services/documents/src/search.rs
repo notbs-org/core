@@ -63,6 +63,8 @@ const STOP_WORDS: &[&str] = &[
 pub(crate) struct SearchRequest {
     query: String,
     limit: Option<usize>,
+    /// `keyword`: rank by keywords only, so that no embedding model sees the query.
+    ranking: Option<Ranking>,
 }
 
 #[derive(Serialize)]
@@ -78,7 +80,7 @@ struct Passage {
     download_grant_path: String,
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Ranking {
     Keyword,
@@ -303,7 +305,8 @@ pub(crate) async fn search(
     let mut ranking = Ranking::Keyword;
     let mut vector = None;
     let mut recent = Vec::new();
-    if let Some(embedder) = app.embedder.as_deref()
+    if request.ranking != Some(Ranking::Keyword)
+        && let Some(embedder) = app.embedder.as_deref()
         && let Ok(values) = embedder.embed(query, QUERY_EMBED_TIMEOUT).await
     {
         recent = app

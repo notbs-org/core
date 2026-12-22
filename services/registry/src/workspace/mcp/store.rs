@@ -13,6 +13,10 @@ use tokio::time::timeout;
 const DEADLINE: Duration = Duration::from_secs(3);
 /// A program nobody signed in with is forgotten after this many milliseconds: a day.
 const UNUSED: i64 = 24 * 60 * 60 * 1000;
+/// And one that was used, after this long without use. Its sign-ins ended long before.
+const FORGOTTEN: i64 = 90 * UNUSED;
+/// Programs one person may bring in, so that nobody fills the installation's list alone.
+const PER_PERSON: u64 = 20;
 
 pub(super) struct Store {
     switches: Collection<Switch>,
@@ -36,6 +40,17 @@ struct Program {
     registered_at: DateTime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used_at: Option<DateTime>,
+    /// The account that used it first, for the limit per person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_used_by: Option<String>,
+}
+
+/// The outcome of [`Store::used`].
+pub(super) enum Used {
+    /// The program's name; none for a client an operator set up in Keycloak.
+    Program(Option<String>),
+    /// The person already brought in as many programs as one may.
+    TooMany,
 }
 
 fn key(scope: Scope) -> Document {
@@ -111,6 +126,7 @@ impl Store {
             name: name.to_owned(),
             registered_at: DateTime::now(),
             used_at: None,
+            first_used_by: None,
         };
         within(
             self.programs
@@ -127,23 +143,47 @@ impl Store {
             .map(drop)
     }
 
-    /// Programs that registered a day ago or more and that nobody signed in with.
+    /// A program that registers again before anyone used it starts its day anew.
+    pub(super) async fn renew(&self, id: &str) -> Result<(), StatusCode> {
+        within(self.programs.update_one(
+            doc! {"_id": id, "used_at": {"$exists": false}},
+            doc! {"$set": {"registered_at": DateTime::now()}},
+        ))
+        .await
+        .map(drop)
+    }
+
+    /// Programs nobody signed in with within a day, or used for 90 days.
     pub(super) async fn unused(&self) -> Result<Vec<String>, StatusCode> {
-        let before = DateTime::from_millis(DateTime::now().timestamp_millis() - UNUSED);
-        let filter = doc! {"used_at": {"$exists": false}, "registered_at": {"$lt": before}};
+        let before = |age| DateTime::from_millis(DateTime::now().timestamp_millis() - age);
+        let filter = doc! {"$or": [
+            {"used_at": {"$exists": false}, "registered_at": {"$lt": before(UNUSED)}},
+            {"used_at": {"$lt": before(FORGOTTEN)}},
+        ]};
         self.listed(filter)
             .await
             .map(|programs| programs.into_iter().map(|program| program.id).collect())
     }
 
-    /// Note that a person's program is in use; returns its name.
-    pub(super) async fn used(&self, id: &str) -> Result<Option<String>, StatusCode> {
-        within(self.programs.find_one_and_update(
-            doc! {"_id": id},
-            doc! {"$set": {"used_at": DateTime::now()}},
-        ))
-        .await
-        .map(|found| found.map(|program| program.name))
+    /// Note that a person's program is in use.
+    pub(super) async fn used(&self, id: &str, subject: &str) -> Result<Used, StatusCode> {
+        let Some(program) = within(self.programs.find_one(doc! {"_id": id})).await? else {
+            return Ok(Used::Program(None));
+        };
+        let mut change = doc! {"used_at": DateTime::now()};
+        if program.used_at.is_none() {
+            let theirs = doc! {"first_used_by": subject};
+            if within(self.programs.count_documents(theirs)).await? >= PER_PERSON {
+                return Ok(Used::TooMany);
+            }
+            change.insert("first_used_by", subject);
+        }
+        within(
+            self.programs
+                .update_one(doc! {"_id": id}, doc! {"$set": change}),
+        )
+        .await?;
+        Ok(Used::Program(Some(program.name)))
     }
 
     pub(super) async fn names(&self, ids: &[&str]) -> Result<HashMap<String, String>, StatusCode> {

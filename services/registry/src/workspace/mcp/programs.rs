@@ -36,21 +36,61 @@ fn refuse(status: StatusCode, error: &str, description: &str) -> Response {
     (status, Json(body)).into_response()
 }
 
-/// The name as people see it when they agree: what the program says of itself, without
-/// anything a page could read as markup or as a message key.
-fn name(given: Option<&str>) -> String {
-    let name: String = given
-        .unwrap_or_default()
+/// Words that would make a program look like this product or like something it checked.
+const CLAIMS: [&str; 20] = [
+    "nabs",
+    "notanotherbusiness",
+    "administrator",
+    "approved",
+    "authorized",
+    "certified",
+    "erlaubt",
+    "freigegeben",
+    "genehmigt",
+    "gepruft",
+    "geprueft",
+    "offiziell",
+    "official",
+    "security",
+    "sicherheit",
+    "trusted",
+    "verified",
+    "verifiziert",
+    "vertrauenswurdig",
+    "zertifiziert",
+];
+
+/// The name as people see it when they agree: what the program says of itself, in plain ASCII
+/// without anything a page could read as markup or as a message key. `None` for a name that
+/// claims to be this product or approved by it.
+fn name(given: Option<&str>) -> Option<String> {
+    let given = given.unwrap_or_default();
+    let letters: String = given
         .chars()
-        .filter(|c| c.is_alphanumeric() || " -_.+()".contains(*c))
+        .filter_map(|c| match c.to_ascii_lowercase() {
+            'ä' | 'Ä' | '4' => Some('a'),
+            'ü' | 'Ü' => Some('u'),
+            '0' | 'ö' | 'Ö' => Some('o'),
+            '1' => Some('i'),
+            '3' => Some('e'),
+            '5' => Some('s'),
+            c => c.is_ascii_alphabetic().then_some(c),
+        })
+        .collect();
+    if CLAIMS.iter().any(|claim| letters.contains(claim)) {
+        return None;
+    }
+    let name: String = given
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " -_.+()".contains(*c))
         .take(MAX_NAME_CHARS)
         .collect();
     let name = name.trim();
-    if name.is_empty() {
+    Some(if name.is_empty() {
         "Unnamed program".into()
     } else {
         name.into()
-    }
+    })
 }
 
 /// A redirect to the person's own computer, without its port: a program may listen on another
@@ -121,7 +161,13 @@ pub(super) async fn register(
              http://localhost.",
         );
     }
-    let name = name(metadata.client_name.as_deref());
+    let Some(name) = name(metadata.client_name.as_deref()) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid_client_metadata",
+            "The client name must not suggest that this product or its operator checked it.",
+        );
+    };
     let id = client_id(&name, &redirects);
     let keycloak = mcp.access.keycloak();
     let known = match mcp.store.known(&id).await {
@@ -145,7 +191,11 @@ pub(super) async fn register(
     if keycloak.create_program(&id, &name, &uris).await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if !known {
+    if known {
+        if let Err(status) = mcp.store.renew(&id).await {
+            return status.into_response();
+        }
+    } else {
         if mcp.store.add(&id, &name).await.is_err() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -204,11 +254,35 @@ mod tests {
 
     #[test]
     fn a_name_is_plain_text() {
-        assert_eq!(name(Some(" Mein Programm 2 ")), "Mein Programm 2");
-        assert_eq!(name(Some("${a}<b>x</b>\u{202e}")), "abxb");
-        assert_eq!(name(Some("\n")), "Unnamed program");
-        assert_eq!(name(None), "Unnamed program");
-        assert_eq!(name(Some(&"x".repeat(100))).len(), MAX_NAME_CHARS);
+        for (given, kept) in [
+            (Some(" Mein Programm 2 "), "Mein Programm 2"),
+            (Some("${a}<b>x</b>\u{202e}"), "abxb"),
+            (Some("Ассистент Büro"), "Bro"),
+            (Some("\n"), "Unnamed program"),
+            (None, "Unnamed program"),
+        ] {
+            assert_eq!(name(given).as_deref(), Some(kept));
+        }
+        assert_eq!(name(Some(&"x".repeat(100))).unwrap().len(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn a_name_that_claims_our_approval_is_refused() {
+        for given in [
+            "NABS Assistant",
+            "N.A.B.S.",
+            "Not Another Business System",
+            "N0t An0ther Business",
+            "Verified by your company",
+            "Offizielles Programm",
+            "Geprüft vom Administrator",
+            "Freigegeben fur dich",
+        ] {
+            assert_eq!(name(Some(given)), None, "{given}");
+        }
+        for given in ["Code Helper (Notebook)", "Buero 3.1", "Desk"] {
+            assert!(name(Some(given)).is_some(), "{given}");
+        }
     }
 
     #[test]

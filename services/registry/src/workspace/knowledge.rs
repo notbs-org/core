@@ -62,12 +62,15 @@ impl<'a> Provider<'a> {
     pub(super) async fn search(
         &self,
         query: &str,
+        keywords_only: bool,
         scope: Scope,
         bearer: &HeaderValue,
     ) -> Result<Retrieved, StatusCode> {
         match self {
             Self::Documents(owners) => {
-                let (evidence, data) = owners.search_documents(query, scope, bearer).await?;
+                let (evidence, data) = owners
+                    .search_documents(query, keywords_only, scope, bearer)
+                    .await?;
                 let passages = documents(&data).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
                 let ranking = match data["ranking"].as_str() {
                     Some("hybrid") => Ranking::Hybrid,

@@ -168,11 +168,15 @@ impl Owners {
     pub(super) async fn search_documents(
         &self,
         text: &str,
+        keywords_only: bool,
         scope: Scope,
         bearer: &HeaderValue,
     ) -> Result<(String, Value), StatusCode> {
         let target = self.documents.ok_or(UNAVAILABLE)?;
-        let body = serde_json::json!({"query": text, "limit": super::knowledge::MAX_PASSAGES});
+        let mut body = serde_json::json!({"query": text, "limit": super::knowledge::MAX_PASSAGES});
+        if keywords_only {
+            body["ranking"] = "keyword".into();
+        }
         let body = serde_json::to_vec(&body).map_err(|_| UNAVAILABLE)?;
         let request =
             Request::post(DOCUMENT_SEARCH).header(header::CONTENT_TYPE, "application/json");

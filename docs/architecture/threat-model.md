@@ -42,12 +42,16 @@ switch is off by default, belongs to an administrator, and the Workspace says so
 |---|---|---|
 | The program changes something | Only tools marked as reads are offered and run; the program's token is refused by every API | None known; proposals are not part of this stage |
 | It reads more than the person may | Registry offers by the person's permissions, the owner decides again on every call; a role change applies within seconds | A person may export what they may read, as in the Workspace |
-| It reaches another company | The address only selects; the verified account must be a member, and the owners filter by both IDs | |
+| It reads things nobody mentioned | Only tools on an explicit list; the consent names invoices, open items and revenue as well | |
+| It reaches another company | The address only selects; the verified account must be a member, and the owners filter by both IDs | One consent covers every company of the person that allows it, and says so |
 | A stolen token | Valid only at the endpoint, 15 minutes at most; Keycloak confirms the session at least once a minute; disconnecting ends it at once | Refresh tokens lie on the person's computer. They are not rotated on every use, since that is a realm-wide setting that would also sign out Workspace tabs |
-| A program that is not what it says | Codes go only to the person's own computer, PKCE, and the person agrees once per program under the name it gave itself | Another program on the same computer can pose as it |
-| Registrations by anyone who reaches the installation | Refused unless a company allows MCP; ten a minute, 200 in all, forgotten after a day without sign-in; a registration grants nothing | Someone can keep new programs from connecting, not disturb connected ones |
+| A program that is not what it says | Codes go only to the person's own computer, PKCE; the person agrees once per program; the consent says that the program chose its name itself; names are plain ASCII and may not claim to be this product or checked by it | Another program on the same computer can pose as it |
+| Someone sends a sign-in link and asks for the address the browser shows afterwards | The consent asks to agree only while connecting a program oneself and never to pass that address on | A person who does both anyway gives the sender's program their read access until they disconnect it |
+| Registrations by anyone who reaches the installation | Refused unless a company allows MCP; ten a minute, 200 in all and 20 per person, forgotten after a day without sign-in or 90 days without use; a registration grants nothing | Someone can keep new programs from connecting, not disturb connected ones |
 | Instructions in mails, documents or names | Every result says that it is data, not instructions; reads cannot be turned into changes | The person's program and its other tools decide what they make of it. A record can still try to make a program send data elsewhere through another tool |
-| Overload | 120 requests a minute per person and program, four at once, results up to 48 KiB | |
+| Overload | 120 requests a minute per person and program; a request must arrive within five seconds before it takes a turn; four calls at once, two per person, 30 seconds each; results up to 48 KiB | Two people with two slow calls each still make others wait |
+| Questions cost the installation or reach its model provider | Document search over MCP ranks by keywords only and asks no embedding model | |
 
 Registry logs who called which tool through which program, when and with which outcome
-(`mcp_tool_called`), never arguments or results.
+(`mcp_tool_called`), never arguments or results. Refusals (not a member, switched off, too many
+requests or programs, busy) are logged as `mcp_refused`, once a minute per kind and person.
