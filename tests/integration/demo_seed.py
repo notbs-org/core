@@ -15,6 +15,7 @@ from sales_drafts import MANUFACTURING, ORIGIN as SALES
 from smoke import base as MASTER_DATA, request, wait_until_ready
 
 sys.path.insert(0, str(SEED.parent))
+from demo_history import eventually  # noqa: E402
 import seed_master_data  # noqa: E402
 
 # The German company is the installation's own; the English one is the second.
@@ -83,10 +84,14 @@ def check(profile, summary):
     assert sorted(item["status"] for item in receivable["items"]) == ["open", "open", "partly_paid"], receivable
     assert len({item["due_date"] for item in receivable["items"]}) == 3, "open items due on different days"
     # A calculation in every status, two of them without a customer yet, not all with one margin.
-    calculations = read(SALES, "/v1/sales/calculations")
+    # The expired offer was valid for three seconds, which may not have passed yet.
+    every = {"in_work", "offered", "issued", "accepted", "declined", "expired"}
+
+    def in_every_status():
+        page = read(SALES, "/v1/sales/calculations")
+        return page if {item["status"] for item in page["items"]} == every else None
+    calculations = eventually(in_every_status, "a calculation in every status", 15)
     assert calculations["total"] == 8, calculations
-    assert {item["status"] for item in calculations["items"]} == {
-        "in_work", "offered", "issued", "accepted", "declined", "expired"}, calculations
     assert sum("customer" not in item for item in calculations["items"]) == 2, calculations
     for path in ("/v1/articles:duplicates", "/v1/partners:duplicates"):
         assert read(MASTER_DATA, path)["items"], path
