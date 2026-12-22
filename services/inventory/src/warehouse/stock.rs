@@ -558,7 +558,11 @@ pub(crate) async fn draw_built(
 }
 
 /// After pieces of a revision came in: Sales order lines waiting for the article take them.
-async fn serve_sold(db: &Database, session: &mut ClientSession, pool: &Document) -> Result<()> {
+pub(super) async fn serve_sold(
+    db: &Database,
+    session: &mut ClientSession,
+    pool: &Document,
+) -> Result<()> {
     if !matches!(pool.get("productRevision"), Some(Bson::String(_))) {
         return Ok(());
     }

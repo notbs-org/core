@@ -243,6 +243,19 @@ async fn older_stock_joins_once_and_loses_nothing() {
         }).unwrap(),
     }).await;
 
+    // A finished machine lies at the bench; the order that waits for it names no revision.
+    let machine = shop.order("MACHINE", 1, None).await;
+    assert_eq!(shop.line(machine).await.get_i32("outstanding"), Ok(1));
+    let built = shop.pool("MACHINE", Some("A"));
+    shop.insert(
+        "balances",
+        doc! {
+            "_id": stock::located_id(&built, shop.bench), "available": 1, "onHand": 1,
+            "stockRevision": 1, "schemaVersion": 1,
+        },
+    )
+    .await;
+
     // Several processes may start at once, and every start runs it again.
     for _ in 0..2 {
         for result in join_all((0..4).map(|_| super::migrate(&shop.db))).await {
@@ -254,6 +267,11 @@ async fn older_stock_joins_once_and_loses_nothing() {
         assert_eq!((physical, available), (12, 4));
         assert_eq!(places, shop.places((2, 0), (10, 2)));
         assert_eq!(shop.line(waiting).await.get_i32("reserved"), Ok(6));
+        assert_eq!(shop.line(machine).await.get_i32("reserved"), Ok(1));
+        assert_eq!(
+            shop.stock(&shop.pool("MACHINE", None)).await,
+            ((1, 0), vec![(shop.bench, 1, 0)])
+        );
     }
     let left = shop
         .db

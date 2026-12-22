@@ -140,11 +140,12 @@ async fn join(db: &Database, session: &mut ClientSession, pool: &Document) -> Re
         .delete_one(doc! {"_id": pool})
         .session(&mut *session)
         .await?;
-    // Waiting orders get what is free now, as after a receipt.
+    // Waiting orders get what is free now, as after a receipt; so do those that wait for a
+    // finished article without naming the revision it was built from.
     let (scope, _) = stock::scope_of(pool)?;
     let company = (scope.tenant, scope.organization);
     order_receipt::serve(session, db, company, &row, total).await?;
-    Ok(())
+    stock::serve_sold(db, session, pool).await
 }
 
 /// The pieces of the old shelf notes that still exist: pieces that left without a named shelf
