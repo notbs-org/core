@@ -145,7 +145,21 @@ pub struct Table {
     pub columns: Vec<Column>,
     pub rows: Vec<Map<String, Value>>,
     pub total: u64,
+    /// What every match adds up to, also when fewer rows are returned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sums: Vec<Sum>,
     pub query: Query,
+}
+
+/// The sum of a money column over every match.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sum {
+    /// The key of the column.
+    pub key: String,
+    pub label: String,
+    /// `{"amount": "12.50", "currency": "EUR"}`.
+    pub sum: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,6 +184,7 @@ impl Table {
             columns: spec.columns.clone(),
             rows,
             total,
+            sums: Vec::new(),
             query: Query {
                 service: None,
                 tool: spec.name.clone(),
@@ -278,6 +293,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Net revenue" => "Nettoumsatz",
         "Net total" => "Nettosumme",
         "On hand" => "Bestand",
+        "Next step" => "Nächster Schritt",
         "Open amount" => "Offener Betrag",
         "Order" => "Auftrag",
         "Order ID" => "Auftrags-ID",
@@ -298,6 +314,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Quantity per piece" => "Menge pro Stück",
         "Quotation" => "Angebot",
         "Quotation ID" => "Angebots-ID",
+        "Reason" => "Grund",
         "Relation" => "Beziehung",
         "Reserved" => "Reserviert",
         "Revision" => "Revision",

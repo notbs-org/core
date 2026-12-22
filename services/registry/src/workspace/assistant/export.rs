@@ -11,18 +11,18 @@ use serde_json::{Map, Value, json};
 pub(super) const TOOL: &str = "table_export";
 
 /// What can be exported: a list with its filters, or one record.
-struct Exportable {
-    table: &'static str,
-    owner: Owner,
-    permission: &'static str,
-    at: At,
+pub(super) struct Exportable {
+    pub(super) table: &'static str,
+    pub(super) owner: Owner,
+    pub(super) permission: &'static str,
+    pub(super) at: At,
     /// `only` with the query that says it to the owner.
-    only: &'static [(&'static str, &'static str)],
-    german: &'static str,
-    english: &'static str,
+    pub(super) only: &'static [(&'static str, &'static str)],
+    pub(super) german: &'static str,
+    pub(super) english: &'static str,
 }
 
-enum At {
+pub(super) enum At {
     /// The list with fixed query parameters and, where it can search, the name of that parameter.
     List(&'static str, &'static str, Option<&'static str>),
     /// A quotation version, or its calculation.
@@ -31,7 +31,7 @@ enum At {
     Bom { missing: bool },
 }
 
-const EXPORTABLE: &[Exportable] = &[
+pub(super) const EXPORTABLE: &[Exportable] = &[
     Exportable {
         table: "articles",
         owner: Owner::MasterData,
@@ -187,7 +187,7 @@ pub(super) fn asked(question: &str) -> bool {
     .any(|word| question.contains(word))
 }
 
-fn exportable(table: &str) -> Option<&'static Exportable> {
+pub(super) fn exportable(table: &str) -> Option<&'static Exportable> {
     EXPORTABLE.iter().find(|known| known.table == table)
 }
 
@@ -253,7 +253,7 @@ pub(super) fn spec(owners: &Owners, may: impl Fn(&str) -> bool) -> Option<Spec> 
     })
 }
 
-fn query(pairs: &[(&str, &str)]) -> String {
+pub(super) fn query(pairs: &[(&str, &str)]) -> String {
     let mut text = form_urlencoded::Serializer::new(String::new());
     for (name, value) in pairs {
         text.append_pair(name, value);
@@ -262,10 +262,10 @@ fn query(pairs: &[(&str, &str)]) -> String {
 }
 
 /// Whether the caller's tool offers the table the arguments name.
-pub(super) fn offers(spec: &Spec, arguments: &Value) -> bool {
-    let table = arguments["table"].as_str();
+pub(super) fn offers(spec: &Spec, name: &str, arguments: &Value) -> bool {
+    let table = arguments[name].as_str();
     (spec.parameters.iter())
-        .filter(|param| param.name == "table")
+        .filter(|param| param.name == name)
         .flat_map(|param| &param.choices)
         .any(|choice| Some(choice.as_str()) == table)
 }

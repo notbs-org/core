@@ -358,7 +358,7 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
             "Create a quotation for 2 machines for customer Synthetic Works",
             "sales_quotation",
             WRITES[0],
-            "Create a draft quotation for Synthetic Works (CUST-SYN): 2 EA NM-1000 Machine NM \
+            "Create a draft quotation for Synthetic Works (CUST-SYN): 2 pcs NM-1000 Machine NM \
              at EUR 1,200.00 = EUR 2,400.00. Total EUR 2,400.00 at today's catalog prices; Sales \
              prices the draft when it saves it.",
         ),
@@ -367,15 +367,15 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
             "sales_order_from_quotation",
             WRITES[1],
             "Create the confirmed Sales order from quotation SQ-00000012 for Synthetic Works \
-             (CUST-SYN): 2 EA NM-1000 A Machine NM = EUR 2,400.00. Total EUR 2,400.00.",
+             (CUST-SYN): 2 pcs NM-1000 A Machine NM = EUR 2,400.00. Total EUR 2,400.00.",
         ),
         (
             "Order the missing parts for order 42",
             "purchase_order_drafts",
             WRITES[2],
             "Create 1 draft purchase order for the missing parts of order SO-00000042: from \
-             Synthetic Supply (SUP-WORKS): 4 EA NM-2000 B = EUR 40.00, total EUR 40.00, \
-             expected 2026-12-29. Not proposed: NM-3000 1 EA (no preferred supplier). \
+             Synthetic Supply (SUP-WORKS): 4 pcs NM-2000 B = EUR 40.00, total EUR 40.00, \
+             expected 2026-12-29. Not proposed: NM-3000 1 pcs (no preferred supplier). \
              Procurement computes the proposal again when you confirm; no supplier is contacted.",
         ),
         (
@@ -383,14 +383,14 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
             "goods_receipt",
             WRITES[3],
             "Book the goods receipt of everything still open on purchase order PO-00000007 from \
-             Synthetic Supply (SUP-WORKS): 3 EA NM-2000 B. Inventory adds it to stock and fills \
+             Synthetic Supply (SUP-WORKS): 3 pcs NM-2000 B. Inventory adds it to stock and fills \
              waiting reservations.",
         ),
         (
             "Liefere Auftrag 42 aus",
             "shipment",
             WRITES[4],
-            "Aus Auftrag SO-00000042 liefern: 2 EA NM-1000 A. Wartet noch auf Ware: 1 EA \
+            "Aus Auftrag SO-00000042 liefern: 2 Stück NM-1000 A. Wartet noch auf Ware: 1 Stück \
              NM-1000 A. Das Lager vergibt die nächste Lieferscheinnummer.",
         ),
     ];
@@ -686,11 +686,11 @@ async fn a_counted_stock_is_booked_as_one_correction_after_confirmation() {
     assert_eq!(body["source"], "deterministic");
     assert_eq!(
         body["answer"],
-        "Correct the stock of NM-1000 A Machine NM: Inventory expects 5 EA, counted 3 EA, \
-        difference -2 EA. Reason: \"We only have 3 of Machine NM left\". Free stock does not \
+        "Correct the stock of NM-1000 A Machine NM: Inventory expects 5 pcs, counted 3 pcs, \
+        difference -2 pcs. Reason: \"We only have 3 of Machine NM left\". Free stock does not \
         cover the missing pieces, so these orders give reserved pieces back and wait for them \
-        again: SO-00000042 (Synthetic Works) 2 EA. Inventory books it as one correction if the \
-        stock is still 5 EA when you confirm."
+        again: SO-00000042 (Synthetic Works) 2 pcs. Inventory books it as one correction if the \
+        stock is still 5 pcs when you confirm."
     );
     let proposal = &body["proposal"];
     assert_eq!(proposal["command"], "stock_correction");
@@ -744,7 +744,7 @@ async fn an_uploaded_stock_file_is_booked_only_after_confirmation() {
     let answer = body["answer"].as_str().unwrap();
     assert!(answer.starts_with("Book stock from the file: 4 articles get their opening stock, 1 are corrected, 7 unchanged."), "{answer}");
     assert!(
-        answer.contains("SO-00000042 (Synthetic Works) 1 EA"),
+        answer.contains("SO-00000042 (Synthetic Works) 1 pcs"),
         "{answer}"
     );
     assert!(writes(&owner).is_empty());
@@ -773,7 +773,7 @@ async fn the_open_rest_of_an_order_is_cancelled_only_after_confirmation() {
     assert_eq!(body["source"], "deterministic");
     assert_eq!(
         body["answer"],
-        "Cancel the open rest of order SO-00000043: 4 EA NM-1000 A Machine NM. Every line keeps \
+        "Cancel the open rest of order SO-00000043: 4 pcs NM-1000 A Machine NM. Every line keeps \
         what has shipped; lines with nothing shipped leave the order. Reason: \"The customer no \
         longer wants the rest of order 43\". Sales applies it only if the order is still at \
         revision 3 when you confirm; Inventory then hands the released reserved pieces to the \
@@ -843,7 +843,7 @@ async fn a_proposed_delivery_date_is_set_on_the_order_only_after_confirmation() 
     assert_eq!(body["source"], "deterministic");
     assert_eq!(
         body["answer"],
-        "2 EA NM-1000 A Machine NM: 2027-01-05 (1 EA reserved, 1 EA to buy from Synthetic \
+        "2 pcs NM-1000 A Machine NM: 2027-01-05 (1 pcs reserved, 1 pcs to buy from Synthetic \
          Supply, not ordered yet (21 days lead time, there on 2027-01-05 if ordered today)). Earliest delivery date if we order today: 2027-01-05. Asking \
          reserved and ordered nothing. Set the delivery date of order SO-00000042 to \
          2027-01-05 (now: none). Sales applies it only if the order is still at revision 2 \
@@ -873,7 +873,7 @@ async fn a_proposed_delivery_date_is_set_on_the_order_only_after_confirmation() 
     assert!(body.get("proposal").is_none(), "{body}");
     assert_eq!(
         body["answer"],
-        "2 EA NM-1000 Machine NM: 28.12.2026 (1 EA aus dem Lager, 1 EA aus PO-00000007 \
+        "2 Stück NM-1000 Machine NM: 28.12.2026 (1 Stück aus dem Lager, 1 Stück aus PO-00000007 \
          (bestätigt 28.12.2026)). Frühester Liefertermin: 28.12.2026. Die Frage hat nichts \
          reserviert oder bestellt."
     );
@@ -935,7 +935,7 @@ async fn stock_is_reordered_and_bought_only_after_confirmation() {
         "Below minimum stock: NM-2000 (Spare): minimum 20, 6 free, 1 on order, 1 in drafts, 3 needed by \
          waiting orders, reorder 15; NM-3000 (Seal kit): minimum 10, 0 free, 0 on order, 0 in \
          drafts, 0 needed by waiting orders, reorder 10. Proposed purchase order from Synthetic Supply \
-         (SUP-WORKS): 15 EA NM-2000, total EUR 75.00, expected 2026-12-25. Not proposed, buy by \
+         (SUP-WORKS): 15 pcs NM-2000, total EUR 75.00, expected 2026-12-25. Not proposed, buy by \
          hand or complete the article: NM-3000 (no preferred supplier). Say \"Order what needs \
          reordering\" to draft these purchase orders. Asking ordered nothing."
     );
@@ -965,7 +965,7 @@ async fn stock_is_reordered_and_bought_only_after_confirmation() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body["answer"],
-        "Create a draft purchase order for stock from Synthetic Supply (SUP-WORKS): 3 EA NM-1000 \
+        "Create a draft purchase order for stock from Synthetic Supply (SUP-WORKS): 3 pcs NM-1000 \
          Machine NM. Procurement prices it at each article's purchase price when it saves the \
          draft; nothing is sent to the supplier until the order is issued."
     );

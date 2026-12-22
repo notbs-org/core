@@ -24,6 +24,7 @@ mod mail;
 mod offer;
 mod partner;
 mod process;
+mod records;
 mod register;
 mod reply;
 mod stage;
@@ -69,6 +70,7 @@ pub(in crate::workspace) use external::{Readable, readable};
 pub(in crate::workspace) use local::Local;
 pub(in crate::workspace) use lookup::{
     answer as answer_lookup, examples as lookup_examples, recognize as recognize_lookup,
+    recognize_list,
 };
 pub(in crate::workspace) use process::{Language, answer as answer_exactly, recognize};
 pub(in crate::workspace) use register::{read_document, read_request};
@@ -141,6 +143,7 @@ pub(in crate::workspace) fn nothing_found(
         proposal: None,
         prepared: None,
         result: None,
+        customer_text: None,
         usage: Usage::default(),
     }
 }
@@ -423,6 +426,9 @@ pub(super) struct Answer {
     /// The typed table the answer is about, from the owner tool that produced it.
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<Table>,
+    /// A text to send to the customer, apart from what is said to the person asking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    customer_text: Option<String>,
     usage: Usage,
 }
 
@@ -451,6 +457,9 @@ impl Answer {
     pub(in crate::workspace) fn present(mut self, language: Language) -> Self {
         let german = language == Language::German;
         if let Some(table) = &mut self.result {
+            if table.query.tool == stage::AT_RISK {
+                stage::present(&mut table.rows, german);
+            }
             table.present(german);
         }
         for step in &mut self.steps {
@@ -578,6 +587,11 @@ fn parse_reply(text: &str) -> Option<Reply> {
         .or_else(|| text.strip_prefix("```"))
         .and_then(|rest| rest.strip_suffix("```"))
         .map_or(text, str::trim);
+    // Some models say a sentence before or after the object, or think aloud first.
+    let text = match (text.find('{'), text.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &text[start..=end],
+        _ => text,
+    };
     // Maps of arbitrary arguments otherwise silently accept duplicate keys.
     if !text.starts_with('{') || !reply::unique(text) {
         return None;
@@ -747,6 +761,7 @@ fn partial(
         proposal: None,
         prepared: None,
         result: Some(table),
+        customer_text: None,
         usage,
     })
 }
@@ -980,6 +995,10 @@ impl<P: ModelProvider> Assistant<P> {
                         correction = Some(hint);
                         continue;
                     }
+                    // What was read already answers part of the question.
+                    if !tables.is_empty() {
+                        return partial(tables, steps, usage, request.language);
+                    }
                     return Err(Stop::Invalid(error.message(request.language)));
                 }
             };
@@ -990,9 +1009,18 @@ impl<P: ModelProvider> Assistant<P> {
             }
             match checked {
                 reply::Checked::Unsupported => {
+                    if !tables.is_empty() {
+                        return partial(tables, steps, usage, request.language);
+                    }
                     return Err(Stop::Clarify(Clarification::Unsupported));
                 }
-                reply::Checked::Typed(typed, arguments) => {
+                reply::Checked::Typed(typed, mut arguments) => {
+                    if typed.spec.name == records::TOOL {
+                        arguments["language"] = match request.language {
+                            Language::German => "de".into(),
+                            Language::English => "en".into(),
+                        };
+                    }
                     let running = request
                         .progress
                         .start(usage.tool_calls + 1, Some(&typed.spec.name))
@@ -1118,6 +1146,7 @@ impl<P: ModelProvider> Assistant<P> {
                         proposal: None,
                         prepared: None,
                         result,
+                        customer_text: None,
                         usage,
                     });
                 }

@@ -667,7 +667,13 @@ async fn answer_goal(
     }
     // Questions an owner's typed tool answers exactly, and follow-ups on the last result,
     // need no model.
-    if assistant_mode && let Some(lookup) = assistant::recognize_lookup(question) {
+    let lookup = assistant::recognize_lookup(question).or_else(|| {
+        assistant::recognize_list(question).filter(|_| {
+            assistant::recognize(question).is_none()
+                && assistant::recognize_command(question).is_none()
+        })
+    });
+    if assistant_mode && let Some(lookup) = lookup {
         let session = goal.session()?;
         let typed = if lookup.attention_today() {
             if !grants.catalog.contains(&Catalog::PurchaseOrders) {
@@ -754,7 +760,12 @@ async fn answer_goal(
         // Exact identifiers and recognized functions stay deterministic; actions are refused
         // without a model; only open questions are routed to the assistant.
         parsed = match parsed {
-            Parse::Clarify(Clarification::Unsupported)
+            Parse::Clarify(
+                Clarification::Unsupported
+                | Clarification::Reorder
+                | Clarification::Threshold
+                | Clarification::Warehouse,
+            )
             | Parse::Paraphrase(Catalog::Article | Catalog::Stock) => {
                 if let Some(reason) = intent::requested_action(question).filter(|_| {
                     // Free phrasing of a command goes to the model only for a person who
@@ -763,9 +774,6 @@ async fn answer_goal(
                         && assistant::may_prepare(&grants.catalog, &workspace.owners))
                 }) {
                     Parse::Clarify(reason)
-                } else if matches!(parsed, Parse::Paraphrase(Catalog::Stock)) && warehouse.is_none()
-                {
-                    Parse::Clarify(Clarification::Warehouse)
                 } else {
                     return assistant_goal(
                         &workspace, &grants, &goal, language, warehouse, &bearer, &progress,

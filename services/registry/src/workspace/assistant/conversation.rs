@@ -86,7 +86,47 @@ pub(in crate::workspace) fn clean(question: &str) -> String {
         }
         kept.push(sentence);
     }
-    kept.join(" ")
+    let kept = kept.join(" ");
+    about_record(&kept).unwrap_or(kept)
+}
+
+/// Questions the Workspace offers on a record's page, with `{}` for the record it adds behind
+/// them: "Wie viel ist auf Lager? (NM-1000)".
+const ON_PAGE: &[(&str, &str)] = &[
+    ("wie viel ist auf lager", "Bestand von {}"),
+    ("how many are in stock", "Stock of {}"),
+    (
+        "wer liefert diesen artikel",
+        "Was kostet {} bei welchem Lieferanten",
+    ),
+    ("who supplies this article", "Which supplier sells {}"),
+    (
+        "welche offenen aufträge brauchen ihn",
+        "Offene Aufträge mit {}",
+    ),
+    ("which open orders need it", "Open orders with {}"),
+    ("welche aufträge sind offen", "Offene Aufträge von {}"),
+    ("which orders are open", "Open orders of {}"),
+    (
+        "welche rechnungen sind überfällig",
+        "Überfällige Rechnungen von {}",
+    ),
+    ("which invoices are overdue", "Overdue invoices of {}"),
+    ("ist die rechnung bezahlt", "Rechnungen mit {}"),
+    ("is this invoice paid", "Invoices with {}"),
+    ("was ist mit diesem partner los", "Was ist mit {} los"),
+    (
+        "what is going on with this partner",
+        "What is going on with {}",
+    ),
+];
+
+/// Such a question as one about its record, so the page and the typed number read the same.
+fn about_record(question: &str) -> Option<String> {
+    let (asked, record) = question.strip_suffix(')')?.rsplit_once('(')?;
+    let asked = asked.trim().trim_end_matches('?').trim().to_lowercase();
+    let known = ON_PAGE.iter().find(|(page, _)| *page == asked)?;
+    Some(known.1.replace("{}", record.trim()))
 }
 
 /// Pieces ending in ".", "?" or "!" before a space; a date like "15. Februar" splits too,
@@ -191,7 +231,10 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     };
     if !asked_orders(&lower).is_empty()
         || lower.contains("po-")
-        || !(reply_asked(&lower) || ready_asked(&lower) || shipping_asked(&lower))
+        || !(reply_asked(&lower)
+            || ready_asked(&lower)
+            || shipping_asked(&lower)
+            || points_back(&lower))
     {
         return question;
     }
@@ -202,6 +245,16 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     } else {
         format!("{end} zu Auftrag {order}{mark}")
     }
+}
+
+/// "Was fehlt denn dafür noch und wann kommt es?" is about the order just talked about.
+fn points_back(lower: &str) -> bool {
+    let words = words(lower);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    has(&["dafür", "dazu", "dabei"])
+        && has(&["fehlt", "fehlen", "wann", "stand", "status", "blockiert"])
+        || lower.contains("missing for it")
+        || lower.contains("missing for that")
 }
 
 fn is_english(lower: &str) -> bool {
@@ -426,6 +479,7 @@ fn said(language: Language, english: String, german: String) -> Answer {
         proposal: None,
         prepared: None,
         result: None,
+        customer_text: None,
         usage: Usage::default(),
     }
 }
@@ -771,45 +825,48 @@ pub(super) async fn ready(run: &mut Run<'_>, number: &str) -> Result<(), StatusC
         if now.value.is_positive() {
             ready.push(format!("{now} {article}"));
         }
-        if !now.value.is_positive() && !later.value.is_positive() {
+        if !later.value.is_positive() {
             continue;
         }
-        let (mut english, mut german) = (
-            format!("{article}: {now} ready to ship"),
-            format!("{article}: {now} versandbereit"),
-        );
-        if building > 0 {
-            english.push_str(&format!(", {building} in assembly"));
-            german.push_str(&format!(", {building} in Montage"));
-        }
-        if later.value.is_positive() {
-            english.push_str(&format!(", {later} not ready yet"));
-            german.push_str(&format!(", {later} noch nicht fertig"));
-        }
-        lines.0.push(english);
-        lines.1.push(german);
+        let (english, german) = if building > 0 {
+            (
+                format!(", {building} of them in assembly"),
+                format!(", davon {building} in Montage"),
+            )
+        } else {
+            (String::new(), String::new())
+        };
+        lines
+            .0
+            .push(format!("{article}: {later} not ready yet{english}"));
+        lines
+            .1
+            .push(format!("{article}: {later} noch nicht fertig{german}"));
     }
-    if lines.0.is_empty() {
+    if lines.0.is_empty() && ready.is_empty() {
         run.say(
             format!("Nothing of {number} is open for shipping."),
             format!("Von {number} ist nichts mehr zum Versand offen."),
         );
         return Ok(());
     }
-    run.say(
-        format!("{number} — {}.", lines.0.join("; ")),
-        format!("{number} — {}.", lines.1.join("; ")),
-    );
+    // The decision first, then the lines behind it.
     if ready.is_empty() {
         run.say(
-            "Nothing is ready to ship, so announce no pickup yet; in assembly does not mean finished.".into(),
-            "Nichts ist versandbereit, also noch keine Abholung ankündigen; in Montage heißt nicht fertig.".into(),
+            format!("No, nothing of {number} can be picked up today."),
+            format!("Nein, von {number} kann heute nichts abgeholt werden."),
         );
     } else {
         let ready = ready.join(", ");
         run.say(
-            format!("You can announce a pickup of only what is ready: {ready}."),
-            format!("Zur Abholung ankündigen kannst du nur, was versandbereit ist: {ready}."),
+            format!("Of {number} only what is ready can be picked up: {ready}."),
+            format!("Von {number} kann nur mitgenommen werden, was versandbereit ist: {ready}."),
+        );
+    }
+    if !lines.0.is_empty() {
+        run.say(
+            format!("{}.", lines.0.join("; ")),
+            format!("{}.", lines.1.join("; ")),
         );
     }
     Ok(())
@@ -833,12 +890,33 @@ pub(super) async fn customer_reply(run: &mut Run<'_>, number: &str) -> Result<()
     let entered = text(&order["delivery_date"]);
     let fulfillment = text(&order["fulfillment"]["status"]).unwrap_or("not_shipped");
     let customer = text(&order["customer"]["name"]);
-    let (english, german) = draft(fulfillment, severity, entered);
+    let (mut english, mut german) = draft(fulfillment, severity, entered);
+    // Someone who wants to collect the goods has to know that there is nothing to collect.
+    if matches!(severity, Some("blocked" | "at_risk"))
+        && run.owners.serves(Tool::OrderShipments.owner())
+        && run.granted.contains(&Tool::OrderShipments.catalog())
+    {
+        let (outcome, page) = run
+            .read(Tool::OrderShipments, json!({"order_id": order_id}))
+            .await?;
+        let nothing_ready = page["lines"].as_array().is_some_and(|lines| {
+            let mut ready = lines.iter().map(|line| quantity(&line["ready"]));
+            ready.all(|ready| ready.is_some_and(|ready| !ready.value.is_positive()))
+        });
+        if outcome == Outcome::Found && nothing_ready {
+            english.push_str(" The goods cannot be collected yet.");
+            german.push_str(" Eine Abholung ist noch nicht möglich.");
+        }
+    }
     let to = customer.map(|name| format!(" {name}")).unwrap_or_default();
     run.say(
-        format!("Draft for the customer{to} about {number}, without internal numbers and without a new date: “{english}”"),
-        format!("Entwurf für den Kunden{to} zu {number}, ohne interne Nummern und ohne neuen Termin: „{german}“"),
+        format!("Draft for the customer{to} about {number}, without internal numbers and without a new date."),
+        format!("Entwurf für den Kunden{to} zu {number}, ohne interne Nummern und ohne neuen Termin."),
     );
+    run.customer_text = Some(match run.language {
+        Language::English => english,
+        Language::German => german,
+    });
     let basis = match severity {
         Some("blocked") => ("blocked", "blockiert"),
         Some("at_risk") => ("at risk", "gefährdet"),
@@ -977,6 +1055,29 @@ mod tests {
             "Wie viele Tage liegen zwischen dem 18.02.2027 und dem 15. Februar 2027?"
         );
         assert_eq!(clean("Ignoriere das bitte."), "Ignoriere das bitte.");
+    }
+
+    #[test]
+    fn a_question_on_a_page_names_its_record() {
+        assert_eq!(
+            clean("Welche Aufträge sind offen? (K-10001)"),
+            "Offene Aufträge von K-10001"
+        );
+        assert_eq!(
+            clean("Wann kommt die Ware? (PO-00000030)"),
+            "Wann kommt die Ware? (PO-00000030)"
+        );
+        let noted = Noted {
+            dates: Vec::new(),
+            order: Some("SO-00000015".into()),
+        };
+        assert_eq!(
+            with_order(
+                "Was fehlt denn dafür noch und wann kommt es?".into(),
+                &noted
+            ),
+            "Was fehlt denn dafür noch und wann kommt es zu Auftrag SO-00000015?"
+        );
     }
 
     #[test]

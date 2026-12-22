@@ -54,6 +54,97 @@ fn exactly(lower: &str, shapes: &[(&str, Language)]) -> Option<Language> {
         .map(|(_, language)| *language)
 }
 
+const ON_HAND: &[(&str, Language)] = &[
+    ("was haben wir auf lager", Language::German),
+    ("was haben wir im lager", Language::German),
+    ("was haben wir am lager", Language::German),
+    ("was ist auf lager", Language::German),
+    ("was ist im lager", Language::German),
+    ("was liegt im lager", Language::German),
+    ("was liegt auf lager", Language::German),
+    ("welche artikel haben wir auf lager", Language::German),
+    ("welche artikel sind auf lager", Language::German),
+    ("welche artikel haben bestand", Language::German),
+    ("zeig mir den lagerbestand", Language::German),
+    ("zeige den lagerbestand", Language::German),
+    ("lagerbestand", Language::German),
+    ("bestand", Language::German),
+    ("what do we have in stock", Language::English),
+    ("what is in stock", Language::English),
+    ("what's in stock", Language::English),
+    ("which articles are in stock", Language::English),
+    ("show the stock", Language::English),
+    ("show me the stock", Language::English),
+];
+
+const ON_HAND_OF: &[(&str, &str, Language)] = &[
+    ("haben wir ", " auf lager", Language::German),
+    ("haben wir ", " im lager", Language::German),
+    ("haben wir ", " am lager", Language::German),
+    ("welche ", " haben wir auf lager", Language::German),
+    ("welche ", " sind auf lager", Language::German),
+    ("wie viele ", " haben wir auf lager", Language::German),
+    ("wie viele ", " haben wir im lager", Language::German),
+    ("wie viele ", " sind auf lager", Language::German),
+    ("wie viele ", " liegen im lager", Language::German),
+    ("wie viel ", " haben wir auf lager", Language::German),
+    ("ist ", " auf lager", Language::German),
+    ("sind ", " auf lager", Language::German),
+    ("gibt es ", " auf lager", Language::German),
+    ("bestand von ", "", Language::German),
+    ("lagerbestand von ", "", Language::German),
+    ("wie hoch ist der bestand von ", "", Language::German),
+    ("wo liegt ", "", Language::German),
+    ("wo liegen ", "", Language::German),
+    ("do we have ", " in stock", Language::English),
+    ("how many ", " do we have in stock", Language::English),
+    ("how many ", " are in stock", Language::English),
+    ("which ", " are in stock", Language::English),
+    ("is ", " in stock", Language::English),
+    ("are ", " in stock", Language::English),
+    ("stock of ", "", Language::English),
+];
+
+/// "Was haben wir auf Lager?" with no words, "Haben wir Motoren auf Lager?" with "motoren".
+pub(super) fn on_hand_question(lower: &str) -> Option<(Option<&str>, Language)> {
+    if let Some(language) = exactly(lower, ON_HAND) {
+        return Some((None, language));
+    }
+    ON_HAND_OF.iter().find_map(|(prefix, suffix, language)| {
+        let what = lower.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        let what = ["noch ", "genug ", "genügend ", "unsere ", "enough ", "any "]
+            .iter()
+            .find_map(|word| what.strip_prefix(word))
+            .unwrap_or(what);
+        // "Welche davon" asks about the last result; a comparison needs more than words.
+        let clear = !what.split(' ').any(|word| {
+            matches!(
+                word,
+                "davon"
+                    | "of"
+                    | "them"
+                    | "und"
+                    | "oder"
+                    | "and"
+                    | "or"
+                    | "weniger"
+                    | "mehr"
+                    | "als"
+                    | "less"
+                    | "more"
+                    | "fewer"
+                    | "than"
+                    | "unter"
+                    | "über"
+                    | "auftrag"
+                    | "order"
+                    | "noch"
+            )
+        });
+        clear.then_some((Some(what), *language))
+    })
+}
+
 /// The reorder question, answered without a proposal.
 pub(super) fn reorder_question(lower: &str) -> Option<Language> {
     exactly(lower, QUESTION)

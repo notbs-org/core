@@ -1146,7 +1146,7 @@ components:
   securitySchemes:
     AccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
   parameters:
-    ExportFormat: { name: format, in: query, schema: { type: string, enum: [xlsx, csv], default: xlsx } }
+    ExportFormat: { name: format, in: query, description: 'json, only for lists, answers with JSON instead of a file: typed columns, total, sums of the money columns and the first rows. It also takes contains (every word occurs in the row), from and until (YYYY-MM-DD; by=due means the last date of a row instead of the first), first (largest, smallest, newest, oldest) and limit (1-50, default 25).', schema: { type: string, enum: [xlsx, csv, json], default: xlsx } }
     ExportLanguage:
       name: language
       in: query

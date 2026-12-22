@@ -844,49 +844,66 @@ pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), St
     };
     let names = assembly_names(run, &proposal, id).await?;
     let earliest = text(&proposal["delivery_date"]);
-    match earliest {
-        Some(date) if unordered(&proposal) => run.say(
+    let agreed = text(&order["delivery_date"]);
+    let (if_ordered, wenn_bestellt) = if unordered(&proposal) {
+        (" if we order today", ", wenn wir heute bestellen")
+    } else {
+        ("", "")
+    };
+    // The decision first: whether the agreed date holds.
+    match (earliest, agreed) {
+        (Some(date), Some(agreed)) if date > agreed => {
+            let late = super::conversation::days(agreed, date).unwrap_or(1);
+            let (days, tage) = if late == 1 {
+                ("day", "Tag")
+            } else {
+                ("days", "Tage")
+            };
+            run.say(
+                format!("The agreed date {agreed} of {number} cannot be kept: {date} is the earliest{if_ordered}, {late} {days} later."),
+                format!(
+                    "Der zugesagte Termin {} für {number} ist nicht zu halten: frühestens {}{wenn_bestellt}, {late} {tage} später.",
+                    de_date(agreed),
+                    de_date(date)
+                ),
+            );
+        }
+        (Some(date), Some(agreed)) => run.say(
+            format!("The agreed date {agreed} of {number} can be kept: everything is there by {date}{if_ordered}."),
             format!(
-                "Estimate if we order today: order {number} can be delivered on {date} at the earliest."
-            ),
-            format!(
-                "Wenn wir heute bestellen, ist Auftrag {number} rechnerisch frühestens am {} lieferbar.",
-                de_date(date)
-            ),
-        ),
-        Some(date) => run.say(
-            format!("Order {number} can be delivered on {date} at the earliest."),
-            format!(
-                "Auftrag {number} kann frühestens am {} geliefert werden.",
-                de_date(date)
-            ),
-        ),
-        None => run.say(
-            format!("Order {number} cannot be dated yet; no date is guessed."),
-            format!(
-                "Auftrag {number} lässt sich noch nicht terminieren; es wird kein Termin geschätzt."
-            ),
-        ),
-    }
-    say_lines(run, &proposal, &names);
-    if let Some(agreed) = text(&order["delivery_date"]) {
-        let late = earliest
-            .filter(|date| *date > agreed)
-            .and_then(|date| super::conversation::days(agreed, date));
-        run.say(
-            format!(
-                "The order records {agreed} as its delivery date{}.",
-                late.map(|days| format!("; it cannot be kept, {days} days late"))
-                    .unwrap_or_default()
-            ),
-            format!(
-                "Im Auftrag eingetragen ist der {}{}.",
+                "Der zugesagte Termin {} für {number} ist zu halten: Alles ist bis {} da{wenn_bestellt}.",
                 de_date(agreed),
-                late.map(|days| format!("; er ist nicht zu halten, {days} Tage zu spät"))
-                    .unwrap_or_default()
+                de_date(date)
             ),
-        );
+        ),
+        (Some(date), None) => run.say(
+            format!("{number} can be delivered on {date} at the earliest{if_ordered}."),
+            format!(
+                "{number} ist frühestens am {} lieferbar{wenn_bestellt}.",
+                de_date(date)
+            ),
+        ),
+        (None, _) => run.say(
+            format!("{number} cannot be dated yet; no date is guessed."),
+            format!("{number} lässt sich noch nicht terminieren; es wird kein Termin geschätzt."),
+        ),
     }
+    // Then what decides it: the latest line, or the ones without a date.
+    let mut deciding = proposal.clone();
+    if let Some(lines) = deciding["lines"].as_array_mut() {
+        lines.retain(|line| text(&line["delivery_date"]) == earliest);
+        lines.truncate(2);
+        for line in lines {
+            if let Some(sources) = line["sources"].as_array_mut() {
+                sources.retain(|source| text(&source["date"]) == earliest);
+                sources.truncate(1);
+            }
+            if let Some(line) = line.as_object_mut() {
+                line.remove("missing_parts");
+            }
+        }
+    }
+    say_lines(run, &deciding, &names);
     Ok(())
 }
 

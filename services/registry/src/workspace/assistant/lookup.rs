@@ -8,6 +8,7 @@
 use super::{
     Answer, Grounding, Step, Usage, amount, export, invoices, partner,
     process::{Language, de_date},
+    records, stage, stock,
     tools::{self, Outcome, compact},
     typed::{self, Offered},
 };
@@ -37,6 +38,12 @@ pub(in crate::workspace) enum Question {
     TopCustomers,
     OpenQuotations,
     OverdueOrders,
+    /// Orders at risk or blocked.
+    OrdersAtRisk,
+    /// The stock of the articles with these words, or of every article.
+    Stock(Option<String>),
+    /// A list, with the arguments of the tool.
+    Records(Value),
     SupplierInvoices {
         to_check: bool,
     },
@@ -691,6 +698,40 @@ const EXAMPLES: &[Example] = &[
         topics: &["angebot", "quot", "offer"],
     },
     Example {
+        tool: stage::AT_RISK,
+        german: "Welche Aufträge sind gefährdet?",
+        english: "Which orders are at risk?",
+        topics: &[
+            "auftr", "order", "gefähr", "risk", "problem", "blockier", "block", "kritisch",
+            "brennt", "klemmt",
+        ],
+    },
+    Example {
+        tool: "article_stock",
+        german: "Was haben wir auf Lager?",
+        english: "What do we have in stock?",
+        topics: &[
+            "lager",
+            "bestand",
+            "stock",
+            "inventory",
+            "artikel",
+            "article",
+        ],
+    },
+    Example {
+        tool: records::TOOL,
+        german: "Wie hoch ist unser Auftragsbestand?",
+        english: "What is our order backlog?",
+        topics: &["auftr", "order", "summe", "total", "viel", "much"],
+    },
+    Example {
+        tool: records::TOOL,
+        german: "Wie viele Kunden haben wir?",
+        english: "How many customers do we have?",
+        topics: &["kunde", "customer", "viele", "many", "anzahl", "number"],
+    },
+    Example {
         tool: "overdue_orders",
         german: "Welche Aufträge sind überfällig?",
         english: "Which orders are overdue?",
@@ -1046,6 +1087,57 @@ fn supplier_invoices(text: &str) -> Option<(bool, Language)> {
     .map(|language| (true, language))
 }
 
+/// Orders the board shows at risk or blocked, and the short ways to ask where it hurts.
+fn orders_at_risk(text: &str) -> Option<Language> {
+    match text {
+        "wo brennt es"
+        | "wo brennt's"
+        | "wo klemmt es"
+        | "wo klemmt's"
+        | "wo hakt es"
+        | "wo gibt es probleme"
+        | "welche probleme gibt es"
+        | "was läuft schief"
+        | "gibt es probleme"
+        | "welche teile fehlen"
+        | "welche teile fehlen uns"
+        | "was fehlt"
+        | "was fehlt uns"
+        | "fehlteile" => return Some(Language::German),
+        "which parts are missing"
+        | "what is missing"
+        | "where are the problems"
+        | "are there any problems"
+        | "what is going wrong" => {
+            return Some(Language::English);
+        }
+        _ => {}
+    }
+    listing(
+        &text.replace("at risk", "endangered"),
+        &[
+            ("aufträge", Language::German),
+            ("kundenaufträge", Language::German),
+            ("verkaufsaufträge", Language::German),
+            ("orders", Language::English),
+        ],
+        &[
+            "gefährdet",
+            "gefährdete",
+            "gefährdeten",
+            "kritisch",
+            "kritische",
+            "kritischen",
+            "blockiert",
+            "blockierte",
+            "blockierten",
+            "endangered",
+            "critical",
+            "blocked",
+        ],
+    )
+}
+
 pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     let lower = question
         .split_whitespace()
@@ -1076,6 +1168,9 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     }
     if let Some(language) = overdue_orders(text) {
         return found(Question::OverdueOrders, language);
+    }
+    if let Some(language) = orders_at_risk(text) {
+        return found(Question::OrdersAtRisk, language);
     }
     if let Some((to_check, language)) = supplier_invoices(text) {
         return found(Question::SupplierInvoices { to_check }, language);
@@ -1134,6 +1229,27 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
         })
 }
 
+/// What is in stock, and any list of the business. These phrasings are wide, so the questions
+/// about one record go first.
+pub(in crate::workspace) fn recognize_list(question: &str) -> Option<Lookup> {
+    let lower = question
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let text = lower.trim_end_matches(['?', '!', '.', ' ']);
+    let found = |question, language| Some(Lookup { question, language });
+    match stock::on_hand_question(text) {
+        Some((None, language)) => return found(Question::Stock(None), language),
+        Some((Some(what), language)) => {
+            return found(Question::Stock(Some(words(what)?)), language);
+        }
+        None => {}
+    }
+    let (asked, language) = records::recognize(text)?;
+    found(Question::Records(asked), language)
+}
+
 /// Answer one exact lookup with the caller's tools. Returns the answer and the result to keep
 /// for the conversation.
 pub(in crate::workspace) async fn answer(
@@ -1176,7 +1292,7 @@ pub(in crate::workspace) async fn answer(
             (invoice_export_text(&table, english), table)
         }
         Question::Export(asked) => {
-            let offers = |tool: &Offered| export::offers(&tool.spec, &asked);
+            let offers = |tool: &Offered| export::offers(&tool.spec, "table", &asked);
             if !typed::find(offered, export::TOOL).is_some_and(offers) {
                 return Ok(Err(Clarification::Unsupported));
             }
@@ -1196,6 +1312,37 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             (overdue_orders_text(&table, english), table)
+        }
+        Question::OrdersAtRisk => {
+            let Some(mut table) = run.call(stage::AT_RISK, json!({})).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            stage::present(&mut table.rows, !english);
+            let mut text = orders_at_risk_text(&table, english);
+            if let Some(number) = table.texts("order_number").first() {
+                text.push_str(&pick(
+                    english,
+                    format!(" For the parts ask, for example, “What is missing for {number}?”."),
+                    format!(" Für die Teile frag zum Beispiel „Was fehlt für {number}?“."),
+                ));
+            }
+            (text, table)
+        }
+        Question::Records(asked) => {
+            let offers = |tool: &Offered| export::offers(&tool.spec, "list", &asked);
+            if !typed::find(offered, records::TOOL).is_some_and(offers) {
+                return Ok(Err(Clarification::Unsupported));
+            }
+            let Some(table) = run.call(records::TOOL, asked).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (records::text(&table, english), table)
+        }
+        Question::Stock(what) => {
+            let Some(found) = run.stock(what.as_deref(), english).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            found
         }
         Question::SupplierInvoices { to_check } => {
             let tool = if to_check {
@@ -1619,6 +1766,7 @@ pub(in crate::workspace) async fn answer(
         proposal: None,
         prepared: None,
         result: Some(table),
+        customer_text: None,
         usage: Usage::default(),
     }))
 }
@@ -1778,6 +1926,35 @@ fn overdue_orders_text(table: &Table, english: bool) -> String {
                 text_of(row, "order_number"),
                 text_of(row, "customer")
             )
+        },
+    )
+}
+
+/// The count and the most urgent orders at risk, each with its reason.
+fn orders_at_risk_text(table: &Table, english: bool) -> String {
+    bounded_summary(
+        table,
+        english,
+        (
+            "No order is at risk or blocked.",
+            "Kein Auftrag ist gefährdet oder blockiert.",
+        ),
+        (
+            "Orders at risk or blocked",
+            "Gefährdete oder blockierte Aufträge",
+        ),
+        ("Most urgent", "Am dringendsten"),
+        |row| {
+            let mut said = format!(
+                "{} ({}, {})",
+                text_of(row, "order_number"),
+                text_of(row, "customer"),
+                text_of(row, "status")
+            );
+            if row.contains_key("reason") {
+                said.push_str(&format!(": {}", text_of(row, "reason")));
+            }
+            said
         },
     )
 }
@@ -2014,6 +2191,99 @@ impl Run<'_> {
         self.steps.push(step(self.steps.len() + 1, tool, &table));
         Ok(Some(table))
     }
+
+    /// What is in stock, with the names Master Data has for it.
+    async fn stock(
+        &mut self,
+        what: Option<&str>,
+        english: bool,
+    ) -> Result<Option<(String, Table)>, StatusCode> {
+        const SHOWN: usize = 50;
+        let named = |mut table: Table| {
+            table
+                .columns
+                .retain(|column| matches!(column.key.as_str(), "sku" | "name"));
+            table
+        };
+        let Some(what) = what else {
+            let everything = json!({"limit": SHOWN});
+            let Some(stock) = self.call("article_stock", everything).await? else {
+                return Ok(None);
+            };
+            let total = stock.total;
+            let skus = json!({"skus": stock.texts("sku"), "limit": SHOWN});
+            let mut table = stock;
+            if !table.rows.is_empty()
+                && let Some(articles) = self.call("article_search", skus).await?
+                && !articles.rows.is_empty()
+            {
+                table = in_stock(&named(articles), table);
+                table.total = total;
+            }
+            let shown = table.rows.len();
+            let mut text = match (total, english) {
+                (0, true) => "Nothing is in stock.".to_owned(),
+                (0, false) => "Es ist nichts auf Lager.".to_owned(),
+                (_, true) => format!("{total} articles are in stock."),
+                (_, false) => format!("{total} Artikel sind auf Lager."),
+            };
+            if (shown as u64) < total {
+                text.push_str(&pick(
+                    english,
+                    format!(" The first {shown} are in the table."),
+                    format!(" Die ersten {shown} stehen in der Tabelle."),
+                ));
+            }
+            return Ok(Some((text, table)));
+        };
+        // A part of the name finds "Drehstrommotor" for "motoren"; else the ranked search,
+        // which also knows article numbers and forgives typing errors.
+        let part = json!({"name_contains": records::singular(what), "limit": SHOWN});
+        let Some(mut articles) = self.call("article_search", part).await? else {
+            return Ok(None);
+        };
+        if articles.rows.is_empty() {
+            let search = json!({"text": what, "limit": SHOWN});
+            let Some(found) = self.call("article_search", search).await? else {
+                return Ok(None);
+            };
+            articles = found;
+        }
+        if articles.rows.is_empty() {
+            let text = pick(
+                english,
+                format!("No article matches “{what}”."),
+                format!("Kein Artikel passt zu „{what}“."),
+            );
+            return Ok(Some((text, named(articles))));
+        }
+        let known = articles.total;
+        let skus = json!({"skus": articles.texts("sku"), "in_stock": true});
+        let Some(stock) = self.call("article_stock", skus).await? else {
+            return Ok(None);
+        };
+        let table = in_stock(&named(articles), stock);
+        let text = if table.rows.is_empty() {
+            pick(
+                english,
+                format!("No: {known} articles match “{what}”, none of them is in stock."),
+                format!("Nein: Zu „{what}“ gibt es {known} Artikel, keiner davon ist auf Lager."),
+            )
+        } else {
+            bounded_summary(
+                &table,
+                english,
+                ("", ""),
+                (
+                    &format!("In stock for “{what}”, articles"),
+                    &format!("Auf Lager zu „{what}“, Artikel"),
+                ),
+                ("These are", "Das sind"),
+                |row| format!("{} ({})", label(row), pieces(&row["on_hand"], english)),
+            )
+        };
+        Ok(Some((text, table)))
+    }
 }
 
 pub(super) fn step(number: usize, tool: &Offered, table: &Table) -> Step {
@@ -2223,6 +2493,15 @@ fn quantity(value: &Value) -> String {
     )
 }
 
+/// A quantity as people say it: "12 Stück".
+fn pieces(value: &Value, english: bool) -> String {
+    match (value["value"].as_str(), value["unit"].as_str()) {
+        (Some(count), Some("EA")) if english => format!("{count} pcs"),
+        (Some(count), Some("EA")) => format!("{count} Stück"),
+        _ => quantity(value),
+    }
+}
+
 /// Master Data leaves the column out for someone who may not see purchase prices.
 fn sees_purchase_prices(table: &Table) -> bool {
     table
@@ -2338,6 +2617,7 @@ fn in_stock(previous: &Table, stock: Table) -> Table {
         columns,
         total: rows.len() as u64,
         rows,
+        sums: Vec::new(),
         query: stock.query,
     }
 }
@@ -2560,6 +2840,7 @@ mod tests {
             columns,
             rows: vec![row("A"), row("B")],
             total: 2,
+            sums: Vec::new(),
             query: nabs_assistant_tools::Query {
                 service: None,
                 tool: "bom_where_used".into(),

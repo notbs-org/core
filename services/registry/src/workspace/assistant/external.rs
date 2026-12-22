@@ -22,7 +22,7 @@ const MAX_DATA_BYTES: usize = 32 * 1024;
 /// colleagues (`active_users`), the installation's AI budget (`ai_spend`), whole tables as files
 /// (`table_export`) and everything about
 /// internal calculations, so that hours, costs, markup and margin stay in the house.
-const OFFERED: [&str; 33] = [
+const OFFERED: [&str; 34] = [
     // Articles, prices, stock and production
     "article_by_sku",
     "article_get",
@@ -46,6 +46,7 @@ const OFFERED: [&str; 33] = [
     "open_po_lines",
     "open_quotations",
     "order_availability",
+    "orders_at_risk",
     "order_purchase_orders",
     "overdue_orders",
     "sales_order_by_number",

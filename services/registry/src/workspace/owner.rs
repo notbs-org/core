@@ -332,6 +332,27 @@ impl Owners {
         }
     }
 
+    /// The answer about the rows of a whole list, which the owner reads page by page.
+    pub(super) async fn list(
+        &self,
+        owner: Owner,
+        path: &str,
+        scope: Scope,
+        bearer: &HeaderValue,
+    ) -> Result<Value, StatusCode> {
+        let target = self.address(owner).ok_or(UNAVAILABLE)?;
+        let request = scoped(target, Request::get(path), Bytes::new(), scope, bearer)?;
+        match timeout(COUNT_TIMEOUT, exchange(target, request)).await {
+            Ok(Ok(data)) => Ok(data),
+            Ok(Err(
+                status @ (StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::UNPROCESSABLE_ENTITY),
+            )) => Err(status),
+            _ => Err(UNAVAILABLE),
+        }
+    }
+
     /// One authorized read whose question is a JSON body (a `POST` that writes nothing at the
     /// owner), with the same outcomes as [`Self::get`].
     pub(super) async fn ask(

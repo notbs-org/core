@@ -93,6 +93,7 @@ fn kind(tool: &str) -> &'static str {
         "sales_order_by_number"
         | "open_quotations"
         | "overdue_orders"
+        | "orders_at_risk"
         | "order_availability"
         | "order_shipments"
         | "quotation_by_number" => "read_orders",

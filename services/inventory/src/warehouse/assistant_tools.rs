@@ -39,8 +39,9 @@ const ROWS_PER_ARTICLE: usize = 50;
 fn stock_spec() -> Spec {
     Spec {
         name: "article_stock".into(),
-        description: "How much of each article is in stock over all warehouses: on hand and \
-                      available (not reserved). With in_stock only the articles that have stock."
+        description: "What is in stock (Lagerbestand) over all warehouses: on hand and available \
+                      (not reserved) per article. Without skus every article that has stock. For \
+                      words such as motors first find the SKUs with article_search."
             .into(),
         permission: DIRECTORY_READ.into(),
         kind: "article".into(),
@@ -48,15 +49,20 @@ fn stock_spec() -> Spec {
             Param::new(
                 "skus",
                 ParamType::Texts,
-                "The SKUs, for example from the previous result",
+                "Only these SKUs, for example from the previous result",
             )
-            .required()
             .maximum(50),
             Param::new(
                 "in_stock",
                 ParamType::Boolean,
                 "Only articles with stock on hand or available",
             ),
+            Param::new(
+                "limit",
+                ParamType::Integer,
+                "Without skus at most this many articles (default 25)",
+            )
+            .maximum(50),
         ],
         columns: vec![
             Column::new("sku", "SKU", ColumnType::Text),
@@ -271,10 +277,11 @@ async fn article_stock(
     spec: &Spec,
     arguments: Map<String, Value>,
 ) -> Result<Json<Table>, StatusCode> {
-    let skus: Vec<String> = arguments["skus"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let Some(skus) = arguments.get("skus").and_then(Value::as_array) else {
+        return everything_in_stock(state, scope, spec, arguments).await;
+    };
+    let skus: Vec<String> = skus
+        .iter()
         .filter_map(|sku| sku.as_str().map(str::to_ascii_uppercase))
         .collect();
     let in_stock = arguments.get("in_stock") == Some(&Value::Bool(true));
@@ -322,8 +329,48 @@ async fn article_stock(
     Ok(Json(Table::new(spec, arguments, rows, total)))
 }
 
+/// Every article with stock over all warehouses, by SKU.
+async fn everything_in_stock(
+    state: &Inventory,
+    scope: Scope,
+    spec: &Spec,
+    arguments: Map<String, Value>,
+) -> Result<Json<Table>, StatusCode> {
+    let stock = tokio::time::timeout(Duration::from_secs(8), stocked(state, scope))
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(super::http::storage_status)?;
+    let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+    let total = stock.len() as u64;
+    let unit = count_unit();
+    let rows = stock
+        .into_iter()
+        .take(limit)
+        .map(|(sku, (on_hand, available))| {
+            row(json!({
+                "sku": sku,
+                "on_hand": quantity(&on_hand.to_string(), unit),
+                "available": quantity(&available.to_string(), unit),
+            }))
+        })
+        .collect();
+    Ok(Json(Table::new(spec, arguments, rows, total)))
+}
+
 /// Physical stock on hand per SKU over all warehouses.
 async fn on_hand(state: &Inventory, scope: Scope) -> mongodb::error::Result<BTreeMap<String, i64>> {
+    let stock = stocked(state, scope).await?;
+    Ok(stock
+        .into_iter()
+        .map(|(sku, (on_hand, _))| (sku, on_hand))
+        .collect())
+}
+
+/// Physical and available stock per SKU on hand over all warehouses.
+async fn stocked(
+    state: &Inventory,
+    scope: Scope,
+) -> mongodb::error::Result<BTreeMap<String, (i64, i64)>> {
     let mut stock = BTreeMap::new();
     let mut after = None;
     let mut read = 0;
@@ -342,20 +389,20 @@ async fn on_hand(state: &Inventory, scope: Scope) -> mongodb::error::Result<BTre
         let page = serde_json::to_value(&page).unwrap_or_default();
         for row in page["rows"].as_array().into_iter().flatten() {
             read += 1;
-            let (Some(sku), Some(physical)) = (
-                row["sku"].as_str(),
-                row["physical"].as_str().and_then(|q| q.parse::<i64>().ok()),
-            ) else {
+            let count = |key: &str| row[key].as_str().and_then(|q| q.parse::<i64>().ok());
+            let Some(sku) = row["sku"].as_str() else {
                 continue;
             };
-            *stock.entry(sku.to_owned()).or_insert(0) += physical;
+            let sum = stock.entry(sku.to_owned()).or_insert((0, 0));
+            sum.0 += count("physical").unwrap_or(0);
+            sum.1 += count("available").unwrap_or(0);
         }
         match page["next_after"].as_str() {
             Some(next) => after = Some(journal::decode_cursor(next)?),
             None => break,
         }
     }
-    stock.retain(|_, on_hand| *on_hand > 0);
+    stock.retain(|_, (on_hand, _)| *on_hand > 0);
     Ok(stock)
 }
 

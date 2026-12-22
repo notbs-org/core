@@ -163,7 +163,8 @@ pub(super) async fn find_and_run(
         }
     };
     if table.kind != tool.spec.kind
-        || table.columns != tool.spec.columns
+        // Every list has its own columns.
+        || (table.columns != tool.spec.columns && table.query.tool != super::records::TOOL)
         || table.query.tool != tool.spec.name
         || table.rows.len() > MAX_ROWS
     {
@@ -311,6 +312,7 @@ mod tests {
             columns: vec![Column::new("sku", "SKU", ColumnType::Text)],
             rows: Vec::new(),
             total: 0,
+            sums: Vec::new(),
             query: Query {
                 service: None,
                 tool: tool.into(),

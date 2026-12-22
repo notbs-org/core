@@ -162,7 +162,7 @@ fn code(word: &str) -> Option<String> {
         .map(str::to_uppercase)
 }
 
-const FILE: [(&str, &str, bool); 14] = [
+const FILE: [(&str, &str, bool); 15] = [
     ("was ist mit kunde ", " los", false),
     ("was ist mit lieferant ", " los", false),
     ("was ist mit ", " los", false),
@@ -177,6 +177,7 @@ const FILE: [(&str, &str, bool); 14] = [
     ("what's going on with supplier ", "", true),
     ("what is going on with customer ", "", true),
     ("what is going on with supplier ", "", true),
+    ("what is going on with ", "", true),
 ];
 
 const RELIABILITY: [(&str, &str, bool); 8] = [

@@ -108,7 +108,7 @@ pub(super) fn export_spec(sides: Sides) -> Spec {
     }
 }
 
-fn today() -> Date {
+pub(super) fn today() -> Date {
     OffsetDateTime::now_utc().date()
 }
 

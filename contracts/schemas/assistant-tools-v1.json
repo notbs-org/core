@@ -67,6 +67,24 @@
         "columns": { "type": "array", "items": { "$ref": "#/$defs/Column" } },
         "rows": { "type": "array", "items": { "type": "object" } },
         "total": { "type": "integer", "minimum": 0 },
+        "sums": {
+          "type": "array",
+          "description": "What a money column adds up to over every match; left out without one.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label", "sum"],
+            "properties": {
+              "key": { "$ref": "#/$defs/Name" },
+              "label": { "type": "string" },
+              "sum": {
+                "type": "object",
+                "required": ["amount", "currency"],
+                "properties": { "amount": { "type": "string" }, "currency": { "type": "string" } }
+              }
+            }
+          }
+        },
         "query": {
           "type": "object",
           "additionalProperties": false,

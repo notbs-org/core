@@ -86,7 +86,7 @@ impl Cell {
     }
 
     /// The value as a number, or as text when it is none.
-    fn checked(self) -> Self {
+    pub(crate) fn checked(self) -> Self {
         match self {
             Self::Number(value) | Self::Money(value) if !decimal(&value) => Self::text(value),
             Self::Date(value) if day(&value).is_none() => Self::text(value),

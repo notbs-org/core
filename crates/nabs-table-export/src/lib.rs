@@ -3,8 +3,10 @@
 //! A list has its export next to it: `{list}/export` takes the filters of the list, reads the
 //! list page by page through the service's own route with the caller's credentials, and writes
 //! the wanted columns. So an export shows exactly what the caller may read on the list, and
-//! what the list withholds (such as purchase prices) is not in the file either.
+//! what the list withholds (such as purchase prices) is not in the file either. `format=json`
+//! answers a question about the same rows: the first ones, their number and their sums.
 mod file;
+mod rows;
 
 pub use file::{Cell, Format, Label, Language, ROWS_HEADER, Table, label};
 
@@ -136,6 +138,8 @@ pub struct List {
 /// How the caller wants the file, taken out of the list's own parameters.
 pub struct Wanted {
     pub format: Format,
+    /// `format=json`: an answer about the rows instead of a file.
+    rows: Option<rows::Asked>,
     pub language: Language,
     /// Only how many rows the file would have; no file.
     count: bool,
@@ -173,8 +177,10 @@ impl Wanted {
     /// Reads `format`, `language`, `columns`, `q` (where the list has none) and the filters of
     /// the export from a query string.
     pub fn of(query: &str, list: Option<&List>) -> Result<Self, Box<Response>> {
+        let rows = list.is_some() && query.split('&').any(|pair| pair == "format=json");
         let mut wanted = Self {
             format: Format::Xlsx,
+            rows: rows.then(rows::Asked::default),
             language: Language::De,
             count: false,
             columns: None,
@@ -188,7 +194,16 @@ impl Wanted {
             let value = decode(value).ok_or_else(|| bad("query"))?;
             let filter =
                 list.and_then(|list| list.filters.iter().position(|(known, _)| *known == name));
+            if let Some(asked) = &mut wanted.rows
+                && let Some(right) = asked.take(name, &value)
+            {
+                if !right {
+                    return Err(bad(name));
+                }
+                continue;
+            }
             match name {
+                "format" if rows => {}
                 "format" => {
                     wanted.format = match value.as_str() {
                         "xlsx" => Format::Xlsx,
@@ -415,6 +430,11 @@ async fn export(inner: Router, auth: &Auth, list: &'static List, request: Reques
         Ok(items) => items,
         Err(response) => return *response,
     };
+    if let Some(asked) = &wanted.rows {
+        let answer = asked.answer(list.columns, &items, wanted.language);
+        let headers = [(header::CACHE_CONTROL, "no-store")];
+        return (headers, axum::Json(answer)).into_response();
+    }
     let columns = wanted.columns(list.columns);
     let table = table(list.name, &columns, &items, wanted.language);
     wanted.answer(scope, list.path, table)

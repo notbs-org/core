@@ -111,17 +111,18 @@ async fn a_date_that_counts_on_goods_nobody_ordered_is_an_estimate() {
     assert!(
         answer.starts_with(
             "Für Auftrag SO-00000042 ist noch keine Bestellung ausgelöst; 1 Bestellung ist erst \
-             im Entwurf. Wenn wir heute bestellen, ist Auftrag SO-00000042 rechnerisch frühestens \
-             am 08.01.2099 lieferbar. 4 EA NM-2000 A Frame: 08.01.2099 (4 EA zukaufen bei \
+             im Entwurf. SO-00000042 ist frühestens am 08.01.2099 lieferbar, wenn wir heute \
+             bestellen. 4 Stück NM-2000 A Frame: 08.01.2099 (4 Stück zukaufen bei \
              Synthetic Works, noch nicht bestellt (24 Tage Lieferzeit, bei Bestellung heute da am \
              08.01.2099))."
         ),
         "{answer}"
     );
-    let missing = answer
-        .find("Weder reserviert noch bestellt: NM-2000 A 4 EA")
-        .unwrap();
-    assert!(missing > answer.find("lieferbar").unwrap(), "{answer}");
+    // The decision, not every part: that is a question of its own.
+    assert!(
+        answer.ends_with("Alle Teile einzeln: „Was fehlt für SO-00000042?“"),
+        "{answer}"
+    );
     // An assembly order is open: nobody is told to create one.
     assert!(!answer.contains("anlegen"), "{answer}");
 }
@@ -228,9 +229,9 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
              The order file shows SO-00000042 blocked: 1 parts are neither in stock nor ordered. \
              Next step: Order 4 x NM-2000: nobody reserved or ordered it yet; create the purchase \
              order from the purchase proposal. Still waiting for stock: \
-             NM-1000 A: 2 EA needed, 1 EA reserved, 1 EA waiting, 1 EA on order; \
-             NM-2000 A: 4 EA needed, 0 EA reserved, 4 EA waiting, 0 EA on order. \
-             Not yet reserved or ordered: NM-2000 A 4 EA. \
+             NM-1000 A: 1 pcs of 2 waiting, 1 pcs on order; \
+             NM-2000 A: 4 pcs of 4 waiting. \
+             Not yet reserved or ordered: NM-2000 A 4 pcs. \
              Open purchase orders: PO-00000007 from Synthetic Works (issued, expected 2026-12-01, late)."
         );
         assert_eq!(body["usage"]["model_calls"], 0);
@@ -313,7 +314,7 @@ async fn an_uncovered_part_without_a_step_from_the_order_file_still_ends_in_what
     let answer = body["answer"].as_str().unwrap();
     assert!(
         answer.contains(
-            "Weder reserviert noch bestellt: NM-2000 A 4 EA. Nächster Schritt: In Auftrag \
+            "Weder reserviert noch bestellt: NM-2000 A 4 Stück. Nächster Schritt: In Auftrag \
              SO-00000042 unter „Was fehlt“ die fehlenden Teile bestellen, die Montage anlegen \
              oder den Lieferanten am Artikel festlegen."
         ),
@@ -336,7 +337,7 @@ async fn reads_the_caller_may_not_make_are_left_out_and_named() {
         "Auftrag SO-00000042 ist bestätigt und teilweise geliefert. \
          Laut Auftragsakte ist SO-00000042 blockiert: 1 Teil ist weder am Lager noch bestellt. \
          Nächster Schritt: 4 × NM-2000 bestellen: aus dem Bestellvorschlag die Bestellung anlegen. \
-         Noch zu liefern: NM-1000 A 2 EA, NM-2000 A 4 EA."
+         Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück."
     );
     assert_eq!(
         body["missing_permissions"],
@@ -403,7 +404,7 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body["answer"],
-        "1 purchase order is late: PO-00000007 from Synthetic Works, due 2026-12-01, open 1 EA NM-1000 A."
+        "1 purchase order is late: PO-00000007 from Synthetic Works, due 2026-12-01, open 1 pcs NM-1000 A."
     );
     assert_eq!(source(&body, "purchase_order")["label"], "PO-00000007");
     assert_eq!(paths(&owner), [LATE]);
@@ -413,9 +414,9 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
         .await;
     assert_eq!(
         body["answer"],
-        "NM-1000 (Motor 24V) revision A: 5 EA in stock, 2 EA free, 3 EA reserved for 1 open order lines, \
-         1 EA still needed by them, 1 EA on order. \
-         Storage places: B-01 4 EA, 1 EA without a storage place; reserved pieces are not tied to a place."
+        "NM-1000 (Motor 24V) revision A: 5 pcs in stock, 2 pcs free, 3 pcs reserved for 1 open order lines, \
+         1 pcs still needed by them, 1 pcs on order. \
+         Storage places: B-01 4 pcs, 1 pcs without a storage place; reserved pieces are not tied to a place."
     );
     assert_eq!(
         source(&body, "article")["ui"],
@@ -433,9 +434,9 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
     assert_eq!(
         body["answer"],
         "NM-1000 kostet im Verkauf 36.089,55 € je Stück. NM-1000 (Motor 24V) Revision A: \
-         5 EA am Lager, 2 EA frei, 3 EA reserviert für 1 offene Auftragspositionen, \
-         1 EA dafür noch benötigt, 1 EA bestellt. \
-         Lagerplätze: B-01 4 EA, 1 EA ohne Lagerplatz; reservierte Stücke sind keinem Platz zugeordnet."
+         5 Stück am Lager, 2 Stück frei, 3 Stück reserviert für 1 offene Auftragspositionen, \
+         1 Stück dafür noch benötigt, 1 Stück bestellt. \
+         Lagerplätze: B-01 4 Stück, 1 Stück ohne Lagerplatz; reservierte Stücke sind keinem Platz zugeordnet."
     );
     // Asked for the places, it says no price.
     let (_, body) = gateway
@@ -443,7 +444,7 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
         .await;
     let answer = body["answer"].as_str().unwrap();
     assert!(
-        answer.contains("Lagerplätze: B-01 4 EA") && !answer.contains("€"),
+        answer.contains("Lagerplätze: B-01 4 Stück") && !answer.contains("€"),
         "{answer}"
     );
     assert_eq!(
@@ -457,7 +458,7 @@ async fn late_purchase_orders_and_article_stock_are_exact_lookups() {
         body["answer"]
             .as_str()
             .unwrap()
-            .starts_with("NM-1000 (Motor 24V) revision A: 5 EA in stock"),
+            .starts_with("NM-1000 (Motor 24V) revision A: 5 pcs in stock"),
         "{body}"
     );
     let (_, body) = gateway.ask("stock of motor").await;
@@ -608,7 +609,7 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
     assert!(!answer.contains(".."), "{answer}");
     assert!(
         answer.contains(
-            "1 EA NM-1000 A Machine NM: 08.01.2099 (1 EA montiert in AO-00000012 bis 08.01.2099: \
+            "1 Stück NM-1000 A Machine NM: 08.01.2099 (1 Stück montiert in AO-00000012 bis 08.01.2099: \
              SPR-2005 auf PO-00000007 bestätigt für 06.01.2099, plus 2 Tage Montage)"
         ),
         "{answer}"
@@ -663,7 +664,7 @@ async fn an_overdue_purchase_order_is_no_promise_for_the_delivery() {
                 "Only if the overdue goods come today: order SO-00000042 can then be delivered on \
                  Friday 2099-01-09",
                 "SPR-2005 on PO-00000007, was due on 2026-12-01, not here yet, plus 2 days",
-                "1 EA on PO-00000007 (was due on 2026-12-01, not here yet)",
+                "1 pcs on PO-00000007 (was due on 2026-12-01, not here yet)",
                 "ask the supplier for a new date.",
             ],
         ),
@@ -672,7 +673,7 @@ async fn an_overdue_purchase_order_is_no_promise_for_the_delivery() {
             [
                 "Nur wenn die überfällige Ware heute kommt: Dann kann Auftrag SO-00000042",
                 "SPR-2005 auf PO-00000007, war am 01.12.2026 fällig, noch nicht da, plus 2 Tage",
-                "1 EA aus PO-00000007 (war am 01.12.2026 fällig, noch nicht da)",
+                "1 Stück aus PO-00000007 (war am 01.12.2026 fällig, noch nicht da)",
                 "frage beim Lieferanten nach einem neuen Termin.",
             ],
         ),
@@ -773,7 +774,10 @@ async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["source"], "deterministic", "{body}");
     let answer = body["answer"].as_str().unwrap();
-    assert!(answer.contains("NM-1000 A: 0 EA versandbereit"), "{answer}");
+    assert!(
+        answer.starts_with("Nein, von SO-00000042 kann heute nichts abgeholt werden."),
+        "{answer}"
+    );
     // A follow-up without a number stays with the order; without any order nothing is released.
     let ask = |text: &str, session: Value| json!({"text": text, "mode": "assistant_v1", "session_id": session});
     let session = json!("00000000-0000-4000-8000-0000000000f7");
@@ -785,7 +789,7 @@ async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
         assert_eq!(body["source"], "deterministic", "{body}");
         let answer = body["answer"].as_str().unwrap();
         assert!(
-            answer.contains("NM-1000 A: 0 EA versandbereit"),
+            answer.contains("kann heute nichts abgeholt werden"),
             "{text}: {answer}"
         );
     }
@@ -797,11 +801,7 @@ async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
         .await;
     let which = body["answer"].as_str().unwrap();
     assert!(which.starts_with("Um welchen Auftrag geht es?"), "{body}");
-    assert!(answer.contains("2 EA noch nicht fertig"), "{answer}");
-    assert!(
-        answer.contains("noch keine Abholung ankündigen"),
-        "{answer}"
-    );
+    assert!(answer.contains("2 Stück noch nicht fertig"), "{answer}");
     // A German session gets German sentences, even for English-looking words.
     let (tenant, organization) = (TENANT.to_string(), ORGANIZATION.to_string());
     let (status, body) = post(
@@ -817,7 +817,7 @@ async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert!(
-        body["answer"].as_str().unwrap().contains("versandbereit"),
+        body["answer"].as_str().unwrap().contains("abgeholt"),
         "{body}"
     );
 }

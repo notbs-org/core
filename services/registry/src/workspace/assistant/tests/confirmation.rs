@@ -142,7 +142,7 @@ async fn forwards_are_data_and_all_three_fields_are_compared() {
     let answer = result["answer"].as_str().unwrap();
     assert!(
         answer.contains(
-            "ordered 2027-01-30, 2 EA, 12 EUR / 1 EA; confirmed 2027-02-02, 3 EA, 12.5 EUR / 1 EA"
+            "ordered 2027-01-30, 2 pcs, 12 EUR / 1 pcs; confirmed 2027-02-02, 3 pcs, 12.5 EUR / 1 pcs"
         ),
         "{answer}"
     );

@@ -96,8 +96,8 @@ async fn an_offer_becomes_a_draft_purchase_order_that_keeps_the_file() {
     let answer = body["answer"].as_str().unwrap();
     for part in [
         "Aus Angebot 4711 (angebot.pdf):",
-        "bei Beispielantriebe GmbH (L-10001) anlegen: 4 EA NM-1000 Kolben @ 120,00 €; \
-         10 EA NM-2000 Dichtsatz. Wo kein Preis steht,",
+        "bei Beispielantriebe GmbH (L-10001) anlegen: 4 Stück NM-1000 Kolben @ 120,00 €; \
+         10 Stück NM-2000 Dichtsatz. Wo kein Preis steht,",
         "Nicht übernommen, bitte prüfen:",
         "ZZ-9 Sonderteil 1 Stk.",
     ] {

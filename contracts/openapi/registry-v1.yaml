@@ -2732,6 +2732,9 @@ components:
         message:
           type: string
           description: Safe guidance when the assistant could not validate the requested read or its evidence.
+        customer_text:
+          type: string
+          description: A text to send to the customer, apart from what `answer` says to the person asking. Nothing is sent.
         proposal:
           $ref: '#/components/schemas/Proposal'
     Proposal:

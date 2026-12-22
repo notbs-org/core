@@ -3,7 +3,7 @@
 use super::{
     export,
     invoices::{self, Sides},
-    partner,
+    partner, records, stage,
     typed::{Offered, Source},
 };
 use crate::{
@@ -119,6 +119,9 @@ pub(in crate::workspace) enum Tool {
     TableExport,
     /// One customer's or supplier's file.
     PartnerFile,
+    /// Any list of the business.
+    Records,
+    OrdersAtRisk,
 }
 
 impl Local {
@@ -153,6 +156,12 @@ impl Local {
         }
         if let Some(sides) = Sides::granted(owners, may, true) {
             offered.push((invoices::export_spec(sides), Tool::InvoiceExport(sides)));
+        }
+        if let Some(spec) = records::spec(owners, may) {
+            offered.push((spec, Tool::Records));
+        }
+        if owners.serves(Owner::Sales) {
+            offered.push((stage::at_risk_spec(), Tool::OrdersAtRisk));
         }
         if let Some(spec) = export::spec(owners, may) {
             offered.push((spec, Tool::TableExport));
@@ -253,6 +262,8 @@ impl Tool {
                 invoices::export(spec, arguments, *sides, owners, scope, bearer).await
             }
             Self::TableExport => export::run(spec, arguments, scope, owners, bearer).await,
+            Self::Records => records::run(spec, arguments, scope, owners, bearer).await,
+            Self::OrdersAtRisk => stage::at_risk(spec, arguments, scope, owners, bearer).await,
             Self::PartnerFile => partner::run(spec, arguments, scope, owners, bearer).await,
         }
     }
@@ -267,6 +278,7 @@ mod tests {
         assert!(attention_today().valid());
         assert!(active_users().valid());
         assert!(ai_spend().valid());
+        assert!(stage::at_risk_spec().valid());
     }
 
     #[test]

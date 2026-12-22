@@ -2,7 +2,11 @@
 //! the order board (Sales' `record-stage-v1`). The assistant never derives this itself, so its
 //! answer and the order file cannot disagree.
 use super::process::{Run, de_date, text};
-use serde_json::Value;
+use crate::workspace::owner::{Owner, Owners};
+use axum::http::{HeaderValue, StatusCode};
+use nabs_assistant_tools::{Column, ColumnType, Spec, Table};
+use nabs_identity::Scope;
+use serde_json::{Map, Value, json};
 
 /// A parameter of a reason or step, dates as people in Germany write them for German.
 fn param<'a>(title: &'a Value, name: &str) -> &'a str {
@@ -171,6 +175,100 @@ pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) -> bool {
         format!("Nächster Schritt: {german}."),
     );
     true
+}
+
+pub(super) const AT_RISK: &str = "orders_at_risk";
+
+pub(super) fn at_risk_spec() -> Spec {
+    Spec {
+        name: AT_RISK.into(),
+        description: "Orders at risk or blocked (gefährdete oder blockierte Aufträge) with the \
+                      reason and the next step: missing parts, late supply, a missed delivery \
+                      date. Also for where are the problems (wo brennt es, wo klemmt es)."
+            .into(),
+        permission: "sales.order.read".into(),
+        kind: "order".into(),
+        parameters: Vec::new(),
+        columns: vec![
+            Column::new("order_number", "Order", ColumnType::Text),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("status", "Status", ColumnType::Text),
+            Column::new("delivery_date", "Delivery date", ColumnType::Date),
+            Column::new("reason", "Reason", ColumnType::Text),
+            Column::new("next_step", "Next step", ColumnType::Text),
+        ],
+    }
+}
+
+/// Blocked orders first, then the earliest delivery date, as the order board says it.
+pub(super) async fn at_risk(
+    spec: &Spec,
+    arguments: Map<String, Value>,
+    scope: Scope,
+    owners: &Owners,
+    bearer: &HeaderValue,
+) -> Result<Table, StatusCode> {
+    let path = "/v1/sales/board/sales-order?open_step=true";
+    let board = owners.list(Owner::Sales, path, scope, bearer).await?;
+    let cards = board["items"].as_array();
+    let mut cards: Vec<&Value> = cards
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .iter()
+        .filter(|card| matches!(text(&card["severity"]), Some("blocked" | "at_risk")))
+        .collect();
+    // The board lists by delivery date.
+    cards.sort_by_key(|card| text(&card["severity"]) != Some("blocked"));
+    // "None" is only true when every order and every owner was asked.
+    let unasked = board["incomplete"]
+        .as_array()
+        .is_none_or(|owners| owners.iter().any(|owner| owner != "sales-invoice"));
+    if cards.is_empty() && (unasked || board["truncated"] != false) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let total = cards.len() as u64;
+    let rows = cards
+        .into_iter()
+        .take(50)
+        .map(|card| {
+            let mut row = Map::new();
+            let mut add = |key: &str, value: &Value| {
+                if !value.is_null() {
+                    row.insert(key.into(), value.clone());
+                }
+            };
+            add("order_number", &card["record"]["number"]);
+            add("customer", &card["title"]);
+            add("status", &card["severity"]);
+            add("delivery_date", &card["due"]);
+            add("reason", &card["reasons"][0]["text"]);
+            add("next_step", &card["next_step"]["text"]);
+            // The facts behind both sentences, for the answer in German.
+            add("reason_facts", &card["reasons"][0]);
+            add("next_step_facts", &card["next_step"]);
+            row
+        })
+        .collect();
+    Ok(Table::new(spec, arguments, rows, total))
+}
+
+/// The rows as a person reads them in this language.
+pub(super) fn present(rows: &mut [Map<String, Value>], german: bool) {
+    for row in rows {
+        let reason = row.remove("reason_facts").and_then(|title| reason(&title));
+        let next = row.remove("next_step_facts").and_then(|step| next(&step));
+        for (key, said) in [("reason", reason), ("next_step", next)] {
+            if let Some((_, said)) = said.filter(|_| german) {
+                row.insert(key.into(), said.into());
+            }
+        }
+        let status = match (row.get("status").and_then(Value::as_str), german) {
+            (Some("blocked"), true) => "blockiert",
+            (Some("at_risk"), true) => "gefährdet",
+            (Some("at_risk"), false) => "at risk",
+            _ => continue,
+        };
+        row.insert("status".into(), json!(status));
+    }
 }
 
 #[cfg(test)]

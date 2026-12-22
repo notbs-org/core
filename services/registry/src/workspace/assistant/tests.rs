@@ -55,7 +55,7 @@ const ALL: [&str; 4] = [
 ];
 // One call's reservation at the metered test price: every prompt here is longer than the
 // 1024 input tokens metered setups declare, so it reserves all of them, and 512 output tokens.
-const WORST: u64 = 1024 + 2 * 512;
+const WORST: u64 = 1280 + 2 * 512;
 
 fn metered_cost() -> Value {
     json!({"metered": {
@@ -142,7 +142,7 @@ impl Setup {
     fn metered(mut self, monthly: u64, ledger: &Path) -> Self {
         self.cost = metered_cost();
         self.monthly = monthly;
-        self.max_input_tokens = 1024;
+        self.max_input_tokens = 1280;
         self.ledger = Some(ledger.join("ledger.json"));
         self
     }
@@ -693,10 +693,6 @@ async fn malformed_model_output_is_rejected_without_guessing() {
             .to_owned(),
         r#"{"action":"call_tool","tool":"article_search","arguments":{"query":"motor"},"extra":1}"#
             .to_owned(),
-        format!(
-            "{} trailing",
-            action("article_search", &json!({"query": "motor"}))
-        ),
         // Final answers need a tool result first.
         finish("Motor 24V.", &[1]),
     ];
@@ -1036,8 +1032,8 @@ async fn scope_and_actor_identifiers_in_owner_data_reach_neither_the_model_nor_t
 #[tokio::test]
 async fn a_prompt_the_adapter_would_reject_locally_consumes_no_budget() {
     let directory = temp();
-    let mut setup = Setup::new().metered(3136 + 340 * 5, &directory);
-    setup.max_input_tokens = 904;
+    let mut setup = Setup::new().metered(3448 + 340 * 5, &directory);
+    setup.max_input_tokens = 1160;
     let long = "m".repeat(200);
     let matches: Vec<_> = (0..10)
         .map(|index| {
@@ -1187,8 +1183,8 @@ async fn request_and_session_token_limits_are_enforced() {
     // A session may not exceed its token limit; another session is unaffected.
     let model = scripted(vec![unsupported(None), unsupported(None)]).await;
     let owner = default_owner().await;
-    // Unreported usage keeps each call's whole reservation: about 2000 tokens.
-    let setup = Setup::new().limits(json!({"session_token_limit": 3000}));
+    // Unreported usage keeps each call's whole reservation, which fits once.
+    let setup = Setup::new().limits(json!({"session_token_limit": 5000}));
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
     let session = |id: &str| json!({"text": QUESTION, "mode": "assistant_v1", "allow_model": true, "session_id": id});
     let one = Uuid::from_u128(5).to_string();

@@ -343,8 +343,40 @@ fn purchase_order_date(original: &str, lower: &str) -> Option<(String, Language)
 
 /// "Welcher Liefertermin ist für PO-00000030 bestätigt?": one purchase order and a date word.
 fn purchase_order_date_named(lower: &str) -> Option<(String, Language)> {
-    const GERMAN: &[&str] = &["liefertermin", "termin", "bestätigt", "bestätigte", "datum"];
-    const ENGLISH: &[&str] = &["date", "confirmed", "due", "delivery"];
+    const GERMAN: &[&str] = &[
+        "liefertermin",
+        "termin",
+        "bestätigt",
+        "bestätigte",
+        "datum",
+        "kommt",
+        "kommen",
+        "ware",
+        "eingegangen",
+        "eingegangene",
+        "eingang",
+        "angekommen",
+        "geliefert",
+        "stand",
+    ];
+    const ENGLISH: &[&str] = &[
+        "date",
+        "confirmed",
+        "due",
+        "delivery",
+        "arrive",
+        "arrives",
+        "goods",
+        "received",
+        "arrived",
+        "status",
+    ];
+    // "Buche den Wareneingang zu PO-…" is a command.
+    const ASKING: &[&str] = &[
+        "wann", "was", "wie", "wieviel", "welcher", "welche", "ist", "sind", "hat", "wurde",
+        "kommt", "kommen", "bis", "zu", "when", "what", "how", "which", "is", "are", "has", "have",
+        "did", "does", "will",
+    ];
     let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
     let numbers: Vec<String> = words
         .iter()
@@ -354,6 +386,9 @@ fn purchase_order_date_named(lower: &str) -> Option<(String, Language)> {
         return None;
     };
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if !words.first().is_some_and(|word| ASKING.contains(word)) {
+        return None;
+    }
     if has(GERMAN) {
         Some((number.clone(), Language::German))
     } else if has(ENGLISH) {
@@ -372,6 +407,7 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
         "status",
         "steht",
         "fehlt",
+        "fehlen",
         "blockiert",
         "warum",
         "ursache",
@@ -799,6 +835,8 @@ pub(super) struct Run<'a> {
     pub(super) sentences: Vec<String>,
     pub(super) candidates: Vec<Candidate>,
     pub(super) prepared: Option<Prepared>,
+    /// A text to send to the customer, apart from what is said to the person asking.
+    pub(super) customer_text: Option<String>,
 }
 
 impl<'a> Run<'a> {
@@ -822,16 +860,20 @@ impl<'a> Run<'a> {
             sentences: Vec::new(),
             candidates: Vec::new(),
             prepared: None,
+            customer_text: None,
         }
     }
 }
 
 impl Run<'_> {
     pub(super) fn say(&mut self, english: String, german: String) {
-        self.sentences.push(one_period(match self.language {
-            Language::English => english,
-            Language::German => german,
-        }));
+        self.sentences.push(pieces_said(
+            one_period(match self.language {
+                Language::English => english,
+                Language::German => german,
+            }),
+            self.language,
+        ));
     }
 
     /// Whether the caller may use the tool; a missing grant is reported in the answer.
@@ -914,9 +956,36 @@ impl Run<'_> {
             proposal: None,
             prepared: self.prepared,
             result: None,
+            customer_text: self.customer_text,
             usage: Usage::default(),
         }
     }
+}
+
+/// Nobody says "4 EA": the unit of pieces as a word.
+fn pieces_said(sentence: String, language: Language) -> String {
+    let word = match language {
+        Language::English => "pcs",
+        Language::German => "Stück",
+    };
+    let mut said = String::with_capacity(sentence.len());
+    let mut rest = sentence.as_str();
+    while let Some(at) = rest.find(" EA") {
+        let (before, after) = rest.split_at(at);
+        let after = &after[" EA".len()..];
+        said.push_str(before);
+        if before.ends_with(|c: char| c.is_ascii_digit())
+            && !after.starts_with(|c: char| c.is_alphanumeric() || c == '-')
+        {
+            said.push(' ');
+            said.push_str(word);
+        } else {
+            said.push_str(" EA");
+        }
+        rest = after;
+    }
+    said.push_str(rest);
+    said
 }
 
 /// Answer a recognized question from owner facts read with the caller's credentials.
@@ -1025,6 +1094,35 @@ async fn purchase_order_arrival(run: &mut Run<'_>, number: &str) -> Result<(), S
             ),
         },
     }
+    let lines: Vec<(String, String)> = order["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|line| {
+            let ordered = quantity(&line["ordered"])?;
+            let received = quantity(&line["received"])?;
+            let open = quantity(&line["open"])?;
+            let part = part(line);
+            Some((
+                format!(
+                    "{part}: {ordered} ordered, {} received, {} open",
+                    received.value, open.value
+                ),
+                format!(
+                    "{part}: {ordered} bestellt, {} eingegangen, {} offen",
+                    received.value, open.value
+                ),
+            ))
+        })
+        .take(10)
+        .collect();
+    if !lines.is_empty() && matches!(text(&order["state"]), Some("issued" | "partly_received")) {
+        let (english, german): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+        run.say(
+            format!("{}.", english.join("; ")),
+            format!("{}.", german.join("; ")),
+        );
+    }
     if order["overdue"] == Value::Bool(true)
         && matches!(text(&order["state"]), Some("issued" | "partly_received"))
     {
@@ -1121,6 +1219,15 @@ async fn order_missing(run: &mut Run<'_>, number: &str, dated: bool) -> Result<(
             nothing_ordered(run, number, needs, page);
         }
         delivery::order_date(run, number).await?;
+        if stage_read == Outcome::Found {
+            stage::say(run, number, &stage["item"]);
+        }
+        // The parts one by one are another question, and the order file is linked below.
+        run.say(
+            format!("For every part ask “What is missing for {number}?”."),
+            format!("Alle Teile einzeln: „Was fehlt für {number}?“"),
+        );
+        return Ok(());
     }
     let (english, german) = match fulfillment {
         "partly_shipped" => (
@@ -1250,6 +1357,9 @@ fn assemblies(run: &mut Run<'_>, page: &Value) {
     }
 }
 
+/// Parts named one by one; the order file has them all.
+const SHOWN_PARTS: usize = 6;
+
 /// Per part: what is reserved and what still waits, and how much is not bought yet.
 /// True when a part is neither reserved nor ordered.
 fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
@@ -1275,14 +1385,12 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
             continue;
         };
         let drafted = quantity(&row["drafted"]).filter(|drafted| drafted.value.is_positive());
-        let mut english = format!(
-            "{}: {needed} needed, {reserved} reserved, {open} waiting, {ordered} on order",
-            part(row)
-        );
-        let mut german = format!(
-            "{}: {needed} benötigt, {reserved} reserviert, {open} offen, {ordered} bestellt",
-            part(row)
-        );
+        let mut english = format!("{}: {open} of {} waiting", part(row), needed.value);
+        let mut german = format!("{}: {open} von {} offen", part(row), needed.value);
+        if ordered.value.is_positive() {
+            english.push_str(&format!(", {ordered} on order"));
+            german.push_str(&format!(", {ordered} bestellt"));
+        }
         if let Some(drafted) = drafted {
             english.push_str(&format!(", {drafted} in draft purchase orders"));
             german.push_str(&format!(", {drafted} in Bestellentwürfen"));
@@ -1305,7 +1413,12 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
         );
         return false;
     }
-    let (english, german): (Vec<_>, Vec<_>) = waiting.into_iter().unzip();
+    let more = waiting.len().saturating_sub(SHOWN_PARTS);
+    let (mut english, mut german): (Vec<_>, Vec<_>) = waiting.into_iter().take(SHOWN_PARTS).unzip();
+    if more > 0 {
+        english.push(format!("and {more} more"));
+        german.push(format!("und {more} weitere"));
+    }
     run.say(
         format!("Still waiting for stock: {}.", english.join("; ")),
         format!("Wartet noch auf Ware: {}.", german.join("; ")),
@@ -1328,10 +1441,17 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
         run.say(english.to_owned(), german.to_owned());
         return false;
     }
+    let more = to_buy.len().saturating_sub(SHOWN_PARTS);
+    to_buy.truncate(SHOWN_PARTS);
     let list = to_buy.join(", ");
+    let (and_more, und_weitere) = if more > 0 {
+        (format!(" and {more} more"), format!(" und {more} weitere"))
+    } else {
+        (String::new(), String::new())
+    };
     run.say(
-        format!("Not yet reserved or ordered: {list}."),
-        format!("Weder reserviert noch bestellt: {list}."),
+        format!("Not yet reserved or ordered: {list}{and_more}."),
+        format!("Weder reserviert noch bestellt: {list}{und_weitere}."),
     );
     true
 }

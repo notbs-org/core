@@ -122,13 +122,13 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
     }).await;
     let cases = [
         (
-            "Zeige mir drei Artikel.",
+            "Such mir drei beliebige Artikel heraus.",
             "article_search",
             json!({"limit":3}),
             "3 Artikel.",
         ),
         (
-            "Zeige mir die fünf teuersten Artikel.",
+            "Nenne mir die fünf Artikel mit dem höchsten Verkaufspreis.",
             "article_search",
             json!({"sort":"sales_price","direction":"desc","limit":5}),
             "5 Artikel.",
@@ -146,7 +146,7 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
             "Conveyor",
         ),
         (
-            "Welche Kunden haben wir?",
+            "Welche Kunden stehen bei uns im System und wer sind sie?",
             "partner_search",
             json!({"role":"customer"}),
             "Testkunde",
