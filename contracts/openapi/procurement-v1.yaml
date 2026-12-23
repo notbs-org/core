@@ -2343,7 +2343,6 @@ components:
         blocked: { type: boolean, description: Inventory has a later order change it could not apply yet. }
         parts:
           type: array
-          maxItems: 200
           items:
             allOf:
               - { $ref: '#/components/schemas/OrderPart' }
