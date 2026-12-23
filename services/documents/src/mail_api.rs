@@ -1977,8 +1977,9 @@ enum AttachmentRef {
     Printable {
         kind: String,
         id: Uuid,
-        /// `pdf` (default), `xml` (a sales-invoice's EN 16931 XML) or `delivery-note` (of a
-        /// sales-order's shipment, with `shipment_id`).
+        /// `pdf` (default), `xml` (a sales-invoice's EN 16931 XML), `cancellation` and
+        /// `cancellation-xml` (the document that cancels a sales-invoice) or `delivery-note` (of
+        /// a sales-order's shipment, with `shipment_id`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         print: Option<PrintKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1991,6 +1992,8 @@ enum AttachmentRef {
 enum PrintKind {
     Pdf,
     Xml,
+    Cancellation,
+    CancellationXml,
     DeliveryNote,
 }
 
@@ -2003,7 +2006,11 @@ fn print_of(
     match (print.unwrap_or(PrintKind::Pdf), shipment) {
         (PrintKind::Pdf, None) => Ok(Print::Pdf),
         (PrintKind::Xml, None) if kind == "sales-invoice" => Ok(Print::InvoiceXml),
-        (PrintKind::Xml, None) => Err("The XML is printable only for a sales-invoice"),
+        (PrintKind::Cancellation, None) if kind == "sales-invoice" => Ok(Print::Cancellation),
+        (PrintKind::CancellationXml, None) if kind == "sales-invoice" => Ok(Print::CancellationXml),
+        (PrintKind::Xml | PrintKind::Cancellation | PrintKind::CancellationXml, None) => {
+            Err("The XML and the cancellation are printable only for a sales-invoice")
+        }
         (PrintKind::DeliveryNote, Some(shipment))
             if kind == "sales-order" && !shipment.is_nil() =>
         {
@@ -2617,6 +2624,14 @@ Content-Type: text/plain; charset=utf-8\r\n\r\n2 St\xc3\xbcck | SPR-2003 | Zahnr
         assert_eq!(
             print(serde_json::json!({"kind": "sales-invoice", "id": id, "print": "xml"})),
             Ok(Print::InvoiceXml)
+        );
+        assert_eq!(
+            print(serde_json::json!({"kind": "sales-invoice", "id": id, "print": "cancellation"})),
+            Ok(Print::Cancellation)
+        );
+        assert!(
+            print(serde_json::json!({"kind": "sales-order", "id": id, "print": "cancellation"}))
+                .is_err()
         );
         assert_eq!(
             print(serde_json::json!({"kind": "sales-order", "id": id,

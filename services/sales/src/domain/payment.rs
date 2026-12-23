@@ -1,4 +1,7 @@
-use super::{invoice::Invoice, parse_date};
+use super::{
+    invoice::{Cancellation, Invoice},
+    parse_date,
+};
 use nabs_values::{Currency, Money};
 use serde::{Deserialize, Serialize};
 use time::Date;
@@ -52,6 +55,7 @@ pub(crate) enum Status {
     PartlyPaid,
     Paid,
     Overdue,
+    Cancelled,
 }
 
 #[derive(Serialize)]
@@ -67,6 +71,9 @@ pub(crate) struct Item {
     pub total: Money,
     pub remaining: Money,
     pub status: Status,
+    /// The document that cancelled the invoice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancellation: Option<Cancellation>,
 }
 
 impl Invoice {
@@ -92,6 +99,7 @@ impl Invoice {
             total: self.total,
             remaining,
             status,
+            cancellation: None,
         }
     }
 }

@@ -1376,7 +1376,7 @@ components:
                 properties:
                   kind: { $ref: '#/components/schemas/EntityKind' }
                   id: { type: string, format: uuid }
-                  print: { type: string, enum: [pdf, xml, delivery-note], default: pdf, description: 'xml only with kind sales-invoice; delivery-note only with kind sales-order and shipment_id' }
+                  print: { type: string, enum: [pdf, xml, cancellation, cancellation-xml, delivery-note], default: pdf, description: 'xml, cancellation and cancellation-xml (the PDF and the EN 16931 XML of the document that cancels it) only with kind sales-invoice; delivery-note only with kind sales-order and shipment_id' }
                   shipment_id: { type: string, format: uuid, description: 'The shipment of the sales-order; only with print delivery-note' }
         about: { oneOf: [{ $ref: '#/components/schemas/Reference' }, { type: 'null' }] }
         reply_to: { type: string, format: uuid, description: 'A received mail this answers: the mail goes out from the mailbox it came in on with In-Reply-To and References, the subject gets "Re: ", and it keeps that mail''s records' }

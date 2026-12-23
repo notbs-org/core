@@ -105,6 +105,41 @@ pub(crate) struct Invoice {
     pub prices_include_vat: bool,
 }
 
+/// Cancel a whole invoice. The command names the cancellation document.
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Cancel {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub command_id: Uuid,
+    /// Printed on the cancellation document.
+    pub reason: String,
+}
+
+impl Cancel {
+    pub fn valid(&self) -> bool {
+        !self.command_id.is_nil()
+            && (1..=140).contains(&self.reason.chars().count())
+            && self.reason.trim() == self.reason
+            && !self.reason.chars().any(char::is_control)
+    }
+}
+
+/// The document that cancels an invoice. Its lines, VAT and amounts are those of the invoice,
+/// credited in full, so it only adds its own number, date and reason.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Cancellation {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub id: Uuid,
+    pub cancellation_number: String,
+    pub reason: String,
+    pub cancelled_at: String,
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub cancelled_by: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_by_name: Option<String>,
+    pub letterhead_revision: Option<u32>,
+}
+
 /// What an invoice would say, before it is issued.
 #[derive(Serialize)]
 pub(crate) struct Preview {
@@ -632,11 +667,11 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
     let mut invoice = first;
     invoice.invoice_number = "INV-00000002".into();
     let mut seller = super::letterhead_fixture();
-    let xml = super::einvoice::render(&invoice, &seller).unwrap();
+    let xml = super::einvoice::render(&invoice, None, &seller).unwrap();
     assert!(xml.contains(r#"<ram:BilledQuantity unitCode="HUR">1.5<"#));
     assert!(xml.contains("20261218</udt:DateTimeString></ram:OccurrenceDateTime>"));
     seller.logo = None;
-    let pdf = super::render_invoice(&invoice, Some(&seller));
+    let pdf = super::render_invoice(&invoice, None, Some(&seller));
     let printed = String::from_utf8_lossy(&pdf);
     for expected in ["(1,5 Std.)", "Erbracht am 18.12.2026", "(TRAINING)"] {
         assert!(printed.contains(expected), "{expected}");
@@ -772,7 +807,7 @@ mod gross {
             let from_basis = percent_of(&tax.taxable, &tax.percent, Rounding::COMMERCIAL).unwrap();
             assert!((from_basis.minor_units() - tax.amount.minor_units()).abs() <= 1);
         }
-        let xml = einvoice::render(invoice, &letterhead_fixture()).unwrap();
+        let xml = einvoice::render(invoice, None, &letterhead_fixture()).unwrap();
         for expected in [
             format!("<ram:TaxBasisTotalAmount>{}<", invoice.net.amount()),
             format!("currencyID=\"EUR\">{}<", invoice.vat.amount()),
@@ -797,7 +832,7 @@ mod gross {
         assert_eq!(to_value(invoice).unwrap(), example["invoice"]);
         let mut seller = letterhead_fixture();
         seller.logo = None;
-        let pdf = render_invoice(invoice, Some(&seller));
+        let pdf = render_invoice(invoice, None, Some(&seller));
         let printed = String::from_utf8_lossy(&pdf);
         for expected in [
             "(14,90)",

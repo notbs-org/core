@@ -178,12 +178,15 @@ impl Owners {
 }
 
 /// What a record's owner prints: the PDF at `{path}/pdf`, the EN 16931 XML of a sales invoice
-/// at `{path}/xml`, or the delivery note of a sales order's shipment at
+/// at `{path}/xml`, the document that cancels it at `{path}/cancellation/pdf` or `…/xml`, or the
+/// delivery note of a sales order's shipment at
 /// `{path}/shipments/{shipment_id}/delivery-note`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Print {
     Pdf,
     InvoiceXml,
+    Cancellation,
+    CancellationXml,
     DeliveryNote(uuid::Uuid),
 }
 
@@ -192,21 +195,23 @@ impl Print {
         match self {
             Self::Pdf => "/pdf".into(),
             Self::InvoiceXml => "/xml".into(),
+            Self::Cancellation => "/cancellation/pdf".into(),
+            Self::CancellationXml => "/cancellation/xml".into(),
             Self::DeliveryNote(shipment) => format!("/shipments/{shipment}/delivery-note"),
         }
     }
 
     pub(crate) fn media_type(self) -> &'static str {
         match self {
-            Self::InvoiceXml => "application/xml",
-            Self::Pdf | Self::DeliveryNote(_) => crate::content::PDF,
+            Self::InvoiceXml | Self::CancellationXml => "application/xml",
+            Self::Pdf | Self::Cancellation | Self::DeliveryNote(_) => crate::content::PDF,
         }
     }
 
     fn extension(self) -> &'static str {
         match self {
-            Self::InvoiceXml => "xml",
-            Self::Pdf | Self::DeliveryNote(_) => "pdf",
+            Self::InvoiceXml | Self::CancellationXml => "xml",
+            Self::Pdf | Self::Cancellation | Self::DeliveryNote(_) => "pdf",
         }
     }
 
@@ -214,11 +219,11 @@ impl Print {
     /// without a document type declaration) as the inbound mail filter accepts it.
     fn accepts(self, bytes: &[u8]) -> bool {
         match self {
-            Self::InvoiceXml => {
+            Self::InvoiceXml | Self::CancellationXml => {
                 crate::mail_intake::classify(None, "application/xml", bytes)
                     == Ok(crate::mail_intake::Kind::EInvoice)
             }
-            Self::Pdf | Self::DeliveryNote(_) => bytes.starts_with(b"%PDF-"),
+            Self::Pdf | Self::Cancellation | Self::DeliveryNote(_) => bytes.starts_with(b"%PDF-"),
         }
     }
 }

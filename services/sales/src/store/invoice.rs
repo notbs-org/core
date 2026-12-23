@@ -5,8 +5,8 @@ use super::{
 mod outbox;
 use crate::domain::{
     Status,
-    invoice::{Billing, Invoice, Issue},
-    payment::{Item, Payment, RecordPayment},
+    invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
+    payment::{Item, Payment, RecordPayment, Status as Balance},
 };
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -34,6 +34,9 @@ pub(crate) struct SavedInvoice {
     pending: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payments: Vec<SavedPayment>,
+    /// The invoice itself never changes; its cancellation is kept beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation: Option<Cancellation>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,6 +53,16 @@ pub(crate) enum PaymentResult {
     Conflict,
 }
 
+pub(crate) enum CancelResult {
+    Created(Cancellation),
+    Replay(Cancellation),
+    /// Cancelled by another command.
+    Already,
+    /// Payments are recorded.
+    Paid,
+    Missing,
+}
+
 pub(crate) enum ResultOfIssue {
     Created(Box<Invoice>),
     Replay(Box<Invoice>),
@@ -64,11 +77,37 @@ impl SavedInvoice {
     }
 
     pub fn item(&self, today: Date) -> Item {
+        if let Some(cancellation) = &self.cancellation {
+            let nothing = Money::from_minor(0, self.invoice.total.currency());
+            return Item {
+                status: Balance::Cancelled,
+                cancellation: Some(cancellation.clone()),
+                ..self
+                    .invoice
+                    .item(nothing.unwrap_or(self.invoice.total), today)
+            };
+        }
         let remaining = self
             .payments
             .last()
             .map_or(self.invoice.total, |p| p.entry.remaining);
         self.invoice.item(remaining, today)
+    }
+
+    /// Why the command cannot cancel this invoice, or what it already did.
+    fn cancelled(&self, scope: Scope, input: &Cancel) -> Option<CancelResult> {
+        match &self.cancellation {
+            Some(own)
+                if own.id == input.command_id
+                    && own.cancelled_by == scope.actor
+                    && own.reason == input.reason =>
+            {
+                Some(CancelResult::Replay(own.clone()))
+            }
+            Some(_) => Some(CancelResult::Already),
+            None if !self.payments.is_empty() => Some(CancelResult::Paid),
+            None => None,
+        }
     }
 
     fn replay_payment(self, scope: Scope, input: &RecordPayment) -> PaymentResult {
@@ -107,37 +146,21 @@ pub(super) async fn indexes(db: &Database) -> Result<(), Error> {
                 .map(|field| IndexModel::builder().keys(doc! {(field):1}).build()),
         )
         .await?;
-    // An invoice for services only has no delivery note, so only named notes are unique.
-    let indexes = [
-        ("invoice.id", false),
-        ("invoice.invoice_number", false),
-        ("invoice.delivery_notes.shipment_id", true),
-    ]
-    .map(|(field, partial)| {
+    let indexes = ["invoice.id", "invoice.invoice_number"].map(|field| {
         let mut keys = doc! {"tenant_id": 1, "organization_id": 1};
         keys.insert(field, 1);
         IndexModel::builder()
             .keys(keys)
-            .options(
-                IndexOptions::builder()
-                    .unique(true)
-                    .name(partial.then(|| "one_invoice_per_delivery_note".to_owned()))
-                    .partial_filter_expression(partial.then(|| doc! {(field): {"$exists": true}}))
-                    .build(),
-            )
+            .options(IndexOptions::builder().unique(true).build())
             .build()
     });
     let invoices = db.collection::<SavedInvoice>("invoices");
-    // Databases from before services were invoiced have this index over every invoice, which
-    // allows only one without a delivery note.
-    let every = "tenant_id_1_organization_id_1_invoice.delivery_notes.shipment_id_1";
-    if invoices
-        .list_index_names()
-        .await?
-        .iter()
-        .any(|name| name == every)
-    {
-        invoices.drop_index(every).await?;
+    // What is billed is decided on the order. Earlier databases also allow one invoice per
+    // delivery note, which would refuse the correct invoice after a cancelled one.
+    for name in invoices.list_index_names().await? {
+        if name == "one_invoice_per_delivery_note" || name.contains("delivery_notes.shipment_id") {
+            invoices.drop_index(name).await?;
+        }
     }
     invoices.create_indexes(indexes).await?;
     db.collection::<SavedInvoice>("invoices")
@@ -197,15 +220,44 @@ fn balances(scope: Scope, today: Date, wanted: Balances) -> Document {
                 doc! {"payments.entry.remaining.amount":"0.00"},
             ],
         );
+        query.insert("cancellation", doc! {"$exists":false});
     }
     if unpaid || overdue {
         query.insert("invoice.total.amount", doc! {"$ne":"0.00"});
         query.insert("payments.entry.remaining.amount", doc! {"$ne":"0.00"});
+        query.insert("cancellation", doc! {"$exists":false});
     }
     if overdue {
         query.insert("invoice.due_date", doc! {"$lt":today.to_string()});
     }
     query
+}
+
+/// The next document number, taken in the transaction that issues the document.
+async fn next_number(
+    numbers: &Collection<Sequence>,
+    scope: Scope,
+    session: &mut ClientSession,
+) -> Result<i64, Error> {
+    numbers
+        .find_one_and_update(
+            doc! {"_id": scoped(scope), "last":{"$gte":0_i64,"$lt":i64::MAX}},
+            doc! {"$inc":{"last":1_i64}},
+        )
+        .return_document(ReturnDocument::After)
+        .session(&mut *session)
+        .await?
+        .map(|number| number.last)
+        .ok_or_else(|| Error::custom("Invoice sequence unavailable"))
+}
+
+/// Invoices issued or cancelled from `from` until before `until`.
+fn issued_or_cancelled(from: &str, until: &str) -> Document {
+    let within = doc! {"$gte":from,"$lt":until};
+    doc! {"$or":[
+        {"invoice.issued_at": within.clone()},
+        {"cancellation.cancelled_at": within},
+    ]}
 }
 
 /// The invoice these delivery notes and services make, without a number; nothing is written.
@@ -433,35 +485,50 @@ impl Store {
         Ok((items, count))
     }
 
+    /// Net revenue of this month: what was invoiced less what was cancelled in it.
     pub(crate) async fn monthly_revenue(&self, scope: Scope, today: Date) -> Result<Money, Error> {
         #[derive(Deserialize)]
         struct Amount {
             invoice: Net,
+            cancellation: Option<Cancelled>,
         }
         #[derive(Deserialize)]
         struct Net {
+            issued_at: String,
             net: Money,
+        }
+        #[derive(Deserialize)]
+        struct Cancelled {
+            cancelled_at: String,
         }
         let first = today.replace_day(1).map_err(Error::custom)?;
         let mut query = scoped(scope);
-        query.insert(
-            "invoice.issued_at",
-            doc! {"$gte":first.to_string(),"$lt":format!("{today}~")},
-        );
+        let (from, until) = (first.to_string(), format!("{today}~"));
+        query.extend(issued_or_cancelled(&from, &until));
         let mut cursor = self
             .invoices()
             .clone_with_type::<Amount>()
             .find(query)
-            .projection(doc! {"invoice.net":1,"_id":0})
+            .projection(doc! {
+                "invoice.net":1,"invoice.issued_at":1,"cancellation.cancelled_at":1,"_id":0
+            })
             .await?;
         // Sales currently issues in EUR only. Mixed currencies must never be added.
-        let mut total = Money::zero(Currency::EUR).map_err(Error::custom)?;
+        let within = |at: &str| at >= from.as_str() && at < until.as_str();
+        let mut cents = 0;
         while cursor.advance().await? {
-            total = total
-                .checked_add(&cursor.deserialize_current()?.invoice.net)
-                .map_err(Error::custom)?;
+            let Amount {
+                invoice,
+                cancellation,
+            } = cursor.deserialize_current()?;
+            if within(&invoice.issued_at) {
+                cents += invoice.net.minor_units();
+            }
+            if cancellation.is_some_and(|own| within(&own.cancelled_at)) {
+                cents -= invoice.net.minor_units();
+            }
         }
-        Ok(total)
+        Money::from_minor(cents, Currency::EUR).map_err(Error::custom)
     }
 
     pub(crate) async fn record_payment(
@@ -502,6 +569,7 @@ impl Store {
             format!("payments.{}", saved.payments.len()),
             doc! {"$exists":false},
         );
+        guard.insert("cancellation", doc! {"$exists":false});
         let update = doc! {"$push":{"payments":mongodb::bson::to_document(&payment).map_err(Error::custom)?}};
         match self.invoices().update_one(guard, update).await {
             Ok(result) if result.modified_count == 1 => Ok(PaymentResult::Saved(payment.entry)),
@@ -515,6 +583,113 @@ impl Store {
         }
     }
 
+    /// Cancels the whole invoice: its delivery notes and services can be billed again.
+    pub(crate) async fn cancel_invoice(
+        &self,
+        (scope, name): (Scope, Option<&str>),
+        id: Uuid,
+        input: &Cancel,
+        letterhead: Option<u32>,
+    ) -> Result<CancelResult, Error> {
+        let numbers = self
+            .sequence(scope, "invoice_cancellation_sequences")
+            .await?;
+        self.db
+            .client()
+            .start_session()
+            .await?
+            .start_transaction()
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .and_run((self, input, &numbers), |session, context| {
+                let (store, input, numbers) = *context;
+                Box::pin(store.cancel_once(
+                    session,
+                    (scope, name),
+                    (id, input),
+                    letterhead,
+                    numbers,
+                ))
+            })
+            .await
+    }
+
+    async fn cancel_once(
+        &self,
+        session: &mut ClientSession,
+        (scope, name): (Scope, Option<&str>),
+        (id, input): (Uuid, &Cancel),
+        letterhead_revision: Option<u32>,
+        numbers: &Collection<Sequence>,
+    ) -> Result<CancelResult, Error> {
+        let Some(saved) = self
+            .invoices()
+            .find_one(filter(scope, id))
+            .session(&mut *session)
+            .await?
+        else {
+            return Ok(CancelResult::Missing);
+        };
+        if let Some(refused) = saved.cancelled(scope, input) {
+            return Ok(refused);
+        }
+        let invoice = &saved.invoice;
+        let notes: Vec<_> = invoice
+            .delivery_notes
+            .iter()
+            .map(|note| note.shipment_id.to_string())
+            .collect();
+        let services: Vec<_> = invoice
+            .lines
+            .iter()
+            .filter(|line| line.performed_at.is_some())
+            .map(|line| line.line_id.to_string())
+            .collect();
+        self.orders
+            .update_one(
+                order_filter(scope, invoice.order_id),
+                doc! {"$pull":{
+                    "billed_shipments":{"$in":notes},
+                    "billed_services":{"$in":services},
+                }},
+            )
+            .session(&mut *session)
+            .await?;
+        let number = next_number(numbers, scope, session).await?;
+        let cancellation = Cancellation {
+            id: input.command_id,
+            cancellation_number: format!("CAN-{number:08}"),
+            reason: input.reason.clone(),
+            cancelled_at: after_timestamp(OffsetDateTime::now_utc())?,
+            cancelled_by: scope.actor,
+            cancelled_by_name: name.map(str::to_owned),
+            letterhead_revision,
+        };
+        let value = mongodb::bson::to_document(&cancellation).map_err(Error::custom)?;
+        self.invoices()
+            .update_one(filter(scope, id), doc! {"$set":{"cancellation":value}})
+            .session(&mut *session)
+            .await?;
+        self.issue_paper(session, scope, Paper::Cancellation(invoice, &cancellation))
+            .await?;
+        self.issue_paper(session, scope, Paper::ECancellation(invoice, &cancellation))
+            .await?;
+        Ok(CancelResult::Created(cancellation))
+    }
+
+    /// The numbers one kind of document of this company takes, ready for a transaction.
+    async fn sequence(&self, scope: Scope, name: &str) -> Result<Collection<Sequence>, Error> {
+        let numbers = self.db.collection::<Sequence>(name);
+        numbers
+            .update_one(
+                doc! {"_id": scoped(scope)},
+                doc! {"$setOnInsert":{"last":0_i64}},
+            )
+            .upsert(true)
+            .await?;
+        Ok(numbers)
+    }
+
     pub(crate) async fn issue(
         &self,
         (scope, name): (Scope, Option<&str>),
@@ -523,14 +698,7 @@ impl Store {
         profile: Option<u32>,
         article_vat: &HashMap<String, Decimal>,
     ) -> Result<ResultOfIssue, Error> {
-        let numbers = self.db.collection::<Sequence>("invoice_sequences");
-        numbers
-            .update_one(
-                doc! {"_id": scoped(scope)},
-                doc! {"$setOnInsert":{"last":0_i64}},
-            )
-            .upsert(true)
-            .await?;
+        let numbers = self.sequence(scope, "invoice_sequences").await?;
         let result = self
             .db
             .client()
@@ -611,16 +779,8 @@ impl Store {
             )
             .session(&mut *session)
             .await?;
-        let number = numbers
-            .find_one_and_update(
-                doc! {"_id": scoped(scope), "last":{"$gte":0_i64,"$lt":i64::MAX}},
-                doc! {"$inc":{"last":1_i64}},
-            )
-            .return_document(ReturnDocument::After)
-            .session(&mut *session)
-            .await?
-            .ok_or_else(|| Error::custom("Invoice sequence unavailable"))?;
-        invoice.invoice_number = format!("INV-{:08}", number.last);
+        let number = next_number(numbers, scope, session).await?;
+        invoice.invoice_number = format!("INV-{number:08}");
         invoice.issued_by_name = name.map(str::to_owned);
         let saved = SavedInvoice {
             tenant_id: scope.tenant.to_string(),
@@ -630,6 +790,7 @@ impl Store {
             message_id: Uuid::new_v4(),
             pending: true,
             payments: Vec::new(),
+            cancellation: None,
         };
         invoices.insert_one(&saved).session(&mut *session).await?;
         self.issue_paper(session, scope, Paper::Invoice(&saved.invoice))
@@ -669,7 +830,8 @@ impl Store {
             .await
     }
 
-    /// Invoices issued from `from` to `to` (UTC dates), oldest first; `limit` + 1 at most.
+    /// Invoices issued or cancelled from `from` to `to` (UTC dates), oldest first; `limit` + 1
+    /// at most.
     pub(crate) async fn issued_between(
         &self,
         scope: Scope,
@@ -677,10 +839,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<SavedInvoice>, Error> {
         let mut query = scoped(scope);
-        query.insert(
-            "invoice.issued_at",
-            doc! {"$gte":from.to_string(),"$lt":format!("{to}~")},
-        );
+        query.extend(issued_or_cancelled(&from.to_string(), &format!("{to}~")));
         self.saved_invoices(
             query,
             doc! {"invoice.issued_at":1,"invoice.id":1},

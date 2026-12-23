@@ -1,12 +1,13 @@
 use crate::{
     PageQuery, READ, Sales, catalog, command_rejection,
-    domain::invoice::{Invoice, Issue, Preview},
+    domain::invoice::{Cancel, Cancellation, Invoice, Issue, Preview},
     domain::payment::{Item, Payment, RecordPayment},
     letterhead, named_scope,
     quotation::{pdf_headers, printed},
+    refusal::Refusal,
     scope, storage,
     store::{
-        invoice::{self as saved_invoice, Balances, PaymentResult, ResultOfIssue},
+        invoice::{self as saved_invoice, Balances, CancelResult, PaymentResult, ResultOfIssue},
         issued::Paper,
     },
 };
@@ -19,7 +20,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     routing::{get, post},
 };
-use nabs_identity::NamedScope;
+use nabs_identity::{NamedScope, Scope};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -39,6 +40,15 @@ pub(crate) fn router() -> Router<Sales> {
         .route("/v1/sales/invoices/by-number/{number}", get(by_number))
         .route("/v1/sales/invoices/{id}/pdf", get(pdf))
         .route("/v1/sales/invoices/{id}/xml", get(xml))
+        .route("/v1/sales/invoices/{id}/cancellation", post(cancel))
+        .route(
+            "/v1/sales/invoices/{id}/cancellation/pdf",
+            get(cancellation_pdf),
+        )
+        .route(
+            "/v1/sales/invoices/{id}/cancellation/xml",
+            get(cancellation_xml),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
 
@@ -55,9 +65,24 @@ async fn xml(
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?
         .invoice;
+    exported_xml(
+        &app,
+        caller,
+        Paper::EInvoice(&invoice),
+        &invoice.invoice_number,
+    )
+    .await
+}
+
+async fn exported_xml(
+    app: &Sales,
+    caller: Scope,
+    paper: Paper<'_>,
+    number: &str,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
     let xml = app
         .orders
-        .paper(caller, Paper::EInvoice(&invoice))
+        .paper(caller, paper)
         .await
         .map_err(storage)?
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -68,11 +93,8 @@ async fn xml(
     );
     response.insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::try_from(format!(
-            "attachment; filename=\"{}.xml\"",
-            invoice.invoice_number
-        ))
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+        HeaderValue::try_from(format!("attachment; filename=\"{number}.xml\""))
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
     );
     Ok((response, xml))
 }
@@ -92,6 +114,75 @@ async fn pdf(
         .invoice;
     let document = printed(&app, caller, Paper::Invoice(&invoice)).await?;
     Ok((pdf_headers(&invoice.invoice_number)?, document))
+}
+
+/// The invoice with its cancellation; 404 while it is not cancelled.
+async fn cancelled(
+    app: &Sales,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<(Scope, Invoice, Cancellation), StatusCode> {
+    let caller = scope(&app.auth, headers, VIEW)?;
+    let saved = app
+        .orders
+        .invoice(caller, id)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let cancellation = saved.cancellation.ok_or(StatusCode::NOT_FOUND)?;
+    Ok((caller, saved.invoice, cancellation))
+}
+
+async fn cancellation_pdf(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let (caller, invoice, own) = cancelled(&app, &headers, id).await?;
+    let document = printed(&app, caller, Paper::Cancellation(&invoice, &own)).await?;
+    Ok((pdf_headers(&own.cancellation_number)?, document))
+}
+
+async fn cancellation_xml(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let (caller, invoice, own) = cancelled(&app, &headers, id).await?;
+    let paper = Paper::ECancellation(&invoice, &own);
+    exported_xml(&app, caller, paper, &own.cancellation_number).await
+}
+
+/// Cancels a whole invoice with a document of its own. Whoever may issue invoices may cancel
+/// them.
+async fn cancel(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: Result<Json<Cancel>, JsonRejection>,
+) -> Result<(StatusCode, Json<Cancellation>), Refusal> {
+    let NamedScope {
+        scope: caller,
+        actor_name,
+    } = named_scope(&app.auth, &headers, "sales.invoice.issue")?;
+    scope(&app.auth, &headers, VIEW)?;
+    let Json(input) = body.map_err(command_rejection)?;
+    if !input.valid() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+    }
+    let letterhead = letterhead::current(&headers, caller, &app.orders).await?;
+    match app
+        .orders
+        .cancel_invoice((caller, actor_name.as_deref()), id, &input, letterhead)
+        .await
+        .map_err(storage)?
+    {
+        CancelResult::Created(own) => Ok((StatusCode::CREATED, Json(own))),
+        CancelResult::Replay(own) => Ok((StatusCode::OK, Json(own))),
+        CancelResult::Already => Err(StatusCode::CONFLICT.into()),
+        CancelResult::Paid => Err(Refusal::invoice_paid()),
+        CancelResult::Missing => Err(StatusCode::NOT_FOUND.into()),
+    }
 }
 
 #[derive(Deserialize)]

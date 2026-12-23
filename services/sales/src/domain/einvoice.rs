@@ -1,5 +1,9 @@
 //! EN 16931 Cross Industry Invoice, using the ZUGFeRD EN 16931 profile.
-use super::{Letterhead, invoice::Invoice, parse_date};
+use super::{
+    Letterhead,
+    invoice::{Cancellation, Invoice},
+    parse_date,
+};
 use nabs_values::Decimal;
 
 fn text(value: &str) -> Option<String> {
@@ -55,7 +59,30 @@ fn address(street: &str, postal_code: &str, city: &str, country: &str) -> Option
     ))
 }
 
-pub(crate) fn render(invoice: &Invoice, seller: &Letterhead) -> Option<String> {
+/// The invoice, or with `cancellation` the credit note (381) that cancels it: the same positive
+/// amounts, credited, with the invoice as the preceding document.
+pub(crate) fn render(
+    invoice: &Invoice,
+    cancellation: Option<&Cancellation>,
+    seller: &Letterhead,
+) -> Option<String> {
+    let (number, issued_at, code, note) = match cancellation {
+        Some(own) => (
+            &own.cancellation_number,
+            &own.cancelled_at,
+            381,
+            format!(
+                "\n    <ram:IncludedNote><ram:Content>{}</ram:Content></ram:IncludedNote>",
+                text(&own.reason)?
+            ),
+        ),
+        None => (
+            &invoice.invoice_number,
+            &invoice.issued_at,
+            380,
+            String::new(),
+        ),
+    };
     let mut xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
@@ -68,13 +95,13 @@ pub(crate) fn render(invoice: &Invoice, seller: &Letterhead) -> Option<String> {
   </rsm:ExchangedDocumentContext>
   <rsm:ExchangedDocument>
     <ram:ID>{}</ram:ID>
-    <ram:TypeCode>380</ram:TypeCode>
-    <ram:IssueDateTime>{}</ram:IssueDateTime>
+    <ram:TypeCode>{code}</ram:TypeCode>
+    <ram:IssueDateTime>{}</ram:IssueDateTime>{note}
   </rsm:ExchangedDocument>
   <rsm:SupplyChainTradeTransaction>
 "#,
-        text(&invoice.invoice_number)?,
-        date(&invoice.issued_at)?
+        text(number)?,
+        date(issued_at)?
     );
     for (index, line) in invoice.lines.iter().enumerate() {
         // The net price is for the billed lot. Its basis preserves the exact apportioned
@@ -155,13 +182,36 @@ pub(crate) fn render(invoice: &Invoice, seller: &Letterhead) -> Option<String> {
             tax.percent
         ));
     }
+    let (terms, reference) = match cancellation {
+        Some(_) => (
+            "<ram:Description>Credited in full</ram:Description>".to_owned(),
+            format!(
+                r#"
+      <ram:InvoiceReferencedDocument>
+        <ram:IssuerAssignedID>{}</ram:IssuerAssignedID>
+        <ram:FormattedIssueDateTime>
+          <qdt:DateTimeString xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" format="102">{}</qdt:DateTimeString>
+        </ram:FormattedIssueDateTime>
+      </ram:InvoiceReferencedDocument>"#,
+                text(&invoice.invoice_number)?,
+                invoice.issued_at.get(..10)?.replace('-', "")
+            ),
+        ),
+        None => (
+            format!(
+                "<ram:DueDateDateTime>{}</ram:DueDateDateTime>",
+                date(&invoice.due_date)?
+            ),
+            String::new(),
+        ),
+    };
     xml.push_str(&format!(
         r#"      <ram:BillingSpecifiedPeriod>
         <ram:StartDateTime>{start}</ram:StartDateTime>
         <ram:EndDateTime>{end}</ram:EndDateTime>
       </ram:BillingSpecifiedPeriod>
       <ram:SpecifiedTradePaymentTerms>
-        <ram:DueDateDateTime>{due}</ram:DueDateDateTime>
+        {terms}
       </ram:SpecifiedTradePaymentTerms>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
         <ram:LineTotalAmount>{net}</ram:LineTotalAmount>
@@ -169,13 +219,12 @@ pub(crate) fn render(invoice: &Invoice, seller: &Letterhead) -> Option<String> {
         <ram:TaxTotalAmount currencyID="EUR">{vat}</ram:TaxTotalAmount>
         <ram:GrandTotalAmount>{total}</ram:GrandTotalAmount>
         <ram:DuePayableAmount>{total}</ram:DuePayableAmount>
-      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>{reference}
     </ram:ApplicableHeaderTradeSettlement>
   </rsm:SupplyChainTradeTransaction>
 </rsm:CrossIndustryInvoice>
 "#,
         start = date(days.min()?)?,
-        due = date(&invoice.due_date)?,
         net = invoice.net.amount(),
         vat = invoice.vat.amount(),
         total = invoice.total.amount()
@@ -191,17 +240,22 @@ fn issued_invoice_matches_the_validated_xml_fixture() {
     .unwrap();
     let mut invoice: Invoice = serde_json::from_value(example["invoice"].clone()).unwrap();
     let mut profile = super::letterhead_fixture();
-    let xml = render(&invoice, &profile).unwrap();
+    let xml = render(&invoice, None, &profile).unwrap();
     assert_eq!(
         xml,
         include_str!("../../../../contracts/examples/sales/invoice-en16931.xml")
     );
+    let cancellation = serde_json::from_value(example["cancellation"].clone()).unwrap();
+    assert_eq!(
+        render(&invoice, Some(&cancellation), &profile).unwrap(),
+        include_str!("../../../../contracts/examples/sales/invoice-cancellation-en16931.xml")
+    );
     invoice.lines[0].name = "A&B <test>".into();
     assert!(
-        render(&invoice, &profile)
+        render(&invoice, None, &profile)
             .unwrap()
             .contains("A&amp;B &lt;test&gt;")
     );
     profile.vat_id = None;
-    assert!(render(&invoice, &profile).is_none());
+    assert!(render(&invoice, None, &profile).is_none());
 }

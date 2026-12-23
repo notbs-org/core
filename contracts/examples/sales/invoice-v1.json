@@ -5,6 +5,18 @@
     "payment_date": "2026-12-18",
     "reference": "Synthetic transfer 01"
   },
+  "cancel": {
+    "command_id": "00000000-0000-4000-8000-000000000701",
+    "reason": "Wrong VAT rate"
+  },
+  "cancellation": {
+    "id": "00000000-0000-4000-8000-000000000701",
+    "cancellation_number": "CAN-00000001",
+    "reason": "Wrong VAT rate",
+    "cancelled_at": "2026-12-18T09:00:00Z",
+    "cancelled_by": "00000000-0000-4000-8000-000000000501",
+    "letterhead_revision": 1
+  },
   "issue": {
     "command_id": "00000000-0000-4000-8000-000000000101",
     "expected_revision": 2,

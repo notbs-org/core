@@ -5,7 +5,8 @@
 use super::{SavedOrder, Store, quotation::ArchivedVersion, scoped_ids};
 use crate::{
     domain::{
-        Heading, Letterhead, QuotedOffer, Status, delivery_note, einvoice, invoice::Invoice,
+        Heading, Letterhead, QuotedOffer, Status, delivery_note, einvoice,
+        invoice::{Cancellation, Invoice},
         render_delivery_note, render_document, render_invoice,
     },
     quotation::Issuance,
@@ -31,6 +32,9 @@ pub(crate) enum Paper<'a> {
     Invoice(&'a Invoice),
     /// The invoice's EN 16931 XML; an invoice without a company profile has none.
     EInvoice(&'a Invoice),
+    Cancellation(&'a Invoice, &'a Cancellation),
+    /// The EN 16931 XML of the cancellation, like the invoice's own.
+    ECancellation(&'a Invoice, &'a Cancellation),
 }
 
 impl Paper<'_> {
@@ -43,6 +47,8 @@ impl Paper<'_> {
             Self::DeliveryNote(_, shipment) => format!("delivery-note/{shipment}"),
             Self::Invoice(invoice) => format!("invoice/{}.pdf", invoice.id),
             Self::EInvoice(invoice) => format!("invoice/{}.xml", invoice.id),
+            Self::Cancellation(_, own) => format!("invoice-cancellation/{}.pdf", own.id),
+            Self::ECancellation(_, own) => format!("invoice-cancellation/{}.xml", own.id),
         }
     }
 
@@ -52,6 +58,7 @@ impl Paper<'_> {
             // A delivery note prints the letterhead its order was confirmed with.
             Self::Order(order) | Self::DeliveryNote(order, _) => order.letterhead_revision(),
             Self::Invoice(invoice) | Self::EInvoice(invoice) => invoice.letterhead_revision,
+            Self::Cancellation(_, own) | Self::ECancellation(_, own) => own.letterhead_revision,
         }
     }
 
@@ -96,9 +103,15 @@ impl Paper<'_> {
                 let note = delivery_note(&number, &order, &saved.shipments, index)?;
                 Some(render_delivery_note(&note, letterhead))
             }
-            Self::Invoice(invoice) => Some(render_invoice(invoice, letterhead)),
+            Self::Invoice(invoice) => Some(render_invoice(invoice, None, letterhead)),
             Self::EInvoice(invoice) => {
-                einvoice::render(invoice, letterhead?).map(String::into_bytes)
+                einvoice::render(invoice, None, letterhead?).map(String::into_bytes)
+            }
+            Self::Cancellation(invoice, own) => {
+                Some(render_invoice(invoice, Some(own), letterhead))
+            }
+            Self::ECancellation(invoice, own) => {
+                einvoice::render(invoice, Some(own), letterhead?).map(String::into_bytes)
             }
         }
     }
@@ -172,7 +185,7 @@ impl Store {
                     .issue(session, owner, &paper.key(), content)
                     .await
             }
-            None if matches!(paper, Paper::EInvoice(_)) => Ok(()),
+            None if matches!(paper, Paper::EInvoice(_) | Paper::ECancellation(..)) => Ok(()),
             None => Err(Error::custom("Sales cannot print what it issues")),
         }
     }

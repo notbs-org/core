@@ -4,6 +4,7 @@
 use crate::{
     Sales, command_rejection,
     domain::{
+        invoice::{Cancellation, Invoice},
         parse_date,
         payment::{Item, Status},
     },
@@ -33,7 +34,7 @@ use nabs_identity::{NamedScope, Scope};
 use nabs_owner_http::problem::Problem;
 use nabs_values::{Currency, Money};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
@@ -292,7 +293,7 @@ async fn start(
             ),
         ));
     }
-    let mut invoices = app
+    let invoices = app
         .orders
         .issued_between(caller, (from, to), MAX_EXPORTED)
         .await
@@ -303,14 +304,16 @@ async fn start(
             format!("The period holds more than {MAX_EXPORTED} invoices; export a shorter one"),
         ));
     }
+    let mut documents = exported(&invoices, &from_text, &format!("{to_text}~"));
     if input.overlap == Some(Overlap::SkipExported) {
-        let done: Vec<Uuid> = earlier
+        let done: Vec<(Uuid, bool)> = earlier
             .iter()
-            .flat_map(|run| run.documents.iter().map(|document| document.invoice_id))
+            .flat_map(|run| &run.documents)
+            .map(|document| (document.invoice_id, document.cancellation))
             .collect();
-        invoices.retain(|saved| !done.contains(&saved.invoice.id));
+        documents.retain(|document| !done.contains(&(document.invoice_id, document.cancellation)));
     }
-    if invoices.is_empty() {
+    if documents.is_empty() {
         return Ok(problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "There are no customer invoices to export in this period",
@@ -326,13 +329,7 @@ async fn start(
         settings: input.settings,
         overlap: input.overlap,
         earlier_exports: earlier.iter().map(|run| run.id.to_string()).collect(),
-        documents: invoices
-            .iter()
-            .map(|saved| Exported {
-                invoice_id: saved.invoice.id,
-                document_number: saved.invoice.invoice_number.clone(),
-            })
-            .collect(),
+        documents,
     };
     match app
         .orders
@@ -349,6 +346,28 @@ async fn start(
             replay(caller, *old, &request)
         }
     }
+}
+
+/// The documents of a period: invoices issued in it and cancellations on their own date.
+fn exported(invoices: &[SavedInvoice], from: &str, until: &str) -> Vec<Exported> {
+    let within = |at: &str| at >= from && at < until;
+    let issued = invoices
+        .iter()
+        .filter(|saved| within(&saved.invoice.issued_at))
+        .map(|saved| Exported {
+            invoice_id: saved.invoice.id,
+            document_number: saved.invoice.invoice_number.clone(),
+            cancellation: false,
+        });
+    let cancelled = invoices.iter().filter_map(|saved| {
+        let own = saved.cancellation.as_ref()?;
+        within(&own.cancelled_at).then(|| Exported {
+            invoice_id: saved.invoice.id,
+            document_number: own.cancellation_number.clone(),
+            cancellation: true,
+        })
+    });
+    issued.chain(cancelled).collect()
 }
 
 /// The same command again by the same person answers the run it made.
@@ -424,40 +443,66 @@ async fn export(
     Ok(run_view(StatusCode::OK, run))
 }
 
-/// The run's invoices, in the order the run lists them.
+/// The invoices the run's documents belong to, by ID.
 async fn invoices(
     app: &Sales,
     caller: Scope,
     run: &ExportRun,
-) -> Result<Vec<SavedInvoice>, StatusCode> {
+) -> Result<HashMap<Uuid, SavedInvoice>, StatusCode> {
     let ids: Vec<Uuid> = run.documents.iter().map(|d| d.invoice_id).collect();
-    let mut found = app
+    let found = app
         .orders
         .invoices_by_id(caller, &ids)
         .await
         .map_err(storage)?;
-    if found.len() != ids.len() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    found.sort_by_key(|saved| ids.iter().position(|id| *id == saved.invoice.id));
-    Ok(found)
+    Ok(found
+        .into_iter()
+        .map(|saved| (saved.invoice.id, saved))
+        .collect())
+}
+
+/// The run's documents in its order, each with its invoice and, when it cancels it, the
+/// cancellation.
+fn listed<'a>(
+    run: &ExportRun,
+    invoices: &'a HashMap<Uuid, SavedInvoice>,
+) -> Result<Vec<(&'a Invoice, Option<&'a Cancellation>)>, StatusCode> {
+    run.documents
+        .iter()
+        .map(|document| {
+            let saved = invoices.get(&document.invoice_id)?;
+            let cancellation = match document.cancellation {
+                true => Some(saved.cancellation.as_ref()?),
+                false => None,
+            };
+            Some((&saved.invoice, cancellation))
+        })
+        .collect::<Option<_>>()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
 fn batch_date(date: &str) -> Result<BatchDate, StatusCode> {
     BatchDate::parse(date).ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-fn documents(invoices: &[SavedInvoice]) -> Result<Vec<Document>, StatusCode> {
-    invoices
+fn documents(listed: &[(&Invoice, Option<&Cancellation>)]) -> Result<Vec<Document>, StatusCode> {
+    listed
         .iter()
-        .map(|saved| {
-            let invoice = &saved.invoice;
+        .map(|(invoice, cancellation)| {
+            let (number, date, due) = match cancellation {
+                Some(own) => (&own.cancellation_number, &own.cancelled_at, None),
+                None => (
+                    &invoice.invoice_number,
+                    &invoice.issued_at,
+                    Some(batch_date(&invoice.due_date)?),
+                ),
+            };
             Ok(Document {
-                number: invoice.invoice_number.clone(),
-                date: batch_date(&invoice.issued_at)?,
-                due: Some(batch_date(&invoice.due_date)?),
+                number: number.clone(),
+                date: batch_date(date)?,
+                due,
                 partner: invoice.customer.name().to_owned(),
-                credit_note: false,
+                credit_note: cancellation.is_some(),
                 gross_by_rate: invoice
                     .taxes
                     .iter()
@@ -474,7 +519,10 @@ fn documents(invoices: &[SavedInvoice]) -> Result<Vec<Document>, StatusCode> {
 }
 
 /// The booking batch and its file name.
-fn render(run: &ExportRun, invoices: &[SavedInvoice]) -> Result<(String, Vec<u8>), StatusCode> {
+fn render(
+    run: &ExportRun,
+    listed: &[(&Invoice, Option<&Cancellation>)],
+) -> Result<(String, Vec<u8>), StatusCode> {
     let batch = Batch {
         direction: Direction::Outgoing,
         created: Created::parse(&run.created_at).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
@@ -484,7 +532,7 @@ fn render(run: &ExportRun, invoices: &[SavedInvoice]) -> Result<(String, Vec<u8>
         label: LABEL,
         settings: &run.settings,
     };
-    Ok((batch.file_name(LABEL), batch.render(&documents(invoices)?)))
+    Ok((batch.file_name(LABEL), batch.render(&documents(listed)?)))
 }
 
 fn download(media_type: &'static str, name: &str, bytes: Vec<u8>) -> Result<Response, StatusCode> {
@@ -507,7 +555,7 @@ async fn batch(
 ) -> Result<Response, StatusCode> {
     let (caller, run) = run(&app, &headers, id).await?;
     let invoices = invoices(&app, caller, &run).await?;
-    let (name, csv) = render(&run, &invoices)?;
+    let (name, csv) = render(&run, &listed(&run, &invoices)?)?;
     download("text/csv; charset=windows-1252", &name, csv)
 }
 
@@ -520,15 +568,25 @@ async fn archive(
 ) -> Result<Response, StatusCode> {
     let (caller, run) = run(&app, &headers, id).await?;
     let invoices = invoices(&app, caller, &run).await?;
-    let (name, csv) = render(&run, &invoices)?;
+    let listed = listed(&run, &invoices)?;
+    let (name, csv) = render(&run, &listed)?;
     let mut files = vec![(name, csv)];
-    for SavedInvoice { invoice, .. } in &invoices {
-        for (paper, extension) in [
-            (Paper::Invoice(invoice), "pdf"),
-            (Paper::EInvoice(invoice), "xml"),
-        ] {
+    for (invoice, cancellation) in listed {
+        let (number, pdf, xml) = match cancellation {
+            Some(own) => (
+                &own.cancellation_number,
+                Paper::Cancellation(invoice, own),
+                Paper::ECancellation(invoice, own),
+            ),
+            None => (
+                &invoice.invoice_number,
+                Paper::Invoice(invoice),
+                Paper::EInvoice(invoice),
+            ),
+        };
+        for (paper, extension) in [(pdf, "pdf"), (xml, "xml")] {
             if let Some(bytes) = app.orders.paper(caller, paper).await.map_err(storage)? {
-                files.push((document_path(&invoice.invoice_number, extension), bytes));
+                files.push((document_path(number, extension), bytes));
             }
         }
     }

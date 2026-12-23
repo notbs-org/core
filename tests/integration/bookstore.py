@@ -360,6 +360,35 @@ def main():
         ("7", "27.85", "1.95"), ("19", "1.01", "0.19")], invoice
     assert [line["gross"]["amount"] for line in invoice["lines"]] == ["29.80", "1.20"], invoice
     assert floor(SALES, f"/v1/sales/orders/{order_id}/invoices:preview", issue)[0] in (409, 422), "billed already"
+
+    # 8. The invoice was wrong: it is cancelled once with a document of its own, no longer counts,
+    # and the same delivery is billed again.
+    def revenue():
+        status, _, table = floor(SALES, "/v1/assistant/tools/monthly_revenue", {})
+        assert status == 200, (status, table)
+        return Decimal(table["rows"][0]["net"]["amount"])
+    before, path = revenue(), f"/v1/sales/invoices/{issue['command_id']}"
+    cancel = {"command_id": str(uuid4()), "reason": "Wrong address"}
+    cancelled, again = twice(lambda: floor(SALES, f"{path}/cancellation", cancel))
+    assert cancelled == again and cancelled["cancellation_number"].startswith("CAN-"), cancelled
+    status, _, problem = floor(SALES, f"{path}/cancellation", {**cancel, "command_id": str(uuid4())})
+    assert status == 409 and problem["type"].endswith("sales-invoice-cancelled"), (status, problem)
+    item = floor(SALES, f"{path}/payments")[2]["item"]
+    assert (item["status"], item["remaining"]["amount"]) == ("cancelled", "0.00"), item
+    assert item["cancellation"] == cancelled and floor(SALES, path)[2] == invoice, item
+    assert before - revenue() == Decimal(invoice["net"]["amount"]), before
+    payment = {"command_id": str(uuid4()), "amount": {"amount": "1.00", "currency": "EUR"},
+               "payment_date": invoice["issued_at"][:10], "reference": "Late"}
+    assert floor(SALES, f"{path}/payments", payment)[0] == 409, "paid a cancelled invoice"
+    correct = {**issue, "command_id": str(uuid4())}
+    status, _, second = floor(SALES, f"/v1/sales/orders/{order_id}/invoices", correct)
+    assert status == 201 and second["total"] == invoice["total"], (status, second)
+    assert second["invoice_number"] != invoice["invoice_number"] and revenue() == before, second
+    # Once money came in, cancelling is refused.
+    path = f"/v1/sales/invoices/{correct['command_id']}"
+    assert floor(SALES, f"{path}/payments", payment)[0] == 200
+    status, _, problem = floor(SALES, f"{path}/cancellation", {**cancel, "command_id": str(uuid4())})
+    assert status == 409 and problem["type"].endswith("sales-invoice-paid"), (status, problem)
     print(f"Bookstore passed: {book_sku} (ISBN {isbn}) and {pen_sku} reordered on {issued['purchase_order_number']}"
           f" with {len(order['lines'])} lines, received 2 + 1 onto shelves, moved, reserved 2 + 1 and handed over"
           f" on {handed['delivery_note_number']}, invoiced at {invoice['total']['amount']} incl. VAT; nothing of"

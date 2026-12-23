@@ -241,6 +241,20 @@ impl Refusal {
         )
     }
 
+    /// Money already came in, so the invoice cannot simply disappear from the open items.
+    pub(crate) fn invoice_paid() -> Self {
+        let status = StatusCode::CONFLICT;
+        Self(Box::new(
+            Problem::new(status)
+                .with_type(format!("{PROBLEMS}{INVOICE_PAID}"), "Payments recorded")
+                .with_detail(
+                    "Payments are recorded for this invoice, so it cannot be cancelled here. \
+                     Clear up the refund with the customer and your tax advisor.",
+                )
+                .into_response(),
+        ))
+    }
+
     /// A cost line names an article or a bill of materials nobody knows.
     pub(crate) fn unknown_source(sku: &str, revision: Option<&str>) -> Self {
         let detail = match revision {
@@ -281,6 +295,7 @@ const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
 const LINE_UNIT: &str = "sales-line-unit";
 const LINE_PRICE_BASIS: &str = "sales-line-price-basis";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
+const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
 const CALCULATION_SOURCE_UNKNOWN: &str = "sales-calculation-source-unknown";
 const CALCULATION_SOURCE_FORBIDDEN: &str = "sales-calculation-source-forbidden";
@@ -371,8 +386,12 @@ const REASONS: &[Reason] = &[
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
      "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+    ("POST", "/v1/sales/invoices/{id}/cancellation", CONFLICT, "sales-invoice-cancelled", "Invoice already cancelled",
+     "The invoice was already cancelled. Reload it to see the cancellation document."),
+    ("POST", "/v1/sales/invoices/{id}/cancellation", INVALID, "sales-invoice-cancellation-invalid", "Reason missing",
+     "Say in one line of at most 140 characters why the invoice is cancelled; the customer reads it on the document."),
     ("POST", "/v1/sales/invoices/{id}/payments", CONFLICT, "sales-payment-exceeds-balance", "Payment not recorded",
-     "The payment is more than the open balance of the invoice, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
+     "The payment is more than the open balance of the invoice, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
      "A payment needs an amount in the invoice currency other than zero, a payment date no later than today and a reference."),
 ];

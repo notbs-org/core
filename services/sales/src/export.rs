@@ -36,6 +36,7 @@ const INVOICE: &[(&str, Label)] = &[
     ("partly_paid", label("Partly paid", "Teilweise bezahlt")),
     ("overdue", label("Overdue", "Überfällig")),
     ("paid", label("Paid", "Bezahlt")),
+    ("cancelled", label("Cancelled", "Storniert")),
 ];
 
 fn text(value: &Value, pointer: &str) -> String {

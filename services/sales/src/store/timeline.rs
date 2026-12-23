@@ -276,6 +276,34 @@ impl SavedInvoice {
                 .param("remaining", payment.remaining.to_string()),
             );
         }
+        if let Some(own) = &self.cancellation {
+            let number = &own.cancellation_number;
+            timeline.entries.push(
+                Entry::new(
+                    &record,
+                    "cancelled",
+                    &own.cancelled_at,
+                    Source::User,
+                    "sales-invoice.cancelled",
+                    format!(
+                        "Invoice {} cancelled with {number}: {}",
+                        invoice.invoice_number, own.reason
+                    ),
+                )
+                .by(
+                    Some(&own.cancelled_by.to_string()),
+                    own.cancelled_by_name.as_deref(),
+                )
+                .param("invoice", &invoice.invoice_number)
+                .param("number", number)
+                .param("reason", &own.reason)
+                .attach(pdf(
+                    number,
+                    format!("/v1/sales/invoices/{}/cancellation/pdf", invoice.id),
+                ))
+                .severity(Severity::Warning),
+            );
+        }
         timeline.links.push(Link {
             record: order,
             state: None,

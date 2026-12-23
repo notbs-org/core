@@ -351,7 +351,9 @@ fn net_total(offer: &Value) -> Option<Money> {
     money(&offer["net_total"]).or_else(|| money(&offer["total"]))
 }
 
+/// A cancelled invoice is no revenue.
 fn invoiced(invoice: &Value) -> Option<(String, Option<Money>)> {
+    (invoice["status"] != "cancelled").then_some(())?;
     Some((text(invoice, "/issued_at")?, money(&invoice["net"])))
 }
 
@@ -601,7 +603,7 @@ pub(super) fn quotations(items: &[Value], parts: &mut Parts) {
     });
 }
 
-/// Invoiced revenue (net) this and last year, the open items, overdue invoices and one entry
+/// Invoiced revenue (net, without cancelled invoices) this and last year, the open items, overdue invoices and one entry
 /// per invoice.
 pub(super) fn invoices(items: &[Value], today: Date, parts: &mut Parts) {
     let year = today.year();
@@ -617,17 +619,19 @@ pub(super) fn invoices(items: &[Value], today: Date, parts: &mut Parts) {
         let number = text(invoice, "/invoice_number").unwrap_or_default();
         let record = RecordRef::new("sales-invoice", invoice_id, Some(&number));
         let at = text(invoice, "/issued_at").unwrap_or_default();
-        if let Some(net) = money(&invoice["net"]) {
+        let state = text(invoice, "/status").unwrap_or_default();
+        if state != "cancelled"
+            && let Some(net) = money(&invoice["net"])
+        {
             match year_of(&at) {
                 Some(issued) if issued == year => current.add(net),
                 Some(issued) if issued == year - 1 => previous.add(net),
                 _ => {}
             }
         }
-        let state = text(invoice, "/status").unwrap_or_default();
         let due = text(invoice, "/due_date").unwrap_or_default();
         let rest = money(&invoice["remaining"]);
-        if state != "paid" {
+        if !matches!(state.as_str(), "paid" | "cancelled") {
             open += 1;
             if let Some(rest) = rest {
                 remaining.add(rest);

@@ -4,6 +4,7 @@ use serde_json::json;
 const A: &str = "00000000-0000-4000-8000-00000000000a";
 const B: &str = "00000000-0000-4000-8000-00000000000b";
 const C: &str = "00000000-0000-4000-8000-00000000000c";
+const D: &str = "00000000-0000-4000-8000-00000000000d";
 
 fn eur(amount: &str) -> Value {
     json!({"amount": amount, "currency": "EUR"})
@@ -52,6 +53,15 @@ fn revenue_counts_net_by_year_and_open_items_by_balance() {
                 "overdue",
             ),
             invoice(C, "2025-06-01T10:00:00Z", "50.00", "59.50", "0.00", "paid"),
+            // Cancelled: listed, but neither revenue nor open.
+            invoice(
+                D,
+                "2026-11-02T10:00:00Z",
+                "70.00",
+                "83.30",
+                "0.00",
+                "cancelled",
+            ),
         ],
         today(),
         &mut parts,
@@ -81,7 +91,7 @@ fn revenue_counts_net_by_year_and_open_items_by_balance() {
         parts.exceptions[0].next.as_ref().unwrap().key,
         "partner-file.next.remind-invoice"
     );
-    assert_eq!(parts.entries.len(), 3);
+    assert_eq!(parts.entries.len(), 4);
     assert_eq!(parts.entries[1].title.params["state"], "overdue");
 }
 

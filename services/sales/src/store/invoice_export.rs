@@ -30,6 +30,9 @@ pub(crate) struct Exported {
     #[serde(with = "uuid::serde::hyphenated")]
     pub invoice_id: Uuid,
     pub document_number: String,
+    /// The document is the cancellation of the invoice, not the invoice itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellation: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

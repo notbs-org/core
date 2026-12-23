@@ -72,7 +72,7 @@ paths:
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 25}}
         - {name: unpaid, in: query, description: Only invoices with a balance., schema: {type: boolean, default: false}}
         - {name: overdue, in: query, description: Only overdue invoices., schema: {type: boolean, default: false}}
-        - {name: paid, in: query, description: Only settled invoices., schema: {type: boolean, default: false}}
+        - {name: paid, in: query, description: Only settled invoices; cancelled ones are neither paid nor unpaid., schema: {type: boolean, default: false}}
         - {name: count_only, in: query, description: 'Answer only count, the number of invoices the filters match, with no items.', schema: {type: boolean, default: false}}
         - {name: customer_id, in: query, description: Only the invoices of this customer; combines with the other filters., schema: {$ref: '#/components/schemas/DirectoryUuid'}}
       responses:
@@ -159,7 +159,8 @@ paths:
       operationId: startSalesInvoiceExport
       description: >-
         Requires sales.invoice.export and sales.invoice.read. Logs an export of the customer
-        invoices issued in a period (UTC invoice dates) for the tax advisor; no posting is stored.
+        invoices issued and cancelled in a period (UTC document dates) for the tax advisor; a
+        cancellation is a credit note of its own. No posting is stored.
         The booking batch and the archive are then generated on demand from the run. If an earlier
         export overlaps the period, the request is a 409 problem naming it unless overlap is
         skip_exported (only invoices no earlier export holds) or repeat. An identical retry by the
@@ -244,6 +245,80 @@ paths:
         '403': {description: Missing permission in this scope}
         '404': {description: No such export}
         '503': {description: Storage unavailable}
+  /v1/sales/invoices/{id}/cancellation:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    post:
+      operationId: cancelSalesInvoice
+      description: >-
+        Cancel a whole issued invoice. Issues a cancellation document with its own number, date and
+        reason, which refers to the invoice and credits its lines, VAT and total. The invoice itself
+        stays unchanged; it is no longer open or overdue, the revenue of the cancellation's month is
+        reduced, and its delivery notes and services can be billed again. An invoice is cancelled
+        once, and only while no payment is recorded. Requires sales.invoice.issue, sales.invoice.read
+        and master-data.company-profile.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancelInvoice'}
+      responses:
+        '201': &invoiceCancellation
+          description: The cancellation; an identical retry by the same actor returns it (200)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvoiceCancellation'}
+        '200': *invoiceCancellation
+        '400': {description: Invalid scope or request}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice}
+        '409': {description: 'Problem: sales-invoice-paid (payments are recorded) or sales-invoice-cancelled (already cancelled)'}
+        '413': {description: Command body over 16 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'Problem sales-invoice-cancellation-invalid: no valid reason'}
+        '503': {description: Storage or company profile unavailable}
+  /v1/sales/invoices/{id}/cancellation/pdf:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    get:
+      operationId: printSalesInvoiceCancellation
+      description: Requires sales.invoice.read. The cancellation document in the customer's document language, stored when the invoice was cancelled.
+      responses:
+        '200':
+          description: Cancellation PDF
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid scope or ID}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice or not cancelled}
+        '503': {description: Storage unavailable}
+  /v1/sales/invoices/{id}/cancellation/xml:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    get:
+      operationId: exportSalesInvoiceCancellationXml
+      description: Requires sales.invoice.read. EN 16931 XML of the cancellation as a credit note (type 381) with positive amounts and the invoice as its preceding document.
+      responses:
+        '200':
+          description: Cross Industry Invoice
+          content:
+            application/xml:
+              schema: {type: string}
+        '400': {description: Invalid scope or ID}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice or not cancelled}
+        '422': {description: The issued snapshot lacks required details such as the seller VAT ID}
+        '503': {description: Storage unavailable}
   /v1/sales/invoices/{id}/payments:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -286,7 +361,7 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such invoice}
-        '409': {description: 'Payment exceeds balance, command ID reused or balance changed concurrently'}
+        '409': {description: 'Payment exceeds balance, invoice cancelled, command ID reused or balance changed concurrently'}
         '413': {description: Command body over 16 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: Invalid reference or amount or payment date in the future}
@@ -1701,7 +1776,8 @@ paths:
         scope (top_customers with sales.order.read; open_quotations with sales.quotation.read;
         open_invoices, overdue_invoices and
         monthly_revenue with sales.invoice.read). Invoice reads take no arguments. Revenue is
-        the net value of invoices issued this calendar month to date in UTC. An authenticated
+        the net value of invoices issued this calendar month to date in UTC, minus the invoices
+        cancelled in it. An authenticated
         caller without any of their permissions gets an empty list. open_quotations takes no
         arguments and lists up to 50 issued, unexpired quotations awaiting a decision, with the full count.
         overdue_orders (sales.order.read) takes no arguments and lists up to 50 confirmed orders
@@ -1853,7 +1929,26 @@ components:
         net: { $ref: '#/components/schemas/Money', description: The amount before VAT. }
         total: { $ref: '#/components/schemas/Money' }
         remaining: { $ref: '#/components/schemas/Money' }
-        status: { type: string, enum: [open, partly_paid, paid, overdue] }
+        status: { type: string, enum: [open, partly_paid, paid, overdue, cancelled] }
+        cancellation: { $ref: '#/components/schemas/InvoiceCancellation', description: Only on a cancelled invoice; its remaining amount is zero. }
+    CancelInvoice:
+      type: object
+      additionalProperties: false
+      required: [command_id, reason]
+      properties:
+        command_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new cancellation. }
+        reason: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters; printed on the document. }
+    InvoiceCancellation:
+      type: object
+      required: [id, cancellation_number, reason, cancelled_at, cancelled_by, letterhead_revision]
+      properties:
+        id: { $ref: '#/components/schemas/DirectoryUuid' }
+        cancellation_number: { type: string, pattern: '^CAN-[0-9]{8,19}$' }
+        reason: { type: string }
+        cancelled_at: { type: string, format: date-time }
+        cancelled_by: { $ref: '#/components/schemas/DirectoryUuid' }
+        cancelled_by_name: { $ref: '#/components/schemas/ActorName' }
+        letterhead_revision: { type: [integer, 'null'], minimum: 1 }
     OpenItems:
       type: object
       required: [as_of, items, totals, truncated]
@@ -1942,6 +2037,7 @@ components:
             properties:
               invoice_id: {$ref: '#/components/schemas/DirectoryUuid'}
               document_number: {type: string}
+              cancellation: {type: boolean, description: The document is the cancellation of this invoice.}
         invoice_count: {type: integer, minimum: 1}
     RecordPayment:
       type: object
