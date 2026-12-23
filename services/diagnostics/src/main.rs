@@ -330,8 +330,13 @@ mod tests {
                     {"service": "jetstream", "readiness": "unreachable"}
                 ],
                 "jetstream": {
-                    "stream": null, "consumer": null,
-                    "pipeline_consumers": {"inventory_sales": null}
+                    "stream": null, "consumers": [
+                        {"name": "article-receipts", "metrics": null},
+                        {"name": "inventory-sales-v1", "metrics": null},
+                        {"name": "inventory-purchase-orders-v1", "metrics": null},
+                        {"name": "procurement-purchase-receipts-v1", "metrics": null},
+                        {"name": "sales-shipments-v1", "metrics": null}
+                    ]
                 },
                 "article_relay_heartbeat": {
                     "state": "unavailable", "interval_seconds": null, "instance_id": null, "age_seconds": null

@@ -7,6 +7,7 @@ use axum::{
     http::{HeaderMap, Uri},
     response::{IntoResponse, Response},
 };
+use futures_util::future::join_all;
 use nabs_messaging::{AccountErrorKind, Connection, JetStream, State as BrokerState, stream};
 use serde::Serialize;
 use tokio::time::timeout;
@@ -14,18 +15,19 @@ use tokio::time::timeout;
 const NATS_READ: &str = "platform.nats.read";
 const STREAM: &str = "NABS_BUSINESS_EVENTS_V1";
 const SUBJECT_FILTER: &str = "v1.business.*.*.event.*.*.*";
-const CONSUMERS: [&str; 2] = ["article-receipts", "inventory-sales-v1"];
+/// Every durable consumer of the business events; a new one belongs here.
+const CONSUMERS: [&str; 5] = [
+    "article-receipts",
+    "inventory-sales-v1",
+    "inventory-purchase-orders-v1",
+    "procurement-purchase-receipts-v1",
+    "sales-shipments-v1",
+];
 
-#[derive(Default, Serialize)]
+#[derive(Serialize)]
 pub(super) struct Counters {
     stream: Option<StreamCounters>,
-    consumer: Option<ConsumerCounters>,
-    pipeline_consumers: PipelineConsumers,
-}
-
-#[derive(Default, Serialize)]
-struct PipelineConsumers {
-    inventory_sales: Option<ConsumerCounters>,
+    consumers: [Resource<ConsumerCounters>; CONSUMERS.len()],
 }
 
 #[derive(Serialize)]
@@ -69,7 +71,7 @@ struct Sample {
     readiness: Readiness,
     account_storage: Option<AccountStorage>,
     stream: Option<StreamMetrics>,
-    consumers: [Option<ConsumerMetrics>; 2],
+    consumers: [Option<ConsumerMetrics>; CONSUMERS.len()],
 }
 
 impl Sample {
@@ -78,7 +80,7 @@ impl Sample {
             readiness: Readiness::Unreachable,
             account_storage: None,
             stream: None,
-            consumers: [None, None],
+            consumers: Default::default(),
         }
     }
 
@@ -90,22 +92,25 @@ impl Sample {
 
     async fn read(broker: &Connection) -> Self {
         let context = broker.jetstream(PROBE_TIMEOUT);
-        let ((readiness, account_storage), stream, receipts, inventory_sales) = tokio::join!(
+        let ((readiness, account_storage), stream, consumers) = tokio::join!(
             account(&context),
             timeout(PROBE_TIMEOUT, stream(&context)),
-            timeout(PROBE_TIMEOUT, consumer(&context, CONSUMERS[0])),
-            timeout(PROBE_TIMEOUT, consumer(&context, CONSUMERS[1]))
+            join_all(CONSUMERS.map(|name| timeout(PROBE_TIMEOUT, consumer(&context, name)))),
         );
         Self {
             readiness,
             account_storage,
             stream: stream.ok().flatten(),
-            consumers: [receipts, inventory_sales].map(|result| result.ok().flatten()),
+            consumers: consumers
+                .into_iter()
+                .map(|result| result.ok().flatten())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_default(),
         }
     }
 
     fn application_health(self) -> (Observation, Counters) {
-        let [receipts, inventory_sales] = self.consumers.map(|metrics| metrics.map(|m| m.counters));
         (
             Observation {
                 service: "jetstream".into(),
@@ -113,11 +118,18 @@ impl Sample {
             },
             Counters {
                 stream: self.stream.map(|metrics| metrics.counters),
-                consumer: receipts,
-                pipeline_consumers: PipelineConsumers { inventory_sales },
+                consumers: named(self.consumers.map(|metrics| metrics.map(|m| m.counters))),
             },
         )
     }
+}
+
+fn named<T>(metrics: [Option<T>; CONSUMERS.len()]) -> [Resource<T>; CONSUMERS.len()] {
+    let mut names = CONSUMERS.into_iter();
+    metrics.map(|metrics| Resource {
+        name: names.next().unwrap_or_default(),
+        metrics,
+    })
 }
 
 pub(super) async fn observe(broker: &Connection) -> (Observation, Counters) {
@@ -237,7 +249,7 @@ struct Snapshot {
     readiness: Readiness,
     account_storage: Option<AccountStorage>,
     stream: Resource<StreamMetrics>,
-    consumers: [Resource<ConsumerMetrics>; 2],
+    consumers: [Resource<ConsumerMetrics>; CONSUMERS.len()],
 }
 
 #[derive(Serialize)]
@@ -291,7 +303,6 @@ impl Report {
             Reachability::Unknown
         };
 
-        let [receipts, sales] = sample.consumers;
         Self {
             observed_at_unix_ms,
             expires_at_unix_ms: observed_at_unix_ms + FRESH_MS,
@@ -307,16 +318,7 @@ impl Report {
                     name: STREAM,
                     metrics: sample.stream,
                 },
-                consumers: [
-                    Resource {
-                        name: CONSUMERS[0],
-                        metrics: receipts,
-                    },
-                    Resource {
-                        name: CONSUMERS[1],
-                        metrics: sales,
-                    },
-                ],
+                consumers: named(sample.consumers),
             },
             unobserved: UnsupportedEvidence {
                 connections: Unobserved::Unavailable,
@@ -340,50 +342,35 @@ pub(super) async fn diagnostics(
 }
 
 #[cfg(test)]
+impl Default for Counters {
+    fn default() -> Self {
+        Sample::unavailable().application_health().1
+    }
+}
+
+#[cfg(test)]
 #[test]
-fn pipeline_counts_leave_legacy_values_intact_and_distinguish_zero_from_absence() {
-    let sample = Sample {
-        stream: Some(StreamMetrics {
-            counters: StreamCounters {
-                messages: 12,
-                bytes: 1024,
-            },
-            storage: stream::StorageType::File,
-            max_bytes: Some(4096),
-            subject_filter: Some(SUBJECT_FILTER),
-            other_subject_filters: false,
-        }),
-        consumers: [
-            Some(ConsumerMetrics {
-                counters: ConsumerCounters {
-                    pending: 1,
-                    ack_pending: 2,
-                    redelivered: 3,
-                },
-                delivered_consumer_sequence: 8,
-                ack_floor_consumer_sequence: 3,
-            }),
-            Some(ConsumerMetrics {
-                counters: ConsumerCounters {
-                    pending: 0,
-                    ack_pending: 4,
-                    redelivered: 5,
-                },
-                delivered_consumer_sequence: 11,
-                ack_floor_consumer_sequence: 2,
-            }),
-        ],
-        ..Sample::unavailable()
-    };
+fn every_consumer_is_named_and_zero_differs_from_absence() {
+    let mut sample = Sample::unavailable();
+    sample.consumers[4] = Some(ConsumerMetrics {
+        counters: ConsumerCounters {
+            pending: 0,
+            ack_pending: 4,
+            redelivered: 5,
+        },
+        delivered_consumer_sequence: 11,
+        ack_floor_consumer_sequence: 2,
+    });
     let (_, counters) = sample.application_health();
     assert_eq!(
         serde_json::to_value(counters).unwrap(),
-        serde_json::json!({
-            "stream": {"messages": 12, "bytes": 1024},
-            "consumer": {"pending": 1, "ack_pending": 2, "redelivered": 3},
-            "pipeline_consumers": {
-                "inventory_sales": {"pending": 0, "ack_pending": 4, "redelivered": 5}
-            }
-        })
+        serde_json::json!({"stream": null, "consumers": [
+            {"name": "article-receipts", "metrics": null},
+            {"name": "inventory-sales-v1", "metrics": null},
+            {"name": "inventory-purchase-orders-v1", "metrics": null},
+            {"name": "procurement-purchase-receipts-v1", "metrics": null},
+            {"name": "sales-shipments-v1",
+             "metrics": {"pending": 0, "ack_pending": 4, "redelivered": 5}},
+        ]})
     );
 }

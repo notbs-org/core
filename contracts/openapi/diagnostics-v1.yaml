@@ -34,7 +34,7 @@ paths:
                         readiness: { enum: [ready, unready, unreachable] }
                   jetstream:
                     type: object
-                    required: [stream, consumer]
+                    required: [stream, consumers]
                     properties:
                       stream:
                         description: NABS_BUSINESS_EVENTS_V1. Null when not observable.
@@ -43,25 +43,20 @@ paths:
                         properties:
                           messages: { type: integer, minimum: 0 }
                           bytes: { type: integer, minimum: 0 }
-                      consumer:
-                        description: article-receipts. Null when not observable.
-                        type: [object, 'null']
-                        required: [pending, ack_pending, redelivered]
-                        properties:
-                          pending: { type: integer, minimum: 0 }
-                          ack_pending: { type: integer, minimum: 0 }
-                          redelivered: { type: integer, minimum: 0 }
-                      pipeline_consumers:
-                        description: >
-                          Platform-wide observation of a fixed durable consumer on NABS_BUSINESS_EVENTS_V1,
-                          null when missing or not observable.
-                        type: object
-                        additionalProperties: false
-                        required: [inventory_sales]
-                        properties:
-                          inventory_sales:
-                            description: inventory-sales-v1.
-                            $ref: '#/components/schemas/PipelineConsumerCounters'
+                      consumers:
+                        description: Every durable consumer on NABS_BUSINESS_EVENTS_V1, in a fixed order.
+                        type: array
+                        minItems: 5
+                        maxItems: 5
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [name, metrics]
+                          properties:
+                            name: { $ref: '#/components/schemas/ConsumerName' }
+                            metrics:
+                              description: Null when missing or not observable.
+                              $ref: '#/components/schemas/ConsumerCounters'
                   article_relay_heartbeat:
                     $ref: '#/components/schemas/ArticleRelayHeartbeat'
                   unjoined_articles:
@@ -657,15 +652,9 @@ components:
                   $ref: '#/components/schemas/NatsStreamMetrics'
             consumers:
               type: array
-              minItems: 2
-              maxItems: 2
-              prefixItems:
-                - $ref: '#/components/schemas/NatsConsumerObservation'
-                  properties:
-                    name: { const: article-receipts }
-                - $ref: '#/components/schemas/NatsConsumerObservation'
-                  properties:
-                    name: { const: inventory-sales-v1 }
+              minItems: 5
+              maxItems: 5
+              items: { $ref: '#/components/schemas/NatsConsumerObservation' }
         unobserved:
           type: object
           additionalProperties: false
@@ -700,7 +689,7 @@ components:
       additionalProperties: false
       required: [name, metrics]
       properties:
-        name: { enum: [article-receipts, inventory-sales-v1] }
+        name: { $ref: '#/components/schemas/ConsumerName' }
         metrics:
           type: [object, 'null']
           additionalProperties: false
@@ -712,7 +701,9 @@ components:
             redelivered: { type: integer, minimum: 0, description: Current count of redelivered messages; not a lifetime total or a rate. }
             delivered_consumer_sequence: { type: integer, minimum: 0, description: Last delivered consumer sequence. }
             ack_floor_consumer_sequence: { type: integer, minimum: 0, description: Consumer sequence at the acknowledgement floor. }
-    PipelineConsumerCounters:
+    ConsumerName:
+      enum: [article-receipts, inventory-sales-v1, inventory-purchase-orders-v1, procurement-purchase-receipts-v1, sales-shipments-v1]
+    ConsumerCounters:
       type: [object, 'null']
       additionalProperties: false
       required: [pending, ack_pending, redelivered]

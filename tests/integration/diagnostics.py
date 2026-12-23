@@ -19,7 +19,8 @@ HEARTBEAT = "v1.diagnostics.system.article-delivery.event.service.heartbeat.v1"
 FOREIGN_HEARTBEATS = "v1.diagnostics.system.*.event.service.heartbeat.v1"
 STREAM = "NABS_BUSINESS_EVENTS_V1"
 BUSINESS_FILTER = "v1.business.*.*.event.*.*.*"
-CONSUMERS = ("article-receipts", "inventory-sales-v1")
+CONSUMERS = ("article-receipts", "inventory-sales-v1", "inventory-purchase-orders-v1",
+             "procurement-purchase-receipts-v1", "sales-shipments-v1")
 NATS_PATH = "/v1/admin/nats"
 
 
@@ -285,9 +286,10 @@ if __name__ == "__main__":
     credential = token(subject="synthetic-platform")
     nats_operator = token(subject="synthetic-nats-operator")
     before = wait(credential, {"master-data": "ready", "manufacturing": "ready", "jetstream": "ready"},
-                  lambda report: all(report["jetstream"][key] is not None for key in ("stream", "consumer")))
-    # Neither business durable has been installed in this application-readiness stack yet.
-    assert before["jetstream"]["pipeline_consumers"] == {"inventory_sales": None}
+                  lambda report: report["jetstream"]["stream"] and report["jetstream"]["consumers"][0]["metrics"])
+    # Only the article receipts are installed in this application-readiness stack yet.
+    assert tuple(row["name"] for row in before["jetstream"]["consumers"]) == CONSUMERS
+    assert all(row["metrics"] is None for row in before["jetstream"]["consumers"][1:])
     assert query()[0] == 401
     assert query(token())[0] == 403  # Tenant writer is not a platform monitor.
     assert request("/v1/partners", bearer=credential)[0] == 403
@@ -309,8 +311,8 @@ if __name__ == "__main__":
     try:
         subprocess.run([*COMPOSE, "stop", "nats"], check=True, timeout=40)
         down = wait(credential, {"jetstream": "unreachable", "manufacturing": "ready"})
-        assert down["jetstream"] == {"stream": None, "consumer": None,
-                                     "pipeline_consumers": {"inventory_sales": None}}
+        assert down["jetstream"] == {"stream": None, "consumers": [
+            {"name": name, "metrics": None} for name in CONSUMERS]}
         assert down["article_relay_heartbeat"]["state"] == "unavailable"
         check_nats_unavailable(nats_operator)
     finally:
