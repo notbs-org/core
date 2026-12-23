@@ -670,6 +670,7 @@ mod tests {
                     packed: None,
                 },
                 received: Pieces(*received),
+                received_on: None,
                 due_date: None,
             })
             .collect();

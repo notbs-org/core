@@ -22,6 +22,7 @@ use tokio::{
 
 mod assistant_tools_http;
 mod delivery_date_http;
+mod delivery_times_http;
 mod manual_draft_http;
 mod manual_preview_http;
 mod material_needs_http;
@@ -266,6 +267,7 @@ pub(super) async fn serve() -> io::Result<()> {
         .merge(
             order_purchasing_http::routes()
                 .merge(stock_purchasing_http::routes())
+                .merge(delivery_times_http::routes())
                 .merge(price_history_http::routes())
                 .route_layer(middleware::from_fn_with_state(auth.clone(), prices::layer)),
         )

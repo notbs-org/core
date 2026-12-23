@@ -12,6 +12,7 @@
 //! falls below it is reordered up to the minimum, and a person can state a purchase order line
 //! by line, including text lines that are no article and never stocked.
 pub(super) mod delivery;
+pub(super) mod delivery_times;
 pub(super) mod document;
 pub(super) mod events;
 pub(super) mod needs;

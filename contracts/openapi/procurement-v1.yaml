@@ -835,6 +835,28 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/delivery-times:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      - { in: query, name: sku, required: true, schema: { type: string, pattern: '^[A-Z0-9-]{1,32}$' } }
+    get:
+      operationId: getDeliveryTimes
+      description: >
+        Requires procurement.purchase-order.read. A read without prices. How long the article really took to
+        arrive: the days from issuing the purchase order to the day its line was complete, over the latest 20
+        deliveries. usual_days is their median, rounded up. Lines that are still incomplete and cancelled orders
+        do not count. An article that never arrived in full has no figures.
+      responses:
+        '200':
+          description: The delivery times.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveryTimes' }
+        '400': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
   /v1/procurement/order-purchase-orders/attention-today:
     get:
       operationId: getOrderPurchaseAttentionToday
@@ -2462,6 +2484,30 @@ components:
         article_version:
           description: The version the line orders, so a price step can be read together with a new version.
           oneOf: [{ $ref: '#/components/schemas/OrderedArticleVersion' }, { type: 'null' }]
+    DeliveryTimes:
+      type: object
+      additionalProperties: false
+      required: [sku, usual_days, shortest_days, longest_days, deliveries]
+      properties:
+        sku: { $ref: '#/components/schemas/Sku' }
+        usual_days: { type: [integer, 'null'], minimum: 0, description: The median. }
+        shortest_days: { type: [integer, 'null'], minimum: 0 }
+        longest_days: { type: [integer, 'null'], minimum: 0 }
+        deliveries:
+          description: What the figures count, the latest first.
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [purchase_order_id, purchase_order_number, supplier, issued_on, received_on, days]
+            properties:
+              purchase_order_id: { $ref: '#/components/schemas/CanonicalId' }
+              purchase_order_number: { type: string }
+              supplier: { $ref: '#/components/schemas/OrderPurchaseSupplier' }
+              issued_on: { type: string, format: date }
+              received_on: { type: string, format: date }
+              days: { type: integer, minimum: 0 }
     PurchasePriceHistory:
       type: object
       additionalProperties: false

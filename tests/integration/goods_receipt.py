@@ -171,6 +171,8 @@ def main():
     assert short(sooner["id"]) == 0 and short(later["id"]) == 4
 
     partly = eventually(lambda: procurement_state(path, "partly_received"), "partial receipt in Procurement")
+    delivery_times = f"/v1/procurement/delivery-times?sku={po_line['sku']}"
+    assert call(delivery_times)[2]["usual_days"] is None
     assert partly["lines"][0]["received"] == each(3) and partly["revision"] == confirmed["revision"] + 1
     status, _, availability = call(base + "/availability")
     assert status == 200, availability
@@ -210,6 +212,11 @@ def main():
         {"line_id": po_line["line_id"], "quantity": each(1)}]})[0] == 422
     received = eventually(lambda: procurement_state(path, "received"), "full receipt in Procurement")
     assert received["lines"][0]["received"] == each(5) and received["overdue"] is False
+    status, _, times = call(delivery_times)
+    [delivery] = times["deliveries"]
+    assert status == 200 and times["usual_days"] == delivery["days"] <= 1, times
+    assert delivery["purchase_order_id"] == draft["purchase_order_id"], times
+    assert call(delivery_times, bearer=None)[0] == 401 and call(delivery_times + "&page=1")[0] == 400
     cancel = {"command_id": str(uuid4()), "expected_revision": received["revision"], "reason": "Too late"}
     assert call(path + "/cancellation", cancel)[0] == 409
     status, _, page = call(f"/v1/procurement/order-purchase-orders?sales_order_id={later['id']}&state=received")

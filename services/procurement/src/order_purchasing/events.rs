@@ -579,7 +579,10 @@ pub(crate) async fn consume_receipts() -> io::Result<()> {
         .run::<PurchaseReceiptRecorded>(
             &jetstream,
             async |received| {
-                let Some((scope, receipt)) = permitted(received.envelope) else {
+                let recorded = received.envelope.timestamp.parse::<jiff::Timestamp>();
+                let (Some((scope, receipt)), Ok(recorded)) =
+                    (permitted(received.envelope), recorded)
+                else {
                     return Outcome::Quarantine(INVALID);
                 };
                 outcome(
@@ -589,6 +592,7 @@ pub(crate) async fn consume_receipts() -> io::Result<()> {
                             scope,
                             receipt.purchase_order_id,
                             receipt.lines,
+                            recorded.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
                             Instant::now() + APPLY_TIMEOUT,
                         )
                         .await,

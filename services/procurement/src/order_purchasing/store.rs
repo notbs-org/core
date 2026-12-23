@@ -35,6 +35,7 @@ const COMMANDS: &str = "order_purchase_commands";
 const SCHEMA_VERSION: i32 = 1;
 pub(crate) const MAX_PAGE: usize = 50;
 
+mod delivery_times;
 mod price_history;
 pub(crate) mod timeline;
 
@@ -75,6 +76,9 @@ pub(crate) struct Line {
     /// What Inventory reports as received into the warehouse for this line.
     #[serde(default)]
     pub received: Pieces,
+    /// The day (UTC) the line was complete, only stored: see `delivery_times`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_on: Option<String>,
     /// When the line is due, only in the API view: the supplier's confirmed date for the line,
     /// else for the order, else the expected date.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -386,6 +390,7 @@ impl Record {
             .lines
             .iter()
             .map(|line| Line {
+                received_on: None,
                 due_date: Some(self.line_due(line.line_id).to_owned()),
                 ..line.clone()
             })
@@ -1209,6 +1214,7 @@ impl Store {
                         line_id: Uuid::new_v4(),
                         line: line.clone(),
                         received: Pieces(0),
+                        received_on: None,
                         due_date: None,
                     })
                     .collect(),
@@ -1856,9 +1862,10 @@ impl Store {
         scope: Scope,
         id: Uuid,
         totals: Vec<events::ReceivedLine>,
+        on: Date,
         deadline: Instant,
     ) -> Result<Received, Failure> {
-        let context = (self, scope, id, totals);
+        let context = (self, scope, id, totals, on);
         guard
             .write(
                 (scope, id),
@@ -1871,7 +1878,7 @@ impl Store {
     }
 
     async fn apply_receipt(
-        (store, scope, id, totals): &(&Self, Scope, Uuid, Vec<events::ReceivedLine>),
+        (store, scope, id, totals, on): &(&Self, Scope, Uuid, Vec<events::ReceivedLine>, Date),
         session: &mut ClientSession,
     ) -> Tx<Received> {
         let rule = TransactionError::Rule;
@@ -1904,6 +1911,9 @@ impl Store {
             }
             if total.received_total > line.received {
                 line.received = total.received_total;
+                if line.received == line.line.quantity {
+                    line.received_on = Some(on.to_string());
+                }
                 changed = true;
             }
         }
@@ -2071,6 +2081,7 @@ mod tests {
                 line_id: Uuid::from_u128(6),
                 line,
                 received: Pieces(0),
+                received_on: None,
                 due_date: None,
             }],
             expected_date: "2027-01-03".into(),
@@ -2584,6 +2595,7 @@ mod tests {
             line_id: Uuid::from_u128(7),
             line: text,
             received: Pieces(0),
+            received_on: None,
             due_date: None,
         });
         order.total = Money::parse("125.25", "EUR").unwrap();
