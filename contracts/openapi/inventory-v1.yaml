@@ -2633,7 +2633,8 @@ components:
           enum: [maintenance, repair, part_replaced, retrofit, inspection, commissioning]
           description: part_replaced needs at least one removed and one installed part.
         performed_on: { type: string, format: date, description: 'Day of the work; at most one day after today (UTC). changed_at is when it was recorded.' }
-        case_id: { $ref: '#/components/schemas/CanonicalId', description: 'The service case this work closes, in the same step; 409 when it is not an open case of this unit.' }
+        case_id: { $ref: '#/components/schemas/CanonicalId', description: 'The service case this work closes, in the same step; 409 when it is not an open case of this unit, or when it is a commissioning and accepted is not true. Work before the acceptance is recorded without case_id; the commissioning stays open.' }
+        accepted: { type: boolean, default: false, description: 'The customer accepted the unit. Needs case_id of an open commissioning, closes it, and the warranty runs from performed_on.' }
         removed: { $ref: '#/components/schemas/InstanceParts' }
         installed: { $ref: '#/components/schemas/InstanceParts' }
     InstanceChange:

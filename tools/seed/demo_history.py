@@ -834,6 +834,7 @@ class History:
         self.inventory.call("POST", f"/v1/inventory/instances/{accepted['instance_id']}/changes", {
             "command_id": self.uuid("service", f"{serial(1)}-commissioning"), "expected_revision": 0,
             "kind": "commissioning", "performed_on": self.day(-62), "case_id": accepted["id"],
+            "accepted": True,
             "reason": self.text["commissioned"]}, expect=(201,))
         self.count("service_entries")
         self.retrofit(serial(1), sp[0])

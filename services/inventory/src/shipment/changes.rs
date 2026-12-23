@@ -77,6 +77,10 @@ struct Command {
     /// The service case this work closes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     case_id: Option<String>,
+    /// The customer accepted the unit. Only this closes a commissioning, and the warranty runs
+    /// from the day of the work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    accepted: bool,
     #[serde(default)]
     removed: Vec<Component>,
     #[serde(default)]
@@ -103,6 +107,7 @@ impl Command {
                 .case_id
                 .as_deref()
                 .is_none_or(|id| canonical(id).is_some())
+            && (!self.accepted || self.case_id.is_some())
             && !self.reason.trim().is_empty()
             && self.reason.chars().count() <= 500
             && !self.reason.chars().any(char::is_control)
@@ -405,7 +410,12 @@ async fn append(db: &Database, scope: Scope, entry: &Entry) -> Result<bool, Erro
                 .performed_on
                 .as_deref()
                 .unwrap_or(&change.changed_at[..10]);
-            let work = (change.revision, change.changed_at.as_str(), day);
+            let work = super::cases::Work {
+                revision: change.revision,
+                at: &change.changed_at,
+                day,
+                accepted: change.command.accepted,
+            };
             let closed =
                 super::cases::close(session, db, *scope, (case, &entry.instance_id), work).await?;
             // An error rolls the entry back.
@@ -527,6 +537,9 @@ mod tests {
                 "{day}"
             );
         }
+        // An acceptance belongs to a case.
+        assert!(!command(json!({"accepted": true})).valid(V1, today));
+        assert!(command(json!({"accepted": true, "case_id": A})).valid(V1, today));
         let cabinet = json!({"article_id": V2, "version_id": V2, "quantity": {"value": "1", "unit": "EA"},
                              "serial_number": "C-1", "components": [part(V1, "D-17")]});
         let delivered: Vec<Component> = serde_json::from_value(json!([cabinet])).unwrap();

@@ -67,7 +67,7 @@ def prove_service_cases(port, machine, customer):
 
 
 def prove_warranty(port, machine, legacy):
-    """The work that closes a commissioning case is the acceptance; the warranty runs from it, unless agreed."""
+    """Only an acceptance closes a commissioning case; the warranty runs from it, unless agreed."""
     def states():
         return {row["instance_id"]: row for row in find(port, 200, {})["items"]}
 
@@ -95,9 +95,12 @@ def prove_warranty(port, machine, legacy):
     row = states()[machine]
     assert row["state"] == "commissioning" and "warranty_until" not in row, row
     assert (listed("commissioning"), listed("in_warranty"), listed("warranty_over")) == ([machine], [legacy], [])
-    call(port, 201, "POST", f"instances/{machine}/changes", {
-        "command_id": str(uuid4()), "expected_revision": 1, "kind": "commissioning", "case_id": case["id"],
-        "performed_on": "2026-12-10", "reason": "Accepted"})
+    visit = {"command_id": str(uuid4()), "expected_revision": 1, "kind": "inspection", "case_id": case["id"],
+             "performed_on": "2026-12-10", "reason": "Run stopped, not accepted"}
+    call(port, 409, "POST", f"instances/{machine}/changes", visit)
+    assert states()[machine]["state"] == "commissioning", "work alone is no acceptance"
+    call(port, 201, "POST", f"instances/{machine}/changes",
+         {**visit, "kind": "commissioning", "accepted": True, "reason": "Accepted"})
     row = states()[machine]
     assert (row["state"], row["accepted_on"], row["warranty_until"], row["warranty_agreed"]) == (
         "in_warranty", "2026-12-10", "2036-12-10", False), row
