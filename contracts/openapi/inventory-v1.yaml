@@ -3394,7 +3394,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [sku, on_hand, in_stock_since, days_in_stock, last_issue, days_without_issue, issued_last_year, at_least]
+            required: [sku, on_hand, in_stock_since, days_in_stock, last_issue, days_without_issue, issued_last_year, recorded_since, at_least]
             properties:
               sku: { $ref: '#/components/schemas/ExecutionSku' }
               on_hand: &agePieces
@@ -3409,6 +3409,7 @@ components:
               last_issue: { type: [string, 'null'], format: date }
               days_without_issue: { type: [integer, 'null'], minimum: 0, description: 'Since the last issue, or since the stock came if there was none.' }
               issued_last_year: *agePieces
+              recorded_since: { type: [string, 'null'], format: date, description: 'The first booking of the article; issued_last_year covers no more than that. Null when there is none or not all bookings were read.' }
               at_least: { type: boolean, description: The movements read do not cover all stock on hand; it is at least this old. }
     StockDirectoryRow:
       type: object

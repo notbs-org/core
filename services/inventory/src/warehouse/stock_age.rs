@@ -68,6 +68,8 @@ pub(super) struct Row {
     pub last_issue: Option<String>,
     pub days_without_issue: Option<i64>,
     pub issued_last_year: Pieces,
+    /// The first booking of the article; unknown when not all bookings were read.
+    pub recorded_since: Option<String>,
     pub at_least: bool,
 }
 
@@ -197,6 +199,7 @@ fn page(ages: Vec<Age>, filter: &Filter, now: i64) -> Page {
                 last_issue: age.last_issue.and_then(date),
                 days_without_issue: idle,
                 issued_last_year: Pieces::new(age.issued_last_year),
+                recorded_since: age.recorded_since.and_then(date),
                 at_least: age.at_least,
             };
             (key, row)
@@ -259,6 +262,7 @@ struct Age {
     since: Option<i64>,
     last_issue: Option<i64>,
     issued_last_year: i64,
+    recorded_since: Option<i64>,
     /// The receipts read do not cover all stock on hand; the stock is at least this old.
     at_least: bool,
 }
@@ -281,8 +285,10 @@ fn ages(
             let mut since = None;
             let mut last_issue = None;
             let mut issued_last_year = 0;
+            let mut first = None;
             for flow in by_sku.get(sku.as_str()).into_iter().flatten() {
                 let at = flow.at.timestamp_millis();
+                first = Some(first.unwrap_or(at).min(at));
                 if flow.delta < 0 {
                     last_issue = Some(last_issue.unwrap_or(at).max(at));
                     if now - at <= 365 * DAY_MILLIS {
@@ -299,6 +305,7 @@ fn ages(
                 since,
                 last_issue,
                 issued_last_year,
+                recorded_since: first.filter(|_| complete),
                 at_least: covered < on_hand || !complete && last_issue.is_none(),
             }
         })
@@ -341,6 +348,7 @@ mod tests {
                 since: Some(10 * DAY_MILLIS),
                 last_issue: Some(20 * DAY_MILLIS),
                 issued_last_year: 4,
+                recorded_since: Some(DAY_MILLIS),
                 at_least: false,
             }
         );

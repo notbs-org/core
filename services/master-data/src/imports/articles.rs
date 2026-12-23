@@ -362,10 +362,24 @@ fn changes(
         facts.purchase_price.is_none(),
     );
     let supplier = current.and_then(|current| current.preferred_supplier.as_ref());
+    let number = |supplier: Option<&PreferredSupplier>| {
+        supplier.and_then(|supplier| supplier.supplier_article_number.clone())
+    };
+    let (old, new) = (number(supplier), number(facts.preferred_supplier.as_ref()));
+    // A new number at the same supplier is only that.
+    let same_supplier = supplier.map(|supplier| PreferredSupplier {
+        supplier_article_number: new.clone(),
+        ..supplier.clone()
+    });
     field(
         "preferred_supplier",
-        supplier != facts.preferred_supplier.as_ref(),
+        same_supplier != facts.preferred_supplier,
         facts.preferred_supplier.is_none(),
+    );
+    field(
+        "supplier_article_number",
+        old != new && facts.preferred_supplier.is_some(),
+        new.is_none(),
     );
     let minimum = current.and_then(|current| current.minimum_stock.as_ref());
     field(
@@ -667,7 +681,18 @@ mod tests {
             ],
             Some(&stored),
         );
-        assert_eq!(number(cleared.unwrap().unwrap()), None);
+        let cleared = cleared.unwrap().unwrap();
+        // The dry run names the number, not the supplier that stays.
+        let row = wanted_of(&supplier).unwrap();
+        assert_eq!(
+            changes(Some(&stored), None, &row, Some(&cleared)),
+            ["supplier_article_number: cleared"]
+        );
+        assert_eq!(
+            changes(Some(&cleared), None, &row, Some(&stored)),
+            ["supplier_article_number"]
+        );
+        assert_eq!(number(cleared), None);
         // Without a preferred supplier there is nothing to number.
         let alone = [
             ("sku", "PRT-2"),

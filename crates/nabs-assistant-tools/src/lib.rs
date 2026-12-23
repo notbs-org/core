@@ -349,6 +349,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Quotation" => "Angebot",
         "Quotation ID" => "Angebots-ID",
         "Reason" => "Grund",
+        "Recorded since" => "Erfasst seit",
         "Relation" => "Beziehung",
         "Reserved" => "Reserviert",
         "Revision" => "Revision",

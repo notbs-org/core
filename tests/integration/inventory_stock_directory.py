@@ -278,7 +278,8 @@ def exercise_ages(port, other):
     # The bolts went from one warehouse to the other: they neither came nor were they used.
     assert request(port, ages + "?sku=BOLT-8", 200, subject="synthetic-reader")[1] == {"total": 1, "rows": [{
         "sku": "BOLT-8", "on_hand": pieces("100"), "in_stock_since": None, "days_in_stock": None,
-        "last_issue": None, "days_without_issue": None, "issued_last_year": pieces("0"), "at_least": True}]}
+        "last_issue": None, "days_without_issue": None, "issued_last_year": pieces("0"),
+        "recorded_since": None, "at_least": True}]}
     page = request(port, ages + "?sort=slowest&limit=1", 200)[1]
     assert len(page["rows"]) == 1 and page["total"] > 1
     assert request(port, ages + "?min_days=1", 200)[1] == {"rows": [], "total": 0}

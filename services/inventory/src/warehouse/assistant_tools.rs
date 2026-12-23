@@ -119,6 +119,7 @@ fn age_spec() -> Spec {
             Column::new("last_issue", "Last issue", ColumnType::Date),
             Column::new("days_without_issue", "Days without issue", ColumnType::Number),
             Column::new("issued_last_year", "Issued in 12 months", ColumnType::Quantity),
+            Column::new("recorded_since", "Recorded since", ColumnType::Date),
             Column::new("age_basis", "Age basis", ColumnType::Text),
         ],
     }
@@ -387,6 +388,7 @@ async fn stock_age(
                 "last_issue": age.last_issue,
                 "days_without_issue": age.days_without_issue,
                 "issued_last_year": quantity(&age.issued_last_year.value, count_unit()),
+                "recorded_since": age.recorded_since,
                 "age_basis": if age.at_least { "at_least" } else { "receipts" },
             }));
             cells.retain(|_, value| !value.is_null());

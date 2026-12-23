@@ -3432,6 +3432,8 @@ components:
               - 'purchase_price: cleared'
               - preferred_supplier
               - 'preferred_supplier: cleared'
+              - supplier_article_number
+              - 'supplier_article_number: cleared'
               - minimum_stock
               - 'minimum_stock: cleared'
         errors:
