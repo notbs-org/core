@@ -2981,6 +2981,7 @@ components:
       properties:
         command_id: { $ref: '#/components/schemas/CanonicalId' }
         expected_revision: { type: integer, minimum: 1 }
+        issued_on: { type: string, format: date, description: 'The day it was ordered (today, UTC, at the latest) when it is recorded later, for example after an order by phone. Without it: now.' }
     SupplierReference: { type: string, minLength: 1, maxLength: 64, pattern: '^\S(?:[^\x00-\x1f\x7f]*\S)?(?![\s\S])' }
     ConfirmedLineDate:
       type: object

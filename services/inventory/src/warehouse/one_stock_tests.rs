@@ -434,6 +434,7 @@ async fn a_built_machine_reaches_the_order_that_names_the_article() {
     assert_eq!(shop.stock(&sold).await, ((3, 0), vec![(shop.bench, 3, 0)]));
     shipment::indexes(&shop.db).await.unwrap();
     let command = shipment::Command {
+        shipped_on: None,
         scope: shop.scope,
         order_id: later.0,
         shipment_id: Uuid::new_v4(),
@@ -690,6 +691,7 @@ async fn built_pieces_return_to_their_revision_when_an_order_gives_them_back() {
     let shipped = shop.order("SUB", 3, None).await;
     shipment::indexes(&shop.db).await.unwrap();
     let command = shipment::Command {
+        shipped_on: None,
         scope: shop.scope,
         order_id: shipped.0,
         shipment_id: Uuid::new_v4(),

@@ -365,6 +365,7 @@ impl Grants {
             Catalog::PartnerRegistration,
             Catalog::RecordTagging,
             Catalog::CompanyProfile,
+            Catalog::ServiceCase,
             Catalog::ConfirmationReview,
             Catalog::SupplierConfirmation,
             Catalog::AmendPurchase,

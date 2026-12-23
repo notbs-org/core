@@ -1424,14 +1424,19 @@ paths:
     get:
       operationId: findDeliveredInstances
       description: >
-        Requires inventory.instance.read. Delivered units with exactly this serial number, or
-        (where-used) units containing an article and/or version, directly or inside a numbered
-        part one level down. Give either serial_number or contains_article_id/contains_version_id.
+        Requires inventory.instance.read. All delivered units, or those of customer_id and/or whose
+        serial number or SKU starts with query (page with offset); or units with exactly this
+        serial_number; or (where-used) units containing an article and/or version, directly or
+        inside a numbered part one level down. serial_number, contains_* and the list filters
+        (customer_id, query, offset) exclude each other.
         Newest delivery first, at most 50; total counts all matches. Version, article and
         customer are omitted where the delivery recorded no evidence for them.
       parameters:
         - { in: query, name: serial_number, schema: { $ref: '#/components/schemas/SerialNumber' } }
         - { in: query, name: sku, schema: { $ref: '#/components/schemas/ReceiptSku' } }
+        - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
+        - { in: query, name: query, schema: { $ref: '#/components/schemas/SerialNumber' }, description: How the serial number or SKU starts. }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
         - { in: query, name: contains_article_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: contains_version_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: current, schema: { type: boolean, default: false }, description: 'Only with contains_*: match the parts after the latest service entry instead of as delivered.' }
@@ -1450,6 +1455,135 @@ paths:
         '400': { description: 'Invalid scope or query' }
         '401': { description: Authentication required }
         '403': { description: Missing read permission }
+        '503': { description: Storage unavailable }
+  /v1/inventory/instances/{instance_id}:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getDeliveredInstance
+      description: Requires inventory.instance.read. One delivered unit, with when it was built here where an assembly order recorded its serial number.
+      responses:
+        '200':
+          description: The delivered unit
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveredInstance' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such delivered unit in this scope }
+        '503': { description: Storage unavailable }
+  /v1/inventory/instances/{instance_id}/document-attach-check:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: checkDeliveredInstanceDocumentAttachment
+      description: Requires inventory.instance.read and inventory.instance.change. Whether the caller may tie documents to this unit; changes nothing.
+      responses:
+        '204': { description: Documents may be attached }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such delivered unit in this scope }
+        '503': { description: Storage unavailable }
+  /v1/inventory/service-cases:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listServiceCases
+      description: Requires inventory.instance.read. Service cases of delivered units, newest first, 50 per page.
+      parameters:
+        - { in: query, name: instance_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
+        - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
+        - { in: query, name: state, schema: { type: string, enum: [open, done] }, description: open is everything not done yet. }
+        - { in: query, name: number, schema: { $ref: '#/components/schemas/ServiceCaseNumber' }, description: Not together with after. }
+        - { in: query, name: after, schema: { $ref: '#/components/schemas/ServiceCaseNumber' }, description: next_after of the page before. }
+      responses:
+        '200':
+          description: A page of service cases
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next_after]
+                properties:
+                  items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/ServiceCase' } }
+                  next_after: { oneOf: [{ $ref: '#/components/schemas/ServiceCaseNumber' }, { type: 'null' }] }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '503': { description: Storage unavailable }
+    post:
+      operationId: openServiceCase
+      description: Requires inventory.instance.read and inventory.instance.change. Opens a service case for a delivered unit; its customer is the unit's.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OpenServiceCase' }
+      responses:
+        '201':
+          description: Opened
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceCase' }
+        '200':
+          description: This request opened it before
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceCase' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such delivered unit in this scope }
+        '409': { description: The ID belongs to another service case }
+        '422': { description: Text or date outside its limits }
+        '503': { description: Storage unavailable }
+  /v1/inventory/service-cases/{case_id}:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: case_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    get:
+      operationId: getServiceCase
+      description: Requires inventory.instance.read.
+      responses:
+        '200':
+          description: The service case
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceCase' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such service case in this scope }
+        '503': { description: Storage unavailable }
+    put:
+      operationId: changeServiceCase
+      description: Requires inventory.instance.read and inventory.instance.change. Changes a case that is not done. Done comes only from recording the work on the unit with case_id.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeServiceCase' }
+      responses:
+        '200':
+          description: The changed case
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceCase' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such service case in this scope }
+        '409': { description: The case is done or changed meanwhile }
+        '422': { description: Text or date outside its limits }
         '503': { description: Storage unavailable }
   /v1/inventory/instances/{instance_id}/label:
     parameters:
@@ -2266,6 +2400,7 @@ components:
       required: [command_id, lines]
       properties:
         command_id: { $ref: '#/components/schemas/CanonicalId', description: Also the receipt ID. }
+        received_on: { type: string, format: date, description: 'The day the goods arrived (today, UTC, at the latest) when they are booked later. Without it: now. Delivery times and stock ages count from it.' }
         lines:
           type: array
           minItems: 1
@@ -2366,6 +2501,7 @@ components:
       required: [command_id, lines]
       properties:
         command_id: { $ref: '#/components/schemas/CanonicalId', description: Also the shipment ID. }
+        shipped_on: { type: string, format: date, description: 'The day the goods left (today, UTC, at the latest) when the shipment is booked later. Without it: now. The delivery note and the delivered units carry this day.' }
         lines:
           type: array
           minItems: 1
@@ -2411,6 +2547,7 @@ components:
           enum: [maintenance, repair, part_replaced, retrofit, inspection]
           description: part_replaced needs at least one removed and one installed part.
         performed_on: { type: string, format: date, description: 'Day of the work; at most one day after today (UTC). changed_at is when it was recorded.' }
+        case_id: { $ref: '#/components/schemas/CanonicalId', description: 'The service case this work closes, in the same step; 409 when it is not an open case of this unit.' }
         removed: { $ref: '#/components/schemas/InstanceParts' }
         installed: { $ref: '#/components/schemas/InstanceParts' }
     InstanceChange:
@@ -2465,6 +2602,58 @@ components:
         sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
         customer_id: { $ref: '#/components/schemas/CanonicalId' }
         shipped_at: { type: string, format: date-time }
+        open_cases: { type: integer, minimum: 0, description: Service cases of this unit that are not done. }
+        assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: 'Only when read by ID: the assembly order that built it here.' }
+        built_at: { type: string, format: date-time, description: 'Only when read by ID: when it was reported finished here.' }
+    ServiceCaseNumber: { type: string, pattern: '^SF-[0-9]{8}$' }
+    ServiceCaseName: { type: string, maxLength: 120 }
+    ServiceCaseProblem: { type: string, minLength: 1, maxLength: 500 }
+    OpenServiceCase:
+      type: object
+      required: [id, instance_id, problem]
+      properties:
+        id: { $ref: '#/components/schemas/CanonicalId', description: The caller's ID of the new case; repeating the request answers with the same case. }
+        instance_id: { $ref: '#/components/schemas/CanonicalId', description: The delivered unit. }
+        problem: { $ref: '#/components/schemas/ServiceCaseProblem', description: What is wrong or wanted. }
+        contact: { $ref: '#/components/schemas/ServiceCaseName', description: Who reported it. }
+        assignee: { $ref: '#/components/schemas/ServiceCaseName', description: Who looks after it. }
+        due_on: { type: string, format: date }
+        mail_id: { $ref: '#/components/schemas/CanonicalId', description: The received mail it came from. }
+    ChangeServiceCase:
+      type: object
+      required: [expected_revision, state, problem]
+      description: Replaces these facts; what is left out is cleared.
+      properties:
+        expected_revision: { type: integer, minimum: 1 }
+        state: { type: string, enum: [open, in_work] }
+        problem: { $ref: '#/components/schemas/ServiceCaseProblem' }
+        contact: { $ref: '#/components/schemas/ServiceCaseName' }
+        assignee: { $ref: '#/components/schemas/ServiceCaseName' }
+        due_on: { type: string, format: date }
+    ServiceCase:
+      type: object
+      additionalProperties: false
+      required: [id, number, revision, state, instance_id, serial_number, sku, problem, created_at, created_by]
+      properties:
+        id: { $ref: '#/components/schemas/CanonicalId' }
+        number: { $ref: '#/components/schemas/ServiceCaseNumber' }
+        revision: { type: integer, minimum: 1 }
+        state: { type: string, enum: [open, in_work, done] }
+        instance_id: { $ref: '#/components/schemas/CanonicalId' }
+        serial_number: { $ref: '#/components/schemas/SerialNumber' }
+        sku: { $ref: '#/components/schemas/ReceiptSku' }
+        article_id: { $ref: '#/components/schemas/CanonicalId' }
+        customer_id: { $ref: '#/components/schemas/CanonicalId' }
+        problem: { $ref: '#/components/schemas/ServiceCaseProblem' }
+        contact: { $ref: '#/components/schemas/ServiceCaseName' }
+        assignee: { $ref: '#/components/schemas/ServiceCaseName' }
+        due_on: { type: string, format: date }
+        mail_id: { $ref: '#/components/schemas/CanonicalId' }
+        created_at: { type: string, format: date-time }
+        created_by: { $ref: '#/components/schemas/CanonicalId' }
+        created_by_name: { $ref: '#/components/schemas/ActorName' }
+        done_at: { type: string, format: date-time }
+        work_revision: { type: integer, minimum: 1, description: The entry in the unit's history that closed the case. }
     DeliveryNoteNumber: { type: string, pattern: '^DN-[0-9]{8}$' }
     Shipment:
       type: object

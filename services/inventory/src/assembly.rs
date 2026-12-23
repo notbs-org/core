@@ -189,6 +189,46 @@ fn records(db: &Database) -> Collection<Record> {
     db.collection(RECORDS)
 }
 
+/// The assembly order that built this serial number and when it was reported finished.
+pub(crate) async fn built(
+    db: &Database,
+    scope: Scope,
+    sku: &str,
+    serial: &str,
+) -> Result<Option<(String, String)>> {
+    let mut key = preview::scoped(scope.tenant, scope.organization);
+    key.insert("sku", sku);
+    key.insert("serialNumber", serial);
+    let Some(claim) = db
+        .collection::<Document>(SERIAL_NUMBERS)
+        .find_one(doc! {"_id": key})
+        .await?
+    else {
+        return Ok(None);
+    };
+    let order = claim.get_str("assemblyOrderId").map_err(Error::custom)?;
+    let key = Key {
+        tenant_id: scope.tenant.to_string(),
+        organization_id: scope.organization.to_string(),
+        assembly_order_id: order.to_owned(),
+    };
+    let Some(record) = records(db).find_one(doc! {"_id": key.bson()?}).await? else {
+        return Ok(None);
+    };
+    record
+        .completions
+        .iter()
+        .find(|done| done.serial_numbers.iter().any(|number| number == serial))
+        .map(|done| {
+            let at = done
+                .completed_at
+                .try_to_rfc3339_string()
+                .map_err(Error::custom)?;
+            Ok((order.to_owned(), at))
+        })
+        .transpose()
+}
+
 /// One component as the reservation request names it, validated.
 #[derive(Debug, PartialEq)]
 struct Wanted {

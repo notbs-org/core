@@ -674,9 +674,18 @@ fn revised_lines(
 }
 
 pub(crate) enum Change {
-    Issue(Printed),
+    /// With the day it was ordered, when it is only recorded later.
+    Issue(Printed, Option<Date>),
     Confirm(SupplierConfirmation),
     Cancel(String),
+}
+
+/// The time a step stated only by its day is kept with.
+fn noon(day: Date) -> Result<DateTime, Failure> {
+    day.at(12, 0, 0, 0)
+        .in_tz("UTC")
+        .map(|at| DateTime::from_millis(at.timestamp().as_millisecond()))
+        .map_err(|_| Failure::Invalid)
 }
 
 /// What recording a receipt from Inventory did.
@@ -1532,7 +1541,7 @@ impl Store {
         today: Date,
         deadline: Instant,
     ) -> Result<PurchaseOrder, Failure> {
-        if matches!(change, Change::Issue(_)) {
+        if matches!(change, Change::Issue(..)) {
             numbers
                 .ensure_numbers(scope)
                 .await
@@ -1599,7 +1608,7 @@ impl Store {
         }
         // A retry of the command that made the current state returns it unchanged.
         let applied = match change {
-            Change::Issue(_) => record.issued.as_ref().map(|i| (i.command_id, i.actor_id)),
+            Change::Issue(..) => record.issued.as_ref().map(|i| (i.command_id, i.actor_id)),
             Change::Confirm(_) => record
                 .confirmed
                 .as_ref()
@@ -1642,7 +1651,7 @@ impl Store {
             .checked_add(1)
             .ok_or(rule(Failure::Conflict))?;
         let update = match change {
-            Change::Issue(printed) => {
+            Change::Issue(printed, issued_on) => {
                 if record.state != State::Draft {
                     return Err(rule(Failure::Conflict));
                 }
@@ -1652,7 +1661,7 @@ impl Store {
                     .map(|line| line.line.lead_time_days)
                     .max()
                     .unwrap_or(0);
-                let expected = expected_date(*today, lead)
+                let expected = expected_date(issued_on.unwrap_or(*today), lead)
                     .ok_or(rule(Failure::Invalid))?
                     .to_string();
                 let number = numbers
@@ -1688,7 +1697,10 @@ impl Store {
                 let issued = Issued {
                     original_lines: Vec::new(),
                     number,
-                    issued_at: now,
+                    issued_at: match issued_on {
+                        Some(day) => noon(*day).map_err(rule)?,
+                        None => now,
+                    },
                     actor_id: *actor_id,
                     actor_name: actor_name.clone(),
                     command_id: *command_id,
@@ -1833,7 +1845,7 @@ impl Store {
             .await?
             .ok_or(rule(Failure::Conflict))?;
         let paper = match change {
-            Change::Issue(_) => Some(Paper::Issued),
+            Change::Issue(..) => Some(Paper::Issued),
             Change::Cancel(_) if updated.issued.is_some() => Some(Paper::Cancelled),
             _ => None,
         };

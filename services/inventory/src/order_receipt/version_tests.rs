@@ -81,6 +81,7 @@ async fn ship_the_received_release_against_an_older_offer() {
         purchase_order_id,
         receipt_id: Uuid::new_v4(),
         actor_name: None,
+        received_on: None,
         verified: Default::default(),
         initial: Default::default(),
         lines: vec![ReceivedQuantity {
@@ -100,6 +101,7 @@ async fn ship_the_received_release_against_an_older_offer() {
     );
     shipment::indexes(&db).await.unwrap();
     let ship = shipment::Command {
+        shipped_on: None,
         scope,
         order_id: order.order_id,
         shipment_id: Uuid::new_v4(),
@@ -356,6 +358,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
             purchase_order_id,
             receipt_id: Uuid::new_v4(),
             actor_name: None,
+            received_on: None,
             verified: Default::default(),
             initial: Default::default(),
             lines: vec![ReceivedQuantity {
@@ -426,6 +429,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
     assert_eq!(pool(wh).await, [(Some("v1.0".into()), 2, Some(4))]);
     shipment::indexes(&db).await.unwrap();
     let ship = shipment::Command {
+        shipped_on: None,
         scope,
         order_id: order.order_id,
         shipment_id: Uuid::new_v4(),

@@ -461,6 +461,9 @@ pub(crate) struct PurchaseReceiptRecorded {
     pub receipt_id: Uuid,
     #[serde(with = "uuid::serde::hyphenated")]
     pub purchase_order_id: Uuid,
+    /// The day the goods arrived, when they were booked later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_on: Option<String>,
     pub lines: Vec<ReceivedLine>,
 }
 
@@ -585,6 +588,12 @@ pub(crate) async fn consume_receipts() -> io::Result<()> {
                 else {
                     return Outcome::Quarantine(INVALID);
                 };
+                let Ok(received_on) = receipt.received_on.as_deref().map_or_else(
+                    || Ok(recorded.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()),
+                    str::parse::<jiff::civil::Date>,
+                ) else {
+                    return Outcome::Quarantine(INVALID);
+                };
                 outcome(
                     orders
                         .record_receipt(
@@ -592,7 +601,7 @@ pub(crate) async fn consume_receipts() -> io::Result<()> {
                             scope,
                             receipt.purchase_order_id,
                             receipt.lines,
-                            recorded.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
+                            received_on,
                             Instant::now() + APPLY_TIMEOUT,
                         )
                         .await,
@@ -784,6 +793,7 @@ mod tests {
         let receipt = |quantity, total| PurchaseReceiptRecorded {
             receipt_id: Uuid::from_u128(7),
             purchase_order_id: Uuid::from_u128(3),
+            received_on: None,
             lines: vec![ReceivedLine {
                 line_id: Uuid::from_u128(6),
                 sku: "MB-GUIDE".into(),

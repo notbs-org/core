@@ -111,6 +111,9 @@ pub(crate) struct RecordedLine {
 pub(crate) struct PurchaseReceiptRecorded {
     pub receipt_id: Uuid,
     pub purchase_order_id: Uuid,
+    /// The day the goods arrived, when they were booked later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_on: Option<String>,
     pub lines: Vec<RecordedLine>,
 }
 
@@ -619,6 +622,7 @@ mod tests {
         let payload = PurchaseReceiptRecorded {
             receipt_id: Uuid::from_u128(4),
             purchase_order_id: Uuid::from_u128(5),
+            received_on: Some("2026-06-30".into()),
             lines: vec![RecordedLine {
                 line_id: Uuid::from_u128(6),
                 sku: "NM-1000".into(),

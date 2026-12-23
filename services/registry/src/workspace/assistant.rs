@@ -28,6 +28,7 @@ mod process;
 mod records;
 mod register;
 mod reply;
+mod service_case;
 mod stage;
 mod stock;
 mod tagging;

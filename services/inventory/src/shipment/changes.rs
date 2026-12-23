@@ -6,13 +6,17 @@ use super::{
     duplicate,
     instances::Instance,
 };
-use crate::query::{Inventory, authorize};
+use crate::{
+    query::{Inventory, authorize},
+    stock_admission,
+};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::get,
 };
+use futures_util::FutureExt;
 use mongodb::{
     Database, IndexModel,
     bson::{DateTime, Document, doc},
@@ -70,6 +74,9 @@ struct Command {
     /// The day the work was done, when it differs from the day it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     performed_on: Option<String>,
+    /// The service case this work closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    case_id: Option<String>,
     #[serde(default)]
     removed: Vec<Component>,
     #[serde(default)]
@@ -91,6 +98,10 @@ impl Command {
     fn valid(&self, instance: &str, today: time::Date) -> bool {
         let replaced = !self.removed.is_empty() && !self.installed.is_empty();
         canonical(&self.command_id).is_some()
+            && self
+                .case_id
+                .as_deref()
+                .is_none_or(|id| canonical(id).is_some())
             && !self.reason.trim().is_empty()
             && self.reason.chars().count() <= 500
             && !self.reason.chars().any(char::is_control)
@@ -335,6 +346,37 @@ async fn replay(
     Ok(Some(entry.change))
 }
 
+/// Writes the entry and closes its case together; `false` when that case is not open for the unit.
+async fn append(db: &Database, scope: Scope, entry: &Entry) -> Result<bool, Error> {
+    let Some(case) = entry.change.command.case_id.as_deref() else {
+        db.collection::<Entry>(CHANGES).insert_one(entry).await?;
+        return Ok(true);
+    };
+    let context = (db, scope, entry, case);
+    let written = stock_admission::transaction(db, context, |session, (db, scope, entry, case)| {
+        async move {
+            db.collection::<Entry>(CHANGES)
+                .insert_one(*entry)
+                .session(&mut *session)
+                .await?;
+            let change = &entry.change;
+            let work = (change.revision, change.changed_at.as_str());
+            let closed =
+                super::cases::close(session, db, *scope, (case, &entry.instance_id), work).await?;
+            // An error rolls the entry back.
+            closed.then_some(()).ok_or_else(|| Error::custom(NotOpen))
+        }
+        .boxed()
+    })
+    .await;
+    match written {
+        Err(error) if error.get_custom::<NotOpen>().is_some() => Ok(false),
+        written => written.map(|()| true),
+    }
+}
+
+struct NotOpen;
+
 async fn record(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -385,8 +427,9 @@ async fn record(
             },
             resulting,
         };
-        match db.collection::<Entry>(CHANGES).insert_one(&entry).await {
-            Ok(_) => Ok((StatusCode::CREATED, Json(entry.change))),
+        match append(db, scope, &entry).await {
+            Ok(false) => Err(CONFLICT),
+            Ok(true) => Ok((StatusCode::CREATED, Json(entry.change))),
             Err(error) if duplicate(&error) => replay(db, scope, &id, &entry.change.command)
                 .await?
                 .map(|entry| (StatusCode::OK, Json(entry)))

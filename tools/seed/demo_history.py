@@ -23,7 +23,10 @@ TEXTS = {
                  "Floor space C"),
         "spare_version": "Hardened shaft, same fit", "machine_version": "Stronger mounting plate",
         "retrofit": "Service visit: second drive belt fitted", "inspection": "Annual inspection, no findings",
-        "drive_replaced": "Drive bearing noise; drive replaced", "transfer": "Transfer", "down_payment": "Down payment",
+        "drive_replaced": "Drive bearing noise; drive replaced",
+        "cases": (("Drive is noisy at full speed", "Kim Example, maintenance", "Lars Lager"),
+                  ("Conveyor belt stops after ten minutes", "Kim Example, maintenance", "Lars Lager"),
+                  ("Please check the settings after moving the machine", None, None)), "transfer": "Transfer", "down_payment": "Down payment",
         "dispute": "Price per piece differs from the order; credit note requested",
         "approve": "Checked against the goods receipt", "count": "Counted on the shelf: two pieces damaged",
         "drawing": "Assembly drawing", "drawing_note": "Synthetic demo drawing, not to scale",
@@ -47,7 +50,10 @@ TEXTS = {
         "spare_version": "Gehärtete Welle, gleiche Passung", "machine_version": "Verstärkte Montageplatte",
         "retrofit": "Serviceeinsatz: zweiter Antriebsriemen eingebaut",
         "inspection": "Jährliche Inspektion ohne Befund",
-        "drive_replaced": "Lagergeräusch am Antrieb; Antrieb getauscht", "transfer": "Überweisung",
+        "drive_replaced": "Lagergeräusch am Antrieb; Antrieb getauscht",
+        "cases": (("Antrieb wird bei voller Drehzahl laut", "Kim Beispiel, Instandhaltung", "Lars Lager"),
+                  ("Förderband bleibt nach zehn Minuten stehen", "Kim Beispiel, Instandhaltung", "Lars Lager"),
+                  ("Bitte Einstellungen nach dem Umzug der Maschine prüfen", None, None)), "transfer": "Überweisung",
         "down_payment": "Anzahlung", "dispute": "Stückpreis weicht von der Bestellung ab; Gutschrift angefordert",
         "approve": "Gegen den Wareneingang geprüft", "count": "Inventur am Regal: zwei Teile beschädigt",
         "drawing": "Zusammenbauzeichnung", "drawing_note": "Synthetische Demo-Zeichnung, nicht maßstäblich",
@@ -107,6 +113,10 @@ PROJECTS = {
 # Rising and falling purchase prices, relative to the article's price, for successive orders.
 PRICE_STEPS = ([Decimal("0.91"), Decimal("0.95"), Decimal("1"), Decimal("1.06")],
                [Decimal("1.09"), Decimal("1.04"), Decimal("1"), Decimal("0.94")])
+# When those orders were placed, days ago, and how long each took to arrive.
+PRICE_DAYS = ((290, 9), (201, 12), (112, 18), (25, 11))
+# Bought long ago and never needed since: days ago and pieces.
+SLOW_MOVERS = ((620, 24), (480, 10), (395, 36))
 SALES_PRICE_CHANGES = (Decimal("1.04"), Decimal("1.035"), Decimal("0.97"), Decimal("1.05"), Decimal("1.02"))
 
 
@@ -340,6 +350,13 @@ def plan(data, stock):
         "cable": result["bom_cable"],
     }
     result["bom_families"] = families
+    # Parts nothing else in the story needs: the slow movers.
+    named = {sku for value in result.values() for sku in (value if isinstance(value, list) else [value])
+             if isinstance(sku, str)}
+    idle = [sku for sku in parts[22:] if sku not in stock and sku not in named and sku not in families.values()]
+    if len(idle) < len(SLOW_MOVERS):
+        raise HistoryError("the profile has too few parts for the slow movers")
+    result["slow_movers"] = idle[-len(SLOW_MOVERS):]
     # Enough stock for the orders, some for the bins and the versions, little below the minimum.
     extra = {sku: 30 for sku in result["order_spares"]}
     extra.update({sku: 400 for sku in result["order_parts"]})
@@ -457,10 +474,11 @@ class History:
         self.count("purchase_orders")
         return order
 
-    def issue(self, order, key):
+    def issue(self, order, key, days_ago=0):
         _, issued = self.procurement.call(
             "POST", f"/v1/procurement/order-purchase-orders/{order['purchase_order_id']}/issue",
-            {"command_id": self.uuid("issue", key), "expected_revision": order["revision"]})
+            {"command_id": self.uuid("issue", key), "expected_revision": order["revision"],
+             **({"issued_on": self.day(-days_ago)} if days_ago else {})})
         return issued
 
     def confirm(self, order, key, days):
@@ -472,7 +490,7 @@ class History:
         self.count("purchase_orders_confirmed")
         return confirmed
 
-    def receive(self, order, key, quantities=None):
+    def receive(self, order, key, quantities=None, days_ago=0):
         """Book goods against an issued order once Inventory knows it; all of every line by default."""
         path = f"/v1/inventory/purchase-orders/{order['purchase_order_id']}/receipts"
         eventually(lambda: self.inventory.call("GET", path, expect=(200, 404))[0] == 200,
@@ -480,7 +498,8 @@ class History:
         lines = [{"line_id": line["line_id"],
                   "quantity": each((quantities or {}).get(line["sku"], line["quantity"]["value"]))}
                  for line in order["lines"]]
-        self.inventory.call("POST", path, {"command_id": self.uuid("receipt", key), "lines": lines},
+        self.inventory.call("POST", path, {"command_id": self.uuid("receipt", key), "lines": lines,
+                                           **({"received_on": self.day(-days_ago)} if days_ago else {})},
                             expect=(201,))
         self.count("goods_receipts")
         if quantities is None:
@@ -489,8 +508,8 @@ class History:
             self.count("goods_receipts_partial")
 
     def price_history(self, roles):
-        """Four purchases of each article in turn, some prices rising and some falling. The last
-        purchase of the versioned article already orders its new version."""
+        """Four purchases of each article over the past months, some prices rising and some falling, one
+        delivery later than confirmed. The last purchase of the versioned article already orders its new version."""
         by_supplier = {}
         for sku in roles["price_parts"]:
             by_supplier.setdefault(self.articles[sku]["preferred_supplier"]["supplier"], []).append(sku)
@@ -507,15 +526,27 @@ class History:
                     last[sku] = price
                     lines.append({"sku": sku, "quantity": each(10 + 5 * step), "unit_price": price})
                 key = f"price-{step}-{supplier}"
-                orders.append((key, self.issue(self.stated_order(key, supplier, lines), key)))
-            for key, order in orders:
-                self.receive(order, key)
+                ordered, took = PRICE_DAYS[step]
+                order = self.issue(self.stated_order(key, supplier, lines), key, ordered)
+                self.confirm(order, key, 12 - ordered)
+                orders.append((key, order))
+            for index, (key, order) in enumerate(orders):
+                self.receive(order, key, days_ago=ordered - took - index % 3)
         self.last_purchases = [order for _, order in orders]
         # Fully received stock purchases, the latest first: what suppliers invoice.
         self.invoiceable = [order for order in reversed(self.received)]
         for sku, price in last.items():
             self.set_commercial(sku, purchase_price=price)
         self.count("price_history_articles", len(last))
+
+    def slow_movers(self, roles):
+        for sku, (days_ago, pieces) in zip(roles["slow_movers"], SLOW_MOVERS):
+            key = f"slow-{sku}"
+            supplier = self.articles[sku]["preferred_supplier"]["supplier"]
+            order = self.issue(self.stated_order(key, supplier, [{"sku": sku, "quantity": each(pieces)}]),
+                               key, days_ago)
+            self.receive(order, key, days_ago=days_ago - 14)
+            self.count("slow_movers")
 
     def purchase_states(self, roles):
         """Stock purchases in each open state: draft, unconfirmed, confirmed, overdue, partly received."""
@@ -637,7 +668,7 @@ class History:
             return status == 200 and goods <= {part["sku"] for part in body["parts"]}
         eventually(known, f"stock reserved for order {order['id']}")
 
-    def buy_for(self, order, key, issue=True):
+    def buy_for(self, order, key, issue=True, days_ago=0):
         _, created = self.procurement.call("POST", f"/v1/procurement/sales-orders/{order['id']}/purchase-orders",
                                            {"command_id": self.uuid("order-purchase", key)}, expect=(201,))
         if created["unresolved"]:
@@ -645,12 +676,12 @@ class History:
         self.count("purchase_orders", len(created["purchase_orders"]))
         if not issue:
             return created["purchase_orders"]
-        return [self.issue(draft, f"{key}-{index}") for index, draft in enumerate(created["purchase_orders"])]
+        return [self.issue(draft, f"{key}-{index}", days_ago) for index, draft in enumerate(created["purchase_orders"])]
 
     def shippable(self, order_id):
         return self.inventory.call("GET", f"/v1/inventory/sales-orders/{order_id}/shipments")[1]
 
-    def ship(self, order, key, skus, serials=None, units=None):
+    def ship(self, order, key, skus, serials=None, units=None, days_ago=0):
         """Ship all of the named articles once they are ready; serial numbers for serial-numbered lines."""
         by_sku = {line["sku"]: line["id"] for line in order["lines"]}
         wanted = {by_sku[sku]: quantity for sku, quantity in skus.items()}
@@ -670,7 +701,9 @@ class History:
             lines.append(line)
         shipment_id = self.uuid("shipment", key)
         _, shipment = self.inventory.call("POST", f"/v1/inventory/sales-orders/{order['id']}/shipments",
-                                          {"command_id": shipment_id, "lines": lines}, expect=(201,))
+                                          {"command_id": shipment_id, "lines": lines,
+                                           **({"shipped_on": self.day(-days_ago)} if days_ago else {})},
+                                          expect=(201,))
         self.count("shipments")
         self.count("delivered_units", sum(len(numbers) for numbers in [*(serials or {}).values(),
                                                                        *(units or {}).values()]))
@@ -742,7 +775,9 @@ class History:
             created[key] = self.order(key, customer, body, days)
         for order in created.values():
             self.availability(order)
-        bought = {key: self.buy_for(created[key], key)
+        # Two orders delivered months ago: their machines have a life to look back on.
+        delivered = {"paid": 150, "partly-paid": 240}
+        bought = {key: self.buy_for(created[key], key, days_ago=delivered.get(key, -40) + 40)
                   for key in ("waiting", "at-risk", "overdue-supply", "received", "partly-shipped", "paid",
                               "partly-paid", "billed-in-part")}
         self.blocked(created["blocked"], "blocked")
@@ -752,19 +787,21 @@ class History:
             self.confirm(bought[key][0], key, 14)
         for key in ("received", "paid", "partly-paid"):
             for index, order in enumerate(bought[key]):
-                self.receive(order, f"{key}-{index}")
+                self.receive(order, f"{key}-{index}", days_ago=delivered.get(key, -5) + 5)
 
         year = self.today.year
         serial = lambda n: f"PS-{year}-{n:04d}"
         self.ship(created["partly-shipped"], "partly-shipped", {sp[1]: 4, pt[0]: 50})
         self.ship(created["shipped"], "shipped", {sp[2]: 3, pt[1]: 20})
-        paid = self.ship(created["paid"], "paid", {m[0]: 1, sp[0]: 2}, {m[0]: [serial(1)]})
+        paid = self.ship(created["paid"], "paid", {m[0]: 1, sp[0]: 2}, {m[0]: [serial(1)]},
+                         days_ago=delivered["paid"])
         # Each of these two machines has a numbered drive cabinet with a numbered drive inside.
         machine = self.article(m[4])["current_version"]["id"]
         units = [{"serial_number": serial(n), "version_id": machine,
                   "components": [self.part(sp[3], f"DC-{year}-{n:04d}", [self.part(sp[4], f"DR-{year}-{n:04d}")])]}
                  for n in (2, 3)]
-        partly = self.ship(created["partly-paid"], "partly-paid", {m[4]: 2, pt[2]: 100}, units={m[4]: units})
+        partly = self.ship(created["partly-paid"], "partly-paid", {m[4]: 2, pt[2]: 100}, units={m[4]: units},
+                           days_ago=delivered["partly-paid"])
         first = self.ship(created["billed-in-part"], "billed-in-part", {sp[5]: 6})
         abroad = self.ship(created["invoiced"], "invoiced", {sp[2]: 2, pt[3]: 30})
 
@@ -789,6 +826,8 @@ class History:
         self.sales.call("POST", f"/v1/sales/orders/{created['paid']['id']}/service-lines/{service['id']}/done", {})
         self.retrofit(serial(1), sp[0])
         self.service(serial(2), sp[3], sp[4])
+        self.service_case(serial(2), 1, due=2, state="in_work")
+        self.service_case(serial(3), 2, due=9)
         return created
 
     def open_work(self, roles):
@@ -819,16 +858,33 @@ class History:
             self.count("purchase_orders", len(created["purchase_orders"]))
         self.count("orders_blocked")
 
-    def retrofit(self, serial_number, sku):
-        _, table = self.inventory.call("POST", "/v1/assistant/tools/delivered_instances",
-                                       {"serial_number": serial_number})
-        if len(table["rows"]) != 1:
+    def delivered(self, serial_number):
+        """The path of a delivered unit's record."""
+        _, found = self.inventory.call("GET", f"/v1/inventory/instances?{urlencode({'serial_number': serial_number})}")
+        if len(found["items"]) != 1:
             raise HistoryError(f"delivered unit {serial_number} not found")
-        instance = table["rows"][0]["instance_id"]
-        self.inventory.call("POST", f"/v1/inventory/instances/{instance}/changes", {
+        return found["items"][0]["instance_id"]
+
+    def retrofit(self, serial_number, sku):
+        self.inventory.call("POST", f"/v1/inventory/instances/{self.delivered(serial_number)}/changes", {
             "command_id": self.uuid("service", serial_number), "expected_revision": 0, "kind": "retrofit",
+            "performed_on": self.day(-61),
             "reason": self.text["retrofit"], "installed": [self.part(sku)]}, expect=(201,))
         self.count("service_entries")
+
+    def service_case(self, serial_number, index, due, state="open"):
+        """A service case of a delivered machine: what is wrong, who looks after it and until when."""
+        problem, contact, assignee = self.text["cases"][index]
+        facts = {"problem": problem, "due_on": self.day(due), **({"contact": contact} if contact else {}),
+                 **({"assignee": assignee} if assignee else {})}
+        _, case = self.inventory.call("POST", "/v1/inventory/service-cases", {
+            "id": self.uuid("service-case", f"{serial_number}-{index}"),
+            "instance_id": self.delivered(serial_number), **facts}, expect=(201,))
+        if state != "open":
+            _, case = self.inventory.call("PUT", f"/v1/inventory/service-cases/{case['id']}", {
+                "expected_revision": case["revision"], "state": state, **facts})
+        self.count("service_cases")
+        return case
 
     def part(self, sku, serial_number=None, inside=()):
         article = self.article(sku)
@@ -840,21 +896,21 @@ class History:
         return part
 
     def service(self, serial_number, cabinet_sku, drive_sku):
-        """An inspection, then the drive inside the cabinet is replaced by one with a new number."""
-        _, table = self.inventory.call("POST", "/v1/assistant/tools/delivered_instances",
-                                       {"serial_number": serial_number})
-        changes = f"/v1/inventory/instances/{table['rows'][0]['instance_id']}/changes"
+        """An inspection, then a service case: the drive inside the cabinet is replaced by one with a new
+        number, which closes the case."""
+        changes = f"/v1/inventory/instances/{self.delivered(serial_number)}/changes"
         year = self.today.year
         number = serial_number.rsplit("-", 1)[1]
         cabinet = self.part(cabinet_sku, f"DC-{year}-{number}")
         self.inventory.call("POST", changes, {
             "command_id": self.uuid("service", f"{serial_number}-inspection"), "expected_revision": 0,
-            "kind": "inspection", "performed_on": self.day(0), "reason": self.text["inspection"]},
+            "kind": "inspection", "performed_on": self.day(-96), "reason": self.text["inspection"]},
             expect=(201,))
+        case = self.service_case(serial_number, 0, due=0)
         fresh = {**cabinet, "components": [self.part(drive_sku, f"DR-{year}-9{number[1:]}")]}
         self.inventory.call("POST", changes, {
             "command_id": self.uuid("service", f"{serial_number}-drive"), "expected_revision": 1,
-            "kind": "part_replaced", "performed_on": self.day(0),
+            "kind": "part_replaced", "performed_on": self.day(-34), "case_id": case["id"],
             "reason": self.text["drive_replaced"], "removed": [cabinet], "installed": [fresh]},
             expect=(201,))
         self.count("service_entries", 2)
@@ -1009,6 +1065,7 @@ class History:
             self.counts["structure_error"] = str(error)[:300]
         self.bins(placed)
         self.price_history(roles)
+        self.slow_movers(roles)
         self.purchase_states(roles)
         orders = self.sales_history(roles)
         # The bills of materials come after the past orders: those bought their machine as a whole,

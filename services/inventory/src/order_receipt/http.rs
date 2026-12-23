@@ -8,7 +8,7 @@ use super::{
 use crate::{
     preview,
     query::{Inventory, authorize, authorize_named},
-    values::{count_unit, counted},
+    values::{count_unit, counted, past_day},
 };
 use axum::{
     Json, Router,
@@ -205,6 +205,9 @@ struct ReceiveLine {
 #[serde(deny_unknown_fields)]
 struct Receive {
     command_id: String,
+    /// The day the goods arrived, when they are booked later.
+    #[serde(default)]
+    received_on: Option<String>,
     lines: Vec<ReceiveLine>,
 }
 
@@ -272,6 +275,12 @@ async fn receive_checked(
         purchase_order_id,
         receipt_id: id(&request.command_id).map_err(refuse)?,
         lines: request.lines().map_err(refuse)?,
+        received_on: request
+            .received_on
+            .as_deref()
+            .map(past_day)
+            .transpose()
+            .map_err(refuse)?,
         verified: Default::default(),
         initial: Default::default(),
         actor_name,

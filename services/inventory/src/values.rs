@@ -124,9 +124,40 @@ impl StockQuantity for Quantity {
     }
 }
 
+/// The day something happened that is booked later: a canonical date, today (UTC) at the latest.
+pub(crate) fn past_day(value: &str) -> Result<time::Date, axum::http::StatusCode> {
+    time::Date::parse(value, &time::format_description::well_known::Iso8601::DATE)
+        .ok()
+        .filter(|day| day.to_string() == value && *day <= time::OffsetDateTime::now_utc().date())
+        .ok_or(axum::http::StatusCode::BAD_REQUEST)
+}
+
+/// The time a movement is kept with: now, or noon (UTC) of the earlier day it happened.
+pub(crate) fn happened_at(day: Option<time::Date>) -> mongodb::bson::DateTime {
+    match day {
+        Some(day) if day < time::OffsetDateTime::now_utc().date() => {
+            let noon = day.midnight().assume_utc() + time::Duration::hours(12);
+            mongodb::bson::DateTime::from_millis(noon.unix_timestamp() * 1000)
+        }
+        _ => mongodb::bson::DateTime::now(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movement_booked_later_keeps_its_day() {
+        let day = past_day("2026-02-28").unwrap();
+        assert_eq!(
+            happened_at(Some(day)).try_to_rfc3339_string().unwrap(),
+            "2026-02-28T12:00:00Z"
+        );
+        for invalid in ["2026-02-30", "28.02.2026", "9000-01-01"] {
+            assert!(past_day(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn count_unit_is_configured_and_validated() {

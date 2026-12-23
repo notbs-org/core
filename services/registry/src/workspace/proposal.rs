@@ -540,6 +540,13 @@ fn mail_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)> {
         .as_str()
         .and_then(|id| Uuid::try_parse(id).ok())?;
     let (kind, number) = match command.kind {
+        // The mail belongs to the product, so it shows in its life story.
+        Kind::ServiceCase => {
+            let unit = created["instance_id"]
+                .as_str()
+                .and_then(|id| Uuid::try_parse(id).ok())?;
+            return Some((mail, json!({ "kind": "delivered-unit", "id": unit })));
+        }
         Kind::SalesQuotation => ("sales-quotation", "quotation_number"),
         Kind::SalesOrderFromQuotation => ("sales-order", "order_number"),
         _ => return None,

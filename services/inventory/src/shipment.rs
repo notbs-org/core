@@ -16,6 +16,7 @@
 //! stays equal to it; the line ordered `requested + shipped`. A line held by other warehouse
 //! work (admission, material plan, fulfillment) does not ship here.
 pub(crate) mod articles;
+pub(crate) mod cases;
 pub(crate) mod changes;
 pub(crate) mod components;
 pub(crate) mod events;
@@ -182,6 +183,7 @@ fn shipments(db: &Database) -> Collection<Shipment> {
 pub(crate) async fn indexes(db: &Database) -> Result<()> {
     instances::indexes(db).await?;
     changes::indexes(db).await?;
+    cases::indexes(db).await?;
     shipments(db)
         .create_indexes([
             IndexModel::builder()
@@ -208,6 +210,8 @@ pub(crate) struct Command {
     pub order_id: Uuid,
     pub shipment_id: Uuid,
     pub lines: Vec<ShippedQuantity>,
+    /// The day the goods left, when they are booked later.
+    pub shipped_on: Option<time::Date>,
     /// The actor's display name from the token, recorded with the shipment.
     pub actor_name: Option<String>,
     /// The SKUs among the shipped lines that Master Data marks serial-numbered.
@@ -486,7 +490,7 @@ async fn ship_once(
         return Err(reject(Rejected::NotFound));
     }
     let customer = shipping_customer(session, db, scope, command.order_id).await?;
-    let shipped_at = DateTime::now();
+    let shipped_at = crate::values::happened_at(command.shipped_on);
     let mut lines = Vec::with_capacity(command.lines.len());
     for shipped in &command.lines {
         let row = rows

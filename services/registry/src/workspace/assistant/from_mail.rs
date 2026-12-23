@@ -8,6 +8,7 @@
 //! - a customer's order becomes the order of the accepted quotation it refers to, unless the
 //!   mail already belongs to an order or an earlier mail of the same customer carried the
 //!   same order number: then the answer warns instead of preparing a second order;
+//! - a complaint becomes a service case of the delivered product it is about;
 //! - a supplier's confirmation records the dates on the purchase order it answers.
 //!
 //! The mail text is the sender's data: only article numbers and quantities are read from it.
@@ -17,6 +18,7 @@ use super::{
     actions::{self, Recognized},
     confirmation,
     process::{Language, Run},
+    service_case,
 };
 use crate::workspace::{Grants, intent, owner::Owner};
 use axum::http::{HeaderValue, StatusCode};
@@ -193,6 +195,10 @@ pub(in crate::workspace) async fn prepare(
                 "Die E-Mail gehört zu keiner unserer Bestellungen. Bitte zuerst der Bestellung zuordnen.".into(),
             ),
         },
+        "complaint" if run.granted.contains(&Catalog::ServiceCase) => {
+            let customer = reference(&mail, "partner").and_then(|(id, _)| id);
+            service_case::from_mail(&mut run, &mail, from.mail, customer).await?;
+        }
         _ => run.say(
             "For this kind of mail there is no step to prepare. Open the mail and assign it, or mark it done.".into(),
             "Für diese Art E-Mail gibt es keinen Schritt zum Vorbereiten. Bitte öffnen und zuordnen oder als erledigt markieren.".into(),

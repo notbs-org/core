@@ -52,7 +52,7 @@ def check(profile, summary):
     assert summary.get("images") == 0 and "images_error" not in summary, summary
     for key, least in (("sales_orders", 12), ("quotations", 18), ("purchase_orders", 20), ("goods_receipts", 12),
                        ("shipments", 6), ("delivered_units", 3), ("invoices", 4), ("payments", 2),
-                       ("service_entries", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),
+                       ("service_entries", 3), ("service_cases", 3), ("slow_movers", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),
                        ("price_history_articles", 6), ("supplier_invoices", 6), ("export_runs", 2),
                        ("stock_corrections", 1), ("classes", 3), ("classified_articles", 12),
                        ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 23),
@@ -97,6 +97,14 @@ def check(profile, summary):
     packed = [line["packed"]["quantity"] for order in read(PROCUREMENT, "/v1/procurement/reorder-proposal")["purchase_orders"]
               for line in order["lines"] if line.get("packed")]
     assert {"value": "2", "unit": "CASE"} in packed, packed
+    # Purchases, deliveries and service work spread over the past months.
+    cases = read(INVENTORY, "/v1/inventory/service-cases")["items"]
+    assert sorted(case["state"] for case in cases) == ["done", "in_work", "open"], cases
+    machines = read(INVENTORY, "/v1/inventory/instances")["items"]
+    assert sorted(machine["open_cases"] for machine in machines) == [0, 1, 1], machines
+    assert len({machine["shipped_at"][:10] for machine in machines}) == 2, machines
+    idle = read(INVENTORY, "/v1/inventory/stock/ages?sort=slowest&limit=3")["rows"]
+    assert all(row["days_without_issue"] > 365 for row in idle), idle
     requests = read(INVENTORY, "/v1/inventory/kanban/requests")["rows"]
     assert sorted(row["status"] for row in requests) == ["completed", "outstanding", "outstanding"], requests
     # The order board suggests a next step of each kind the data allows without back-dating.

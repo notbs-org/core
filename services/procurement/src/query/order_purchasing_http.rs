@@ -598,6 +598,9 @@ struct Issue {
     #[serde(with = "canonical_id")]
     command_id: Uuid,
     expected_revision: i32,
+    /// The day it was ordered, for example by phone, when it is recorded later.
+    #[serde(default)]
+    issued_on: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -689,6 +692,15 @@ enum Kind {
     Cancel,
 }
 
+/// A canonical day, today (UTC) at the latest.
+fn past_day(value: &str) -> Result<Date, StatusCode> {
+    value
+        .parse::<Date>()
+        .ok()
+        .filter(|day| day.to_string() == value && *day <= today())
+        .ok_or(StatusCode::BAD_REQUEST)
+}
+
 async fn change(
     api: Api,
     path: String,
@@ -723,11 +735,11 @@ async fn change(
         }
         Kind::Issue => {
             let command: Issue = body(&api, request).await?;
-            let printed = Printed::default();
+            let issued_on = command.issued_on.as_deref().map(past_day).transpose()?;
             (
                 command.command_id,
                 command.expected_revision,
-                Change::Issue(printed),
+                Change::Issue(Printed::default(), issued_on),
             )
         }
         Kind::Confirm => {
@@ -747,7 +759,9 @@ async fn change(
     let deadline = Instant::now() + SAVE_TIMEOUT;
     bounded(&api.operations.clone(), deadline, async move {
         let change = match change {
-            Change::Issue(_) => Change::Issue(printed(&api, &bearer, scope, order).await?),
+            Change::Issue(_, issued_on) => {
+                Change::Issue(printed(&api, &bearer, scope, order).await?, issued_on)
+            }
             change => change,
         };
         let order = api
@@ -874,6 +888,14 @@ mod tests {
         assert!(valid_reason("Customer withdrew the order"));
         for invalid in ["", " padded", "line\nbreak", &"x".repeat(MAX_REASON + 1)] {
             assert!(!valid_reason(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn an_order_is_recorded_for_today_or_an_earlier_day() {
+        assert!(past_day("2024-02-29").is_ok());
+        for invalid in ["2024-02-30", "29.02.2024", "9000-01-01"] {
+            assert!(past_day(invalid).is_err(), "{invalid}");
         }
     }
 

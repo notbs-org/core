@@ -283,10 +283,24 @@ pub(crate) fn assembly(
     lead_time_days: u16,
     components: &[(&str, Option<&str>, &LineDate)],
 ) -> Result<Source, Undated> {
+    // Of several parts on the same day, one whose purchase order is late explains the most.
+    let late = |index: usize| {
+        components[index].2.sources.iter().any(|source| {
+            matches!(
+                source,
+                Source::PurchaseOrder {
+                    was_due: Some(_),
+                    ..
+                }
+            )
+        })
+    };
     let mut latest: Option<(Date, usize)> = None;
     for (index, (_, _, line)) in components.iter().enumerate() {
         let date = line.date.ok_or(Undated::Component)?;
-        if latest.is_none_or(|(day, _)| date > day) {
+        if latest
+            .is_none_or(|(day, other)| date > day || date == day && late(index) && !late(other))
+        {
             latest = Some((date, index));
         }
     }

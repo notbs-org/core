@@ -30,7 +30,7 @@ const BODY_LIMIT: usize = 64 * 1024;
 const DB_TIME: Duration = Duration::from_secs(8);
 
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
-    super::instances::routes(super::changes::routes(router)).route(
+    super::cases::routes(super::instances::routes(super::changes::routes(router))).route(
         "/v1/inventory/sales-orders/{order_id}/shipments",
         get(read_order)
             .post(ship)
@@ -220,6 +220,9 @@ struct Assigned {
 #[serde(deny_unknown_fields)]
 struct Ship {
     command_id: String,
+    /// The day the goods left, when they are booked later.
+    #[serde(default)]
+    shipped_on: Option<String>,
     lines: Vec<ShipLine>,
 }
 
@@ -304,6 +307,11 @@ async fn ship(
         order_id,
         shipment_id: id(&request.command_id)?,
         lines,
+        shipped_on: request
+            .shipped_on
+            .as_deref()
+            .map(crate::values::past_day)
+            .transpose()?,
         actor_name,
         serial_numbered,
     };

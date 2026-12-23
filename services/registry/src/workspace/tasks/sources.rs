@@ -135,6 +135,12 @@ pub(super) const ASSEMBLY: Kind = Kind {
     act: "manufacturing.assembly-order.complete",
     text: "Assemble {article} for order {order} ({assembly_order})",
 };
+pub(super) const SERVICE_CASE: Kind = Kind {
+    id: "service-case",
+    area: "warehouse",
+    act: "inventory.instance.change",
+    text: "Service case {case} for {unit}: {problem}",
+};
 pub(super) const PROPOSAL: Kind = Kind {
     id: "assistant-proposal",
     area: super::arrange::PERSONAL,
@@ -185,6 +191,7 @@ pub(super) const KINDS: &[&Kind] = &[
     &CONFIRMATION_MAIL,
     &REORDER,
     &ASSEMBLY,
+    &SERVICE_CASE,
     &PROPOSAL,
 ];
 
@@ -271,6 +278,12 @@ pub(super) const SOURCES: &[Source] = &[
         owner: Owner::Manufacturing,
         read: "manufacturing.assembly-order.read",
         kinds: &[&ASSEMBLY],
+    },
+    Source {
+        name: "service-cases",
+        owner: Owner::Inventory,
+        read: "inventory.instance.read",
+        kinds: &[&SERVICE_CASE],
     },
 ];
 
@@ -897,6 +910,46 @@ pub(super) fn assemblies(items: &[Value], now: &Now) -> Vec<Open> {
         .collect()
 }
 
+/// Service cases that are not done: due today or late ones are pressing.
+pub(super) fn service_cases(items: &[Value], now: &Now) -> Vec<Open> {
+    items
+        .iter()
+        .filter_map(|case| {
+            let due = date(text(case, "/due_on"));
+            let late = due.as_ref().is_some_and(|due| *due <= now.today);
+            let unit = id(case, "/instance_id")?;
+            let serial = text(case, "/serial_number");
+            Some(
+                Draft {
+                    kind: &SERVICE_CASE,
+                    record: RecordRef::new(
+                        "service-case",
+                        id(case, "/id")?,
+                        text(case, "/number").as_deref(),
+                    ),
+                    area: None,
+                    params: vec![
+                        ("case", text(case, "/number").unwrap_or_default()),
+                        ("unit", serial.clone().unwrap_or_default()),
+                        ("problem", text(case, "/problem").unwrap_or_default()),
+                        ("assignee", text(case, "/assignee").unwrap_or_default()),
+                    ],
+                    detail: None,
+                    refs: vec![RecordRef::new("delivered-unit", unit, serial.as_deref())],
+                    due,
+                    severity: if late {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    },
+                    since: text(case, "/created_at"),
+                }
+                .open(now),
+            )
+        })
+        .collect()
+}
+
 /// Supplier invoices waiting for a decision (matched, exception) or approved and overdue.
 pub(super) fn supplier_invoices(items: &[Value], now: &Now) -> Vec<Open> {
     items
@@ -1356,6 +1409,26 @@ pub(super) async fn read_source(
             Ok(Found {
                 open: assemblies(items, now),
                 complete,
+                partial: false,
+                events: Vec::new(),
+            })
+        }
+        "service-cases" => {
+            let page = read(
+                o,
+                source.owner,
+                "/v1/inventory/service-cases?state=open",
+                s,
+                b,
+            )
+            .await?;
+            let items = page
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or(Failed::Unavailable)?;
+            Ok(Found {
+                open: service_cases(items, now),
+                complete: page.get("next_after").is_none_or(Value::is_null),
                 partial: false,
                 events: Vec::new(),
             })

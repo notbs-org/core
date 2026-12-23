@@ -9,6 +9,7 @@ use super::{
     delivery, mail, offer,
     process::{Language, Run, chosen, de_date, part, quantity, text},
     register::{self, Attached, Like, Role},
+    service_case::{self, Reported},
     stock,
     tagging::{self, Subject},
     tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
@@ -70,6 +71,8 @@ pub(in crate::workspace) enum Kind {
     RecordTagging,
     /// Change the address of the company's own letterhead.
     CompanyProfile,
+    /// Open a service case for a delivered product.
+    ServiceCase,
 }
 
 impl Kind {
@@ -82,7 +85,7 @@ impl Kind {
     }
 
     /// The commands a model may propose.
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::SalesQuotation,
         Self::SalesOrderFromQuotation,
         Self::PurchaseOrderDrafts,
@@ -91,6 +94,7 @@ impl Kind {
         Self::QuotationMail,
         Self::InvoiceMail,
         Self::PurchaseOrderMail,
+        Self::ServiceCase,
     ];
 
     pub(super) const fn catalog(self) -> Catalog {
@@ -117,6 +121,7 @@ impl Kind {
             Self::PartnerRegistration => Catalog::PartnerRegistration,
             Self::RecordTagging => Catalog::RecordTagging,
             Self::CompanyProfile => Catalog::CompanyProfile,
+            Self::ServiceCase => Catalog::ServiceCase,
         }
     }
 
@@ -131,9 +136,11 @@ impl Kind {
             | Self::PurchaseOrderDrafts
             | Self::ReorderPurchaseOrders
             | Self::StockPurchaseOrder => Owner::Procurement,
-            Self::GoodsReceipt | Self::Shipment | Self::StockCorrection | Self::StockImport => {
-                Owner::Inventory
-            }
+            Self::GoodsReceipt
+            | Self::Shipment
+            | Self::StockCorrection
+            | Self::StockImport
+            | Self::ServiceCase => Owner::Inventory,
             Self::MasterDataImport
             | Self::ArticleRegistration
             | Self::PartnerRegistration
@@ -163,7 +170,7 @@ impl Kind {
             | Self::PartnerRegistration
             | Self::RecordTagging
             | Self::CompanyProfile => &[Owner::MasterData],
-            Self::StockCorrection => &[Owner::MasterData, Owner::Inventory],
+            Self::StockCorrection | Self::ServiceCase => &[Owner::MasterData, Owner::Inventory],
             Self::StockImport => &[Owner::Inventory],
             Self::OrderRemainderCancellation => &[Owner::Sales],
             Self::OrderDeliveryDate => &[Owner::Sales, Owner::Procurement],
@@ -191,6 +198,7 @@ impl Kind {
             Self::QuotationMail => "propose_quotation_mail",
             Self::InvoiceMail => "propose_invoice_mail",
             Self::PurchaseOrderMail => "propose_purchase_order_mail",
+            Self::ServiceCase => "propose_service_case",
             Self::AddUser
             | Self::SetUserRoles
             | Self::SupplierConfirmation
@@ -230,6 +238,7 @@ impl Kind {
             Self::PurchaseOrderMail => {
                 r#"propose_purchase_order_mail {"purchase_order_number": text}: send an issued purchase order with its PDF to the supplier's contact mail address (PO-00000007, or just 7)."#
             }
+            Self::ServiceCase => service_case::DESCRIPTION,
             Self::QuotationMail => {
                 r#"propose_quotation_mail {"quotation_number": text}: send an issued quotation with its PDF to the customer's contact mail address (SQ-00000012, or just 12)."#
             }
@@ -299,6 +308,7 @@ impl Kind {
                 "Kunden oder Lieferanten anlegen",
             ),
             Self::RecordTagging => ("tag records", "Datensätze taggen"),
+            Self::ServiceCase => ("open service cases", "Servicefälle anlegen"),
             Self::CompanyProfile => (
                 "edit the company profile",
                 "Änderungen am Firmenprofil machen",
@@ -422,6 +432,8 @@ pub(super) enum Command {
     },
     /// "Our address changed to Beispielweg 5, 70173 Stuttgart".
     CompanyAddress(Address),
+    /// "Servicefall PK-2026-0007: Förderband bleibt stehen".
+    ServiceCase(Reported),
 }
 
 impl Command {
@@ -449,6 +461,7 @@ impl Command {
             Self::Like(_) | Self::Inquiry(_) => Kind::SalesQuotation,
             Self::Tagging { .. } => Kind::RecordTagging,
             Self::CompanyAddress(_) => Kind::CompanyProfile,
+            Self::ServiceCase(_) => Kind::ServiceCase,
         }
     }
 }
@@ -1040,6 +1053,7 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             register::recognize(&original, &lower)
                 .or_else(|| tagging::recognize(&original, &lower))
                 .or_else(|| company::recognize(&original, &lower))
+                .or_else(|| service_case::recognize(&original, &lower))
                 .map(|(command, language)| Recognized { command, language })
         })
         .or_else(|| quotation(&original, &lower))
@@ -1079,6 +1093,11 @@ const FORMS: &[(Kind, &str, &str)] = &[
         Kind::AssemblyCompletion,
         "Montage 7 fertigmelden",
         "Complete assembly 7",
+    ),
+    (
+        Kind::ServiceCase,
+        "Servicefall PK-2026-0007: Förderband bleibt stehen",
+        "Service case PK-2026-0007: Conveyor stops",
     ),
 ];
 
@@ -1201,6 +1220,7 @@ pub(super) fn validate(
         Kind::PurchaseOrderMail => {
             Command::PurchaseOrderMail(number_of("purchase_order_number", purchase_order_number)?)
         }
+        Kind::ServiceCase => Command::ServiceCase(service_case::validate(arguments)?),
         Kind::AddUser
         | Kind::SetUserRoles
         | Kind::SupplierConfirmation
@@ -1301,6 +1321,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::Offer(attached) => offer::prepare(run, attached).await,
         Command::Tagging { role, subject, tag } => tagging::prepare(run, role, subject, tag).await,
         Command::CompanyAddress(address) => company::prepare(run, address).await,
+        Command::ServiceCase(reported) => service_case::prepare(run, reported).await,
     }
 }
 
@@ -1378,7 +1399,11 @@ async fn customer(run: &mut Run<'_>, party: Party) -> Result<Option<Value>, Stat
 }
 
 /// The partner in this role by name or code, or `None` after explaining why not.
-async fn partner(run: &mut Run<'_>, party: Party, role: &str) -> Result<Option<Value>, StatusCode> {
+pub(super) async fn partner(
+    run: &mut Run<'_>,
+    party: Party,
+    role: &str,
+) -> Result<Option<Value>, StatusCode> {
     let (english_role, german_role) = match role {
         "supplier" => ("suppliers", "Lieferanten"),
         _ => ("customers", "Kunden"),

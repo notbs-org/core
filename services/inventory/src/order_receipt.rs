@@ -1003,6 +1003,8 @@ pub(crate) struct Command {
     pub purchase_order_id: Uuid,
     pub receipt_id: Uuid,
     pub lines: Vec<ReceivedQuantity>,
+    /// The day the goods arrived, when they are booked later.
+    pub received_on: Option<time::Date>,
     verified: HashMap<Uuid, ArticleVersion>,
     /// The first release of articles whose stock predates versions, looked up beforehand.
     initial: HashMap<String, ArticleVersion>,
@@ -1137,6 +1139,7 @@ async fn receive_once(
         events::PurchaseReceiptRecorded {
             receipt_id: command.receipt_id,
             purchase_order_id: command.purchase_order_id,
+            received_on: command.received_on.map(|day| day.to_string()),
             lines: lines
                 .iter()
                 .map(|line| {
@@ -1191,7 +1194,7 @@ async fn receive_once(
         completes_order: Some(state == OrderState::Received),
         allocations,
         message_id: event.message_id,
-        recorded_at: DateTime::now(),
+        recorded_at: crate::values::happened_at(command.received_on),
         schema_version: SCHEMA_VERSION,
     };
     receipts(db)

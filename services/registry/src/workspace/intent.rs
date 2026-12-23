@@ -87,6 +87,8 @@ pub(super) enum Catalog {
     RecordTagging,
     /// Prepare a change of the company profile.
     CompanyProfile,
+    /// Prepare a service case for a delivered product.
+    ServiceCase,
     ConfirmationReview,
     SupplierConfirmation,
     AmendPurchase,
@@ -178,6 +180,12 @@ impl Catalog {
             Self::CompanyProfile => &[
                 "master-data.company-profile.write",
                 "master-data.company-profile.read",
+            ],
+            Self::ServiceCase => &[
+                "inventory.instance.change",
+                "inventory.instance.read",
+                "master-data.partner.read",
+                "master-data.article.read",
             ],
             Self::ConfirmationReview => &["documents.mail.read", "procurement.purchase-order.read"],
             Self::SupplierConfirmation => &[
@@ -271,7 +279,8 @@ impl Catalog {
             | Self::ArticleRegistration
             | Self::PartnerRegistration
             | Self::RecordTagging
-            | Self::CompanyProfile => None,
+            | Self::CompanyProfile
+            | Self::ServiceCase => None,
         }
     }
 }

@@ -640,7 +640,7 @@ paths:
         goods expected within two days), supplier invoices to check or pay, overdue customer invoices, and the caller''s
         pending assistant proposals, issued quotations the customer has not decided on, orders ready to ship and due
         within two days, mail with a supplier confirmation to apply, articles below their minimum stock (reorder
-        proposal) and open assembly orders. An item is in the caller''s area when they hold its default role or an own
+        proposal), open assembly orders and service cases. An item is in the caller''s area when they hold its default role or an own
         role with the step''s permission; administrators stand in only where nobody else is present. Sorted by severity,
         then due date. A list that could not be read, or whose owner could not read every fact behind it (the order
         board without Procurement), is named in incomplete: items may be missing there. Reads never write.
@@ -699,6 +699,7 @@ paths:
                       - sales-invoices
                       - reorder
                       - assembly-orders
+                      - service-cases
         '400':
           description: A query string or invalid scope
         '401':
@@ -2780,6 +2781,7 @@ components:
           - partner_registration
           - record_tagging
           - company_profile
+          - service_case
         status:
           enum:
           - pending

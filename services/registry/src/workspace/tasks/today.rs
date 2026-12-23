@@ -62,7 +62,8 @@ impl View {
                         | "sales-invoice-overdue"
                         | "supplier-invoice-overdue"
                         | "sales-order-ship"
-                ) || (kind == "supplier-invoice-check" && item.severity != Severity::Info)
+                ) || (matches!(kind, "supplier-invoice-check" | "service-case")
+                    && item.severity != Severity::Info)
             }
             Self::Sales => {
                 matches!(
@@ -76,6 +77,7 @@ impl View {
                         | "sales-order-confirm"
                         | "sales-invoice-overdue"
                         | "partner-duplicate"
+                        | "service-case"
                 ) || (kind == "mail-new" && item.area == "sales")
             }
             Self::Purchasing => {
@@ -93,7 +95,10 @@ impl View {
             }
             Self::Warehouse => matches!(
                 kind,
-                "goods-receipt-expected" | "sales-order-ship" | "assembly-order-complete"
+                "goods-receipt-expected"
+                    | "sales-order-ship"
+                    | "assembly-order-complete"
+                    | "service-case"
             ),
             Self::Production => kind == "assembly-order-complete",
         }
@@ -113,6 +118,8 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         "sales-order-at-risk" => 700,
         "sales-order-ship" => 650,
         "supplier-invoice-overdue" => 600,
+        // A machine that stands still at the customer.
+        "service-case" => 580,
         "goods-receipt-expected" => 550,
         "quotation-convert" => 520,
         "sales-order-confirm" => 500,

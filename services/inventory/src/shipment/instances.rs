@@ -5,7 +5,7 @@ use super::{ArticleVersion, Command, Pick, Rejected, SERIAL_NUMBERS, ShippedQuan
 use crate::query::{Inventory, authorize};
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
 };
@@ -80,6 +80,11 @@ pub(super) struct Instance {
 }
 
 impl Instance {
+    /// SKU and serial number.
+    pub(super) fn names(&self) -> (&str, &str) {
+        (&self.key.sku, &self.key.serial_number)
+    }
+
     pub(super) fn label(self) -> nabs_label::Small {
         let version = self.article_version.map(|version| version.label);
         nabs_label::Small {
@@ -204,6 +209,18 @@ pub(crate) async fn search(
     Ok(Table::new(spec, args, rows, total))
 }
 
+/// The text itself inside a regular expression.
+fn literal(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            (!c.is_alphanumeric())
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
 /// Delivered units matching the tool arguments, newest first, with the total match count.
 /// Rows omit customer and version where the delivery recorded no evidence.
 async fn find(
@@ -244,6 +261,16 @@ async fn find(
         }}});
         filter = Document::new();
     }
+    if let Some(text) = args.get("query").and_then(Value::as_str) {
+        let starts = doc! {"$regex": format!("^{}", literal(text)), "$options": "i"};
+        filter.insert(
+            "$or",
+            vec![
+                doc! {"_id.serialNumber": starts.clone()},
+                doc! {"_id.sku": starts},
+            ],
+        );
+    }
     if !installed.is_empty() {
         // Directly or inside a numbered part one level down.
         filter.insert(
@@ -255,13 +282,14 @@ async fn find(
         );
     }
     let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(25);
+    let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
     // Count and page the same matches; never limit the candidate units before
     // checking the last change, which can add or remove the searched part.
     pipeline.extend([
         doc! {"$match": filter},
         doc! {"$unset": ["latest", "components"]},
         doc! {"$facet": {
-            "units": [{"$sort": {"shippedAt": -1, "_id": 1}}, {"$limit": limit}],
+            "units": [{"$sort": {"shippedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
             "counts": [{"$count": "total"}],
         }},
         doc! {"$project": {"units": 1, "total": {"$ifNull": [{"$first": "$counts.total"}, 0]}}},
@@ -347,7 +375,13 @@ pub(super) async fn of_shipment(
 }
 
 pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
-    router.route("/v1/inventory/instances", get(lookup))
+    router
+        .route("/v1/inventory/instances", get(lookup))
+        .route("/v1/inventory/instances/{instance_id}", get(one))
+        .route(
+            "/v1/inventory/instances/{instance_id}/document-attach-check",
+            get(attach_check),
+        )
 }
 
 #[derive(Deserialize)]
@@ -363,7 +397,17 @@ struct Lookup {
     contains_version_id: Option<String>,
     #[serde(default)]
     current: Option<bool>,
+    #[serde(default)]
+    customer_id: Option<String>,
+    /// How the serial number or SKU starts.
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    offset: Option<u32>,
 }
+
+/// Far beyond what a person pages through.
+const MAX_OFFSET: u32 = 10_000;
 
 #[derive(Serialize)]
 struct Found {
@@ -371,8 +415,8 @@ struct Found {
     total: u64,
 }
 
-/// Delivered units with exactly this serial number, or containing an article or
-/// version (where-used), optionally of one SKU.
+/// All delivered units, newest first, or those of a customer, with a serial number (exact or by
+/// how it starts) or containing an article or version (where-used), optionally of one SKU.
 async fn lookup(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -385,14 +429,15 @@ async fn lookup(
         ("contains_version_id", &query.contains_version_id),
     ];
     let used = contained.iter().any(|(_, id)| id.is_some());
+    let listed = query.customer_id.is_some() || query.query.is_some() || query.offset.is_some();
     match &query.serial_number {
-        Some(number) if !used => {
+        Some(number) if !used && !listed => {
             let serial = super::serial_number(number)
                 .filter(|serial| serial == number)
                 .ok_or(StatusCode::BAD_REQUEST)?;
             args.insert("serial_number".into(), serial.into());
         }
-        None if used => {
+        None if used && !listed => {
             for (param, id) in contained {
                 if let Some(id) = id {
                     canonical(id).ok_or(StatusCode::BAD_REQUEST)?;
@@ -400,6 +445,21 @@ async fn lookup(
                 }
             }
             args.insert("current".into(), query.current.unwrap_or(false).into());
+        }
+        None if !used => {
+            if let Some(id) = &query.customer_id {
+                canonical(id).ok_or(StatusCode::BAD_REQUEST)?;
+                args.insert("customer_id".into(), id.clone().into());
+            }
+            if let Some(text) = &query.query {
+                let text = super::serial_number(text).ok_or(StatusCode::BAD_REQUEST)?;
+                args.insert("query".into(), text.into());
+            }
+            let offset = query.offset.unwrap_or(0);
+            if offset > MAX_OFFSET {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            args.insert("offset".into(), offset.into());
         }
         _ => return Err(StatusCode::BAD_REQUEST),
     }
@@ -416,10 +476,81 @@ async fn lookup(
         }
         args.insert("sku".into(), sku.into());
     }
-    let (items, total) =
-        tokio::time::timeout(Duration::from_secs(8), find(&state.db, scope, &args))
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (items, total) = bounded(described(&state.db, scope, &args)).await?;
     Ok(Json(Found { items, total }))
+}
+
+async fn bounded<T>(work: impl Future<Output = Result<T>>) -> std::result::Result<T, StatusCode> {
+    tokio::time::timeout(Duration::from_secs(8), work)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+/// The units with how many service cases are open for each.
+async fn described(
+    db: &Database,
+    scope: Scope,
+    args: &Map<String, Value>,
+) -> Result<(Vec<Map<String, Value>>, u64)> {
+    let (mut items, total) = find(db, scope, args).await?;
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|row| row["instance_id"].as_str().map(str::to_owned))
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let open = super::cases::open_per_unit(db, scope, &ids).await?;
+    for (row, id) in items.iter_mut().zip(ids) {
+        row.insert(
+            "open_cases".into(),
+            open.get(id).copied().unwrap_or(0).into(),
+        );
+    }
+    Ok((items, total))
+}
+
+/// One delivered unit by its ID, with when and by which assembly order it was built here.
+async fn one(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> std::result::Result<Json<Map<String, Value>>, StatusCode> {
+    let scope = authorize(&state.auth, &headers, READ)?;
+    canonical(&id).ok_or(StatusCode::BAD_REQUEST)?;
+    let args = Map::from_iter([("instance_id".into(), id.into())]);
+    let db = &state.db;
+    bounded(async {
+        let Some(mut unit) = described(db, scope, &args).await?.0.pop() else {
+            return Ok(None);
+        };
+        let name = |key: &str| unit[key].as_str().unwrap_or_default().to_owned();
+        if let Some((order, at)) =
+            crate::assembly::built(db, scope, &name("sku"), &name("serial_number")).await?
+        {
+            unit.insert("assembly_order_id".into(), order.into());
+            unit.insert("built_at".into(), at.into());
+        }
+        Ok(Some(unit))
+    })
+    .await?
+    .map(Json)
+    .ok_or(StatusCode::NOT_FOUND)
+}
+
+/// Whether the caller may tie documents and mail to this unit: who may record work on it.
+async fn attach_check(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> std::result::Result<StatusCode, StatusCode> {
+    let scope = authorize(&state.auth, &headers, READ)?;
+    authorize(&state.auth, &headers, "inventory.instance.change")?;
+    canonical(&id).ok_or(StatusCode::BAD_REQUEST)?;
+    let args = Map::from_iter([("instance_id".into(), id.into())]);
+    let (_, total) = bounded(find(&state.db, scope, &args)).await?;
+    if total == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }

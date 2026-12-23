@@ -153,7 +153,7 @@ SALES = {
 # Purchase orders at the wholesaler: key → ({SKU: pieces}, confirmed delivery in days from today or
 # None, {SKU: (pieces received, shelf)}). The restock came on time, the late one three days late.
 PURCHASES = {
-    "restock": ({"BUCH-1001": 4, "BUCH-1003": 3, "BUCH-1005": 4, "SW-2001": 20, "SW-2004": 3}, 1,
+    "restock": ({"BUCH-1001": 4, "BUCH-1003": 3, "BUCH-1005": 4, "SW-2001": 20, "SW-2004": 3}, -19,
                 {"BUCH-1001": (4, "VR-ROMANE"), "BUCH-1003": (3, "VR-KRIMI"), "BUCH-1005": (4, "VR-KINDER"),
                  "SW-2001": (20, "LAGER"), "SW-2004": (3, "LAGER")}),
     "late": ({"BUCH-1006": 3, "SW-2002": 2}, -3, {"BUCH-1006": (3, "VR-KINDER"), "SW-2002": (2, "LAGER")}),
@@ -161,6 +161,8 @@ PURCHASES = {
     "overdue": ({"BUCH-1004": 3}, -5, {}),
     "partly-received": ({"BUCH-1007": 4}, 1, {"BUCH-1007": (2, "LAGER")}),
 }
+# Ordered and received that many days ago; the others today.
+PURCHASED = {"restock": (23, 19), "late": (12, 0)}
 # The wholesaler invoices both received orders: the restock matches and is paid; the late one bills
 # a book dearer than ordered and waits to be checked.
 SUPPLIER_INVOICES = (("restock", "paid", "cii"), ("late", "deviation", "ubl"))
@@ -304,7 +306,8 @@ class Bookstore:
         received = {}
         for key, (pieces, days, shelved) in PURCHASES.items():
             order = history.issue(history.stated_order(key, WHOLESALER, [
-                {"sku": sku, "quantity": each(count)} for sku, count in pieces.items()]), key)
+                {"sku": sku, "quantity": each(count)} for sku, count in pieces.items()]), key,
+                                  PURCHASED.get(key, (0, 0))[0])
             history.confirm(order, key, days)
             if shelved:
                 self.receive(history, order, key, shelved, shelves)
@@ -346,7 +349,9 @@ class Bookstore:
         path = f"/v1/inventory/purchase-orders/{order['purchase_order_id']}/receipts"
         eventually(lambda: self.inventory.call("GET", path, expect=(200, 404))[0] == 200,
                    f"purchase order {key} in Inventory")
-        self.inventory.call("POST", path, {"command_id": history.uuid("receipt", key), "lines": [
+        self.inventory.call("POST", path, {
+            "command_id": history.uuid("receipt", key),
+            "received_on": history.day(-PURCHASED.get(key, (0, 0))[1]), "lines": [
             {"line_id": line["line_id"], "quantity": each(shelved[line["sku"]][0]),
              "location_id": shelves[shelved[line["sku"]][1]]}
             for line in order["lines"] if line["sku"] in shelved]}, expect=(201,))
