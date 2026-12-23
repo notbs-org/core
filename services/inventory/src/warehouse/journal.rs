@@ -281,6 +281,7 @@ pub(super) struct Flow {
 }
 
 /// A warehouse's stock changes of catalog articles, newest first, at most `max` movements.
+/// Moving stock to another warehouse is no change: it neither came nor was it used.
 /// `true` when that is the whole journal.
 pub(super) async fn flows(
     db: &Database,
@@ -296,6 +297,9 @@ pub(super) async fn flows(
         let page = list(db, scope, warehouse, after, PAGE.min(max - seen)).await?;
         seen += page.rows.len();
         for row in page.rows {
+            if Stream::Location.kinds().contains(&row.kind.as_str()) {
+                continue;
+            }
             let Item::Catalog { sku, .. } = row.item else {
                 continue;
             };

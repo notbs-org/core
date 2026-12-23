@@ -3,7 +3,7 @@
 //! the stock directory and journal reads with the caller's own credentials.
 use super::{
     directory::{self, Filter, Order, Sku, Sort},
-    http, journal, store, usage,
+    http, stock_age, store, usage,
 };
 use crate::{
     query::Inventory,
@@ -22,17 +22,12 @@ use nabs_assistant_tools::{
 };
 use nabs_identity::{Denial, Scope};
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 const DIRECTORY_READ: &str = "inventory.warehouse-stock.directory.read";
 const JOURNAL_READ: &str = "inventory.warehouse-stock.journal.read";
-/// The stock age reads at most this many warehouses and recent movements per warehouse.
+/// The bin usage reads at most this many warehouses.
 const MAX_WAREHOUSES: i64 = 20;
-const MAX_MOVEMENTS: usize = 5000;
-/// Stock directory rows the stock age reads per page and in all.
-const DIRECTORY_PAGE: usize = 500;
-const MAX_DIRECTORY_ROWS: usize = 5000;
-const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// Stock rows read per article: one per warehouse location holding it.
 const ROWS_PER_ARTICLE: usize = 50;
 
@@ -123,6 +118,7 @@ fn age_spec() -> Spec {
             Column::new("days_in_stock", "Days in stock", ColumnType::Number),
             Column::new("last_issue", "Last issue", ColumnType::Date),
             Column::new("days_without_issue", "Days without issue", ColumnType::Number),
+            Column::new("issued_last_year", "Issued in 12 months", ColumnType::Quantity),
             Column::new("age_basis", "Age basis", ColumnType::Text),
         ],
     }
@@ -336,7 +332,7 @@ async fn everything_in_stock(
     spec: &Spec,
     arguments: Map<String, Value>,
 ) -> Result<Json<Table>, StatusCode> {
-    let stock = tokio::time::timeout(Duration::from_secs(8), stocked(state, scope))
+    let stock = tokio::time::timeout(Duration::from_secs(8), stock_age::stocked(&state.db, scope))
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(super::http::storage_status)?;
@@ -357,174 +353,47 @@ async fn everything_in_stock(
     Ok(Json(Table::new(spec, arguments, rows, total)))
 }
 
-/// Physical stock on hand per SKU over all warehouses.
-async fn on_hand(state: &Inventory, scope: Scope) -> mongodb::error::Result<BTreeMap<String, i64>> {
-    let stock = stocked(state, scope).await?;
-    Ok(stock
-        .into_iter()
-        .map(|(sku, (on_hand, _))| (sku, on_hand))
-        .collect())
-}
-
-/// Physical and available stock per SKU on hand over all warehouses.
-async fn stocked(
-    state: &Inventory,
-    scope: Scope,
-) -> mongodb::error::Result<BTreeMap<String, (i64, i64)>> {
-    let mut stock = BTreeMap::new();
-    let mut after = None;
-    let mut read = 0;
-    while read < MAX_DIRECTORY_ROWS {
-        let filter = Filter {
-            sku: None,
-            revision: None,
-            warehouse: None,
-            location: None,
-            placement: None,
-            include_empty: false,
-            sort: Sort::Article,
-            order: Order::Asc,
-        };
-        let page = directory::list(&state.db, scope, filter, after, DIRECTORY_PAGE).await?;
-        let page = serde_json::to_value(&page).unwrap_or_default();
-        for row in page["rows"].as_array().into_iter().flatten() {
-            read += 1;
-            let count = |key: &str| row[key].as_str().and_then(|q| q.parse::<i64>().ok());
-            let Some(sku) = row["sku"].as_str() else {
-                continue;
-            };
-            let sum = stock.entry(sku.to_owned()).or_insert((0, 0));
-            sum.0 += count("physical").unwrap_or(0);
-            sum.1 += count("available").unwrap_or(0);
-        }
-        match page["next_after"].as_str() {
-            Some(next) => after = Some(journal::decode_cursor(next)?),
-            None => break,
-        }
-    }
-    stock.retain(|_, (on_hand, _)| *on_hand > 0);
-    Ok(stock)
-}
-
-/// How old one article's stock on hand is.
-#[derive(Debug, PartialEq)]
-struct Age {
-    sku: String,
-    on_hand: i64,
-    /// The receipt that the oldest piece still on hand came with (first in, first out).
-    since: Option<i64>,
-    last_issue: Option<i64>,
-    /// The receipts read do not cover all stock on hand; the stock is at least this old.
-    at_least: bool,
-}
-
-/// The ages of the stock on hand from the stock changes, newest first.
-fn ages(on_hand: &BTreeMap<String, i64>, flows: &[journal::Flow], complete: bool) -> Vec<Age> {
-    on_hand
-        .iter()
-        .map(|(sku, &on_hand)| {
-            let mut covered = 0;
-            let mut since = None;
-            let mut last_issue = None;
-            for flow in flows.iter().filter(|flow| &flow.sku == sku) {
-                let at = flow.at.timestamp_millis();
-                if flow.delta < 0 {
-                    last_issue = Some(last_issue.unwrap_or(at).max(at));
-                } else if covered < on_hand {
-                    covered += flow.delta;
-                    since = Some(since.unwrap_or(at).min(at));
-                }
-            }
-            Age {
-                sku: sku.clone(),
-                on_hand,
-                since,
-                last_issue,
-                at_least: covered < on_hand || !complete && last_issue.is_none(),
-            }
-        })
-        .collect()
-}
-
-fn date(millis: i64) -> Option<String> {
-    journal::timestamp(mongodb::bson::DateTime::from_millis(millis))
-        .ok()
-        .map(|text| text[..10].to_owned())
-}
-
 async fn stock_age(
     state: &Inventory,
     scope: Scope,
     spec: &Spec,
     arguments: Map<String, Value>,
 ) -> Result<Json<Table>, StatusCode> {
-    let read = async {
-        let mut on_hand = on_hand(state, scope).await?;
-        if let Some(skus) = arguments.get("skus").and_then(Value::as_array) {
-            let skus: Vec<String> = skus
-                .iter()
-                .filter_map(|sku| sku.as_str().map(str::to_ascii_uppercase))
-                .collect();
-            on_hand.retain(|sku, _| skus.contains(sku));
-        }
-        let mut flows = Vec::new();
-        let mut complete = true;
-        for warehouse in store::list(&state.db, scope, "", "", MAX_WAREHOUSES).await? {
-            let (more, whole) =
-                journal::flows(&state.db, scope, warehouse.id, MAX_MOVEMENTS).await?;
-            flows.extend(more);
-            complete &= whole;
-        }
-        Ok::<_, mongodb::error::Error>(ages(&on_hand, &flows, complete))
+    let skus = arguments.get("skus").and_then(Value::as_array).map(|skus| {
+        skus.iter()
+            .filter_map(|sku| sku.as_str().map(str::to_ascii_uppercase))
+            .collect()
+    });
+    let sort = match arguments.get("sort").and_then(Value::as_str) {
+        Some("slowest") => stock_age::Sort::Slowest,
+        _ => stock_age::Sort::Oldest,
     };
-    let ages = tokio::time::timeout(Duration::from_secs(8), read)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map_err(super::http::storage_status)?;
-    let now = mongodb::bson::DateTime::now().timestamp_millis();
-    let days = |at: Option<i64>| at.map(|at| (now - at).max(0) / DAY_MILLIS);
-    let slowest = arguments.get("sort").and_then(Value::as_str) == Some("slowest");
-    let min_days = arguments.get("min_days").and_then(Value::as_i64);
-    let mut ages: Vec<(Age, Option<i64>, Option<i64>)> = ages
+    let query = stock_age::Filter {
+        skus,
+        sort,
+        min_days: arguments.get("min_days").and_then(Value::as_i64),
+        limit: arguments.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize,
+    };
+    let page = http::bounded(stock_age::read(&state.db, scope, query)).await?;
+    let rows = page
+        .rows
         .into_iter()
         .map(|age| {
-            let in_stock = days(age.since);
-            // Never issued: idle since the stock came.
-            let idle = days(age.last_issue.or(age.since));
-            (age, in_stock, idle)
-        })
-        .filter(|(_, in_stock, idle)| {
-            min_days.is_none_or(|min| if slowest { *idle } else { *in_stock } >= Some(min))
-        })
-        .collect();
-    ages.sort_by(|(l, l_in, l_idle), (r, r_in, r_idle)| {
-        let (l_key, r_key) = if slowest {
-            (l_idle, r_idle)
-        } else {
-            (l_in, r_in)
-        };
-        r_key.cmp(l_key).then_with(|| l.sku.cmp(&r.sku))
-    });
-    let total = ages.len() as u64;
-    let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
-    let rows = ages
-        .into_iter()
-        .take(limit)
-        .map(|(age, in_stock, idle)| {
             let mut cells = row(json!({
                 "sku": age.sku,
-                "on_hand": quantity(&age.on_hand.to_string(), count_unit()),
-                "in_stock_since": age.since.and_then(date),
-                "days_in_stock": in_stock,
-                "last_issue": age.last_issue.and_then(date),
-                "days_without_issue": idle,
+                "on_hand": quantity(&age.on_hand.value, count_unit()),
+                "in_stock_since": age.in_stock_since,
+                "days_in_stock": age.days_in_stock,
+                "last_issue": age.last_issue,
+                "days_without_issue": age.days_without_issue,
+                "issued_last_year": quantity(&age.issued_last_year.value, count_unit()),
                 "age_basis": if age.at_least { "at_least" } else { "receipts" },
             }));
             cells.retain(|_, value| !value.is_null());
             cells
         })
         .collect();
-    Ok(Json(Table::new(spec, arguments, rows, total)))
+    Ok(Json(Table::new(spec, arguments, rows, page.total)))
 }
 
 fn row(value: Value) -> Map<String, Value> {
@@ -541,38 +410,5 @@ mod tests {
     #[test]
     fn the_catalog_is_valid() {
         assert!(specs().iter().all(Spec::valid));
-    }
-
-    #[test]
-    fn stock_ages_first_in_first_out() {
-        let day = |n: i64| mongodb::bson::DateTime::from_millis(n * DAY_MILLIS);
-        let flow = |sku: &str, at: i64, delta: i64| journal::Flow {
-            sku: sku.into(),
-            at: day(at),
-            delta,
-        };
-        // Newest first: 5 came on day 30, 4 left on day 20, 10 came on day 10, 3 on day 1.
-        let flows = [
-            flow("NM-MOTOR-48", 30, 5),
-            flow("NM-MOTOR-48", 20, -4),
-            flow("NM-MOTOR-48", 10, 10),
-            flow("NM-MOTOR-48", 1, 3),
-            flow("NM-FRAME-1", 5, 2),
-        ];
-        let on_hand = BTreeMap::from([("NM-MOTOR-48".to_owned(), 12), ("NM-FRAME-1".into(), 4)]);
-        let ages = ages(&on_hand, &flows, true);
-        assert_eq!(
-            ages[1],
-            Age {
-                sku: "NM-MOTOR-48".into(),
-                on_hand: 12,
-                since: Some(10 * DAY_MILLIS),
-                last_issue: Some(20 * DAY_MILLIS),
-                at_least: false,
-            }
-        );
-        // More on hand than the receipts read: the age is a lower bound.
-        assert!(ages[0].at_least);
-        assert_eq!(ages[0].since, Some(5 * DAY_MILLIS));
     }
 }

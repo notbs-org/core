@@ -546,6 +546,38 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing scoped grant }
         '503': { description: Storage or indexes unavailable or a balance is unsupported or inconsistent }
+  /v1/inventory/stock/ages:
+    parameters:
+      - $ref: '#/components/parameters/ReceiptTenant'
+      - $ref: '#/components/parameters/ReceiptOrganization'
+    get:
+      operationId: listStockAges
+      description: >
+        Requires inventory.warehouse-stock.directory.read and inventory.warehouse-stock.journal.read.
+        How long the stock on hand has been there and what no longer moves, one row per article over
+        all warehouses. Ages follow the receipts first in, first out; moving stock between warehouses
+        counts neither as a receipt nor as an issue. Computed from the recorded movements when asked.
+      parameters:
+        - { in: query, name: sku, description: Only this article., schema: { $ref: '#/components/schemas/ExecutionSku' } }
+        - in: query
+          name: sort
+          description: 'oldest: longest in stock first; slowest: longest without an issue first.'
+          schema: { type: string, enum: [oldest, slowest], default: oldest }
+        - in: query
+          name: min_days
+          description: Only articles at least this many days in stock (oldest) or without an issue (slowest).
+          schema: { type: integer, minimum: 0, maximum: 65535 }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200':
+          description: The articles in stock.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockAges' }
+        '400': { description: Invalid scope or query }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing scoped grant }
+        '503': { description: Storage unavailable }
   /v1/inventory/stock/export:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'
@@ -3159,6 +3191,34 @@ components:
           oneOf:
             - { type: 'null' }
             - { $ref: '#/components/schemas/StockMovementCursor' }
+    StockAges:
+      type: object
+      additionalProperties: false
+      required: [rows, total]
+      properties:
+        total: { type: integer, minimum: 0, description: Matching articles before the limit. }
+        rows:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, on_hand, in_stock_since, days_in_stock, last_issue, days_without_issue, issued_last_year, at_least]
+            properties:
+              sku: { $ref: '#/components/schemas/ExecutionSku' }
+              on_hand: &agePieces
+                type: object
+                additionalProperties: false
+                required: [value, unit]
+                properties:
+                  value: { $ref: '#/components/schemas/StockCount' }
+                  unit: { const: EA }
+              in_stock_since: { type: [string, 'null'], format: date, description: The receipt the oldest piece still on hand came with. }
+              days_in_stock: { type: [integer, 'null'], minimum: 0 }
+              last_issue: { type: [string, 'null'], format: date }
+              days_without_issue: { type: [integer, 'null'], minimum: 0, description: 'Since the last issue, or since the stock came if there was none.' }
+              issued_last_year: *agePieces
+              at_least: { type: boolean, description: The movements read do not cover all stock on hand; it is at least this old. }
     StockDirectoryRow:
       type: object
       required: [warehouse_id, warehouse_code, warehouse_name, location_id, location_code, location_name, location_path, sku, revision, unit, physical, reserved, available]

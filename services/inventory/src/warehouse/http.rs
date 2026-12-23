@@ -1,6 +1,6 @@
 use super::{
     Layout, Location, MAX_PAGE, Reject, Warehouse, directory, journal, relocation, reservation,
-    stock, store, transfer, usage, valid_code, valid_name,
+    stock, stock_age, store, transfer, usage, valid_code, valid_name,
 };
 use crate::{
     item,
@@ -37,6 +37,7 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     super::assistant_tools::routes(kanban::routes(count::routes(router)))
         .route("/v1/inventory/warehouses", get(warehouses).post(create))
         .route("/v1/inventory/stock", get(stock_directory))
+        .route("/v1/inventory/stock/ages", get(stock_ages))
         .route(
             "/v1/inventory/warehouses/{warehouse_id}",
             get(warehouse).put(edit),
@@ -625,6 +626,38 @@ async fn stock_directory(
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let filter = query.filter()?;
     bounded(directory::list(&state.db, scope, filter, after, limit))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgeQuery {
+    sku: Option<String>,
+    sort: Option<stock_age::Sort>,
+    min_days: Option<u16>,
+    limit: Option<usize>,
+}
+
+async fn stock_ages(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Query(query): Query<AgeQuery>,
+) -> Result<Json<stock_age::Page>, StatusCode> {
+    let scope = authorize(&state.auth, &headers, DIRECTORY_READ)?;
+    authorize(&state.auth, &headers, READ_JOURNAL)?;
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let sku = query.sku.map(|sku| stock_item(sku, None)).transpose()?;
+    let filter = stock_age::Filter {
+        skus: sku.map(|item| vec![item.sku]),
+        sort: query.sort.unwrap_or(stock_age::Sort::Oldest),
+        min_days: query.min_days.map(i64::from),
+        limit,
+    };
+    bounded(stock_age::read(&state.db, scope, filter))
         .await
         .map(Json)
 }

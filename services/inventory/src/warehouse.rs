@@ -13,6 +13,7 @@ mod relocation;
 mod reservation;
 pub(crate) mod shelf;
 mod stock;
+mod stock_age;
 mod stock_count;
 pub(super) mod stock_run;
 mod store;

@@ -114,6 +114,7 @@ def prove_stock_directory(inventory, env, mongo, db):
         with inventory_http(inventory, env) as port:
             state = exercise_transfers(port, mongo, db, other)
             exercise_directory(port, state, other)
+            exercise_ages(port, other)
             command, detail = exercise_reconciliation(port, mongo, db, state)
         with inventory_http(inventory, env) as port:
             verify_restart(port, state)
@@ -269,6 +270,23 @@ def exercise_transfers(port, mongo, db, other):
         key = dict(pool, catalogSku=sku, productRevision=None, unit="EA")
         mongo(db + f"""dbi.balances.insertOne({{_id:{json.dumps(key)}, schemaVersion:NumberInt(1), {counts}}})""")
     return {"north": north, "south": south, "foreign": foreign}
+
+
+def exercise_ages(port, other):
+    ages = STOCK_PATH + "/ages"
+    pieces = lambda value: {"value": value, "unit": "EA"}
+    # The bolts went from one warehouse to the other: they neither came nor were they used.
+    assert request(port, ages + "?sku=BOLT-8", 200, subject="synthetic-reader")[1] == {"total": 1, "rows": [{
+        "sku": "BOLT-8", "on_hand": pieces("100"), "in_stock_since": None, "days_in_stock": None,
+        "last_issue": None, "days_without_issue": None, "issued_last_year": pieces("0"), "at_least": True}]}
+    page = request(port, ages + "?sort=slowest&limit=1", 200)[1]
+    assert len(page["rows"]) == 1 and page["total"] > 1
+    assert request(port, ages + "?min_days=1", 200)[1] == {"rows": [], "total": 0}
+    assert request(port, ages, 200, **other)[1]["total"] == 1
+    for query in ("limit=0", "limit=101", "sort=newest", "min_days=-1", "tenant_id=x"):
+        request(port, ages + "?" + query, 400)
+    request(port, ages, 401, subject=None)
+    request(port, ages, 403, subject="synthetic-planning-reader")
 
 
 def foreign_untouched(port, foreign, other):
