@@ -1,7 +1,7 @@
 use super::{
     Rejection, Result, attribute_visibility,
     model::{Attribute, Class},
-    repository::{ATTRIBUTES, AttributeVisibility, CURRENT_CLASSES, collection, list},
+    repository::{ATTRIBUTES, AttributeVisibility, CURRENT_CLASSES, class_sizes, collection, list},
 };
 use crate::{
     article_pack_rules::article_id,
@@ -67,6 +67,8 @@ pub(super) struct AttributeEntry {
 pub(super) struct ClassEntry {
     id: Uuid,
     revision: i32,
+    /// Articles classified under this revision.
+    articles: i64,
     class: Class,
 }
 
@@ -113,12 +115,17 @@ pub(super) async fn list_classes(
         AttributeVisibility::ALL,
     )
     .await?;
+    let sizes = class_sizes(&store, scope, rows.iter().map(|row| row.id).collect()).await?;
     Ok(Json(Page {
         items: rows
             .into_iter()
             .map(|row| ClassEntry {
                 id: row.id,
                 revision: row.revision,
+                articles: sizes
+                    .get(&(row.id.to_string(), row.revision))
+                    .copied()
+                    .unwrap_or(0),
                 class: row.body,
             })
             .collect(),

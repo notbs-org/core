@@ -13,8 +13,8 @@ use super::{
     exact_path, id,
     model::{Attribute, Class, FacetKind, Object},
     repository::{
-        ATTRIBUTE_ORDERS, CLASSES, CURRENT_CLASSES, Record, attributes, collection, facet_counts,
-        read, set_attribute_order,
+        ATTRIBUTE_ORDERS, CLASSES, CURRENT_CLASSES, MAX_LISTED_VALUES, Record, attributes,
+        collection, facet_counts, read, set_attribute_order,
     },
 };
 use crate::{domain::Scope, store::Store};
@@ -166,6 +166,32 @@ pub(super) async fn put_order(
     Ok(Json(order))
 }
 
+/// The recorded values of a text or number while they are few enough to choose from, in order.
+fn listed(row: Option<&Document>, numeric: bool) -> Option<Vec<Count>> {
+    let mut values: Vec<(f64, String, Count)> = rows(row?, "values")
+        .filter_map(|entry| {
+            let value = match entry.get("v")? {
+                Bson::String(text) => Value::from(text.clone()),
+                Bson::Int32(n) => Value::from(*n),
+                Bson::Int64(n) => Value::from(*n),
+                _ => return None,
+            };
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            // Only for sorting; the value itself stays exact.
+            let place = if numeric { text.parse().ok()? } else { 0.0 };
+            let count = count(entry.get("n"));
+            Some((place, text, Count { value, count }))
+        })
+        .collect();
+    if values.is_empty() || i32::try_from(values.len()).ok()? > MAX_LISTED_VALUES {
+        return None;
+    }
+    values.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Some(values.into_iter().map(|(_, _, count)| count).collect())
+}
+
 fn hidden(definition: &Attribute, headers: &HeaderMap) -> bool {
     (definition.is_boolean() && !accepts_boolean(headers))
         || (definition.is_multi_select() && !accepts_multi_select(headers))
@@ -232,6 +258,7 @@ pub(super) async fn facets(
         .map_or(0, |row| count(row.get("n")));
     let recorded = by_attribute(&result, "recorded");
     let numeric = by_attribute(&result, "numeric");
+    let few = by_attribute(&result, "few");
     let scalar = pairs(&result, "scalar");
     let choices = pairs(&result, "choices");
 
@@ -274,7 +301,7 @@ pub(super) async fn facets(
                 .unwrap_or(0),
         };
         match definition.facet_kind() {
-            FacetKind::Text => {}
+            FacetKind::Text => facet.values = listed(few.get(&key), false),
             FacetKind::Boolean => {
                 facet.kind = "boolean";
                 facet.values = Some(
@@ -309,6 +336,7 @@ pub(super) async fn facets(
                 };
                 facet.min = bound("min");
                 facet.max = bound("max");
+                facet.values = listed(few.get(&key), true);
                 if let FacetKind::Decimal(unit) = definition.facet_kind() {
                     facet.kind = "decimal";
                     facet.unit = Some(unit.to_owned());

@@ -13,7 +13,10 @@ use mongodb::{
     options::{Acknowledgment, CollectionOptions, Hint, IndexOptions, ReadConcern, WriteConcern},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 use uuid::Uuid;
 
 pub(super) const ATTRIBUTES: &str = "classification_attributes";
@@ -23,6 +26,8 @@ pub(super) const CURRENT_CLASSES: &str = "article_class_current";
 pub(super) const ATTRIBUTE_ORDERS: &str = "article_class_attribute_orders";
 pub(super) const ASSIGNMENTS: &str = "article_classification_revisions";
 pub(super) const CURRENT_ASSIGNMENTS: &str = "article_classification_current";
+/// As many as an enum may have choices.
+pub(super) const MAX_LISTED_VALUES: i32 = 16;
 const DB_TIMEOUT: Duration = Duration::from_secs(2);
 const SCHEMA_VERSION: i32 = 1;
 const LIST_ID_INDEX: &str = "classification_scope_id_v1";
@@ -613,6 +618,46 @@ pub(super) async fn attributes(
 /// Counts the current assignments of one class revision that meet `filters`,
 /// and summarizes their recorded values per attribute. One bounded read of the
 /// scoped class index; nothing is cached or sampled.
+/// How many Articles each class revision holds, keyed by class ID text and revision.
+pub(super) async fn class_sizes(
+    store: &Store,
+    scope: Scope,
+    classes: Vec<Uuid>,
+) -> Result<HashMap<(String, i32), i64>> {
+    let mut selector = Store::scope_selector(scope);
+    let ids: Vec<String> = classes.iter().map(Uuid::to_string).collect();
+    selector.insert("body.class_id", doc! { "$in": ids });
+    let mut cursor = store
+        .database()
+        .collection::<Document>(CURRENT_ASSIGNMENTS)
+        .aggregate(vec![
+            doc! { "$match": selector },
+            doc! { "$group": {
+                "_id": { "class": "$body.class_id", "revision": "$body.class_revision" },
+                "n": { "$sum": 1_i64 },
+            } },
+        ])
+        .collation(Store::binary_collation())
+        .hint(Hint::Name(CLASS_ARTICLES_INDEX.to_owned()))
+        .max_time(DB_TIMEOUT)
+        .await?;
+    let mut sizes = HashMap::new();
+    while cursor.advance().await? {
+        let row = cursor.deserialize_current()?;
+        let key = row
+            .get_document("_id")
+            .map_err(mongodb::error::Error::custom)?;
+        if let (Ok(class), Ok(revision), Ok(n)) = (
+            key.get_str("class"),
+            key.get_i32("revision"),
+            row.get_i64("n"),
+        ) {
+            sizes.insert((class.to_owned(), revision), n);
+        }
+    }
+    Ok(sizes)
+}
+
 /// Keeps the order a person set for a class; the last one wins.
 pub(super) async fn set_attribute_order<T: Serialize + Send + Sync>(
     store: &Store,
@@ -660,6 +705,21 @@ pub(super) async fn facet_counts(
                 { "$group": {
                     "_id": "$_id.a",
                     "n": { "$sum": { "$toLong": { "$multiply": ["$n", "$n"] } } },
+                } },
+            ],
+            // The values themselves while there are few enough to choose from.
+            "few": [
+                slot(),
+                of_type(vec!["text", "integer", "decimal"]),
+                { "$group": {
+                    "_id": { "a": attribute, "v": "$body.values.nominal.value" },
+                    "n": { "$sum": 1 },
+                } },
+                { "$group": {
+                    "_id": "$_id.a",
+                    "values": { "$firstN": {
+                        "input": { "v": "$_id.v", "n": "$n" }, "n": MAX_LISTED_VALUES + 1,
+                    } },
                 } },
             ],
             "scalar": [

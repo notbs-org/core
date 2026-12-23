@@ -151,7 +151,7 @@ def check_article_classification(api):
             "id": mass, "definition": {"name": "Mass", "constraint": {"type": "decimal", "unit": "G"}},
         }),
         ("classes", "ArticleClassPage", {
-            "id": screw["class_id"], "revision": 2, "class": {
+            "id": screw["class_id"], "revision": 2, "articles": 3, "class": {
                 "name": "Screw", "attributes": [{"attribute_id": mass, "required": True}],
             },
         }),

@@ -367,7 +367,8 @@ paths:
         (setClassificationAttributeOrder), then by relevance, then in the class slot order; criteria
         do not change the order. Enum, boolean and multi-select attributes list every allowed value with its exact count (zero included);
         integer and decimal attributes report the exact minimum and maximum recorded value and
-        the definition unit; text attributes report only how many values are recorded. recorded
+        the definition unit. Text and number attributes list their recorded values while there are at
+        most 16. recorded
         counts Articles that hold a value for the attribute and unknown counts the matching
         Articles that do not; unknown is never a value and never matches a filter.
         Counts and bounds are computed from committed data at read time, without sampling,
@@ -3595,10 +3596,11 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, revision, class]
+            required: [id, revision, articles, class]
             properties:
               id: { $ref: '#/components/schemas/ClassificationId' }
               revision: { $ref: '#/components/schemas/PackRevision' }
+              articles: { type: integer, minimum: 0, description: Articles classified under this revision. }
               class: { $ref: '#/components/schemas/ArticleClassRevision' }
         next_after: *classificationNextAfter
     ClassifiedArticlePage:
@@ -3680,7 +3682,9 @@ components:
             - { type: integer }
             - { $ref: '#/components/schemas/ClassificationDecimal' }
         values:
-          description: Every allowed value of an enum, boolean or multi-select attribute with its count.
+          description: >
+            Every allowed value of an enum, boolean or multi-select attribute with its count. Of a text
+            or number the recorded values in ascending order, only while there are at most 16.
           type: array
           maxItems: 16
           items:
@@ -3691,6 +3695,7 @@ components:
               value:
                 oneOf:
                   - { type: string }
+                  - { type: integer }
                   - { type: boolean }
               count: { type: integer, minimum: 0 }
     ClassifiedSearchPage:

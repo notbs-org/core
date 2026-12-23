@@ -236,7 +236,10 @@ def main():
             assert material["type"] == "enum" and material["required"] and material["unknown"] == 0
             assert {entry["value"]: entry["count"] for entry in material["values"]} == {
                 value: sum(1 for i in range(SCREWS) if i % 3 == n) for n, value in enumerate(MATERIALS)}
-            assert shape["Thread"]["type"] == "text" and "values" not in shape["Thread"]
+            assert shape["Thread"]["type"] == "text"
+            assert {entry["value"]: entry["count"] for entry in shape["Thread"]["values"]} == {
+                value: sum(1 for i in range(SCREWS) if (i // 3) % 3 == n) for n, value in enumerate(THREADS)}
+            assert "values" not in shape["Length"], "more values than a person chooses from"
             assert shape["Length"] == {**shape["Length"], "type": "decimal", "unit": "MM", "min": "10", "max": "205",
                                        "recorded": SCREWS}
             assert shape["Weight"]["recorded"] == SCREWS // 2 and shape["Weight"]["unknown"] == SCREWS // 2
@@ -255,6 +258,11 @@ def main():
             motor_summary = by_name(facets(call, classes["motors"]))
             assert motor_summary["Pole pairs"] == {**motor_summary["Pole pairs"], "type": "integer",
                                                    "min": 2, "max": 4, "recorded": 4, "unknown": 0}
+            assert motor_summary["Rated voltage"]["values"] == [{"value": 230, "count": 1}, {"value": 400, "count": 3}]
+            assert [entry["value"] for entry in motor_summary["Rated power"]["values"]] == ["0.75", "1.5", "7.5"]
+            sizes = {item["class"]["name"]: item["articles"]
+                     for item in call.ok(200, "GET", f"{CLASSES}?limit=50", subject=READER)["items"]}
+            assert (sizes["Screws"], sizes["Motors"], sizes["Timber"]) == (SCREWS, 4, 3), sizes
             assert motor_summary["Rated voltage"]["min"] == 230 and motor_summary["Rated voltage"]["max"] == 400
             assert motor_summary["Rated power"]["recorded"] == 3 and motor_summary["Rated power"]["unknown"] == 1
             assert (motor_summary["Rated power"]["min"], motor_summary["Rated power"]["max"]) == ("0.75", "7.5")
