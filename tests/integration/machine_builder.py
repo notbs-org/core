@@ -91,6 +91,21 @@ def download(path, subject=SELLER):
         return response.read()
 
 
+def bank_statement(number, amount, subject=SELLER):
+    """What Sales reads in a CAMT.053 file with one incoming payment for this invoice."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    file = f"""<Document><BkToCstmrStmt><Stmt><Acct><Id><IBAN>DE02120300000000202051</IBAN></Id></Acct><Ntry>
+        <Amt Ccy="EUR">{amount}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>{today}</Dt></BookgDt>
+        <NtryDtls><TxDtls><RmtInf><Ustrd>Rechnung {number}</Ustrd></RmtInf></TxDtls></NtryDtls>
+        </Ntry></Stmt></BkToCstmrStmt></Document>"""
+    req = Request(SALES + "/v1/sales/bank-statements:read", data=file.encode(), headers={
+        "Authorization": f"Bearer {token(subject=subject)}", "X-Nabs-Tenant": TENANT,
+        "X-Nabs-Organization": ORGANIZATION, "Content-Type": "application/xml"})
+    with urlopen(req, timeout=7) as response:
+        [entry] = json.load(response)["items"]
+    return entry
+
+
 def inventory(path, body=None, subject=RECEIVER):
     return call(path, body, origin=INVENTORY, subject=subject)
 
@@ -634,6 +649,13 @@ def main():
     assert {row["customer"] for row in table["rows"]} == {customer["name"]} and table["sums"], table
     status, _, table = sales(owed, {"customer": "nobody of this name"})
     assert status == 200 and table["rows"] == [] and "sums" not in table, table
+    # The bank statement names the second invoice; its payment is confirmed once.
+    entry = bank_statement(rest["invoice_number"], rest["total"]["amount"])
+    assert not entry["recorded"] and entry["invoice"]["remaining"] == entry["payment"]["amount"], entry
+    status, _, receipt = sales(f"/v1/sales/invoices/{entry['invoice']['invoice_id']}/payments", entry["payment"])
+    assert status == 200 and receipt["remaining"] == eur("0.00"), (status, receipt)
+    entry = bank_statement(rest["invoice_number"], rest["total"]["amount"])
+    assert entry["recorded"] and entry["invoice"]["status"] == "paid", entry
     status, _, counted = sales("/v1/sales/invoices?paid=true&count_only=true")
     assert status == 200 and counted["items"] == [] and counted["count"] >= 1, counted
     assert sales("/v1/sales/invoices?paid=true&unpaid=true")[0] == 400

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr><MsgId>SYNTHETIC-1</MsgId><CreDtTm>2027-01-14T06:00:00Z</CreDtTm></GrpHdr>
+    <Stmt>
+      <Id>SYNTHETIC-STATEMENT-1</Id>
+      <Acct><Id><IBAN>DE02120300000000202051</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Ntry>
+        <Amt Ccy="EUR">9.69</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2027-01-11</Dt></BookgDt><AcctSvcrRef>SYN-0001</AcctSvcrRef>
+        <NtryDtls><TxDtls>
+          <RltdPties><Dbtr><Pty><Nm>Synthetic Customer</Nm></Pty></Dbtr></RltdPties>
+          <RmtInf><Ustrd>Rechnung INV-00000001 vom 17.12.2026</Ustrd></RmtInf>
+        </TxDtls></NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">250</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>
+        <BookgDt><DtTm>2027-01-11T10:15:00+01:00</DtTm></BookgDt>
+        <NtryDtls><TxDtls>
+          <RltdPties><Dbtr><Nm>Example Trading GmbH</Nm></Dbtr></RltdPties>
+          <RmtInf><Ustrd>inv 7 Teilzahlung</Ustrd></RmtInf>
+        </TxDtls></NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">80.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2027-01-12</Dt></BookgDt>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">24.90</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2027-01-12</Dt></BookgDt><AcctSvcrRef>SYN-0002</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <Amt Ccy="EUR">19.90</Amt>
+            <RltdPties><Dbtr><Pty><Nm>Example Payer A</Nm></Pty></Dbtr></RltdPties>
+            <RmtInf><Ustrd>INV-0000</Ustrd><Ustrd>0012</Ustrd></RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Amt Ccy="EUR">5.00</Amt>
+            <RltdPties><Dbtr><Pty><Nm>Example Payer B</Nm></Pty></Dbtr></RltdPties>
+            <RmtInf><Ustrd>Danke</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">1200.5</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2027-01-13</Dt></BookgDt>
+        <NtryDtls><TxDtls>
+          <RltdPties><Dbtr><Pty><Nm>Example Holding</Nm></Pty></Dbtr></RltdPties>
+          <RmtInf><Strd>
+            <RfrdDocInf><Nb>INV-00000003</Nb></RfrdDocInf>
+            <RfrdDocInf><Nb>INV-00000004</Nb></RfrdDocInf>
+          </Strd></RmtInf>
+        </TxDtls></NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">33.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><RvslInd>true</RvslInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2027-01-13</Dt></BookgDt>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">44.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>PDNG</Cd></Sts>
+        <BookgDt><Dt>2027-01-14</Dt></BookgDt>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

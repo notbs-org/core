@@ -366,6 +366,36 @@ paths:
         '415': {description: Unsupported command media type}
         '422': {description: Invalid reference or amount or payment date in the future}
         '503': {description: Storage unavailable}
+  /v1/sales/bank-statements:read:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: readBankStatement
+      description: >-
+        Read the booked incoming payments of a CAMT.053 bank statement and find the invoice each
+        one names. Nothing is stored or recorded: to confirm a payment, send its payment to
+        /v1/sales/invoices/{id}/payments. The command ID follows from the bank's entry, so the same
+        entry in a later statement is shown as recorded and never recorded twice. Requires
+        sales.payment.record and sales.invoice.read.
+      requestBody:
+        required: true
+        content:
+          application/xml: {schema: {type: string, maxLength: 4194304}}
+          text/xml: {schema: {type: string, maxLength: 4194304}}
+      responses:
+        '200':
+          description: Incoming payments in the order of the file
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BankStatement'}
+        '400': {description: Invalid scope}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '413': {description: File over 4 MiB}
+        '415': {description: Unsupported media type}
+        '422': {description: 'Problem sales-bank-statement-unreadable: not a CAMT.053 file, or a payment is not in EUR or not exact'}
+        '503': {description: Storage unavailable}
   /v1/sales/orders/{id}/invoices:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2062,6 +2092,25 @@ components:
         payment_date: { type: string, format: date, description: No later than today in UTC. }
         reference: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
         second_payment: { type: boolean, default: false, description: 'Confirms that a second payment with the same amount, date and reference came in.' }
+    BankStatement:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [payment, recorded]
+            properties:
+              payment: { $ref: '#/components/schemas/RecordPayment' }
+              payer: { type: string, description: The name the bank states. }
+              invoice:
+                $ref: '#/components/schemas/InvoiceItem'
+                description: >-
+                  The invoice the payment is recorded on, else the only invoice its text names.
+                  Missing when the text names none or several.
+              recorded: { type: boolean, description: The payment is already recorded on the invoice. }
     Payment:
       type: object
       required: [payment, recorded_by, recorded_at, remaining]

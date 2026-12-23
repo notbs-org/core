@@ -938,6 +938,31 @@ impl Store {
         .await
     }
 
+    /// The invoices with one of these numbers or one of these recorded payments.
+    pub(crate) async fn invoices_paid_by(
+        &self,
+        scope: Scope,
+        numbers: impl Iterator<Item = &String>,
+        commands: impl Iterator<Item = Uuid>,
+    ) -> Result<Vec<SavedInvoice>, Error> {
+        let numbers: Vec<&String> = numbers.collect();
+        let commands: Vec<String> = commands.map(|id| id.to_string()).collect();
+        let limit = numbers.len() + commands.len();
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut query = scoped(scope);
+        query.insert(
+            "$or",
+            vec![
+                doc! {"invoice.invoice_number":{"$in":numbers}},
+                doc! {"payments.entry.payment.command_id":{"$in":commands}},
+            ],
+        );
+        self.saved_invoices(query, doc! {"invoice.id":1}, limit)
+            .await
+    }
+
     async fn saved_invoices(
         &self,
         query: Document,

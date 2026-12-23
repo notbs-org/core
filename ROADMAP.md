@@ -32,8 +32,8 @@ See [Using Not Another Business System](https://notbs.org/docs/using-nabs/) for 
 
 Nothing essential is left. Invoices and their cancellation, incoming payments, supplier invoices including
 received e-invoices, open items, the export to the tax advisor and proposals prepared from forwarded mail
-are done. Every Goal 1 action also works without a language model. Still open from invoicing: bank
-statement import.
+are done. Every Goal 1 action also works without a language model. Still open from invoicing: a
+Workspace screen for bank statements (CAMT.053), which Sales already reads.
 
 The reference scenario for the whole goal is the end-to-end test
 [tests/integration/machine_builder.py](tests/integration/machine_builder.py).

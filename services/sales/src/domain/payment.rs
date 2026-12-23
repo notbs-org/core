@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordPayment {
     #[serde(with = "uuid::serde::hyphenated")]
@@ -69,7 +69,7 @@ pub(crate) enum Status {
     Cancelled,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Item {
     pub invoice_id: Uuid,
     pub invoice_number: String,
