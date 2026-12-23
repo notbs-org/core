@@ -36,8 +36,8 @@
         "name": { "$ref": "#/$defs/Name" },
         "description": { "type": "string", "minLength": 1, "maxLength": 200 },
         "type": {
-          "description": "text: 1 to maximum (default 100) characters; integer: 1 to maximum (default 1000); texts: 1 to maximum (default 100) distinct texts; choice: one of choices.",
-          "enum": ["text", "integer", "boolean", "id", "texts", "choice"]
+          "description": "text: 1 to maximum (default 100) characters; integer: 1 to maximum (default 1000); count: 0 to maximum (default 1000000); texts: 1 to maximum (default 100) distinct texts; choice: one of choices.",
+          "enum": ["text", "integer", "count", "boolean", "id", "texts", "choice"]
         },
         "required": { "type": "boolean" },
         "choices": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/Name" } },

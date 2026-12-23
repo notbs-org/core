@@ -1951,8 +1951,9 @@ paths:
         numbered part, at delivery, or with current=true by the latest recorded installation
         after service.
         instance_components requires inventory.instance.read and serial_number or instance_id; it
-        returns the recorded parts as they are now, after service changes, or with
-        as_delivered=true those at delivery. Every part names its product, and its article number
+        returns the recorded parts as they are now, after service changes, and those removed since
+        delivery; state says whether a part is in it since delivery, was built in after delivery,
+        changed its quantity (delivered_quantity is the old one) or was removed after delivery. Every part names its product, and its article number
         and name when the caller may read the article. Parts inside a numbered part follow it
         with within_serial_number.
         service_cases requires inventory.instance.read; filter by number, serial_number,

@@ -405,7 +405,7 @@ paths:
         business partner right now and what needs doing. Put together on each request from the owners'' own APIs
         with the caller''s token; nothing is stored and nothing is booked. For a customer Sales supplies quotations
         (sales.quotation.read), orders and deliveries with the order board''s late or at-risk orders (sales.order.read)
-        and invoices (sales.invoice.read); for a supplier Procurement supplies purchase orders (procurement.purchase-order.read)
+        and invoices (sales.invoice.read), and Inventory the open service cases (inventory.instance.read); for a supplier Procurement supplies purchase orders (procurement.purchase-order.read)
         and supplier invoices (procurement.supplier-invoice.read), Inventory the goods receipts of the latest 20
         received purchase orders (inventory.reservation.read); Documents supplies the mail (documents.mail.read).
         A part the caller may not read, or that cannot be read right now, is left out and named in omitted, never
@@ -609,6 +609,7 @@ paths:
                           - purchase_orders
                           - goods_receipts
                           - supplier_invoices
+                          - service_cases
                           - mail
                         reason:
                           enum:

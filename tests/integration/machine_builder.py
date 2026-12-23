@@ -202,8 +202,8 @@ def service_history(record, component, replacement):
     path = f"/v1/inventory/instances/{record['instance_id']}/changes"
     read = "/v1/assistant/tools/instance_components"
 
-    def installed(**query):
-        status, _, table = inventory(read, {**record, **query}, subject=SHIPPER)
+    def installed():
+        status, _, table = inventory(read, record, subject=SHIPPER)
         assert status == 200, table
         return [{key: value for key, value in row.items() if key not in ("product", "sku", "name")}
                 for row in table["rows"]]
@@ -230,9 +230,10 @@ def service_history(record, component, replacement):
     history = inventory(path, subject=technician)[2]
     assert history["items"] == [first, second]
     assert inventory(path + "?after_revision=1", subject=technician)[2]["items"] == [second]
-    assert installed(as_delivered=True) == history["delivered_components"] == [component]
-    now = installed()
-    assert now == history["current_components"] == [{**component, "quantity": each(3)}]
+    now = {**component, "quantity": each(3)}
+    assert history["delivered_components"] == [component] and history["current_components"] == [now]
+    assert installed() == [{**now, "state": "other quantity since delivery",
+                            "delivered_quantity": component["quantity"]}]
     search = "/v1/assistant/tools/delivered_instances"
 
     def matching(part, current):
@@ -264,7 +265,8 @@ def service_history(record, component, replacement):
     status, _, entry = inventory(path, swap, subject=technician)
     assert status == 201 and entry["command"]["kind"] == "part_replaced", entry
     assert entry["command"]["removed"] == [shell] and entry["command"]["performed_on"] == today, entry
-    rows = installed()
+    rows = [{key: value for key, value in row.items() if key != "state"}
+            for row in installed() if row["state"] != "removed after delivery"]
     assert rows == [shell, {**drive, "serial_number": "DRV-0042", "within_serial_number": "CAB-0001"}], rows
     # Where-used finds the machine through the cabinet, in its current state only.
     assert matching(replacement, True) == [record] and matching(replacement, False) == []

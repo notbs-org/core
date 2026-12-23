@@ -25,7 +25,7 @@ pub(super) fn spec() -> Spec {
             Param::new("sku", ParamType::Text, "The article's exact SKU")
                 .maximum(64)
                 .required(),
-            Param::new("counted", ParamType::Integer, "Pieces counted, 0 when none").required(),
+            Param::new("counted", ParamType::Count, "Pieces counted, 0 when none").required(),
         ],
         columns: vec![
             Column::new("sku", "SKU", ColumnType::Text),
@@ -57,7 +57,10 @@ pub(super) async fn run(
     let counted = counted.ok_or(StatusCode::UNPROCESSABLE_ENTITY)?.to_string();
     let stock = read(
         Owner::Inventory,
-        format!("/v1/inventory/article-stock?{}", query(&[("sku", &sku)])),
+        format!(
+            "/v1/inventory/article-stock/revisions?{}",
+            query(&[("sku", &sku)])
+        ),
     )
     .await?;
     let revisions = stock
@@ -65,7 +68,8 @@ pub(super) async fn run(
         .and_then(|stock| stock["revisions"].as_array());
     let mut asked = vec![("sku", sku.as_str()), ("counted", &counted)];
     match revisions.map(Vec::as_slice) {
-        None | Some([]) => return Ok(Table::new(spec, arguments, Vec::new(), 0)),
+        // Without a stock there is nothing to count; an empty answer would read as "nobody loses".
+        None | Some([]) => return Err(StatusCode::UNPROCESSABLE_ENTITY),
         Some([one]) => {
             if let Some(revision) = one["product_revision"].as_str() {
                 asked.push(("product_revision", revision));

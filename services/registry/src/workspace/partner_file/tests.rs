@@ -96,6 +96,41 @@ fn revenue_counts_net_by_year_and_open_items_by_balance() {
 }
 
 #[test]
+fn an_open_service_case_says_who_looks_after_it() {
+    let case = |id, number: &str, more: Value| {
+        let mut case = json!({"id": id, "number": number, "serial_number": "PS-2026-0002",
+            "problem": "Belt stops", "state": "open"});
+        case.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        case
+    };
+    let mut parts = Parts::default();
+    service_cases(
+        &[
+            case(
+                A,
+                "SF-00000003",
+                json!({"assignee": "Lars Lager", "due_on": "2020-01-02"}),
+            ),
+            case(B, "SF-00000004", json!({})),
+        ],
+        today(),
+        &mut parts,
+    );
+    let [late, free] = &parts.exceptions[..] else {
+        panic!("two open cases");
+    };
+    assert_eq!(late.severity, Severity::Problem);
+    assert_eq!(late.next.as_ref().unwrap().params["assignee"], "Lars Lager");
+    assert_eq!(free.severity, Severity::Warning);
+    assert_eq!(
+        free.next.as_ref().unwrap().key,
+        "partner-file.next.assign-service-case"
+    );
+}
+
+#[test]
 fn open_orders_are_confirmed_and_not_fully_shipped_and_deliveries_are_entries() {
     let order = |id, status, shipped, shipments: Value| {
         json!({"kind": "legacy", "order_number": "SO-00000001", "late": false, "order": {

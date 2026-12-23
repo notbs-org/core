@@ -46,6 +46,8 @@ pub enum ParamType {
     Text,
     /// A whole number from 1 to `maximum` (default 1000).
     Integer,
+    /// A counted number of pieces, 0 to `maximum` (default 1000000).
+    Count,
     Boolean,
     /// One record ID.
     Id,
@@ -534,6 +536,8 @@ impl Spec {
     }
 }
 
+const MOST_COUNTED: u32 = 1_000_000;
+
 impl Param {
     fn schema(&self) -> Value {
         let mut schema = match self.kind {
@@ -542,6 +546,9 @@ impl Param {
             }),
             ParamType::Integer => serde_json::json!({
                 "type": "integer", "minimum": 1, "maximum": self.maximum.unwrap_or(1000)
+            }),
+            ParamType::Count => serde_json::json!({
+                "type": "integer", "minimum": 0, "maximum": self.maximum.unwrap_or(MOST_COUNTED)
             }),
             ParamType::Boolean => serde_json::json!({"type": "boolean"}),
             ParamType::Id => serde_json::json!({"type": "string", "format": "uuid"}),
@@ -570,6 +577,11 @@ impl Param {
             ParamType::Integer => value
                 .as_u64()
                 .filter(|number| (1..=maximum(1000)).contains(number))
+                .map(Value::from)
+                .ok_or(invalid),
+            ParamType::Count => value
+                .as_u64()
+                .filter(|number| *number <= maximum(MOST_COUNTED))
                 .map(Value::from)
                 .ok_or(invalid),
             ParamType::Boolean => value.as_bool().map(Value::from).ok_or(invalid),

@@ -142,6 +142,7 @@ impl Parts {
             "purchase_orders" => "purchase orders",
             "goods_receipts" => "goods receipts",
             "supplier_invoices" => "supplier invoices",
+            "service_cases" => "service cases",
             _ => "mail",
         };
         let text = match reason {
@@ -1099,6 +1100,54 @@ pub(super) fn supplier_invoices(items: &[Value], parts: &mut Parts) {
     });
 }
 
+// --- Service -----------------------------------------------------------------------------------
+
+/// Service cases that are not done yet: who looks after each and until when.
+pub(super) fn service_cases(items: &[Value], today: Date, parts: &mut Parts) {
+    let today = today.to_string();
+    for case in items {
+        let Some(case_id) = id(case, "/id") else {
+            continue;
+        };
+        let get = |pointer| text(case, pointer).unwrap_or_default();
+        let (number, serial, problem) = (get("/number"), get("/serial_number"), get("/problem"));
+        let assignee = get("/assignee");
+        let due = text(case, "/due_on");
+        let next = if assignee.is_empty() {
+            title(
+                "partner-file.next.assign-service-case",
+                format!("Say who looks after {number}."),
+                &[("number", &number)],
+            )
+        } else {
+            title(
+                "partner-file.next.do-service-case",
+                format!("{assignee} looks after {number}."),
+                &[("number", &number), ("assignee", &assignee)],
+            )
+        };
+        parts.exceptions.push(Exception {
+            severity: if due.as_deref().is_some_and(|due| due < today.as_str()) {
+                Severity::Problem
+            } else {
+                Severity::Warning
+            },
+            record: RecordRef::new("service-case", case_id, Some(&number)),
+            title: title(
+                "partner-file.service-case",
+                format!("Service case {number} on {serial}: {problem}"),
+                &[
+                    ("number", &number),
+                    ("serial_number", &serial),
+                    ("problem", &problem),
+                ],
+            ),
+            next: Some(next),
+            due,
+        });
+    }
+}
+
 // --- Both roles -------------------------------------------------------------------------------
 
 /// Mail tied to the partner (Documents' timeline of the partner). Received mail newer than the
@@ -1321,7 +1370,7 @@ pub(super) async fn collect(
     let (o, s, b) = (owners, scope, bearer);
     let mut parts = Parts::default();
     if customer {
-        let (orders, board, quotations, invoices) = tokio::join!(
+        let (orders, board, quotations, invoices, cases) = tokio::join!(
             pages(
                 o,
                 Owner::Sales,
@@ -1353,6 +1402,15 @@ pub(super) async fn collect(
                 s,
                 b
             ),
+            get(
+                o,
+                Owner::Inventory,
+                format!(
+                    "/v1/inventory/service-cases?customer_id={partner_id}&state=open&order=due"
+                ),
+                s,
+                b
+            ),
         );
         match orders {
             Ok(items) => {
@@ -1379,6 +1437,16 @@ pub(super) async fn collect(
                 history("revenue", &items, today, invoiced, &mut parts);
             }
             Err(failed) => parts.omit("invoices", failed.into()),
+        }
+        match cases {
+            Ok(Some(page)) if page["items"].is_array() => {
+                let items = page["items"].as_array().map(Vec::as_slice);
+                self::service_cases(items.unwrap_or_default(), today, &mut parts);
+            }
+            // Without Inventory there is no service.
+            _ if !owners.serves(Owner::Inventory) => {}
+            Ok(_) => parts.omit("service_cases", Reason::Unavailable),
+            Err(failed) => parts.omit("service_cases", failed.into()),
         }
     }
     if supplier {

@@ -699,7 +699,14 @@ pub(crate) async fn read(
             set("sku", Some(&case.sku));
             set("problem", Some(&case.facts.problem));
             set("contact", case.facts.contact.as_deref());
-            set("assignee", case.facts.assignee.as_deref());
+            let open = case.state != CaseState::Done;
+            set(
+                "assignee",
+                case.facts
+                    .assignee
+                    .as_deref()
+                    .or(open.then_some("nobody yet")),
+            );
             set("due_on", case.facts.due_on.as_deref());
             set("instance_id", Some(&case.instance_id));
             if let Some((reason, day)) = case

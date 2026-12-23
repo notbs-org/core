@@ -165,21 +165,22 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Which parts are in a delivered product now, after repairs, by its serial_number. as_delivered=true lists the parts at delivery instead; those may have been replaced since. Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
+        description: "Which parts are in a delivered product, by its serial_number, each with its status: in it since delivery, built in after delivery, other quantity since delivery (then delivered_quantity has the old one), or removed after delivery (no longer in it). Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
         parameters: vec![
             Param::new("serial_number", ParamType::Text, "Serial number of the delivered product").maximum(64),
             Param::new("instance_id", ParamType::Id, "Delivered unit, instead of the serial number"),
-            Param::new("as_delivered", ParamType::Boolean, "The parts at delivery instead of now"),
         ],
         columns: vec![
             Column::new("product", "Product", ColumnType::Text),
+            Column::new("state", "Status", ColumnType::Text),
             Column::new("sku", "SKU", ColumnType::Text),
             Column::new("name", "Name", ColumnType::Text),
             Column::new("article_id", "Article", ColumnType::Id),
             Column::new("version_id", "Version", ColumnType::Id),
             Column::new("quantity", "Quantity", ColumnType::Quantity),
+            Column::new("delivered_quantity", "At delivery", ColumnType::Quantity),
             Column::new("instance_id", "Installed unit", ColumnType::Id),
             Column::new("serial_number", "Serial number", ColumnType::Text),
             Column::new("within_serial_number", "Inside", ColumnType::Text),
@@ -196,22 +197,100 @@ pub(crate) async fn read(
     let mut rows = vec![];
     // Two articles can carry the same serial number, so every part names its product.
     for (id, product, delivered) in super::instances::named(db, scope, &args).await? {
-        let parts = if args.get("as_delivered").and_then(Value::as_bool) == Some(true) {
-            delivered
-        } else {
-            super::changes::current(db, scope, &id, delivered).await?.1
-        };
-        for mut component in parts {
-            let children = std::mem::take(&mut component.components);
-            let within = component.serial_number.clone();
-            rows.push(row(component, &product, None)?);
-            for child in children {
-                rows.push(row(child, &product, within.clone())?);
-            }
-        }
+        let was = flat(delivered.clone(), &product)?;
+        let is = flat(
+            super::changes::current(db, scope, &id, delivered).await?.1,
+            &product,
+        )?;
+        rows.extend(compared(was, is));
     }
     let total = rows.len() as u64;
     Ok(Table::new(spec, args, rows, total))
+}
+
+/// Every part of a unit as a row, the parts inside a numbered part after it.
+fn flat(parts: Vec<Component>, product: &str) -> Result<Vec<Map<String, Value>>, Error> {
+    let mut rows = Vec::new();
+    for mut component in parts {
+        let children = std::mem::take(&mut component.components);
+        let within = component.serial_number.clone();
+        rows.push(row(component, product, None)?);
+        for child in children {
+            rows.push(row(child, product, within.clone())?);
+        }
+    }
+    Ok(rows)
+}
+
+/// What is in the unit now, then what was taken out, so that nobody has to compare two answers.
+fn compared(
+    mut was: Vec<Map<String, Value>>,
+    is: Vec<Map<String, Value>>,
+) -> Vec<Map<String, Value>> {
+    let same = |a: &Map<String, Value>, b: &Map<String, Value>| {
+        [
+            "article_id",
+            "version_id",
+            "serial_number",
+            "within_serial_number",
+        ]
+        .iter()
+        .all(|key| a.get(*key) == b.get(*key))
+    };
+    let mut rows = Vec::new();
+    for mut row in is {
+        let state = match was.iter().position(|old| same(old, &row)) {
+            Some(at) => {
+                let old = was.remove(at);
+                if old.get("quantity") == row.get("quantity") {
+                    "in it since delivery"
+                } else {
+                    if let Some(quantity) = old.get("quantity") {
+                        row.insert("delivered_quantity".into(), quantity.clone());
+                    }
+                    "other quantity since delivery"
+                }
+            }
+            None => "built in after delivery",
+        };
+        row.insert("state".into(), state.into());
+        rows.push(row);
+    }
+    for mut row in was {
+        row.insert("state".into(), "removed after delivery".into());
+        rows.push(row);
+    }
+    rows
+}
+
+#[cfg(test)]
+#[test]
+fn a_part_says_whether_it_is_still_in_the_unit() {
+    let part = |serial: &str, pieces: &str| {
+        Map::from_iter([
+            ("article_id".into(), "a".into()),
+            ("serial_number".into(), serial.into()),
+            ("quantity".into(), pieces.into()),
+        ])
+    };
+    let rows = compared(
+        vec![part("DR-0002", "1"), part("", "4"), part("GR-1", "1")],
+        vec![part("DR-9002", "1"), part("", "3"), part("GR-1", "1")],
+    );
+    let states: Vec<_> = rows
+        .iter()
+        .map(|row| (row["serial_number"].as_str(), row["state"].as_str()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (Some("DR-9002"), Some("built in after delivery")),
+            (Some(""), Some("other quantity since delivery")),
+            (Some("GR-1"), Some("in it since delivery")),
+            (Some("DR-0002"), Some("removed after delivery")),
+        ]
+    );
+    assert_eq!(rows[1]["delivered_quantity"], "4");
 }
 
 fn row(
