@@ -15,6 +15,7 @@ pub(super) mod delivery;
 pub(super) mod delivery_times;
 pub(super) mod document;
 pub(super) mod events;
+pub(super) mod material_cost;
 pub(super) mod needs;
 pub(super) mod owners;
 pub(super) mod price_history;

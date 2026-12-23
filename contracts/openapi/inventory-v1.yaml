@@ -1061,6 +1061,29 @@ paths:
         '403': { description: Missing reservation read grant }
         '404': { description: No confirmed lines of this order in the authorized scope }
         '503': { description: Inventory storage unavailable or stored rows inconsistent }
+  /v1/inventory/sales-orders/{order_id}/used-material:
+    get:
+      operationId: getSalesOrderUsedMaterial
+      description: >
+        Requires inventory.reservation.read in the verified organization. What one Sales order took out of the
+        warehouse for good, per article: the pieces shipped plus the components its assembly orders consumed, less
+        the pieces they built. A machine built for the order counts with its components, one taken from stock as
+        itself. Empty as long as nothing was shipped or assembled. Procurement reads this to say what the material
+        cost. A read only.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: order_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      responses:
+        '200':
+          description: The material used, by SKU.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SalesOrderUsedMaterial' }
+        '400': { description: Invalid scope or order reference }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing reservation read grant }
+        '503': { description: Inventory storage unavailable }
   /v1/inventory/timeline/{kind}/{id}:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
@@ -2259,6 +2282,22 @@ components:
               serial_numbers: { type: array, items: { type: string } }
               completed_by: { $ref: '#/components/schemas/CanonicalId' }
               completed_at: { type: string, format: date-time }
+    SalesOrderUsedMaterial:
+      type: object
+      additionalProperties: false
+      required: [order_id, lines]
+      properties:
+        order_id: { $ref: '#/components/schemas/CanonicalId' }
+        lines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity, last_used_at]
+            properties:
+              sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
+              quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+              last_used_at: { type: string, format: date-time, description: When the last of these pieces was taken. }
     SalesOrderStockCoverage:
       type: object
       additionalProperties: false

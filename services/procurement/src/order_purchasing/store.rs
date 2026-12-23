@@ -897,6 +897,7 @@ impl Store {
                 index(doc! {"tenantId": 1, "organizationId": 1, "createdAt": -1, "_id": -1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "state": 1, "confirmedDate": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "issued.number": 1}),
+                index(doc! {"tenantId": 1, "organizationId": 1, "lines.sku": 1, "issued.issuedAt": -1}),
                 index(doc! {
                     "tenantId": 1, "organizationId": 1, "lines.sku": 1, "issued.issuedAt": -1, "_id": -1,
                 }),

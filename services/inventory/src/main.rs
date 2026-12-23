@@ -23,6 +23,7 @@ mod item;
 mod legacy_stock;
 mod order_coverage;
 mod order_receipt;
+mod order_usage;
 mod owner_http;
 mod preview;
 mod quarantine;

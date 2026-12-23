@@ -3,7 +3,7 @@
 //! forwards the caller's bearer and verified scope; nothing is read from another database.
 use super::{
     ArticleFacts, ArticleVersion, Coverage, Part, Pieces, PreferredSupplier, PriceBreak,
-    PurchaseUnit,
+    PurchaseUnit, material_cost::UsedMaterial,
 };
 use crate::{Scope, master_data, owner_http, partners::Supplier, wire::canonical_id};
 use axum::http::{HeaderValue, StatusCode};
@@ -221,6 +221,31 @@ impl Inventory {
 }
 
 impl Inventory {
+    /// The material the order used so far.
+    pub(crate) async fn used_material(
+        &self,
+        bearer: &HeaderValue,
+        scope: Scope,
+        order_id: Uuid,
+    ) -> Result<UsedMaterial, StatusCode> {
+        let peer = self.0.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let body = owner_http::get_from(
+            peer,
+            bearer,
+            scope,
+            format!("/v1/inventory/sales-orders/{order_id}/used-material"),
+            None,
+            MAX_COVERAGE_BYTES,
+        )
+        .await
+        .map_err(status)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+        serde_json::from_slice::<UsedMaterial>(&body)
+            .ok()
+            .filter(|used| used.order_id == order_id)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+    }
+
     /// The stock of one article: free stock, the order lines waiting for it in the order
     /// received goods go to them, and the issued purchase orders still bringing it. `None`
     /// where Inventory keeps no stock of it. A part without a revision and `any_revision`

@@ -198,7 +198,8 @@ pub(super) async fn serve() -> io::Result<()> {
             get(lookup),
         )
         .route(stock_threshold::PATH, get(stock_threshold::get))
-        .route(crate::order_coverage::PATH, get(crate::order_coverage::get));
+        .route(crate::order_coverage::PATH, get(crate::order_coverage::get))
+        .route(crate::order_usage::PATH, get(crate::order_usage::get));
     let router = crate::assembly::routes(crate::shipment::http::routes(
         crate::order_receipt::http::routes(router),
     ));

@@ -477,6 +477,28 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
         '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
+  /v1/procurement/sales-orders/{order_id}/material-cost:
+    parameters: *salesOrderParameters
+    get:
+      operationId: getSalesOrderMaterialCost
+      description: >
+        Requires procurement.purchase-order.read, inventory.reservation.read and master-data.article.read, and
+        master-data.purchase-price.read or a permission to write purchase orders: every figure is a purchase price.
+        What the material the order used so far has cost: the pieces shipped, a machine built for the order with the
+        components it consumed (Inventory's used-material). Each part counts at the price agreed on the latest
+        purchase order issued before it was used, one raised for this order first, else at the article's purchase
+        price in Master Data. A later purchase does not change the figure. Services and hours are not material.
+        A read; nothing is written.
+      responses:
+        '200':
+          description: The material cost of the order.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SalesOrderMaterialCost' }
+        '400': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/OrderPurchaseProblem' }
+        '503': { $ref: '#/components/responses/OrderPurchaseProblem' }
   /v1/procurement/sales-orders/{order_id}/purchase-orders:
     parameters: *salesOrderParameters
     post:
@@ -2364,6 +2386,40 @@ components:
                   ordered: { $ref: '#/components/schemas/CountQuantity' }
                   missing: { $ref: '#/components/schemas/CountQuantity' }
             unevaluatedProperties: false
+    SalesOrderMaterialCost:
+      type: object
+      additionalProperties: false
+      required: [sales_order_id, parts]
+      properties:
+        sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        parts:
+          description: By SKU; empty as long as the order used nothing.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity]
+            properties:
+              sku: { $ref: '#/components/schemas/Sku' }
+              name: { type: string, minLength: 1, maxLength: 200 }
+              quantity: { $ref: '#/components/schemas/CountQuantity' }
+              unit_price:
+                description: Absent when nobody bought the article before and Master Data has no price per piece.
+                $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice'
+              net:
+                description: quantity × unit_price, rounded once, half-up.
+                $ref: '../schemas/business-values-v1.json#/$defs/Money'
+              purchase_order:
+                description: Where the price was agreed; absent for the article's purchase price.
+                type: object
+                additionalProperties: false
+                required: [id, number]
+                properties:
+                  id: { $ref: '#/components/schemas/CanonicalId' }
+                  number: { $ref: '#/components/schemas/PurchaseOrderNumber' }
+        total:
+          description: The sum of the parts; absent as long as nothing was used, a part has no price or the currencies differ.
+          $ref: '../schemas/business-values-v1.json#/$defs/Money'
     OrderPurchaseSupplier:
       type: object
       additionalProperties: false

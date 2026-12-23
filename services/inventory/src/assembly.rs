@@ -7,6 +7,7 @@
 use crate::warehouse::journal;
 use crate::{
     order_receipt::{self, ArticleVersion, MAX_PIECES, pieces, stock::Pool},
+    order_usage::Taken,
     preview,
     query::{Inventory, authorize},
     sales_order,
@@ -1070,13 +1071,8 @@ pub(crate) struct Assembling {
     pub(crate) line_of: HashMap<Uuid, Uuid>,
 }
 
-/// The assembly orders of `order`: open units per line and the line each one builds.
-pub(crate) async fn in_assembly_by_line(
-    db: &Database,
-    scope: Scope,
-    order: Uuid,
-) -> Result<Assembling> {
-    let open: Vec<Record> = records(db)
+async fn of_order(db: &Database, scope: Scope, order: Uuid) -> Result<Vec<Record>> {
+    records(db)
         .find(doc! {
             "_id.tenantId": scope.tenant.to_string(),
             "_id.organizationId": scope.organization.to_string(),
@@ -1085,9 +1081,39 @@ pub(crate) async fn in_assembly_by_line(
         .limit(MAX_PER_LINE * 25)
         .await?
         .try_collect()
-        .await?;
+        .await
+}
+
+/// The components consumed for the order, less the pieces built from them.
+pub(crate) async fn taken(db: &Database, scope: Scope, order: Uuid) -> Result<Vec<Taken>> {
+    let mut taken = Vec::new();
+    for record in of_order(db, scope, order).await? {
+        for done in &record.completions {
+            let built = i64::from(done.quantity);
+            let at = done.completed_at;
+            taken.extend(record.components.iter().map(|component| Taken {
+                sku: component.sku.clone(),
+                pieces: i64::from(component.per_unit) * built,
+                at,
+            }));
+            taken.push(Taken {
+                sku: record.sku.clone(),
+                pieces: -built,
+                at,
+            });
+        }
+    }
+    Ok(taken)
+}
+
+/// The assembly orders of `order`: open units per line and the line each one builds.
+pub(crate) async fn in_assembly_by_line(
+    db: &Database,
+    scope: Scope,
+    order: Uuid,
+) -> Result<Assembling> {
     let mut assembling = Assembling::default();
-    for record in open {
+    for record in of_order(db, scope, order).await? {
         let id = Uuid::parse_str(&record.key.assembly_order_id).map_err(|_| inconsistent())?;
         assembling.line_of.insert(id, record.line_id);
         let sum: &mut i32 = assembling.open.entry(record.line_id).or_default();
