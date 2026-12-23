@@ -208,6 +208,7 @@ pub(super) async fn serve() -> io::Result<()> {
     let mail_intake = supplier_invoice_http::MailIntakeKey::from_env()?.map(Arc::new);
     let order_purchases = crate::order_purchasing::store::Store::open(store.database()).await?;
     let supplier_invoices = crate::supplier_invoices::store::Store::open(store.database()).await?;
+    let material_invoices = supplier_invoices.clone();
     let invoice_exports =
         crate::supplier_invoices::exports::Exports::open(store.database()).await?;
     let inventory = crate::order_purchasing::owners::Inventory::from_env()?;
@@ -270,7 +271,7 @@ pub(super) async fn serve() -> io::Result<()> {
                 .merge(stock_purchasing_http::routes())
                 .merge(delivery_times_http::routes())
                 .merge(price_history_http::routes())
-                .merge(material_cost_http::routes())
+                .merge(material_cost_http::routes(material_invoices))
                 .route_layer(middleware::from_fn_with_state(auth.clone(), prices::layer)),
         )
         .layer(middleware::from_fn(refusal::explain))

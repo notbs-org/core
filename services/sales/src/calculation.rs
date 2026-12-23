@@ -264,6 +264,17 @@ async fn load(
         .ok_or(StatusCode::NOT_FOUND)
 }
 
+/// The calculation behind the version the customer accepted; most quotations have none.
+pub(crate) async fn accepted(
+    app: &Sales,
+    scope: Scope,
+    quotation: Uuid,
+) -> Result<Option<Calculation>, StatusCode> {
+    let version = found(app, scope, quotation).await?.version();
+    let saved = app.orders.calculation(scope, quotation, version).await;
+    Ok(saved.map_err(storage)?.map(|saved| saved.state))
+}
+
 fn now() -> Result<String, StatusCode> {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)

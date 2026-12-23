@@ -8,6 +8,7 @@ use crate::{
     Scope,
     db::{DB_TIMEOUT, ensure_collection, majority_collection},
     manual_drafts::optional_id,
+    order_purchasing::material_cost::Billed,
     wire::canonical_id,
 };
 use futures_util::TryStreamExt;
@@ -17,9 +18,12 @@ use mongodb::{
     error::{ErrorKind, WriteFailure},
     options::IndexOptions,
 };
-use nabs_values::Decimal;
+use nabs_values::{Currency, Decimal, Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, io};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+};
 use uuid::Uuid;
 
 const INVOICES: &str = "supplier_invoices";
@@ -533,6 +537,57 @@ impl Store {
             .await
             .map_err(|_| Failure::Unavailable)?;
         Ok((self.records(filter, sort, limit).await?, total))
+    }
+
+    /// The net price the suppliers billed per line of these purchase orders, without disputed
+    /// invoices and credit notes: what was billed in all for the pieces billed in all.
+    pub(crate) async fn billed(
+        &self,
+        scope: Scope,
+        purchase_orders: impl Iterator<Item = Uuid>,
+    ) -> Result<Billed, Failure> {
+        let orders: BTreeSet<String> = purchase_orders.map(|id| id.to_string()).collect();
+        if orders.is_empty() {
+            return Ok(Billed::new());
+        }
+        let mut filter = scoped(scope);
+        filter.insert(
+            "purchase_order_id",
+            doc! {"$in": orders.into_iter().collect::<Vec<_>>()},
+        );
+        filter.insert("status", doc! {"$ne": "disputed"});
+        filter.insert("check.deviations.code", doc! {"$nin": ["unit", "currency"]});
+        let records = self.records(filter, doc! {"_id": 1}, 500).await?;
+        let mut sums: HashMap<Uuid, (Decimal, Decimal, Currency)> = HashMap::new();
+        for record in records
+            .iter()
+            .filter(|record| record.invoice.kind == DocumentKind::Invoice)
+        {
+            let Ok(currency) = record.invoice.currency.parse::<Currency>() else {
+                continue;
+            };
+            for line in &record.check.lines {
+                let Some(id) = line.purchase_line_id else {
+                    continue;
+                };
+                let Some(stated) = record.invoice.lines.iter().find(|l| l.id == line.line) else {
+                    continue;
+                };
+                let sum = sums
+                    .entry(id)
+                    .or_insert((Decimal::ZERO, Decimal::ZERO, currency));
+                let add = |a: &Decimal, b| a.checked_add(b).map_err(|_| Failure::Unavailable);
+                (sum.0, sum.1) = (add(&sum.0, &stated.net)?, add(&sum.1, &line.quantity)?);
+            }
+        }
+        Ok(sums
+            .into_iter()
+            .filter_map(|(id, (net, quantity, currency))| {
+                let unit = procurement::values::count_unit().parse().ok()?;
+                let per = Quantity::new(quantity, unit);
+                Some((id, UnitPrice::new(net, currency, per).ok()?))
+            })
+            .collect())
     }
 
     /// The invoices with these IDs, in any order.

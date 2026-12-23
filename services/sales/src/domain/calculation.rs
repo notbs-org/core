@@ -219,7 +219,7 @@ impl CostInput {
     }
 
     /// Hours of labour, in hundredths; a flat rate has none.
-    fn hours(&self) -> i128 {
+    pub(crate) fn hours(&self) -> i128 {
         self.quantity
             .as_ref()
             .filter(|quantity| self.kind == CostKind::Labour && quantity.unit.as_str() == HOURS)
@@ -440,15 +440,18 @@ fn sums<'a>(costs: impl IntoIterator<Item = &'a Cost>) -> Sums {
     sums
 }
 
+/// The margin in percent of the price, one decimal, rounded half away from zero.
+pub(crate) fn margin_percent(margin: i128, price: i128) -> Option<Decimal> {
+    if price <= 0 {
+        return None;
+    }
+    let share = (2 * margin.abs() * 1000 + price) / (2 * price) * margin.signum();
+    Decimal::new(share, 1).ok()
+}
+
 fn figures(own: Sums, markup: i128, shared: i128, reserve: i128, price: i128) -> Option<Figures> {
     let subtotal = own.material + markup + own.labour + own.other + shared;
     let margin = own.cost.map(|cost| price - cost);
-    let margin_percent = margin.filter(|_| price > 0).and_then(|margin| {
-        // Per mille of the price, rounded half away from zero.
-        let twice = 2 * margin.abs() * 1000 + price;
-        let share = twice / (2 * price) * margin.signum();
-        Decimal::new(share, 1).ok()
-    });
     Some(Figures {
         material: eur(own.material)?,
         markup: eur(markup)?,
@@ -468,7 +471,7 @@ fn figures(own: Sums, markup: i128, shared: i128, reserve: i128, price: i128) ->
             Some(margin) => Some(eur(margin)?),
             None => None,
         },
-        margin_percent,
+        margin_percent: margin.and_then(|margin| margin_percent(margin, price)),
     })
 }
 

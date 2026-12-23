@@ -563,11 +563,19 @@ def main():
     status, _, cost = call(f"/v1/procurement/sales-orders/{order_id}/material-cost")
     assert status == 200, (status, cost)
     parts = {part["sku"]: part for part in cost["parts"]}
-    assert {sku: part["quantity"] for sku, part in parts.items()} == {
+    assert {sku: part["quantity"] for sku, part in parts.items() if part["state"] == "used"} == {
         FILTER: each(8), FRAME: each(2), SPARE: each(1)}, cost
     assert parts[FRAME]["unit_price"] == lines[FRAME][1]["unit_price"], cost
     assert parts[FRAME]["purchase_order"]["id"] == frame_po["purchase_order_id"], cost
-    assert cost["total"] == eur(cents(sum(Decimal(part["net"]["amount"]) for part in cost["parts"]))), cost
+    assert cost["used_total"] == eur(cents(sum(Decimal(part["net"]["amount"]) for part in cost["parts"]))), cost
+    # Nothing was calculated for it: Sales has the material as its only cost, and with everything
+    # shipped the margin.
+    status, _, costs = sales(f"{ORDERS}/{order_id}/costs", subject="synthetic-writer")
+    assert status == 200 and costs["complete"] and "planned" not in costs, (status, costs)
+    assert costs["so_far"]["material"] == costs["so_far"]["cost"] == cost["used_total"], costs
+    margin = Decimal(costs["net"]["amount"]) - Decimal(cost["used_total"]["amount"])
+    assert costs["so_far"]["margin"] == eur(cents(margin)), costs
+    assert sales(f"{ORDERS}/{order_id}/costs")[0] == 403
 
     # 10. The invoice bills two machines and the spare part.
     issue = command(expected_revision=sold["revision"], shipment_ids=[shipment_id],

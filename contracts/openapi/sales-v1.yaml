@@ -1358,6 +1358,33 @@ paths:
         '404': { description: No matching order or line in this organization }
         '422': { description: 'The order is a draft or cancelled, or the line is goods, not a service' }
         '503': { description: Storage unavailable }
+  /v1/sales/orders/{id}/costs:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
+    get:
+      operationId: getSalesOrderCosts
+      description: >-
+        Requires sales.order.read and sales.calculation.read. What the order was to cost, from the
+        calculation of the quotation the customer accepted, and what it has cost so far: the
+        material and bought services Procurement names (procurement-v1, getSalesOrderMaterialCost)
+        and the recorded working time (registry-v1, workingTimeOnRecord) at the calculated cost of
+        an hour, both read with the caller's token. While the order is open, material ordered for
+        it counts too. Labour at a flat rate counts as calculated, other costs do as long as no
+        service was bought for the order. What is not known is left out and named in `missing`,
+        never counted as zero. A read; nothing is written.
+      responses:
+        '200':
+          description: The planned and the actual costs of the order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderCosts' }
+        '400': { description: 'Invalid scope or ID' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No matching order in this organization }
+        '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/pdf:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -3133,6 +3160,53 @@ components:
       type: string
       format: date
       pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\s\S])'
+    OrderCosts:
+      type: object
+      additionalProperties: false
+      required: [net, complete, so_far, other_as_planned, missing, bought]
+      properties:
+        net: { $ref: '#/components/schemas/Money', description: What the customer pays without VAT. }
+        complete: { type: boolean, description: Everything is shipped and every service is done. }
+        quotation: { $ref: '#/components/schemas/QuotationSource', description: Whose calculation is the plan; absent without a plan. }
+        planned: { $ref: '#/components/schemas/OrderCostFigures', description: Absent for an order without a calculation. }
+        so_far: { $ref: '#/components/schemas/OrderCostFigures', description: Its margin is absent until the order is complete. }
+        other_as_planned: { type: boolean, description: The other costs so far are the calculated ones. }
+        missing:
+          description: >-
+            Why a cost so far is left out. part_price: a part has no purchase price. material: the
+            purchases could not be read, or the caller may not see purchase prices. working_time:
+            no working time could be read. hourly_cost: hours are recorded, but the calculation has
+            no cost of an hour. planned_cost: the calculation has a line without a cost.
+            nothing_used, no_hours: the order is complete, but calculated material or work was
+            never booked.
+          type: array
+          items: { enum: [part_price, material, working_time, hourly_cost, planned_cost, nothing_used, no_hours] }
+        bought:
+          description: What the material and the bought services consist of, as Procurement answers it.
+          type: array
+          items:
+            type: object
+            required: [name, quantity, state]
+            properties:
+              sku: { type: string }
+              name: { type: string }
+              quantity: { type: object }
+              unit_price: { type: object }
+              net: { $ref: '#/components/schemas/Money' }
+              purchase_order: { type: object }
+              state: { enum: [used, ordered, service] }
+              invoiced: { type: boolean }
+    OrderCostFigures:
+      type: object
+      additionalProperties: false
+      properties:
+        material: { $ref: '#/components/schemas/Money' }
+        hours: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity', description: Absent when no working time could be read. }
+        labour: { $ref: '#/components/schemas/Money' }
+        other: { $ref: '#/components/schemas/Money' }
+        cost: { $ref: '#/components/schemas/Money', description: The sum; absent as long as a part of it is. }
+        margin: { $ref: '#/components/schemas/Money', description: net − cost. }
+        margin_percent: { type: string, description: 'The margin in percent of net, one decimal.' }
     OrderLine:
       type: object
       required: [id, name, quantity, unit_price, net]

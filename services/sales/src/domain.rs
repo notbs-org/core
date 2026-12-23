@@ -50,7 +50,7 @@ pub(crate) use shipment::{
 /// Goods are sold in whole pieces.
 pub(crate) const EACH: &str = "EA";
 /// Services (installation, commissioning, training) are sold in hours, to the hundredth.
-const HOURS: &str = "H";
+pub(crate) const HOURS: &str = "H";
 /// Services at a fixed price are sold as whole flat rates (UN/ECE lump sum).
 const FLAT_RATE: &str = "LS";
 /// Sales rule: one line has at most 1000 EA, 1000 H or 1000 LS.

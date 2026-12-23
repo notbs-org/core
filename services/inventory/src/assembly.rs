@@ -1084,24 +1084,37 @@ async fn of_order(db: &Database, scope: Scope, order: Uuid) -> Result<Vec<Record
         .await
 }
 
-/// The components consumed for the order, less the pieces built from them.
+/// The components consumed for the order, less the pieces built from them. A part that is still
+/// missing in a finished piece is not consumed yet.
 pub(crate) async fn taken(db: &Database, scope: Scope, order: Uuid) -> Result<Vec<Taken>> {
     let mut taken = Vec::new();
     for record in of_order(db, scope, order).await? {
-        for done in &record.completions {
-            let built = i64::from(done.quantity);
-            let at = done.completed_at;
-            taken.extend(record.components.iter().map(|component| Taken {
-                sku: component.sku.clone(),
-                pieces: i64::from(component.per_unit) * built,
-                at,
-            }));
+        let Some(at) = record
+            .completions
+            .iter()
+            .map(|done| done.completed_at)
+            .max()
+        else {
+            continue;
+        };
+        for component in &record.components {
+            let consumed = preview::reservations(db)
+                .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
+                .await?
+                .ok_or_else(inconsistent)?
+                .get_i32("shipped")
+                .unwrap_or(0);
             taken.push(Taken {
-                sku: record.sku.clone(),
-                pieces: -built,
+                sku: component.sku.clone(),
+                pieces: i64::from(consumed),
                 at,
             });
         }
+        taken.push(Taken {
+            sku: record.sku.clone(),
+            pieces: -i64::from(record.completed),
+            at,
+        });
     }
     Ok(taken)
 }

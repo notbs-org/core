@@ -2,6 +2,7 @@ mod assistant_tools;
 mod bank_statement;
 mod calculation;
 mod catalog;
+mod costs;
 mod delivery;
 mod directory;
 mod domain;
@@ -380,6 +381,7 @@ async fn serve() -> io::Result<()> {
         )
         .route("/v1/sales/orders/{id}/confirmation", post(confirm))
         .merge(order::router())
+        .merge(costs::router())
         .merge(invoice::router())
         .merge(bank_statement::router())
         .merge(invoice_export::router())

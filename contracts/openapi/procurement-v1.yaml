@@ -485,9 +485,11 @@ paths:
         Requires procurement.purchase-order.read, inventory.reservation.read and master-data.article.read, and
         master-data.purchase-price.read or a permission to write purchase orders: every figure is a purchase price.
         What the material the order used so far has cost: the pieces shipped, a machine built for the order with the
-        components it consumed (Inventory's used-material). Each part counts at the price agreed on the latest
-        purchase order issued before it was used, one raised for this order first, else at the article's purchase
-        price in Master Data. A later purchase does not change the figure. Services and hours are not material.
+        components it consumed (Inventory's used-material), and what was ordered for it and is not used yet. Used
+        pieces count at the prices of the order's own purchase orders first. Pieces beyond those came from stock and
+        count at the price agreed on the latest purchase order issued before they were used, else at the article's
+        purchase price in Master Data. Once a supplier invoice bills a purchase order line, unless it is disputed,
+        its price counts instead of the agreed one. Text lines of the order's purchase orders are its services.
         A read; nothing is written.
       responses:
         '200':
@@ -2389,37 +2391,50 @@ components:
     SalesOrderMaterialCost:
       type: object
       additionalProperties: false
-      required: [sales_order_id, parts]
+      required: [sales_order_id, parts, services]
       properties:
         sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
         parts:
-          description: By SKU; empty as long as the order used nothing.
+          description: By SKU, one entry per price; empty as long as nothing was used or ordered.
           type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [sku, quantity]
-            properties:
-              sku: { $ref: '#/components/schemas/Sku' }
-              name: { type: string, minLength: 1, maxLength: 200 }
-              quantity: { $ref: '#/components/schemas/CountQuantity' }
-              unit_price:
-                description: Absent when nobody bought the article before and Master Data has no price per piece.
-                $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice'
-              net:
-                description: quantity × unit_price, rounded once, half-up.
-                $ref: '../schemas/business-values-v1.json#/$defs/Money'
-              purchase_order:
-                description: Where the price was agreed; absent for the article's purchase price.
-                type: object
-                additionalProperties: false
-                required: [id, number]
-                properties:
-                  id: { $ref: '#/components/schemas/CanonicalId' }
-                  number: { $ref: '#/components/schemas/PurchaseOrderNumber' }
-        total:
-          description: The sum of the parts; absent as long as nothing was used, a part has no price or the currencies differ.
+          items: { $ref: '#/components/schemas/OrderCostEntry' }
+        services:
+          description: Bought for the order without an article, such as freight or work by others.
+          type: array
+          items: { $ref: '#/components/schemas/OrderCostEntry' }
+        used_total:
+          description: The used parts; absent as long as nothing was used, a part has no price or the currencies differ.
           $ref: '../schemas/business-values-v1.json#/$defs/Money'
+        total:
+          description: All parts, those still on order included; absent like used_total.
+          $ref: '../schemas/business-values-v1.json#/$defs/Money'
+        services_total:
+          description: The services; absent like used_total.
+          $ref: '../schemas/business-values-v1.json#/$defs/Money'
+    OrderCostEntry:
+      type: object
+      additionalProperties: false
+      required: [name, quantity, state, invoiced]
+      properties:
+        sku: { $ref: '#/components/schemas/Sku', description: Absent for a service. }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        quantity: { $ref: '#/components/schemas/CountQuantity' }
+        unit_price:
+          description: Absent when nobody bought the article before and Master Data has no price per piece.
+          $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice'
+        net:
+          description: quantity × unit_price, rounded once, half-up.
+          $ref: '../schemas/business-values-v1.json#/$defs/Money'
+        purchase_order:
+          description: Where the price was agreed; absent for the article's purchase price.
+          type: object
+          additionalProperties: false
+          required: [id, number]
+          properties:
+            id: { $ref: '#/components/schemas/CanonicalId' }
+            number: { $ref: '#/components/schemas/PurchaseOrderNumber' }
+        state: { enum: [used, ordered, service], description: 'ordered: bought for the order and not used yet.' }
+        invoiced: { type: boolean, description: The price is what the supplier billed. }
     OrderPurchaseSupplier:
       type: object
       additionalProperties: false
