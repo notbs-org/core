@@ -449,10 +449,11 @@ paths:
       operationId: executeReleaseUpdate
       description: >
         Confirm the preview with confirm_update. The host agent backs up, moves its checkout
-        to the release, fetches the matching nabsctl, runs nabsctl update and checks health
-        (200 updated). On failure it returns checkout and images to where they were
-        (503 rolled_back). 507 insufficient_space when the host lacks free disk space.
-        It can take up to an hour; Diagnostics may restart with the stack meanwhile.
+        to the release, fetches the matching nabsctl, runs nabsctl update and checks health.
+        On failure it returns checkout and images to where they were. This takes minutes, up to
+        an hour, and restarts Diagnostics too: the answer is 202 started after a few seconds,
+        and the history of service-releases records the result. A refusal comes at once, such as
+        507 insufficient_space when the host lacks free disk space.
       requestBody:
         required: true
         content:
@@ -460,6 +461,7 @@ paths:
             schema: { $ref: '#/components/schemas/ReleaseConfirmation' }
       responses:
         '200': { $ref: '#/components/responses/Progress' }
+        '202': { $ref: '#/components/responses/Progress' }
         '400': { $ref: '#/components/responses/Invalid' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1169,6 +1171,9 @@ components:
         - properties:
             state: { const: updated }
             reason: { const: update_verified }
+        - properties:
+            state: { const: started }
+            reason: { const: update_started }
         - properties:
             state: { const: rolled_back }
             reason: { const: rolled_back }

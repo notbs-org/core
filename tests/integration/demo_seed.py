@@ -73,6 +73,11 @@ def check(profile, summary):
     unique = next(item for item in checked if numbers.count(item["invoice"]["number"]) == 1)
     by_number = read(PROCUREMENT, f"/v1/procurement/supplier-invoices/by-number/{quote(unique['invoice']['number'], safe='')}")
     assert by_number["id"] == unique["id"], by_number
+    paid = next(item for item in checked if item["status"] == "paid")
+    status, _, told = request(PROCUREMENT, "/v1/assistant/tools/supplier_invoice_by_number", {"number": paid["invoice"]["number"]},
+                              bearer=token(subject=DEMO_SEED_SUBJECT), scope=(DEMO_TENANT, COMPANIES[profile]))
+    row = next(row for row in told["rows"] if row["invoice_id"] == paid["id"])
+    assert status == 200 and row["status"] == "paid" and row["paid_on"], told
     deviation = next(item for item in checked if item["status"] == "exception")["check"]["deviations"]
     assert [d["code"] for d in deviation] == ["price"], deviation
     assert len(read(PROCUREMENT, "/v1/procurement/supplier-invoices/open-items")["items"]) == 2, "approved, unpaid"

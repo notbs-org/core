@@ -7,7 +7,7 @@ use super::super::{
     owner::{Owner, Owners},
 };
 use axum::http::{HeaderValue, StatusCode};
-use nabs_assistant_tools::{CATALOG_PATH, Catalog, Spec, Table, tool_path};
+use nabs_assistant_tools::{CATALOG_PATH, Catalog, Column, ColumnType, Spec, Table, tool_path};
 use nabs_identity::Scope;
 use serde::Serialize;
 use serde_json::Value;
@@ -170,8 +170,42 @@ pub(super) async fn find_and_run(
     {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    if table.query.tool == "delivered_instances" {
+        name_customers(&mut table, owners, scope, bearer).await;
+    }
     table.query.service = Some(tool.source.service().to_owned());
     Ok(Some(table))
+}
+
+/// Inventory knows the customer of a delivery by ID only; Master data has the name. Without the
+/// right to read partners the ID stays.
+async fn name_customers(table: &mut Table, owners: &Owners, scope: Scope, bearer: &HeaderValue) {
+    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    for row in &mut table.rows {
+        let Some(id) = row.get("customer_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(id) = Uuid::parse_str(id).ok().map(|id| id.to_string()) else {
+            continue;
+        };
+        if !names.contains_key(&id) {
+            let path = format!("/v1/partners/{id}");
+            let partner = owners.get(Owner::MasterData, &path, scope, bearer).await;
+            let name = partner
+                .ok()
+                .flatten()
+                .and_then(|partner| partner["name"].as_str().map(str::to_owned));
+            names.insert(id.clone(), name);
+        }
+        if let Some(Some(name)) = names.get(&id) {
+            row.insert("customer".into(), name.clone().into());
+        }
+    }
+    if names.values().any(Option::is_some) {
+        table
+            .columns
+            .insert(1, Column::new("customer", "Customer", ColumnType::Text));
+    }
 }
 
 /// The model's description of one tool: name, arguments and what it returns. A brief one

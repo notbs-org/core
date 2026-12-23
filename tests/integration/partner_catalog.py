@@ -108,7 +108,7 @@ def verify_catalog():
     detail = f"{path}/{row['id']}"
     assert call(detail) == row
     edit = {"expected_revision": 1, "name": f"A Precision Service {prefix}", "profile_details": {
-        "contact": "Service Desk", "payment_days": 45, "currency": "CHF", "language": "fr",
+        "contact": f"Service Desk, desk.{prefix.lower()}@example.com", "payment_days": 45, "currency": "CHF", "language": "fr",
     }}
 
     def update(location=detail, body=edit, expected=204, **context):
@@ -160,6 +160,11 @@ def verify_catalog():
     digits = edited["code"].rsplit("-", 1)[1]
     found = call("/v1/partners:search", body={"query": digits, "role": "supplier", "limit": 20})
     assert edited["id"] in [match["id"] for match in found["matches"]], found
+    # So does the whole mail address of its contact, but not a part of it.
+    address = f"Desk.{prefix.lower()}@example.com"
+    for query, wanted in ((address, [edited["id"]]), (address[1:], []), (address[:-1], [])):
+        found = call("/v1/partners:search", body={"query": query, "role": "supplier"})
+        assert [match["id"] for match in found["matches"]] == wanted, (query, found)
 
     old_name_page = call(old_name)
     compose = [os.environ["COMPOSE_BIN"]] if "COMPOSE_BIN" in os.environ else ["docker", "compose"]

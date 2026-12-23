@@ -295,6 +295,8 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Capacity" => "Kapazität",
         "Change" => "Änderung",
         "Content" => "Inhalt",
+        "Cash discount %" => "Skonto %",
+        "Cash discount until" => "Skonto bis",
         "Cost" => "Kosten",
         "Counted" => "Gezählt",
         "Expected" => "Erwartet",

@@ -130,6 +130,38 @@ fn supplier_invoices_to_check() -> Spec {
     )
 }
 
+/// One supplier invoice by its number, in any state: due, discount and whether it is paid.
+fn supplier_invoice_by_number() -> Spec {
+    Spec {
+        name: "supplier_invoice_by_number".into(),
+        description: "One supplier invoice (Lieferantenrechnung, Eingangsrechnung) by the \
+                      supplier's invoice number, in any state: total, due date, cash discount \
+                      (Skonto) with its last day, and whether and when it was paid. Two suppliers \
+                      may use the same number."
+            .into(),
+        permission: READ_INVOICE_PERMISSION.into(),
+        kind: "supplier_invoice".into(),
+        parameters: vec![
+            Param::new("number", ParamType::Text, "The whole invoice number")
+                .maximum(100)
+                .required(),
+        ],
+        columns: vec![
+            Column::new("invoice_number", "Invoice", ColumnType::Text),
+            Column::new("supplier", "Supplier", ColumnType::Text),
+            Column::new("status", "Status", ColumnType::Text),
+            Column::new("invoice_date", "Invoice date", ColumnType::Date),
+            Column::new("total", "Invoice total", ColumnType::Money),
+            Column::new("due_date", "Due date", ColumnType::Date),
+            Column::new("discount_percent", "Cash discount %", ColumnType::Text),
+            Column::new("discount_until", "Cash discount until", ColumnType::Date),
+            Column::new("paid_on", "Paid on", ColumnType::Date),
+            Column::new("purchase_order_number", "Purchase order", ColumnType::Text),
+            Column::new("invoice_id", "Invoice ID", ColumnType::Id),
+        ],
+    }
+}
+
 pub(super) fn routes(invoices: SupplierInvoices) -> Router<Api> {
     Router::new()
         .route(CATALOG_PATH, get(catalog))
@@ -144,6 +176,7 @@ async fn catalog(State(api): State<Api>, headers: HeaderMap) -> Result<Json<Cata
         open_po_lines(),
         open_supplier_invoices(),
         supplier_invoices_to_check(),
+        supplier_invoice_by_number(),
     ] {
         match api.auth.authorize(&headers, &spec.permission) {
             Ok(_) => tools.push(spec),
@@ -152,6 +185,69 @@ async fn catalog(State(api): State<Api>, headers: HeaderMap) -> Result<Json<Cata
         }
     }
     Ok(Json(Catalog { tools }))
+}
+
+/// Everything asked about one invoice, whatever its state.
+fn invoice_facts(record: &Record, today: Date) -> Option<Map<String, Value>> {
+    let invoice = &record.invoice;
+    let gross = cents(&invoice.totals.gross)?;
+    let gross = if invoice.kind == DocumentKind::CreditNote {
+        -gross.abs()
+    } else {
+        gross
+    };
+    let due = invoice.due_date.as_deref();
+    let overdue = due
+        .and_then(|due| due.parse::<Date>().ok())
+        .is_some_and(|due| due < today);
+    let status = match record.status {
+        Status::Approved if overdue => "overdue",
+        Status::Approved => "open",
+        Status::Matched => "matched",
+        Status::Exception => "exception",
+        Status::Disputed => "disputed",
+        Status::Paid => "paid",
+    };
+    let mut row = Map::from_iter([
+        ("invoice_number".to_owned(), invoice.number.clone().into()),
+        ("supplier".to_owned(), invoice.seller.name.clone().into()),
+        ("status".to_owned(), status.into()),
+        ("invoice_date".to_owned(), invoice.issue_date.clone().into()),
+        (
+            "total".to_owned(),
+            money(&money_text(gross), &invoice.currency),
+        ),
+        ("invoice_id".to_owned(), record.id.to_string().into()),
+    ]);
+    let discount = invoice.cash_discount.as_ref();
+    let order = record.check.purchase_order.as_ref();
+    for (key, value) in [
+        ("due_date", due.map(str::to_owned)),
+        (
+            "discount_percent",
+            discount.map(|discount| discount.percent.to_string()),
+        ),
+        (
+            "discount_until",
+            discount.map(|discount| discount.until.clone()),
+        ),
+        (
+            "paid_on",
+            record
+                .payment
+                .as_ref()
+                .map(|payment| payment.paid_on.clone()),
+        ),
+        (
+            "purchase_order_number",
+            order.map(|order| order.purchase_order_number.clone()),
+        ),
+    ] {
+        if let Some(value) = value {
+            row.insert(key.into(), value.into());
+        }
+    }
+    Some(row)
 }
 
 /// One supplier invoice as a row; amounts are negative for a credit note.
@@ -273,6 +369,36 @@ async fn run(
         return invoice_table(&api, invoices, &headers, &spec)
             .await
             .map(Json);
+    }
+    let spec = supplier_invoice_by_number();
+    if spec.name == name {
+        let scope = super::canonical_identity(
+            super::authorize(&api.auth, &headers, &spec.permission)?,
+            &headers,
+        )?
+        .into();
+        let arguments = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|arguments| spec.arguments(&arguments).ok())
+            .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+        let number = arguments["number"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let records = bounded(
+            &api.operations.clone(),
+            Instant::now() + LOOKUP_TIMEOUT,
+            async move { Ok(invoices.by_number(scope, &number).await?) },
+        )
+        .await?;
+        let rows = records
+            .iter()
+            .map(|record| invoice_facts(record, today()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }
     let spec = open_po_lines();
     if spec.name != name {
@@ -443,6 +569,7 @@ mod tests {
         assert!(open_po_lines().valid());
         assert!(open_supplier_invoices().valid());
         assert!(supplier_invoices_to_check().valid());
+        assert!(supplier_invoice_by_number().valid());
     }
 
     #[test]

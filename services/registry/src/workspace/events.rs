@@ -105,7 +105,8 @@ fn kind(tool: &str) -> &'static str {
         | "purchase_order_receipts"
         | "open_po_lines"
         | "open_supplier_invoices"
-        | "supplier_invoices_to_check" => "read_purchases",
+        | "supplier_invoices_to_check"
+        | "supplier_invoice_by_number" => "read_purchases",
         _ => "working",
     }
 }

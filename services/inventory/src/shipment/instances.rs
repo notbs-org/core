@@ -226,11 +226,15 @@ pub(crate) fn spec() -> Spec {
         ],
         columns: [
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
-            ("customer_id", "Customer"), ("shipped_at", "Shipped at"), ("open_cases", "Open service cases"),
+            ("customer_id", "Customer ID"), ("shipped_at", "Shipped at"), ("open_cases", "Open service cases"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
             ("instance_id", "Instance ID"), ("delivery_note", "Delivery note"),
             ("sales_order_id", "Sales order ID"),
-        ].into_iter().map(|(key, label)| Column::new(key, label, ColumnType::Text)).collect(),
+        ].into_iter().map(|(key, label)| {
+            // A name takes the place of this ID where the reader has one.
+            let kind = if key == "customer_id" { ColumnType::Id } else { ColumnType::Text };
+            Column::new(key, label, kind)
+        }).collect(),
     }
 }
 

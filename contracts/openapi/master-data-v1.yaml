@@ -2430,7 +2430,8 @@ paths:
         lowercase, ß as ss and NFC; name tokens are alphanumeric runs. All query tokens
         must match for the name token/prefix rank. Partial prefixes require at least two
         characters. A query of digits alone also finds codes ending in a hyphen and those
-        digits ("10001" finds K-10001), ranked last. Ties are ordered by ascending business
+        digits ("10001" finds K-10001), and a whole mail address finds partners whose
+        contact names it, ranked last. Ties are ordered by ascending business
         code; each partner appears once.
         Each of up to four ranked queries reads at most limit + 1 eligible candidates.
         A truncated result is incomplete; refine the query. There is no cursor, total,

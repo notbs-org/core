@@ -13,11 +13,14 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
 const MAX_PENDING: usize = 16;
+/// How long a refusal of the host agent is waited for. The update itself restarts this
+/// service, so its result can never be the answer.
+const REFUSAL: Duration = Duration::from_secs(5);
 
 /// What the agent reports an update would change.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -147,12 +150,17 @@ impl Boundary {
         }) else {
             return Reason::PreviewGone;
         };
-        match self
-            .host
-            .update_release(actor, pending.deployment, pending.release)
-            .await
-        {
-            Ok(reason) | Err(reason) => reason,
+        let host = Arc::clone(&self.host);
+        let update = tokio::spawn(async move {
+            let (Ok(reason) | Err(reason)) = host
+                .update_release(actor, pending.deployment, pending.release)
+                .await;
+            tracing::info!(%actor, action = "release_update_finished", ?reason, "Service operation audit");
+            reason
+        });
+        match tokio::time::timeout(REFUSAL, update).await {
+            Ok(outcome) => outcome.unwrap_or(Reason::OwnerUnavailable),
+            Err(_) => Reason::UpdateStarted,
         }
     }
 

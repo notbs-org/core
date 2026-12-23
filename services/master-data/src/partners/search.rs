@@ -147,6 +147,24 @@ pub(super) async fn prepare(database: &Database) -> mongodb::error::Result<()> {
     }
 }
 
+/// The field and pattern of a query that no key covers: the end of a code or a mail address.
+fn scanned(query: &str) -> Option<(&'static str, String)> {
+    if (2..=31).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(("code", format!("-{query}$")));
+    }
+    let (name, domain) = query.split_once('@')?;
+    let sign = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
+    if name.is_empty() || !domain.contains('.') || !(name.chars().chain(domain.chars())).all(sign) {
+        return None;
+    }
+    let address = query.replace('.', "\\.").replace('+', "\\+");
+    // Not a part of a longer address.
+    Some((
+        "profile.contact",
+        format!("(^|[^a-z0-9._%+-]){address}($|[^a-z0-9.-]|\\.($|[^a-z0-9]))"),
+    ))
+}
+
 async fn lookup(
     database: &Database,
     scope: Scope,
@@ -190,11 +208,11 @@ async fn lookup(
         }
     }
     // A number without its prefix, "10001", finds "K-10001": the code's part after its last
-    // hyphen. Partner lists per company are small; the scope's code index bounds the scan.
-    let query = request.query.trim();
-    if (2..=31).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_digit()) {
+    // hyphen. A mail address finds the partner whose contact names it. Partner lists per
+    // company are small; the scope's code index bounds the scan.
+    if let Some((field, pattern)) = scanned(request.query.trim()) {
         filter.remove(KEY_FIELD);
-        filter.insert("code", doc! { "$regex": format!("-{query}$") });
+        filter.insert(field, doc! { "$regex": pattern, "$options": "i" });
         let mut cursor = partners
             .find(filter)
             .projection(doc! { "_id": 1, "code": 1, "name": 1, "roles": 1 })
@@ -258,5 +276,28 @@ pub(crate) async fn search(
         Ok(Ok(results)) => Json(results).into_response(),
         Ok(Err(error)) => unavailable("search_partners", error),
         Err(error) => unavailable("search_partners", mongodb::error::Error::custom(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scanned;
+
+    #[test]
+    fn only_a_code_end_or_a_whole_address_is_scanned_for() {
+        assert_eq!(scanned("10001"), Some(("code", "-10001$".into())));
+        let (field, pattern) = scanned("eva.k+shop@example.com").unwrap();
+        assert_eq!(field, "profile.contact");
+        assert!(pattern.contains(r"eva\.k\+shop@example\.com"));
+        for query in [
+            "Zarwenko",
+            "1",
+            "@example.com",
+            "a@b",
+            "a.*(@example.com",
+            "a b@example.com",
+        ] {
+            assert_eq!(scanned(query), None, "{query}");
+        }
     }
 }

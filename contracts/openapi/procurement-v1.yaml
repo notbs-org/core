@@ -1127,12 +1127,13 @@ paths:
       tags: [Assistant]
       description: >
         The assistant's typed read tools of this owner that the caller may run in the requested
-        scope (open_po_lines with procurement.purchase-order.read; open_supplier_invoices and
-        supplier_invoices_to_check with procurement.supplier-invoice.read). An authenticated caller
+        scope (open_po_lines with procurement.purchase-order.read; open_supplier_invoices,
+        supplier_invoices_to_check and supplier_invoice_by_number with procurement.supplier-invoice.read). An authenticated caller
         without any of their permissions gets an empty list. open_supplier_invoices lists up to 50
         approved, unpaid supplier invoices, earliest due first; supplier_invoices_to_check up to 50
         matched or exception invoices, oldest received first; both take no arguments and give the
-        full count.
+        full count. supplier_invoice_by_number takes the whole number and returns the invoice in any
+        state with due date, cash discount and payment date.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }

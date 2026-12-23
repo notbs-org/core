@@ -347,6 +347,8 @@ trait Host: Send + Sync {
 enum Reason {
     RestartVerified,
     UpdateVerified,
+    /// The host agent is updating the installation; its history tells the result.
+    UpdateStarted,
     RolledBack,
     RecoveryRequired,
     InvalidRequest,
@@ -369,6 +371,7 @@ impl Reason {
         match self {
             Self::RestartVerified => ProgressState::Restarted,
             Self::UpdateVerified => ProgressState::Updated,
+            Self::UpdateStarted => ProgressState::Started,
             Self::RolledBack => ProgressState::RolledBack,
             Self::RecoveryRequired => ProgressState::RecoveryRequired,
             _ => ProgressState::NotStarted,
@@ -389,6 +392,7 @@ impl IntoResponse for Reason {
     fn into_response(self) -> Response {
         let status = match self {
             Self::RestartVerified | Self::UpdateVerified => StatusCode::OK,
+            Self::UpdateStarted => StatusCode::ACCEPTED,
             Self::RolledBack
             | Self::RecoveryRequired
             | Self::HostUnavailable
@@ -423,6 +427,7 @@ enum ProgressState {
     NotStarted,
     RecoveryRequired,
     Restarted,
+    Started,
     Updated,
     RolledBack,
 }
