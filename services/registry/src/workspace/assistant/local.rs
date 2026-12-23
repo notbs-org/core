@@ -1,7 +1,7 @@
 //! Registry's typed reads: today's work, the access directory, the budget ledger, and what is
 //! overdue or to export across Sales and Procurement.
 use super::{
-    export,
+    correction, export,
     invoices::{self, Sides},
     partner, records, stage,
     typed::{Offered, Source},
@@ -122,6 +122,8 @@ pub(in crate::workspace) enum Tool {
     /// Any list of the business.
     Records,
     OrdersAtRisk,
+    /// What a stock count would change.
+    StockCount,
 }
 
 impl Local {
@@ -162,6 +164,9 @@ impl Local {
         }
         if owners.serves(Owner::Sales) {
             offered.push((stage::at_risk_spec(), Tool::OrdersAtRisk));
+        }
+        if owners.serves(Owner::Inventory) && owners.serves(Owner::Sales) {
+            offered.push((correction::spec(), Tool::StockCount));
         }
         if let Some(spec) = export::spec(owners, may) {
             offered.push((spec, Tool::TableExport));
@@ -264,6 +269,7 @@ impl Tool {
             Self::TableExport => export::run(spec, arguments, scope, owners, bearer).await,
             Self::Records => records::run(spec, arguments, scope, owners, bearer).await,
             Self::OrdersAtRisk => stage::at_risk(spec, arguments, scope, owners, bearer).await,
+            Self::StockCount => correction::run(spec, arguments, scope, owners, bearer).await,
             Self::PartnerFile => partner::run(spec, arguments, scope, owners, bearer).await,
         }
     }
@@ -279,6 +285,7 @@ mod tests {
         assert!(active_users().valid());
         assert!(ai_spend().valid());
         assert!(stage::at_risk_spec().valid());
+        assert!(correction::spec().valid());
     }
 
     #[test]

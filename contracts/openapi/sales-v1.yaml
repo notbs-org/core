@@ -1778,7 +1778,9 @@ paths:
         scope (top_customers with sales.order.read; open_quotations with sales.quotation.read;
         open_invoices, overdue_invoices, invoice_payments and
         monthly_revenue with sales.invoice.read). invoice_payments takes an invoice_number and has
-        one row per payment, or one without a payment; the other invoice reads take no arguments. Revenue is
+        one row per payment, or one without a payment. open_invoices and overdue_invoices take an
+        optional customer, a name or customer code of which every word must occur, and then sum up
+        what this customer owes; without a sum nobody of that name was ever invoiced. Revenue is
         the net value of invoices issued this calendar month to date in UTC, minus the invoices
         cancelled in it. An authenticated
         caller without any of their permissions gets an empty list. open_quotations takes no

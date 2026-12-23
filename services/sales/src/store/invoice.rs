@@ -200,6 +200,15 @@ pub(crate) struct Balances {
     pub customer: Option<Uuid>,
 }
 
+/// Every word is in the customer's name or code.
+fn named(customer: &str) -> Vec<Document> {
+    let words = customer.split_whitespace().map(|word| {
+        let word = super::contains(word.trim_matches(','));
+        doc! {"$or":[{"invoice.customer.name":word.clone()},{"invoice.customer.code":word}]}
+    });
+    words.collect()
+}
+
 fn balances(scope: Scope, today: Date, wanted: Balances) -> Document {
     let Balances {
         unpaid,
@@ -455,6 +464,7 @@ impl Store {
         scope: Scope,
         today: Date,
         overdue: bool,
+        customer: Option<&str>,
     ) -> Result<(Vec<Item>, u64), Error> {
         let wanted = Balances {
             unpaid: true,
@@ -462,7 +472,10 @@ impl Store {
             paid: false,
             customer: None,
         };
-        let query = balances(scope, today, wanted);
+        let mut query = balances(scope, today, wanted);
+        if let Some(customer) = customer {
+            query.insert("$and", named(customer));
+        }
         let invoices = self.invoices();
         let mut cursor = invoices
             .find(query.clone())
@@ -479,6 +492,18 @@ impl Store {
             items.len() as u64
         };
         Ok((items, count))
+    }
+
+    /// The currency of an invoice to the customer with this name or code, if there is any.
+    pub(crate) async fn invoiced(
+        &self,
+        scope: Scope,
+        customer: &str,
+    ) -> Result<Option<Currency>, Error> {
+        let mut query = scoped(scope);
+        query.insert("$and", named(customer));
+        let found = self.saved_invoices(query, doc! {"invoice.id":1}, 1).await?;
+        Ok(found.first().map(|saved| saved.invoice.total.currency()))
     }
 
     /// Net revenue of this month: what was invoiced less what was cancelled in it.

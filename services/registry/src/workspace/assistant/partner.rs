@@ -19,7 +19,8 @@ pub(super) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
         description: "What is going on with one customer or supplier right now and what to do: \
-                      revenue, open orders, quotations and items, open and overdue purchase \
+                      revenue, open orders and quotations, what the customer still owes (open_items: \
+                      count, amount and overdue), open and overdue purchase \
                       orders, delivery reliability, and the exceptions with their next step."
             .into(),
         permission: partner_file::READ.into(),

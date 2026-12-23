@@ -14,7 +14,7 @@ use axum::{
     routing::{get, post},
 };
 use nabs_assistant_tools::{
-    CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, money, quantity,
+    CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Sum, Table, money, quantity,
 };
 use nabs_identity::Denial;
 use nabs_values::Money;
@@ -186,7 +186,15 @@ fn invoice_tools() -> [Spec; 3] {
         description: description.into(),
         permission: VIEW.into(),
         kind: "invoice".into(),
-        parameters: vec![],
+        parameters: vec![
+            Param::new(
+                "customer",
+                ParamType::Text,
+                "Only this customer, by name or customer code. Always give it when the \
+                 question is about one customer",
+            )
+            .maximum(200),
+        ],
         columns: vec![
             Column::new("invoice_number", "Invoice", ColumnType::Text),
             Column::new("customer", "Customer", ColumnType::Text),
@@ -198,7 +206,7 @@ fn invoice_tools() -> [Spec; 3] {
         ],
     };
     [
-        balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices. Earliest due first, up to 50."),
+        balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices: what customers, or one customer, still owe (offene Posten, Saldo). Earliest due first, up to 50."),
         balances("overdue_invoices","Invoices with an outstanding balance after the due date. Earliest due first, up to 50."),
         Spec {name:"monthly_revenue".into(),description:"Net revenue from invoices issued this calendar month to date in UTC, including unpaid invoices, less invoices cancelled in it.".into(),
             permission:VIEW.into(),kind:"revenue".into(),parameters:vec![],
@@ -485,9 +493,11 @@ async fn sales_table(
     app: &Sales,
     scope: nabs_identity::Scope,
     spec: &Spec,
+    arguments: Map<String, Value>,
     now: OffsetDateTime,
 ) -> Result<Table, StatusCode> {
     let today = now.date();
+    let mut sums = Vec::new();
     let (rows, count) = if spec.name == "open_quotations" {
         let (items, count) = app
             .orders
@@ -548,11 +558,37 @@ async fn sales_table(
             1,
         )
     } else {
+        let customer = arguments
+            .get("customer")
+            .and_then(Value::as_str)
+            .filter(|customer| !customer.trim().is_empty());
         let (items, count) = app
             .orders
-            .outstanding(scope, today, spec.name == "overdue_invoices")
+            .outstanding(scope, today, spec.name == "overdue_invoices", customer)
             .await
             .map_err(crate::storage)?;
+        // What one customer owes. Nothing is only said about a customer who has invoices: a
+        // name nobody has is no settled account.
+        if let Some(customer) = customer
+            && items.len() as u64 == count
+        {
+            let open = match items.split_first() {
+                Some((first, rest)) => rest.iter().try_fold(first.remaining, |sum, item| {
+                    sum.checked_add(&item.remaining).ok()
+                }),
+                None => app
+                    .orders
+                    .invoiced(scope, customer)
+                    .await
+                    .map_err(crate::storage)?
+                    .and_then(|currency| Money::from_minor(0, currency).ok()),
+            };
+            sums.extend(open.map(|open| Sum {
+                key: "remaining".into(),
+                label: "Balance".into(),
+                sum: amount(&open),
+            }));
+        }
         let rows = items
             .into_iter()
             .map(|item| match serde_json::to_value(item) {
@@ -562,7 +598,9 @@ async fn sales_table(
             .collect::<Result<Vec<_>, StatusCode>>()?;
         (rows, count)
     };
-    Ok(Table::new(spec, Map::new(), rows, count))
+    let mut table = Table::new(spec, arguments, rows, count);
+    table.sums = sums;
+    Ok(table)
 }
 
 pub(crate) fn router() -> Router<Sales> {
@@ -639,7 +677,7 @@ async fn run(
     if spec.name != "top_customers" {
         return tokio::time::timeout(
             Duration::from_secs(5),
-            sales_table(&app, scope, &spec, OffsetDateTime::now_utc()),
+            sales_table(&app, scope, &spec, arguments, OffsetDateTime::now_utc()),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?

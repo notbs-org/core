@@ -12,6 +12,7 @@ mod assembly;
 mod company;
 pub(super) mod confirmation;
 mod conversation;
+mod correction;
 mod delivery;
 mod export;
 mod external;
@@ -716,6 +717,10 @@ fn user_message(
                 "outcome": step.outcome, "data": step.data,
                 "data_truncated": step.data_truncated
             });
+            if step.outcome == Outcome::NoMatch {
+                result["note"] =
+                    json!("Nothing matches these filters. This proves no payment and no balance.");
+            }
             if quoted(step) {
                 result["content"] = json!("quoted_document_text");
             }

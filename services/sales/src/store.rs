@@ -1459,3 +1459,15 @@ fn order_filter(scope: Scope, id: Uuid) -> Document {
 fn duplicate_key(error: &Error) -> bool {
     matches!(error.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000)
 }
+
+/// Case does not matter and every sign counts as itself, not as a pattern.
+fn contains(text: &str) -> mongodb::bson::Document {
+    let mut pattern = String::new();
+    for sign in text.chars() {
+        if sign.is_ascii_punctuation() {
+            pattern.push('\\');
+        }
+        pattern.push(sign);
+    }
+    mongodb::bson::doc! { "$regex": pattern, "$options": "i" }
+}

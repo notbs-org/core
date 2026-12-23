@@ -293,15 +293,7 @@ impl Store {
             filter.insert("customer", doc! { "$exists": false });
         }
         if let Some(text) = &wanted.text {
-            // Every sign counts as itself, not as a pattern.
-            let mut pattern = String::new();
-            for sign in text.chars() {
-                if sign.is_ascii_punctuation() {
-                    pattern.push('\\');
-                }
-                pattern.push(sign);
-            }
-            let contains = doc! { "$regex": pattern, "$options": "i" };
+            let contains = super::contains(text);
             let fields = [
                 "subject",
                 "customer.name",

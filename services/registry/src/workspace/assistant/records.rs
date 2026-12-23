@@ -34,7 +34,8 @@ pub(super) fn spec(owners: &Owners, may: impl Fn(&str) -> bool) -> Option<Spec> 
         description: "Rows, number (total) and sums of any list: customers (Kunden), suppliers, \
                       articles, stock, quotations (Angebote), orders (Aufträge), purchase orders \
                       (Bestellungen), invoices (Rechnungen). Use it for how many, which, the \
-                      latest, the largest, how much in total, of whom. For a count use limit 1."
+                      latest, the largest, how much in total, of whom. For a count use limit 1. What \
+                      one customer owes: open_invoices."
             .into(),
         permission: offered.first()?.permission.into(),
         kind: TOOL.into(),
@@ -52,8 +53,8 @@ pub(super) fn spec(owners: &Owners, may: impl Fn(&str) -> bool) -> Option<Spec> 
             Param::new(
                 "contains",
                 ParamType::Text,
-                "Every word occurs in the row: a customer, supplier, article, city, tag or a \
-                 status word such as storniert",
+                "Every word occurs in the row: the name of a customer, supplier or article, a \
+                 city, tag or a status word such as storniert",
             )
             .maximum(200),
             Param::new("from", ParamType::Text, "On or after this day, YYYY-MM-DD").maximum(10),

@@ -27,6 +27,8 @@ struct Known {
     figures: HashSet<Figure>,
     /// The longest list that was read: a count up to it can be a count of its rows.
     longest: usize,
+    /// Whether an amount of nothing was read, such as a balance of 0.00.
+    settled: bool,
 }
 
 impl Known {
@@ -45,9 +47,11 @@ impl Known {
 
     fn collect(&mut self, value: &Value) {
         match value {
-            Value::String(text) => self
-                .figures
-                .extend(written(text).into_iter().flat_map(|(_, forms)| forms)),
+            Value::String(text) => {
+                self.settled |= text == "0.00";
+                self.figures
+                    .extend(written(text).into_iter().flat_map(|(_, forms)| forms));
+            }
             Value::Number(number) => self.figures.extend(forms(&number.to_string())),
             Value::Array(list) => {
                 self.longest = self.longest.max(list.len());
@@ -100,6 +104,11 @@ pub(super) fn unsupported(
         .flat_map(written)
         .flat_map(|(_, forms)| forms)
         .collect();
+    let mut stale = strayed(answer, question, earlier, steps);
+    // An empty list is no settled account: "0,00 €" needs an amount that was read as nothing.
+    if owes_nothing(answer) && !known.settled && !earlier.iter().any(|t| owes_nothing(&t.answer)) {
+        stale.push("0,00".to_owned());
+    }
     let figures = written(answer);
     let (backed, open): (Vec<_>, Vec<_>) = figures.into_iter().partition(|(_, forms)| {
         forms.iter().any(|form| {
@@ -107,7 +116,7 @@ pub(super) fn unsupported(
         })
     });
     if open.is_empty() {
-        return Vec::new();
+        return stale;
     }
     let (asked_for, open): (Vec<_>, Vec<_>) = open
         .into_iter()
@@ -131,11 +140,67 @@ pub(super) fn unsupported(
         calculated = true;
         operands.extend(derived.into_iter().flat_map(|(_, forms)| forms));
     }
-    let mut missing: Vec<String> = open.into_iter().map(|(word, _)| word).collect();
+    let mut missing = stale;
+    missing.extend(open.into_iter().map(|(word, _)| word));
     if !calculated && !denies(answer) {
         missing.extend(asked_for.into_iter().map(|(word, _)| word));
     }
     missing
+}
+
+/// Record numbers of an earlier turn that the answer carries over to a question about something
+/// else: the question names its own subject, no earlier turn names both, and nothing read for
+/// this question names the number.
+fn strayed(answer: &str, question: &str, earlier: &[Turn], steps: &[Step]) -> Vec<String> {
+    let names = |text: &str| -> HashSet<String> {
+        written(text)
+            .into_iter()
+            .filter(|(word, forms)| word.contains('-') && matches!(forms[..], [Figure::Name(_)]))
+            .map(|(word, _)| word.to_lowercase())
+            .collect()
+    };
+    let subject = names(question);
+    if subject.is_empty() || steps.is_empty() {
+        return Vec::new();
+    }
+    let mut read = Known::read(steps, None);
+    for step in steps {
+        read.collect(&step.arguments);
+    }
+    let turns: Vec<HashSet<String>> = earlier
+        .iter()
+        .map(|turn| names(&format!("{} {}", turn.question, turn.answer)))
+        .collect();
+    let mut found: Vec<String> = names(answer)
+        .into_iter()
+        .filter(|name| {
+            !subject.contains(name)
+                && !read.holds(&Figure::Name(name.clone()))
+                && turns.iter().any(|turn| turn.contains(name))
+                && !turns
+                    .iter()
+                    .any(|turn| turn.contains(name) && !turn.is_disjoint(&subject))
+        })
+        .map(|name| name.to_uppercase())
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// Whether the answer states an amount of nothing: "0,00", "0 €" or "0 EUR".
+fn owes_nothing(answer: &str) -> bool {
+    let words: Vec<&str> = answer.split_whitespace().collect();
+    words.iter().enumerate().any(|(index, word)| {
+        let bare = word.trim_matches(|c: char| !c.is_ascii_digit());
+        matches!(bare, "0,00" | "0.00")
+            || (bare == "0"
+                && (word.contains('€')
+                    || words.get(index + 1).is_some_and(|next| {
+                        ["€", "eur"]
+                            .iter()
+                            .any(|unit| next.to_lowercase().starts_with(unit))
+                    })))
+    })
 }
 
 /// Whether `figure` is the sum, difference, product, percentage or number of days between two
@@ -326,6 +391,64 @@ mod tests {
             check("Es sind 4.711 Stück.", "Und was bleibt übrig?", &[turn]),
             ["4.711"]
         );
+    }
+
+    #[test]
+    fn an_empty_list_settles_no_account() {
+        let empty = json!({"rows": [], "total": 0});
+        assert_eq!(
+            missing("Ja, die offene Summe beträgt 0,00 EUR.", "", empty.clone()),
+            ["0,00"]
+        );
+        assert_eq!(missing("Offen sind 0 €.", "", empty.clone()), ["0,00"]);
+        assert_eq!(missing("Es gibt 0 Treffer.", "", empty), [""; 0]);
+        let paid = json!({"rows": [], "total": 0, "sums": [
+            {"key": "remaining", "sum": {"amount": "0.00", "currency": "EUR"}}]});
+        assert_eq!(missing("Offen sind 0,00 €.", "", paid), [""; 0]);
+    }
+
+    #[test]
+    fn a_record_of_the_last_subject_is_not_carried_over() {
+        let turn = Turn {
+            question: "Wann kommt SO-00000015?".into(),
+            answer: "SO-00000015 wartet auf PO-00000030.".into(),
+        };
+        let step = |arguments: Value, data: Value| Step {
+            step: 1,
+            tool: "article_stock".to_owned(),
+            arguments,
+            evidence: String::new(),
+            outcome: super::super::Outcome::Found,
+            data,
+            data_truncated: false,
+            sources: Vec::new(),
+        };
+        let check = |answer: &str, question: &str, step: Step| {
+            unsupported(answer, question, std::slice::from_ref(&turn), None, &[step])
+        };
+        let stock = || {
+            step(
+                json!({"skus": ["MCH-1009"]}),
+                json!({"rows": [{"sku": "MCH-1009"}]}),
+            )
+        };
+        let asked = "Bei der Inventur fehlt MCH-1009. Wer verliert die Reservierung?";
+        assert_eq!(
+            check("SO-00000015 verliert sie.", asked, stock()),
+            ["SO-00000015"]
+        );
+        // The question goes on about the same record, or its own read names it.
+        assert!(check("SO-00000015 wartet noch.", "Und warum?", stock()).is_empty());
+        assert!(
+            check(
+                "Er ist für SO-00000015.",
+                "Und PO-00000030?",
+                step(json!({}), json!({"number": "PO-00000030"})),
+            )
+            .is_empty()
+        );
+        let read = step(json!({}), json!({"order_number": "SO-00000015"}));
+        assert!(check("SO-00000015 verliert sie.", asked, read).is_empty());
     }
 
     #[test]

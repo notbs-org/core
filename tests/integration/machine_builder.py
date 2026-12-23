@@ -625,6 +625,13 @@ def main():
     assert read["billed_service_ids"] == [service_line], read
     assert [(i["invoice_id"], i["status"]) for i in read["invoices"]] == [
         (invoice["id"], "paid"), (rest["id"], "open")], read
+    # The assistant reads what one customer owes; an unknown name is no settled account.
+    owed = "/v1/assistant/tools/open_invoices"
+    status, _, table = sales(owed, {"customer": customer["code"].lower()})
+    assert status == 200 and rest["id"] in [row["invoice_id"] for row in table["rows"]], table
+    assert {row["customer"] for row in table["rows"]} == {customer["name"]} and table["sums"], table
+    status, _, table = sales(owed, {"customer": "nobody of this name"})
+    assert status == 200 and table["rows"] == [] and "sums" not in table, table
     status, _, counted = sales("/v1/sales/invoices?paid=true&count_only=true")
     assert status == 200 and counted["items"] == [] and counted["count"] >= 1, counted
     assert sales("/v1/sales/invoices?paid=true&unpaid=true")[0] == 400
