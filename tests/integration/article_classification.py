@@ -16,6 +16,16 @@ NUMERIC_RANGE = {"X-Nabs-Classification-Constraints": "numeric-range"}
 MULTI_SELECT = {"X-Nabs-Classification-Multi-Select": "true"}
 
 
+def comparable(path, result):
+    """Leave out how many articles a listed class has: that moves with every assignment."""
+    if path.split("?")[0] != CLASSES or "items" not in result:
+        return result
+    assert all(row["articles"] >= 0 for row in result["items"])
+    return {**result, "items": [
+        {key: value for key, value in row.items() if key != "articles"} for row in result["items"]
+    ]}
+
+
 def exercise(request):
     reader = token(subject="synthetic-classification-reader")
     steward = token(subject="synthetic-classification-steward")
@@ -54,6 +64,7 @@ def exercise(request):
 
     def retain(path, payload, *, location=None, bearer=reader, opt_in=None):
         status, headers, result = request(path, bearer=bearer, extra_headers=opt_in)
+        result = comparable(path, result)
         assert (status, result) == (200, payload), (path, status, result)
         assert headers["Cache-Control"] == "no-store"
         assert headers.get("Content-Location") == location
@@ -662,7 +673,7 @@ def exercise(request):
             if path == ATTRIBUTES:
                 entries.append(attribute_entry(thread, foreign_thread))
                 entries.sort(key=lambda row: row["id"])
-            assert request(path, bearer=reader, scope=scope)[2] == {"items": entries}
+            assert comparable(path, request(path, bearer=reader, scope=scope)[2]) == {"items": entries}
             name = foreign_class["name"] if path == CLASSES else foreign_definition["name"]
             retain(named(path, name), {"items": []})
         retain(material_path, definitions[material])
@@ -1162,6 +1173,7 @@ def verify_persisted(request, checkpoints, **options):
     for (path, opt_in), (expected, location) in checkpoints.items():
         bearer = catalog_reader if path.split("?")[0].endswith("/articles") else reader
         status, headers, result = request(path, bearer=bearer, extra_headers=dict(opt_in), **options)
+        result = comparable(path, result)
         assert (status, result) == (200, expected), (path, status, result)
         assert headers.get("Content-Location") == location
     print("Article classification persisted with exact historical revisions and current discovery pages")
