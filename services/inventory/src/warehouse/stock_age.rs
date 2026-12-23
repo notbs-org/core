@@ -1,18 +1,28 @@
 //! How long the stock on hand has been there and what no longer moves, from the stock
-//! directory and the journal. The API and the assistant read the same figures.
+//! directory, the journal and the booked receipts, shipments and assemblies. The API and the assistant read the same figures.
 use super::{
     directory::{self, Filter as Stock, Order},
     journal, store,
 };
-use crate::values::count_unit;
-use mongodb::{Database, bson::DateTime, error::Result};
+use crate::{assembly, order_receipt, shipment, stock_correction, values::count_unit};
+use futures_util::TryStreamExt;
+use mongodb::{
+    Database,
+    bson::{Bson, DateTime, Document, doc},
+    error::{Error, Result},
+};
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap},
+};
 
 /// The stock age reads at most this many warehouses and recent movements per warehouse.
 const MAX_WAREHOUSES: i64 = 20;
 const MAX_MOVEMENTS: usize = 5000;
+/// The newest records read of each kind: receipts, corrections, shipments and assemblies.
+const MAX_RECORDS: i64 = 5000;
 /// Stock directory rows the stock age reads per page and in all.
 const DIRECTORY_PAGE: usize = 500;
 const MAX_DIRECTORY_ROWS: usize = 5000;
@@ -76,15 +86,95 @@ pub(super) async fn read(db: &Database, scope: Scope, filter: Filter) -> Result<
     if let Some(skus) = &filter.skus {
         on_hand.retain(|sku, _| skus.contains(sku));
     }
-    let mut flows = Vec::new();
-    let mut complete = true;
+    let (mut flows, mut complete) = booked(db, scope).await?;
     for warehouse in store::list(db, scope, "", "", MAX_WAREHOUSES).await? {
         let (more, whole) = journal::flows(db, scope, warehouse.id, MAX_MOVEMENTS).await?;
         flows.extend(more);
         complete &= whole;
     }
+    flows.sort_by_key(|flow| Reverse(flow.at));
     let now = DateTime::now().timestamp_millis();
     Ok(page(ages(&on_hand, &flows, complete, now), &filter, now))
+}
+
+/// What goods receipts, corrections, shipments and assemblies changed. They keep their own records
+/// and write no warehouse journal. A correction downwards is no issue: nobody used the pieces.
+/// `true` when these are all records.
+async fn booked(db: &Database, scope: Scope) -> Result<(Vec<journal::Flow>, bool)> {
+    let minus = |quantity: Bson| doc! {"$multiply": [-1, quantity]};
+    let lines = || vec![doc! {"$unwind": "$lines"}];
+    let completed = || doc! {"$unwind": "$completions"};
+    let mut flows = Vec::new();
+    let mut complete = true;
+    for (collection, at, steps, sku, delta) in [
+        (
+            order_receipt::RECEIPTS,
+            "$recordedAt",
+            lines(),
+            "$lines.sku",
+            doc! {"$add": ["$lines.quantity"]},
+        ),
+        (
+            stock_correction::CORRECTIONS,
+            "$recordedAt",
+            Vec::new(),
+            "$sku",
+            doc! {"$max": [0, {"$subtract": ["$outcome.counted", "$outcome.expected"]}]},
+        ),
+        (
+            shipment::SHIPMENTS,
+            "$shippedAt",
+            lines(),
+            "$lines.sku",
+            minus("$lines.quantity".into()),
+        ),
+        (
+            assembly::RECORDS,
+            "$completions.completedAt",
+            vec![completed()],
+            "$sku",
+            doc! {"$add": ["$completions.quantity"]},
+        ),
+        (
+            assembly::RECORDS,
+            "$completions.completedAt",
+            vec![completed(), doc! {"$unwind": "$components"}],
+            "$components.sku",
+            minus(doc! {"$multiply": ["$completions.quantity", "$components.perUnit"]}.into()),
+        ),
+    ] {
+        let records = db.collection::<Document>(collection);
+        let filter = doc! {
+            "_id.tenantId": scope.tenant.to_string(),
+            "_id.organizationId": scope.organization.to_string(),
+        };
+        let count = records.count_documents(filter.clone());
+        complete &= count.limit(MAX_RECORDS as u64 + 1).await? <= MAX_RECORDS as u64;
+        let newest = match collection {
+            shipment::SHIPMENTS => "shippedAt",
+            assembly::RECORDS => "createdAt",
+            _ => "recordedAt",
+        };
+        let mut pipeline = vec![
+            doc! {"$match": filter},
+            doc! {"$sort": {newest: -1}},
+            doc! {"$limit": MAX_RECORDS},
+        ];
+        pipeline.extend(steps);
+        pipeline.push(doc! {"$project": {
+            "_id": 0, "sku": sku, "at": at, "delta": {"$toLong": delta},
+        }});
+        pipeline.push(doc! {"$match": {"delta": {"$ne": 0}}});
+        let mut rows = records.aggregate(pipeline).await?;
+        while let Some(row) = rows.try_next().await? {
+            flows.push(journal::Flow {
+                sku: row.get_str("sku").map_err(Error::custom)?.to_owned(),
+                at: *row.get_datetime("at").map_err(Error::custom)?,
+                delta: row.get_i64("delta").map_err(Error::custom)?,
+            });
+        }
+    }
+    Ok((flows, complete))
 }
 
 fn page(ages: Vec<Age>, filter: &Filter, now: i64) -> Page {
@@ -180,6 +270,10 @@ fn ages(
     complete: bool,
     now: i64,
 ) -> Vec<Age> {
+    let mut by_sku = HashMap::<&str, Vec<&journal::Flow>>::new();
+    for flow in flows {
+        by_sku.entry(&flow.sku).or_default().push(flow);
+    }
     on_hand
         .iter()
         .map(|(sku, &on_hand)| {
@@ -187,7 +281,7 @@ fn ages(
             let mut since = None;
             let mut last_issue = None;
             let mut issued_last_year = 0;
-            for flow in flows.iter().filter(|flow| &flow.sku == sku) {
+            for flow in by_sku.get(sku.as_str()).into_iter().flatten() {
                 let at = flow.at.timestamp_millis();
                 if flow.delta < 0 {
                     last_issue = Some(last_issue.unwrap_or(at).max(at));

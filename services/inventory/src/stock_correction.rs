@@ -34,7 +34,7 @@ use mongodb::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const CORRECTIONS: &str = "stock_corrections";
+pub(crate) const CORRECTIONS: &str = "stock_corrections";
 const SCHEMA_VERSION: i32 = 1;
 /// Bound on the corrections listed for one article.
 pub(crate) const MAX_LISTED: i64 = 100;

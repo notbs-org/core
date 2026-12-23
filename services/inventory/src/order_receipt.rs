@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const ORDERS: &str = "purchase_order_receipts";
-const RECEIPTS: &str = "purchase_receipts";
+pub(crate) const RECEIPTS: &str = "purchase_receipts";
 const INBOX: &str = "purchase_order_inbox";
 /// Bound on one line quantity; far above any real order and within `i32` stock balances.
 pub(crate) const MAX_PIECES: i32 = 1_000_000;

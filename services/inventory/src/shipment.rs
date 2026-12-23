@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-const SHIPMENTS: &str = "shipments";
+pub(crate) const SHIPMENTS: &str = "shipments";
 /// One row per shipped serial number; its key makes a number ship once per article.
 const SERIAL_NUMBERS: &str = "shipped_serial_numbers";
 /// Bound on the serial numbers of one shipment.

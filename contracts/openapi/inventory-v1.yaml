@@ -556,7 +556,8 @@ paths:
         Requires inventory.warehouse-stock.directory.read and inventory.warehouse-stock.journal.read.
         How long the stock on hand has been there and what no longer moves, one row per article over
         all warehouses. Ages follow the receipts first in, first out; moving stock between warehouses
-        counts neither as a receipt nor as an issue. Computed from the recorded movements when asked.
+        counts neither as a receipt nor as an issue. Computed when asked from the goods receipts, stock
+        corrections, assemblies, shipments and warehouse movements.
       parameters:
         - { in: query, name: sku, description: Only this article., schema: { $ref: '#/components/schemas/ExecutionSku' } }
         - in: query
