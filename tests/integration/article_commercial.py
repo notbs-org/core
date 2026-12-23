@@ -169,11 +169,20 @@ def main():
     assert status == 200 and "minimum_stock" not in cleared["commercial"], cleared
     assert call(f"/v1/articles?minimum_stock=true&sku_prefix={part['sku']}")[2]["items"] == []
 
-    # A machine without prices; renaming keeps the facts.
+    def gaps():
+        status, _, found = call("/v1/articles:gaps")
+        assert status == 200 and all(len(gap["articles"]) == min(gap["count"], 50) for gap in found["items"]), found
+        return {gap["missing"]: gap["count"] for gap in found["items"]}
+
+    # A machine without prices; renaming keeps the facts. It misses a class and a sales price,
+    # but no supplier.
+    before = gaps()
     machine = register_article("Synthetic pick-and-place cell")
     machine_path = f"/v1/articles/{machine['id']}"
     status, _, machine = call(f"{machine_path}/set-commercial", {"expected_revision": 1, "kind": "machine"})
     assert status == 200 and machine["commercial"]["kind"] == "machine"
+    assert gaps() == {**before, "class": before["class"] + 1, "sales_price": before["sales_price"] + 1}
+    assert call("/v1/articles:gaps", bearer=None)[0] == 401
     status, _, renamed = call(f"{machine_path}/rename", {"name": "Synthetic pick cell", "expectedRevision": 2})
     assert status == 200 and renamed["commercial"] == machine["commercial"]
 

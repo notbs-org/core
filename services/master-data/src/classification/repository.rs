@@ -25,7 +25,7 @@ pub(super) const CURRENT_CLASSES: &str = "article_class_current";
 /// The attribute order a person set for a class, instead of the one by relevance.
 pub(super) const ATTRIBUTE_ORDERS: &str = "article_class_attribute_orders";
 pub(super) const ASSIGNMENTS: &str = "article_classification_revisions";
-pub(super) const CURRENT_ASSIGNMENTS: &str = "article_classification_current";
+pub(crate) const CURRENT_ASSIGNMENTS: &str = "article_classification_current";
 /// As many as an enum may have choices.
 pub(super) const MAX_LISTED_VALUES: i32 = 16;
 const DB_TIMEOUT: Duration = Duration::from_secs(2);

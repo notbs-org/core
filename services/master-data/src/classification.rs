@@ -7,14 +7,14 @@ mod model;
 mod repository;
 mod search;
 
-pub(crate) use repository::{AssignedRevision, ensure_indexes};
+pub(crate) use repository::{AssignedRevision, CURRENT_ASSIGNMENTS, ensure_indexes};
 pub(crate) use search::{ClassFilter, class_lookup};
 
 use self::{
     model::{Assignment, Attribute, Class, Object, SlotError},
     repository::{
-        ASSIGNMENTS, ATTRIBUTES, AttributeVisibility, CLASSES, CURRENT_ASSIGNMENTS,
-        CURRENT_CLASSES, Record, append_with_current, attributes, collection, read,
+        ASSIGNMENTS, ATTRIBUTES, AttributeVisibility, CLASSES, CURRENT_CLASSES, Record,
+        append_with_current, attributes, collection, read,
     },
 };
 use crate::{

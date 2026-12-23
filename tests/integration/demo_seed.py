@@ -91,6 +91,9 @@ def check(profile, summary):
     assert sum("customer" not in item for item in calculations["items"]) == 2, calculations
     for path in ("/v1/articles:duplicates", "/v1/partners:duplicates"):
         assert read(MASTER_DATA, path)["items"], path
+    gaps = read(MASTER_DATA, "/v1/articles:gaps")["items"]
+    assert [gap["missing"] for gap in gaps] == ["class", "sales_price", "supplier"], gaps
+    assert all(len(gap["articles"]) == min(gap["count"], 50) for gap in gaps), gaps
     packed = [line["packed"]["quantity"] for order in read(PROCUREMENT, "/v1/procurement/reorder-proposal")["purchase_orders"]
               for line in order["lines"] if line.get("packed")]
     assert {"value": "2", "unit": "CASE"} in packed, packed

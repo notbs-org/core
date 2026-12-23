@@ -1530,6 +1530,26 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:gaps:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listArticleGaps
+      description: >
+        Requires master-data.article.read. What is missing on active Articles, for a person to complete; nothing
+        is changed. class: no classification. sales_price: goods, machines, spare parts and services without a
+        sales price. supplier: goods and bought-in parts without a preferred supplier. Every gap is listed, also
+        with count 0, and names its first 50 Articles by SKU.
+      responses:
+        '200':
+          description: The gaps.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArticleGaps' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/articles:dismiss-duplicate:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -3191,6 +3211,31 @@ components:
       type: string
       minLength: 1
       maxLength: 2000
+    ArticleGaps:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [missing, count, articles]
+            properties:
+              missing: { type: string, enum: [class, sales_price, supplier] }
+              count: { type: integer, minimum: 0 }
+              articles:
+                type: array
+                maxItems: 50
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [id, sku, name]
+                  properties:
+                    id: { type: string, format: uuid }
+                    sku: { type: string }
+                    name: { type: string }
     DuplicateCandidates:
       type: object
       additionalProperties: false
