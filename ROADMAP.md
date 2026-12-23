@@ -99,6 +99,11 @@ New capabilities start as a published contract (API first); the UI and the assis
 4. **Goal 5: Actual costs per order** (stage 09): planned against actual cost and margin per order.
    The calculation of a quotation supplies the plan; recording time on an order comes first
    ([#730](https://github.com/notbs-org/core/issues/730)).
+5. **Goal 6: Connections in both directions** (stage 14): a connection is a small program of its own
+   beside the system, with its own API access and only the rights it is given; no plugin code in the
+   services and no store. A parcel service comes first: a booked shipment is announced, the label and
+   the tracking number come back. Then design software: it brings bills of materials, which works today,
+   and shows prices, costs, stock and delivery times while someone designs.
 
 Later, when a customer needs it: quality and complaints (stage 12), Machinery Regulation hints in the
 assistant (stage 15, possibly earlier as a small slice because the regulation applies from 2027-01-20),
