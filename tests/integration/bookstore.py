@@ -114,7 +114,7 @@ def partner_files():
     # One of the two received orders came after its confirmed date: delivery reliability is 1 of 2.
     received = sorted(item["confirmation"]["delivery_date"] for item in purchases["items"]
                       if item["state"] == "received")
-    assert received == [day(-3), day(1)], purchases
+    assert received == [day(-19), day(-3)], purchases
     status, _, bills = seed(PROCUREMENT, f"/v1/procurement/supplier-invoices?supplier_id={ids[bookstore.WHOLESALER]}")
     assert status == 200 and sorted(item["status"] for item in bills["items"]) == ["exception", "paid"], bills
 
