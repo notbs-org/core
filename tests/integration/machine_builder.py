@@ -244,7 +244,7 @@ def service_history(record, component, replacement):
         return [{"instance_id": unit["instance_id"]} for unit in table["rows"]]
 
     assert matching(component, True) == [record]
-    clear = command(expected_revision=2, reason="Remove the remaining fasteners", removed=now)
+    clear = command(expected_revision=2, reason="Remove the remaining fasteners", removed=[now])
     assert inventory(path, clear, subject=technician)[0] == 201
     assert matching(component, True) == [] and matching(component, False) == [record]
     fit = command(expected_revision=3, reason="Fit replacement assembly", installed=[replacement])
