@@ -4,6 +4,7 @@ Walks one synthetic project from an empty draft to an invoice, with a person who
 and one who may only quote, and checks that the second never sees an internal figure."""
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -406,7 +407,12 @@ def no_leak(quotation, number, sales, quoter, current):
             printed = secret if not answer.startswith("%PDF") else (
                 f"{float(secret):,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
                 if secret.replace(".", "").isdigit() else secret)
-            assert printed not in answer, (secret, answer[:400])
+            # A figure stands alone; the same digits inside an ID or a timestamp are not a leak.
+            pattern = re.escape(printed)
+            if secret.replace(".", "").isdigit():
+                pattern = rf"(?<![0-9A-Za-z]){pattern}(?![0-9A-Za-z])"
+            found = re.search(pattern, answer)
+            assert not found, (secret, answer[max(0, found.start() - 200):found.end() + 200])
 
 
 def accept_and_bill(path, sales, issued):
