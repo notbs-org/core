@@ -15,6 +15,7 @@ def main():
         'warehouse::one_stock_tests::older_stock_joins_once_and_loses_nothing',
         'warehouse::one_stock_tests::concurrent_changes_keep_locations_and_pool_in_line',
         'warehouse::one_stock_tests::a_built_machine_reaches_the_order_that_names_the_article',
+        'warehouse::one_stock_tests::a_booking_is_listed_with_its_shelf_move',
         'warehouse::store::tests::a_company_has_its_first_warehouse_without_creating_one',
         'order_receipt::version_tests::stock_from_before_versions_is_received_allocated_and_shipped_as_the_first_release',
     )

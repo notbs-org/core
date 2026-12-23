@@ -25,7 +25,7 @@ from delivery import eventually
 from identity_fixture import (BACK_ROOM, BOOKSELLER, BOOKSTORE_TENANT, DEMO_SEED_SUBJECT, ORGANIZATION,
                               token)
 from machine_builder import SEED
-from order_purchasing import INVENTORY, PROCUREMENT
+from order_purchasing import COMPOSE, INVENTORY, PROCUREMENT
 from sales_drafts import MANUFACTURING, ORIGIN as SALES
 from smoke import base as MASTER_DATA, is_problem, request, wait_until_ready
 
@@ -215,6 +215,9 @@ def reorder_rows(skus):
 def main():
     for origin in (MASTER_DATA, SALES, PROCUREMENT, INVENTORY, MANUFACTURING):
         wait_until_ready(origin)
+    # An installation creates the indexes of the movement list before Inventory starts.
+    subprocess.run([*COMPOSE, "exec", "-T", "inventory", "/usr/local/bin/inventory", "provision-warehouse"],
+                   check=True, timeout=60)
     load_company()
     partner_files()
     suffix = uuid4().hex[:6].upper()

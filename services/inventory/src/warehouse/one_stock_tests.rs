@@ -908,3 +908,48 @@ async fn a_shelf_move_from_before_the_update_is_still_known() {
         ((5, 5), vec![(shop.general, 5, 0)])
     );
 }
+
+#[tokio::test]
+#[ignore = "requires INVENTORY_RECEIPT_TEST_MONGO_URI"]
+async fn a_booking_is_listed_with_its_shelf_move() {
+    use super::journal;
+    use mongodb::bson::DateTime;
+    let shop = shop().await;
+    store::ledger(&shop.db)
+        .create_indexes(journal::indexes())
+        .await
+        .unwrap();
+    let pool = shop.pool("BOOK", None);
+    shop.old_pool(&pool, 3).await;
+    let put = shelf::Move {
+        command_id: Uuid::new_v4(),
+        pool: pool.clone(),
+        from: None,
+        to: Some(shop.bench),
+        pieces: 2,
+    };
+    assert!(shelf::relocate(&shop.db, shop.scope, put).await.unwrap());
+    let mut session = shop.db.client().start_session().await.unwrap();
+    let booked = journal::Booked {
+        kind: journal::SHIPMENT,
+        id: Uuid::new_v4(),
+        line: 0,
+        stock: &pool,
+        location: Some(shop.bench),
+        delta: -1,
+        actor: shop.scope.actor,
+        at: DateTime::now(),
+        number: Some("DN-00000001"),
+        reason: None,
+    };
+    journal::book(&mut session, &shop.db, booked).await.unwrap();
+    let page = journal::list(&shop.db, shop.scope, shop.warehouse.id, None, 50)
+        .await
+        .unwrap();
+    let page = serde_json::to_value(page).unwrap();
+    let rows = page["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{page}");
+    assert_eq!(rows[0]["kind"], "shipment");
+    assert_eq!(rows[0]["warehouse_delta"], "-1");
+    assert_eq!(rows[1]["kind"], "location-placement");
+}
