@@ -73,6 +73,10 @@ or `area:X0N` label. ● = part of Goal 1.
 
 ## Next goals
 
+**Now:** what is there gets stable: the way from a quotation to the invoice, own assembly, the
+assistant and the handbook. Fixes and simplifications help most. The open parts of goals 4 to 6
+below wait until then; please do not start on them yet.
+
 Each goal is again a vertical cut a real business can use end to end, kept small and assistant-first.
 New capabilities start as a published contract (API first); the UI and the assistant use the same API.
 
