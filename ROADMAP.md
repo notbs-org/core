@@ -30,12 +30,10 @@ See [Using Not Another Business System](https://notbs.org/docs/using-nabs/) for 
 
 ### Remaining work
 
-- Inbound mail: forward a document, get a prepared proposal ([#652](https://github.com/notbs-org/core/issues/652)).
-- Company profile changes prepared by the assistant ([#696](https://github.com/notbs-org/core/issues/696)).
-
-Invoices, incoming payments, supplier invoices including received e-invoices, open items and the export to
-the tax advisor are done. Every Goal 1 action also works without a language model.
-Still open from invoicing: bank statement import.
+Nothing essential is left. Invoices and their cancellation, incoming payments, supplier invoices including
+received e-invoices, open items, the export to the tax advisor and proposals prepared from forwarded mail
+are done. Every Goal 1 action also works without a language model. Still open from invoicing: bank
+statement import.
 
 The reference scenario for the whole goal is the end-to-end test
 [tests/integration/machine_builder.py](tests/integration/machine_builder.py).
@@ -57,14 +55,14 @@ or `area:X0N` label. ● = part of Goal 1.
 | 06 | Manufacturing, BOM and production | Goal 2 (done) |
 | 07 | Fulfillment, shipping and delivery | ● |
 | 08 | Resources, capacity and planning | |
-| 09 | Costing, actuals and forecasting | |
-| 10 | Projects, services and workforce | |
+| 09 | Costing, actuals and forecasting | Calculation (done), actuals: Goal 5 |
+| 10 | Projects, services and workforce | Goal 4 |
 | 11 | Finance and controlling | |
 | 12 | Quality and traceability | |
-| 13 | Assets, rental and maintenance | |
-| 14 | Documents, PLM and external integrations | |
+| 13 | Assets, rental and maintenance | Goal 4 |
+| 14 | Documents, PLM and external integrations | BOM import, own AI programs (done) |
 | 15 | Regulatory intelligence and compliance | |
-| 16 | Solution designer and industry adaptation | Goal 3 |
+| 16 | Solution designer and industry adaptation | Goal 3 (done) |
 
 | Area | Scope | Goal 1 |
 |---|---|---|
@@ -88,19 +86,23 @@ New capabilities start as a published contract (API first); the UI and the assis
    assistant. The process bar shows two variants of the same company: trading goods and own assembly.
    Assembly is switched on per company; without BOMs nothing of it shows. No routings, machine capacity
    or shifts yet.
-2. **Goal 3: A small bookstore** (stages 03, 16): the test that the system is industry-neutral. Two
+2. **Goal 3: A small bookstore** (stages 03, 16) — **done**
+   ([end-to-end test](tests/integration/bookstore.py)): the test that the system is industry-neutral. Two
    people, sales floor and back room with shelves, books by ISBN with author and publisher as article
    attributes, receive, shelve, reserve for a customer, move between shelves, hand over, reorder below a
    threshold. Physical, reserved and available stock stay correct at every step. Nothing of
    manufacturing is needed or shown, and no bookstore-specific code is added to the services.
-3. **Goal 4: Service and maintenance of delivered machines** (stages 10, 13): installed base by serial
-   number, service orders with hours and spare parts, maintenance reminders, billed with the existing
-   invoices.
+3. **Goal 4: Service and maintenance of delivered machines** (stages 10, 13) — **started**: every
+   delivered product has its file by serial number, with its history and service cases from the report
+   to the finished work. Next: hours and spare parts on a case, maintenance reminders, billing with the
+   existing invoices.
 4. **Goal 5: Actual costs per order** (stage 09): planned against actual cost and margin per order.
+   The calculation of a quotation supplies the plan; recording time on an order comes first
+   ([#730](https://github.com/notbs-org/core/issues/730)).
 
 Later, when a customer needs it: quality and complaints (stage 12), Machinery Regulation hints in the
 assistant (stage 15, possibly earlier as a small slice because the regulation applies from 2027-01-20),
-and integrations, data export and localisation (stage 14); larger manufacturing with routings,
+and further integrations and localisation (stage 14); larger manufacturing with routings,
 machine capacity and shifts (stages 06, 08), measured quantities for a small sawmill (stage 06).
 
 ## How we decide
