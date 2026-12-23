@@ -1,6 +1,8 @@
 //! Bill whole delivery notes and services done. Order terms and delivered quantities come only
 //! from Sales. A service has no delivery note: its line is billed whole, once it is done.
-use super::{Customer, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, offer, vat};
+use super::{
+    Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, einvoice, offer, vat,
+};
 use nabs_values::{
     Currency, Decimal, FormattedText, Money, Quantity, Rounding, UnitPrice, percent_of,
 };
@@ -153,11 +155,14 @@ pub(crate) struct Preview {
     pub vat: Money,
     /// What the customer pays.
     pub total: Money,
+    /// Entries the electronic invoice needs and master data lacks.
+    pub e_invoice_missing: Vec<&'static str>,
 }
 
-impl From<Invoice> for Preview {
-    fn from(invoice: Invoice) -> Self {
+impl Preview {
+    pub(crate) fn new(invoice: Invoice, seller: Option<&Letterhead>) -> Self {
         Self {
+            e_invoice_missing: einvoice::missing(&invoice, seller),
             prices_include_vat: invoice.prices_include_vat,
             payment_days: invoice.payment_days,
             due_date: invoice.due_date,

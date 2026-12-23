@@ -385,7 +385,15 @@ async fn preview(
     let unrated = saved.unrated_articles(&saved.billable(&input));
     let article_vat = catalog::vat_rates(&headers, caller, &unrated).await?;
     match saved_invoice::preview(&saved, caller, &input, &article_vat).map_err(storage)? {
-        ResultOfIssue::Created(invoice) => Ok(Json((*invoice).into())),
+        ResultOfIssue::Created(invoice) => {
+            let revision = letterhead::current(&headers, caller, &app.orders).await?;
+            let seller = app
+                .orders
+                .printed_letterhead(caller, revision)
+                .await
+                .map_err(storage)?;
+            Ok(Json(Preview::new(*invoice, seller.as_ref())))
+        }
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
         _ => Err(StatusCode::CONFLICT),
     }

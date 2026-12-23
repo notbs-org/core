@@ -59,6 +59,33 @@ fn address(street: &str, postal_code: &str, city: &str, country: &str) -> Option
     ))
 }
 
+/// What the electronic invoice needs and master data lacks, so that it can be completed before
+/// the invoice is final.
+pub(crate) fn missing(invoice: &Invoice, seller: Option<&Letterhead>) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if seller
+        .and_then(|own| text(own.vat_id.as_deref()?))
+        .is_none()
+    {
+        missing.push("company_vat_id");
+    }
+    if seller
+        .and_then(|own| {
+            text(&own.legal_name)?;
+            let from = &own.address;
+            address(&from.street, &from.postal_code, &from.city, &from.country)
+        })
+        .is_none()
+    {
+        missing.push("company_address");
+    }
+    let to = &invoice.customer.profile.address;
+    if address(&to.street, &to.postal_code, &to.city, &to.country).is_none() {
+        missing.push("customer_address");
+    }
+    missing
+}
+
 /// The invoice, or with `cancellation` the credit note (381) that cancels it: the same positive
 /// amounts, credited, with the invoice as the preceding document.
 pub(crate) fn render(
@@ -256,6 +283,12 @@ fn issued_invoice_matches_the_validated_xml_fixture() {
             .unwrap()
             .contains("A&amp;B &lt;test&gt;")
     );
+    assert!(missing(&invoice, Some(&profile)).is_empty());
     profile.vat_id = None;
     assert!(render(&invoice, None, &profile).is_none());
+    assert_eq!(missing(&invoice, Some(&profile)), ["company_vat_id"]);
+    assert_eq!(
+        missing(&invoice, None),
+        ["company_vat_id", "company_address"]
+    );
 }

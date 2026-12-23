@@ -132,12 +132,13 @@ pub fn parcel(label: &Parcel) -> Vec<u8> {
     let mut page = Content::new();
     let mut y = size.1 - 11.0 * MM;
     if let Some(sender) = &label.sender {
+        let small = shrunk(sender, REGULAR, 7.5, 5.0, max);
         text(
             &mut page,
             REGULAR,
-            7.5,
+            small,
             (EDGE, y),
-            &fit(sender, REGULAR, 7.5, max),
+            &fit(sender, REGULAR, small, max),
         );
         page.move_to(EDGE, y - 5.0);
         page.line_to(size.0 - EDGE, y - 5.0);

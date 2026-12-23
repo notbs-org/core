@@ -2164,7 +2164,7 @@ components:
     InvoicePreview:
       description: What issuing the same command now would invoice.
       type: object
-      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total]
+      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total, e_invoice_missing]
       properties:
         prices_include_vat: { type: boolean }
         payment_days: { $ref: '#/components/schemas/Invoice/properties/payment_days' }
@@ -2175,6 +2175,10 @@ components:
         net: { $ref: '#/components/schemas/Money' }
         vat: { $ref: '#/components/schemas/Money' }
         total: { $ref: '#/components/schemas/Money', description: What the customer pays. }
+        e_invoice_missing:
+          description: What the electronic invoice (EN 16931) needs and the company profile or the customer lacks now. Empty when it can be created.
+          type: array
+          items: { type: string, enum: [company_vat_id, company_address, customer_address] }
     QuotationNumber:
       type: string
       pattern: '^SQ-(?!00000000(?![\s\S]))(?:[0-9]{8}|[1-9][0-9]{8,18})(?![\s\S])'
