@@ -334,14 +334,10 @@ impl Store {
         &self,
         scope: Scope,
         number: &str,
-    ) -> Result<Option<Invoice>, Error> {
+    ) -> Result<Option<SavedInvoice>, Error> {
         let mut query = scoped(scope);
         query.insert("invoice.invoice_number", number);
-        Ok(self
-            .invoices()
-            .find_one(query)
-            .await?
-            .map(|saved| saved.invoice))
+        self.invoices().find_one(query).await
     }
 
     /// A page of invoices, newest first.

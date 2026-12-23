@@ -1776,8 +1776,9 @@ paths:
       description: >
         The assistant's typed read tools of this owner that the caller may run in the requested
         scope (top_customers with sales.order.read; open_quotations with sales.quotation.read;
-        open_invoices, overdue_invoices and
-        monthly_revenue with sales.invoice.read). Invoice reads take no arguments. Revenue is
+        open_invoices, overdue_invoices, invoice_payments and
+        monthly_revenue with sales.invoice.read). invoice_payments takes an invoice_number and has
+        one row per payment, or one without a payment; the other invoice reads take no arguments. Revenue is
         the net value of invoices issued this calendar month to date in UTC, minus the invoices
         cancelled in it. An authenticated
         caller without any of their permissions gets an empty list. open_quotations takes no

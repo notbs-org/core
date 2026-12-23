@@ -2296,7 +2296,7 @@ pub(super) fn step(number: usize, tool: &Offered, table: &Table) -> Step {
         },
         data,
         data_truncated,
-        sources: Vec::new(),
+        sources: tools::linked(table),
     }
 }
 

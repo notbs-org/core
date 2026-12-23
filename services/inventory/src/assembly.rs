@@ -4,6 +4,7 @@
 //! and in what Procurement proposes to buy, and goods receipts serve them like any waiting line.
 //! A completion consumes the reserved components and books the finished article into the
 //! stock of its Sales order line, reserved for that line. Both are idempotent commands.
+use crate::warehouse::journal;
 use crate::{
     order_receipt::{self, ArticleVersion, MAX_PIECES, pieces, stock::Pool},
     preview,
@@ -791,13 +792,40 @@ async fn complete_once(
     }
     book_finished(session, db, scope, &line, complete.quantity).await?;
     let serials = serial_numbers(session, db, scope, &record, complete, numbered).await?;
+    let completed_at = DateTime::now();
+    let mut moved = vec![(&line.stock, complete.quantity)];
+    for (row, _, needed) in &rows {
+        moved.push((
+            row.get_document("stock").map_err(|_| inconsistent())?,
+            -needed,
+        ));
+    }
+    for (index, (stock, delta)) in moved.into_iter().enumerate() {
+        journal::book(
+            session,
+            db,
+            journal::Booked {
+                kind: journal::ASSEMBLY,
+                id: complete.command_id,
+                line: index,
+                stock,
+                location: None,
+                delta,
+                actor: scope.actor,
+                at: completed_at,
+                number: None,
+                reason: None,
+            },
+        )
+        .await?;
+    }
     let completion = Completion {
         command_id: complete.command_id,
         quantity: complete.quantity,
         requested_serial_numbers: complete.serial_numbers.clone(),
         serial_numbers: serials,
         actor_id: scope.actor,
-        completed_at: DateTime::now(),
+        completed_at,
     };
     let result = records(db)
         .update_one(

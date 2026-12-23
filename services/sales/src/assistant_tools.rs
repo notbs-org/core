@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 /// Confirmed orders one answer considers at most.
 const MAX_ORDERS: i64 = 5000;
+const PAYMENTS: &str = "invoice_payments";
 const PERIODS: [&str; 5] = [
     "this_month",
     "last_month",
@@ -116,6 +117,67 @@ fn overdue_orders() -> Spec {
             Column::new("order_id", "Order ID", ColumnType::Id),
         ],
     }
+}
+
+/// What was paid on one invoice, and what is still open.
+fn invoice_payments() -> Spec {
+    Spec {
+        name: PAYMENTS.into(),
+        description: "Payments received on one invoice (Zahlungseingänge), oldest first, with \
+                      the balance after each. An unpaid invoice has one row without a payment."
+            .into(),
+        permission: VIEW.into(),
+        kind: "invoice".into(),
+        parameters: vec![
+            Param::new(
+                "invoice_number",
+                ParamType::Text,
+                "Invoice number, for example INV-00000012",
+            )
+            .required()
+            .maximum(40),
+        ],
+        columns: vec![
+            Column::new("invoice_number", "Invoice", ColumnType::Text),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("total", "Invoice total", ColumnType::Money),
+            Column::new("paid_on", "Paid on", ColumnType::Date),
+            Column::new("paid", "Payment", ColumnType::Money),
+            Column::new("reference", "Payment reference", ColumnType::Text),
+            Column::new("remaining", "Balance", ColumnType::Money),
+            Column::new("due_date", "Due date", ColumnType::Date),
+            Column::new("status", "Status", ColumnType::Text),
+            Column::new("invoice_id", "Invoice ID", ColumnType::Id),
+        ],
+    }
+}
+
+fn payment_rows(
+    saved: &crate::store::invoice::SavedInvoice,
+    today: Date,
+) -> Result<Vec<Map<String, Value>>, StatusCode> {
+    let Ok(Value::Object(item)) = serde_json::to_value(saved.item(today)) else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let mut rows: Vec<_> = saved
+        .payments
+        .iter()
+        .map(|saved| {
+            let mut row = item.clone();
+            let entry = &saved.entry;
+            row.extend(cells([
+                ("paid_on", Some(entry.payment.payment_date.clone().into())),
+                ("paid", Some(amount(&entry.payment.amount))),
+                ("reference", Some(entry.payment.reference.clone().into())),
+                ("remaining", Some(amount(&entry.remaining))),
+            ]));
+            row
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(item);
+    }
+    Ok(rows)
 }
 
 fn invoice_tools() -> [Spec; 3] {
@@ -513,6 +575,7 @@ fn specs() -> impl Iterator<Item = Spec> {
     [top_customers(), open_quotations(), overdue_orders()]
         .into_iter()
         .chain(invoice_tools())
+        .chain([invoice_payments()])
         .chain([version_changes_tool()])
         .chain(calculation_tools())
 }
@@ -554,6 +617,22 @@ async fn run(
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+        let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
+    }
+    if spec.name == PAYMENTS {
+        let number = arguments["invoice_number"].as_str().unwrap_or_default();
+        let saved = tokio::time::timeout(
+            Duration::from_secs(5),
+            app.orders.invoice_by_number(scope, number),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(crate::storage)?;
+        let rows = match saved {
+            Some(saved) => payment_rows(&saved, OffsetDateTime::now_utc().date())?,
+            None => Vec::new(),
+        };
         let total = rows.len() as u64;
         return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }

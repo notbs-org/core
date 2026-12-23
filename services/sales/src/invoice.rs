@@ -401,7 +401,7 @@ async fn by_number(
         .invoice_by_number(caller, &number)
         .await
         .map_err(storage)?
-        .map(Json)
+        .map(|saved| Json(saved.invoice))
         .ok_or(StatusCode::NOT_FOUND)
 }
 

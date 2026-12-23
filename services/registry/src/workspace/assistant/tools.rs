@@ -627,6 +627,53 @@ pub(super) fn open_items(table: &nabs_assistant_tools::Table) -> Vec<Citation> {
         .collect()
 }
 
+/// Links to the records a short owner table names: an invoice, or a delivered product's file.
+pub(super) fn linked(table: &nabs_assistant_tools::Table) -> Vec<Citation> {
+    const FEW: usize = 5;
+    let (service, resource, id, name, path) = match table.kind.as_str() {
+        "invoice" => (
+            Owner::Sales.service(),
+            "invoice",
+            "invoice_id",
+            "invoice_number",
+            "/v1/sales/invoices/",
+        ),
+        "instance" => (
+            Owner::Inventory.service(),
+            "instance",
+            "instance_id",
+            "serial_number",
+            "/v1/inventory/instances/",
+        ),
+        _ => return Vec::new(),
+    };
+    let mut links: Vec<Citation> = Vec::new();
+    for row in &table.rows {
+        let Some(found) = row.get(id).and_then(canonical) else {
+            continue;
+        };
+        let link = Citation {
+            service,
+            resource,
+            id: found.to_string(),
+            label: row.get(name).and_then(label),
+            api: format!("{path}{found}"),
+            ui: None,
+            version: None,
+            page: None,
+            support: None,
+            basis: Basis::CurrentFact,
+        };
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    if links.len() > FEW {
+        links.clear();
+    }
+    links
+}
+
 fn label(value: &Value) -> Option<String> {
     value
         .as_str()

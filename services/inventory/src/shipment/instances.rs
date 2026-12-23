@@ -174,7 +174,7 @@ pub(crate) const TOOL: &str = "delivered_instances";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Delivered units by serial, customer, shipped version or installed part. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
+        description: "Delivered products and their product file (Produktakte, Servicefälle) by serial, customer, shipped version or installed part. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
         permission: "inventory.instance.read".into(),
         kind: "instance".into(),
         parameters: vec![
@@ -189,7 +189,7 @@ pub(crate) fn spec() -> Spec {
         ],
         columns: [
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
-            ("customer_id", "Customer"), ("shipped_at", "Shipped at"),
+            ("customer_id", "Customer"), ("shipped_at", "Shipped at"), ("open_cases", "Open service cases"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
             ("instance_id", "Instance ID"), ("shipment_id", "Shipment ID"),
         ].into_iter().map(|(key, label)| Column::new(key, label, ColumnType::Text)).collect(),
@@ -203,8 +203,21 @@ pub(crate) async fn search(
     args: Map<String, Value>,
 ) -> Result<Table> {
     let (mut rows, total) = find(db, scope, &args).await?;
+    let ids: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.get("instance_id")?.as_str().map(str::to_owned))
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let open = super::cases::open_per_unit(db, scope, &ids).await?;
     for row in &mut rows {
         row.remove("sales_order_id");
+        let cases = row
+            .get("instance_id")
+            .and_then(Value::as_str)
+            .and_then(|id| open.get(id))
+            .copied()
+            .unwrap_or_default();
+        row.insert("open_cases".into(), cases.to_string().into());
     }
     Ok(Table::new(spec, args, rows, total))
 }

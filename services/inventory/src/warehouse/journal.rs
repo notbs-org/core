@@ -13,6 +13,68 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 const MAX_CURSOR_BYTES: usize = 512;
+const MAX_TEXT: usize = 120;
+
+/// Bookings that keep their own record and only list their stock change here.
+pub(crate) const GOODS_RECEIPT: &str = "goods-receipt";
+pub(crate) const SHIPMENT: &str = "shipment";
+pub(crate) const ASSEMBLY: &str = "assembly";
+pub(crate) const CORRECTION: &str = "stock-correction";
+const BOOKED: [&str; 4] = [GOODS_RECEIPT, SHIPMENT, ASSEMBLY, CORRECTION];
+
+/// One stock change of a booking, written in the booking's own transaction.
+pub(crate) struct Booked<'a> {
+    pub kind: &'static str,
+    /// The receipt, shipment, completion or correction.
+    pub id: Uuid,
+    /// Tells the rows of one booking apart.
+    pub line: usize,
+    pub stock: &'a Document,
+    pub location: Option<Uuid>,
+    pub delta: i32,
+    pub actor: Uuid,
+    pub at: DateTime,
+    /// The document number a person knows it by.
+    pub number: Option<&'a str>,
+    pub reason: Option<&'a str>,
+}
+
+pub(crate) async fn book(
+    session: &mut ClientSession,
+    db: &Database,
+    booked: Booked<'_>,
+) -> Result<()> {
+    let line = i32::try_from(booked.line).map_err(Error::custom)?;
+    let mut row = doc! {
+        "_id": {
+            "stock": booked.stock, "kind": booked.kind,
+            "bookingId": booked.id.to_string(), "line": line,
+        },
+        "schemaVersion": stock::SCHEMA, "createdAt": booked.at,
+        "quantity": booked.delta, "actor": booked.actor.to_string(),
+    };
+    if let Some(location) = booked.location {
+        row.insert("locationId", location.to_string());
+    }
+    if let Some(number) = booked.number {
+        row.insert("businessReference", number);
+    }
+    if let Some(reason) = booked.reason {
+        // One line of the length the journal shows; the booking keeps the full text.
+        let line: String = reason
+            .chars()
+            .map(|sign| if sign.is_control() { ' ' } else { sign })
+            .take(MAX_TEXT)
+            .collect();
+        row.insert("reason", line.trim_end());
+    }
+    store::ledger(db)
+        .insert_one(row)
+        .session(&mut *session)
+        .await
+        .map_err(crate::stock_admission::retry_first_write)?;
+    Ok(())
+}
 
 // Historical physical postings store the warehouse in _id.stock. Placement
 // and transfer store it directly on _id. Both streams are immutable.
@@ -54,6 +116,10 @@ impl Stream {
                 "production-posting",
                 stock_run::MOVEMENT_KIND,
                 "dispatch-posting",
+                GOODS_RECEIPT,
+                SHIPMENT,
+                ASSEMBLY,
+                CORRECTION,
             ],
         }
     }
@@ -281,7 +347,8 @@ pub(super) struct Flow {
 }
 
 /// A warehouse's stock changes of catalog articles, newest first, at most `max` movements.
-/// Moving stock to another warehouse is no change: it neither came nor was it used.
+/// Moving stock to another warehouse is no change: it neither came nor was it used. Bookings
+/// with their own record are read from there.
 /// `true` when that is the whole journal.
 pub(super) async fn flows(
     db: &Database,
@@ -297,7 +364,8 @@ pub(super) async fn flows(
         let page = list(db, scope, warehouse, after, PAGE.min(max - seen)).await?;
         seen += page.rows.len();
         for row in page.rows {
-            if Stream::Location.kinds().contains(&row.kind.as_str()) {
+            let kind = row.kind.as_str();
+            if Stream::Location.kinds().contains(&kind) || BOOKED.contains(&kind) {
                 continue;
             }
             let Item::Catalog { sku, .. } = row.item else {
@@ -467,6 +535,28 @@ impl Movement {
                 },
             });
         }
+        if BOOKED.contains(&kind.as_str()) {
+            let side = || Endpoint {
+                location_id,
+                warehouse_id: None,
+            };
+            return Ok(Self {
+                kind,
+                recorded_at: timestamp(at)?,
+                actor: string(document, "actor")?,
+                item: Item::read(key.get_document("stock").map_err(Error::custom)?)?,
+                unit: count_unit(),
+                quantity: quantity.to_string(),
+                warehouse_delta: quantity.to_string(),
+                source: (quantity < 0).then(side),
+                destination: (quantity > 0).then(side),
+                references: References {
+                    business_reference: optional_string(document, "businessReference")?,
+                    reason: optional_string(document, "reason")?,
+                    ..References::default()
+                },
+            });
+        }
         let source_location_id = uuid(document, "sourceLocationId")?;
         let receipt_id = uuid(key, "receiptId")?;
         let posting_id = uuid(document, "postingId")?;
@@ -605,5 +695,27 @@ fn located_production_reports_the_receipt_and_source_bin_in_the_existing_journal
     assert_eq!(
         row["references"],
         serde_json::json!({"receipt_id": receipt, "posting_id": posting, "plan_id": plan})
+    );
+}
+
+#[test]
+fn a_booking_names_its_document_and_shelf() {
+    let location = Uuid::new_v4();
+    let key = doc! {
+        "kind": SHIPMENT, "bookingId": Uuid::new_v4().to_string(), "line": 0,
+        "stock": {"unit": "EA", "catalogSku": "NM-SENSOR", "productRevision": "A"},
+    };
+    let row = doc! {
+        "quantity": -2, "actor": Uuid::new_v4().to_string(),
+        "locationId": location.to_string(), "businessReference": "DN-00000001",
+    };
+    let movement = Movement::physical(&row, &key, SHIPMENT.into(), DateTime::now()).unwrap();
+    let row = serde_json::to_value(movement).unwrap();
+    assert_eq!(row["source"], serde_json::json!({"location_id": location}));
+    assert!(row["destination"].is_null());
+    assert_eq!(row["warehouse_delta"], "-2");
+    assert_eq!(
+        row["references"],
+        serde_json::json!({"business_reference": "DN-00000001"})
     );
 }

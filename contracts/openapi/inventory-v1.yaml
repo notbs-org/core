@@ -606,7 +606,8 @@ paths:
       description: >
         Requires inventory.warehouse-stock.journal.read. Lists recorded whole-EA movements, newest
         recorded time first, with stable tie-breaking. Includes historic opening, purchase receipt,
-        production and dispatch rows, plus location placements, transfers and compensations.
+        production and dispatch rows, plus goods receipts, shipments, assemblies, stock
+        corrections, location placements, transfers and compensations.
         No balance, reservation or expected receipt is inferred to be a movement. An unknown
         warehouse with no journal in the verified scope returns an empty page. Each page is
         a committed snapshot; refresh from the first page to see newly posted movements.
@@ -1866,7 +1867,7 @@ paths:
         delivered_instances requires inventory.instance.read; filter by exact serial_number,
         customer_id or shipped version_id. Returns up to 50 units (default 25), newest first,
         with instance_id, serial_number, sku, article_id, version_id, version, shipment_id,
-        customer_id and shipped_at. Missing legacy evidence is omitted.
+        customer_id, shipped_at and open_cases, the number of open service cases. Missing legacy evidence is omitted.
         instance_id resolves a numbered component to its serial number. contains_article_id
         and contains_version_id filter by the same installed part, directly or inside a
         numbered part, at delivery, or with current=true by the latest recorded installation
@@ -3273,7 +3274,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [preview-opening, purchase-receipt, production-posting, dispatch-posting, location-placement, location-transfer, location-transfer-receipt, location-transfer-reversal]
+          enum: [preview-opening, purchase-receipt, production-posting, dispatch-posting, goods-receipt, shipment, assembly, stock-correction, location-placement, location-transfer, location-transfer-receipt, location-transfer-reversal]
         recorded_at: { type: string, format: date-time }
         actor: { type: string, description: Recorded verified actor ID or the opening fixture's seed actor. }
         item:

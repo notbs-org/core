@@ -15,6 +15,7 @@ pub(crate) mod releases;
 pub(crate) mod stock;
 pub(crate) mod timeline;
 
+use crate::warehouse::journal;
 use crate::{preview, sales_order, stock_admission, values::count_unit};
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
@@ -1076,6 +1077,7 @@ async fn receive_once(
     if order.state == OrderState::Cancelled {
         return Err(reject(Rejected::Conflict));
     }
+    let recorded_at = crate::values::happened_at(command.received_on);
     let mut lines = Vec::with_capacity(command.lines.len());
     let mut allocations = Vec::new();
     for received in &command.lines {
@@ -1114,6 +1116,23 @@ async fn receive_once(
             )
             .await?;
         }
+        journal::book(
+            session,
+            db,
+            journal::Booked {
+                kind: journal::GOODS_RECEIPT,
+                id: command.receipt_id,
+                line: lines.len(),
+                stock: &line.stock,
+                location: received.location_id,
+                delta: received.quantity,
+                actor: scope.actor,
+                at: recorded_at,
+                number: order.purchase_order_number.as_deref(),
+                reason: None,
+            },
+        )
+        .await?;
         let initial = command.initial.get(&line.sku);
         let (article_version, served) =
             book(session, db, scope, line, actual, initial, received.quantity).await?;
@@ -1194,7 +1213,7 @@ async fn receive_once(
         completes_order: Some(state == OrderState::Received),
         allocations,
         message_id: event.message_id,
-        recorded_at: crate::values::happened_at(command.received_on),
+        recorded_at,
         schema_version: SCHEMA_VERSION,
     };
     receipts(db)

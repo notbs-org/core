@@ -113,6 +113,7 @@ BOOKSTORE_PEOPLE = {
         "master-data.article.register",
         "master-data.company-profile.read", "inventory.reservation.read", "inventory.purchase-receipt.write",
         "inventory.warehouse.read", "inventory.warehouse-stock.read", "inventory.warehouse-stock.place",
+        "inventory.warehouse-stock.journal.read",
         "procurement.purchase-order.read", "procurement.purchase-order.draft.write",
         "procurement.purchase-order.issue", "manufacturing.assembly-order.read"]),
 }

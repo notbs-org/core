@@ -16,6 +16,7 @@
 //! stock movement between preview and confirmation is refused rather than booked silently.
 pub(crate) mod http;
 
+use crate::warehouse::journal;
 use crate::{
     order_receipt::{
         ArticleVersion, MAX_PIECES, MAX_WAITING, Waiting, delivery_dates, priority, row_ids, share,
@@ -547,6 +548,23 @@ async fn correct_once(
         recorded_at: DateTime::now(),
         schema_version: SCHEMA_VERSION,
     };
+    journal::book(
+        session,
+        db,
+        journal::Booked {
+            kind: journal::CORRECTION,
+            id: command.correction_id,
+            line: 0,
+            stock: &stock_key,
+            location: None,
+            delta: correction.outcome.difference(),
+            actor: command.actor,
+            at: correction.recorded_at,
+            number: None,
+            reason: Some(&correction.reason),
+        },
+    )
+    .await?;
     corrections(db)
         .insert_one(&correction)
         .session(&mut *session)

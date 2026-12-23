@@ -23,6 +23,7 @@ pub(crate) mod events;
 pub(crate) mod http;
 pub(crate) mod instances;
 
+use crate::warehouse::journal;
 use crate::{
     order_receipt::{ArticleVersion, MAX_LINES, MAX_PIECES, pieces},
     preview, sales_order, stock_admission,
@@ -492,6 +493,7 @@ async fn ship_once(
     let customer = shipping_customer(session, db, scope, command.order_id).await?;
     let shipped_at = crate::values::happened_at(command.shipped_on);
     let mut lines = Vec::with_capacity(command.lines.len());
+    let mut moved = Vec::with_capacity(command.lines.len());
     for shipped in &command.lines {
         let row = rows
             .iter()
@@ -517,14 +519,15 @@ async fn ship_once(
             shipped.quantity,
             &shipped.serial_numbers,
         )?;
+        let stock = row
+            .get_document("stock")
+            .map_err(|_| reject(Rejected::Inconsistent))?;
         if let Some(location) = shipped.location_id {
-            let stock = row
-                .get_document("stock")
-                .map_err(|_| reject(Rejected::Inconsistent))?;
             crate::warehouse::shelf::take_from(db, session, stock, location, shipped.quantity)
                 .await?;
         }
         let versions = book_out(session, db, scope, row, &line, shipped.quantity).await?;
+        moved.push((stock, shipped));
         let delivery = instances::Delivery {
             command,
             customer,
@@ -544,6 +547,25 @@ async fn ship_once(
         });
     }
     let number = next_number(session, db, scope).await?;
+    for (line, (stock, shipped)) in moved.into_iter().enumerate() {
+        journal::book(
+            session,
+            db,
+            journal::Booked {
+                kind: journal::SHIPMENT,
+                id: command.shipment_id,
+                line,
+                stock,
+                location: shipped.location_id,
+                delta: -shipped.quantity,
+                actor: scope.actor,
+                at: shipped_at,
+                number: Some(&number),
+                reason: None,
+            },
+        )
+        .await?;
+    }
     let event = events::recorded(
         scope,
         events::ShipmentRecorded {

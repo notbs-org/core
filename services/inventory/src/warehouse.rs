@@ -3,7 +3,7 @@
 mod assistant_tools;
 mod directory;
 mod http;
-mod journal;
+pub(crate) mod journal;
 mod kanban;
 mod measured_run;
 mod one_stock;
