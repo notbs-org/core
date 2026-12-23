@@ -73,7 +73,8 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
     "master-data.article-lifecycle.write", "master-data.article-version.confirm",
     *(f"inventory.{grant}" for grant in (
         "stock-correction.write", "warehouse.read", "warehouse.write", "warehouse-stock.place",
-        "warehouse-stock.read", "kanban.read", "kanban.setup", "kanban.signal", "kanban.fulfill",
+        "warehouse-stock.read", "warehouse-stock.directory.read", "warehouse-stock.journal.read",
+        "kanban.read", "kanban.setup", "kanban.signal", "kanban.fulfill",
         "reservation.read", "purchase-receipt.write", "shipment.write", "instance.read", "instance.change")),
     *(f"sales.{grant}" for grant in (
         "quotation.read", "quotation.draft.write", "quotation.issue", "quotation.record-decision",
