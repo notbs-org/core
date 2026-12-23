@@ -170,17 +170,34 @@ pub(super) async fn find_and_run(
     {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    if table.query.tool == "delivered_instances" {
+    if matches!(
+        table.query.tool.as_str(),
+        "delivered_instances" | "service_cases"
+    ) {
         name_customers(&mut table, owners, scope, bearer).await;
     }
     table.query.service = Some(tool.source.service().to_owned());
     Ok(Some(table))
 }
 
-/// Inventory knows the customer of a delivery by ID only; Master data has the name. Without the
+/// The rows of a record the question names ("SI-2026-4712") come before all others.
+pub(super) fn named_first(table: &mut Table, question: &str) {
+    let named: Vec<&str> = question
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| word.len() > 3 && word.bytes().any(|b| b.is_ascii_digit()))
+        .collect();
+    table.rows.sort_by_key(|row| {
+        !row.values()
+            .filter_map(Value::as_str)
+            .any(|cell| named.iter().any(|word| word.eq_ignore_ascii_case(cell)))
+    });
+}
+
+/// Inventory knows the customer of a delivery by ID only; Master data has the name and number. Without the
 /// right to read partners the ID stays.
 async fn name_customers(table: &mut Table, owners: &Owners, scope: Scope, bearer: &HeaderValue) {
-    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    let mut names: HashMap<String, Option<(String, String)>> = HashMap::new();
     for row in &mut table.rows {
         let Some(id) = row.get("customer_id").and_then(Value::as_str) else {
             continue;
@@ -191,20 +208,25 @@ async fn name_customers(table: &mut Table, owners: &Owners, scope: Scope, bearer
         if !names.contains_key(&id) {
             let path = format!("/v1/partners/{id}");
             let partner = owners.get(Owner::MasterData, &path, scope, bearer).await;
-            let name = partner
-                .ok()
-                .flatten()
-                .and_then(|partner| partner["name"].as_str().map(str::to_owned));
+            let name = partner.ok().flatten().and_then(|partner| {
+                let text = |key: &str| partner[key].as_str().map(str::to_owned);
+                Some((text("name")?, text("code")?))
+            });
             names.insert(id.clone(), name);
         }
-        if let Some(Some(name)) = names.get(&id) {
+        if let Some(Some((name, code))) = names.get(&id) {
             row.insert("customer".into(), name.clone().into());
+            row.insert("customer_code".into(), code.clone().into());
         }
     }
     if names.values().any(Option::is_some) {
         table
             .columns
             .insert(1, Column::new("customer", "Customer", ColumnType::Text));
+        table.columns.insert(
+            2,
+            Column::new("customer_code", "Customer code", ColumnType::Text),
+        );
     }
 }
 

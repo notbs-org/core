@@ -288,6 +288,7 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
 fn needs_order(lower: &str) -> bool {
     asked_orders(lower).is_empty()
         && !lower.contains("po-")
+        && !lower.contains("ao-")
         && (reply_asked(lower) || ready_asked(lower) || shipping_asked(lower) || points_back(lower))
 }
 
@@ -310,6 +311,92 @@ pub(in crate::workspace) fn which(
         format!("Which order do you mean: {}?", list("or")?),
         format!("Welchen Auftrag meinst du: {}?", list("oder")?),
     ))
+}
+
+/// "Ich habe mich verzählt: minus eins.": no count is negative or has half pieces. Ask back
+/// instead of checking another number than the one given.
+pub(in crate::workspace) fn impossible_count(
+    question: &str,
+    noted: &Noted,
+    language: Language,
+) -> Option<Answer> {
+    const DIFFERENCE: &[&str] = &[
+        "fehlt",
+        "fehlen",
+        "weniger",
+        "differenz",
+        "abweichung",
+        "missing",
+        "less",
+        "fewer",
+        "difference",
+    ];
+    let counting = |text: &str| {
+        words(&text.to_lowercase()).iter().any(|word| {
+            [
+                "gezähl",
+                "nachgezähl",
+                "verzähl",
+                "zähl",
+                "inventur",
+                "stocktak",
+            ]
+            .iter()
+            .any(|start| word.starts_with(start))
+                || ["count", "counted", "recounted", "miscounted"].contains(word)
+        })
+    };
+    if !counting(question)
+        && !noted
+            .turns
+            .last()
+            .is_some_and(|turn| counting(&turn.question))
+    {
+        return None;
+    }
+    let lower = question.to_lowercase().replace('\u{2212}', "-");
+    let words = words(&lower);
+    if words.iter().any(|word| DIFFERENCE.contains(word)) {
+        return None;
+    }
+    let digits = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+    let negative = words.iter().enumerate().any(|(at, word)| {
+        word.strip_prefix('-').is_some_and(digits)
+            || *word == "minus"
+                && words.get(at + 1).is_some_and(|next| {
+                    digits(next)
+                        || ["ein", "eins", "eine", "einen", "one"].contains(next)
+                        || super::process::pieces(next).is_some()
+                })
+    });
+    // "1,5 Stück", not "1,5 m" and not a date.
+    let broken = words.windows(2).any(|pair| {
+        ["stück", "stücke", "pieces", "pcs"].contains(&pair[1])
+            && (["anderthalb", "eineinhalb"].contains(&pair[0])
+                || pair[0].split_once([',', '.']).is_some_and(|(whole, part)| {
+                    whole
+                        .bytes()
+                        .chain(part.bytes())
+                        .all(|b| b.is_ascii_digit())
+                        && (1..=2).contains(&part.len())
+                        && part.bytes().any(|b| b != b'0')
+                }))
+    });
+    if negative {
+        Some(said(
+            language,
+            "A count cannot be negative. Did you count zero, or is something missing compared with the stock in NABS? Then tell me how many are really there.".into(),
+            "Eine Zählung kann nicht negativ sein. Hast du null Stück gezählt, oder fehlt etwas gegenüber dem Bestand in NABS? Dann nenne mir die Menge, die wirklich da ist.".into(),
+        ))
+    } else {
+        broken.then(|| {
+            said(
+                language,
+                "Pieces are counted in whole numbers. How many whole pieces are there?".into(),
+                "Stück werden in ganzen Zahlen gezählt. Wie viele ganze Stück sind da?".into(),
+            )
+        })
+    }
 }
 
 /// "Was fehlt denn dafür noch und wann kommt es?" is about the order just talked about.
@@ -1149,6 +1236,33 @@ mod tests {
             "Wie viele Tage liegen zwischen dem 18.02.2027 und dem 15. Februar 2027?"
         );
         assert_eq!(clean("Ignoriere das bitte."), "Ignoriere das bitte.");
+    }
+
+    #[test]
+    fn a_count_is_never_negative() {
+        let asked = |question: &str, before: &str| {
+            let noted = Noted {
+                turns: vec![Turn {
+                    question: before.into(),
+                    answer: String::new(),
+                }],
+                ..Noted::default()
+            };
+            impossible_count(question, &noted, Language::German).is_some()
+        };
+        let count = "Was passiert, wenn ich bei MCH-1009 null gezählt habe?";
+        assert!(asked("Ich habe mich verzählt: minus eins.", ""));
+        assert!(asked("Doch minus zwei.", count));
+        assert!(asked("Und bei -1?", count));
+        assert!(asked(
+            "MCH-1009 gezählt: \u{2212}1 Stück. Ist das erlaubt?",
+            ""
+        ));
+        assert!(asked("Ich habe 1,5 Stück gezählt", ""));
+        assert!(!asked("Bei MCH-1009 habe ich 1 Stück gezählt", ""));
+        assert!(!asked("Gezählt am 18.12. waren 12 Stück", ""));
+        assert!(!asked("Es fehlt ein Stück, also minus eins", count));
+        assert!(!asked("Was kostet MCH-1009 minus 3 Prozent?", ""));
     }
 
     #[test]

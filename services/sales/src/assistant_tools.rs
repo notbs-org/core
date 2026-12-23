@@ -325,6 +325,39 @@ fn version_changes_tool() -> Spec {
     }
 }
 
+fn versions_tool() -> Spec {
+    Spec {
+        name: "quotation_versions".into(),
+        description: "Every version (Fassung) of one quotation, newest first, and which one is \
+                      valid for the customer: a later draft changes nothing until it is issued, \
+                      then it replaces the version before."
+            .into(),
+        permission: crate::quotation::READ.into(),
+        kind: "quotation".into(),
+        parameters: version_changes_tool().parameters,
+        columns: vec![
+            Column::new("version", "Version", ColumnType::Number),
+            Column::new("state", "State", ColumnType::Text),
+            Column::new("total", "Total as on its paper", ColumnType::Money),
+            Column::new("valid_until", "Valid until", ColumnType::Date),
+            Column::new("quotation_id", "Quotation ID", ColumnType::Id),
+        ],
+    }
+}
+
+/// What a version means for the customer, in words a model cannot misread.
+fn standing(status: crate::quotation::VersionStatus) -> &'static str {
+    use crate::quotation::VersionStatus;
+    match status {
+        VersionStatus::Draft => "draft, not issued, not valid",
+        VersionStatus::Issued => "issued, valid now",
+        VersionStatus::Accepted => "accepted by the customer",
+        VersionStatus::Declined => "declined by the customer",
+        VersionStatus::Expired => "expired, no longer valid",
+        VersionStatus::Replaced => "replaced by a later version, not valid",
+    }
+}
+
 fn cells(entries: impl IntoIterator<Item = (&'static str, Option<Value>)>) -> Map<String, Value> {
     let entries = entries.into_iter();
     entries
@@ -402,6 +435,25 @@ async fn calculation_rows(
         return Ok(Vec::new());
     };
     let id = Some(Value::from(quotation.id().to_string()));
+    if name == "quotation_versions" {
+        return Ok(quotation
+            .versions(OffsetDateTime::now_utc())
+            .map_err(crate::storage)?
+            .into_iter()
+            .map(|version| {
+                cells([
+                    ("version", Some(version.version.into())),
+                    ("state", Some(standing(version.status).into())),
+                    ("total", Some(amount(&version.total))),
+                    (
+                        "valid_until",
+                        version.issuance.map(|issued| issued.valid_through.into()),
+                    ),
+                    ("quotation_id", id.clone()),
+                ])
+            })
+            .collect());
+    }
     let version = quotation
         .working()
         .map_or(quotation.version(), |(version, _)| version);
@@ -614,7 +666,7 @@ fn specs() -> impl Iterator<Item = Spec> {
         .into_iter()
         .chain(invoice_tools())
         .chain([invoice_payments()])
-        .chain([version_changes_tool()])
+        .chain([version_changes_tool(), versions_tool()])
         .chain(calculation_tools())
 }
 
@@ -648,7 +700,9 @@ async fn run(
         .ok()
         .and_then(|arguments| spec.arguments(&arguments).ok())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    if spec.name == version_changes_tool().name || spec.permission == crate::calculation::READ {
+    if [version_changes_tool().name, versions_tool().name].contains(&spec.name)
+        || spec.permission == crate::calculation::READ
+    {
         let rows = tokio::time::timeout(
             Duration::from_secs(5),
             calculation_rows(&app, scope, &spec.name, &arguments),

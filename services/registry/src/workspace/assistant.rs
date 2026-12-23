@@ -71,7 +71,7 @@ pub(in crate::workspace) use actions::{
     recognize as recognize_command, stock_import as stock_import_command,
 };
 pub(in crate::workspace) use conversation::{
-    Noted, Notes, answer_days, clean, days_asked, which, with_order,
+    Noted, Notes, answer_days, clean, days_asked, impossible_count, which, with_order,
 };
 pub(in crate::workspace) use external::{Readable, readable};
 pub(in crate::workspace) use local::Local;
@@ -1059,6 +1059,9 @@ impl<P: ModelProvider> Assistant<P> {
                         return Err(Stop::Clarify(Clarification::Unsupported));
                     }
                     let mut answer = conversation::plain(question);
+                    // What was read before asking back is part of the answer.
+                    answer.sources = cite(&steps);
+                    answer.steps = steps;
                     answer.usage = usage;
                     return Ok(answer);
                 }
@@ -1079,7 +1082,7 @@ impl<P: ModelProvider> Assistant<P> {
                         .progress
                         .start(usage.tool_calls + 1, Some(&typed.spec.name))
                         .await;
-                    let table = timeout_at(
+                    let mut table = timeout_at(
                         deadline,
                         typed::run(owners, typed, &arguments, request.scope, request.bearer),
                     )
@@ -1091,6 +1094,7 @@ impl<P: ModelProvider> Assistant<P> {
                         ),
                         status => Stop::Status(status),
                     })?;
+                    typed::named_first(&mut table, request.question);
                     running.done(Some(table.rows.len())).await;
                     usage.tool_calls += 1;
                     let step = lookup::step(steps.len() + 1, typed, &table);

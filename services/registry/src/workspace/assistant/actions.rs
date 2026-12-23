@@ -555,7 +555,7 @@ fn invoice_number(text: &str) -> Option<String> {
     number(text, "INV-")
 }
 
-fn assembly_number(text: &str) -> Option<String> {
+pub(super) fn assembly_number(text: &str) -> Option<String> {
     number(text, "AO-")
 }
 

@@ -135,9 +135,11 @@ fn supplier_invoice_by_number() -> Spec {
     Spec {
         name: "supplier_invoice_by_number".into(),
         description: "One supplier invoice (Lieferantenrechnung, Eingangsrechnung) by the \
-                      supplier's invoice number, in any state: total, due date, cash discount \
-                      (Skonto) with its last day, and whether and when it was paid. Two suppliers \
-                      may use the same number."
+                      supplier's invoice number, in any state; for every question about one \
+                      invoice: total, due date, cash discount (Skonto), payment, how it differs \
+                      from the purchase order (Abweichung: article, price, quantity) and why it \
+                      was approved or disputed (Beanstandung). Two suppliers may use the same \
+                      number."
             .into(),
         permission: READ_INVOICE_PERMISSION.into(),
         kind: "supplier_invoice".into(),
@@ -157,6 +159,9 @@ fn supplier_invoice_by_number() -> Spec {
             Column::new("discount_until", "Cash discount until", ColumnType::Date),
             Column::new("paid_on", "Paid on", ColumnType::Date),
             Column::new("purchase_order_number", "Purchase order", ColumnType::Text),
+            Column::new("deviations", "Differs from the order", ColumnType::Text),
+            Column::new("net_difference", "Net difference", ColumnType::Money),
+            Column::new("reason", "Reason given", ColumnType::Text),
             Column::new("invoice_id", "Invoice ID", ColumnType::Id),
         ],
     }
@@ -221,7 +226,34 @@ fn invoice_facts(record: &Record, today: Date) -> Option<Map<String, Value>> {
     ]);
     let discount = invoice.cash_discount.as_ref();
     let order = record.check.purchase_order.as_ref();
+    let deviations = &record.check.deviations;
+    if let Some(difference) = record
+        .check
+        .expected_net
+        .as_deref()
+        .filter(|_| !deviations.is_empty())
+        .and_then(|expected| Some(cents(&invoice.totals.net)? - cents(&expected.parse().ok()?)?))
+    {
+        row.insert(
+            "net_difference".into(),
+            money(&money_text(difference), &invoice.currency),
+        );
+    }
     for (key, value) in [
+        (
+            "deviations",
+            (!deviations.is_empty()).then(|| {
+                let said: Vec<_> = deviations.iter().map(|d| d.message.as_str()).collect();
+                said.join("; ")
+            }),
+        ),
+        (
+            "reason",
+            record
+                .decision
+                .as_ref()
+                .and_then(|decision| decision.reason.clone()),
+        ),
         ("due_date", due.map(str::to_owned)),
         (
             "discount_percent",

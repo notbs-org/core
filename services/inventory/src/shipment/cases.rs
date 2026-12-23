@@ -619,13 +619,15 @@ pub(crate) const TOOL: &str = "service_cases";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Service cases (Servicefälle) of delivered products, faults and commissioning (Inbetriebnahme): what is wrong, who looks after it and until when, and for a case that is done the work that closed it. By number such as SF-00000001, by serial number, or all open ones.".into(),
+        description: "Service cases (Servicefälle) of delivered products, faults and commissioning (Inbetriebnahme): whose product it is, what is wrong, who looks after it and until when, and for a case that is done the work that closed it. By number such as SF-00000001, serial number, customer, kind or state; without a state open and done ones.".into(),
         permission: READ.into(),
         kind: "service_case".into(),
         parameters: vec![
             Param::new("number", ParamType::Text, "Case number, SF- and eight digits").maximum(11),
             Param::new("serial_number", ParamType::Text, "Serial number of the product").maximum(64),
             Param::new("customer_id", ParamType::Id, "Customer"),
+            Param::new("kind", ParamType::Choice, "Faults or commissioning")
+                .choices(&["fault", "commissioning"]),
             Param::new("state", ParamType::Choice, "open is everything not done yet")
                 .choices(&["open", "done"]),
         ],
@@ -641,6 +643,7 @@ pub(crate) fn spec() -> Spec {
             Column::new("due_on", "Due", ColumnType::Date),
             Column::new("work", "Work done", ColumnType::Text),
             Column::new("done_on", "Done on", ColumnType::Date),
+            Column::new("customer_id", "Customer ID", ColumnType::Id),
             Column::new("instance_id", "Instance ID", ColumnType::Id),
         ],
     }
@@ -658,6 +661,7 @@ pub(crate) async fn read(
         ("number", "case.number"),
         ("serial_number", "case.serial_number"),
         ("customer_id", "case.customer_id"),
+        ("kind", "case.kind"),
     ] {
         if let Some(value) = args.get(param).and_then(Value::as_str) {
             filter.insert(field, value);
@@ -718,6 +722,7 @@ pub(crate) async fn read(
                     .or(open.then_some("nobody yet")),
             );
             set("due_on", case.facts.due_on.as_deref());
+            set("customer_id", case.customer_id.as_deref());
             set("instance_id", Some(&case.instance_id));
             if let Some((reason, day)) = case
                 .work_revision

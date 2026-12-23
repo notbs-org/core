@@ -642,6 +642,70 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
 }
 
 #[tokio::test]
+async fn an_open_assembly_order_answers_through_its_sales_order() {
+    let owner = owner(vec![
+        (
+            "/v1/manufacturing/assembly-orders",
+            200,
+            json!({"items": [{"id": ASSEMBLY_ID, "assembly_order_number": "AO-00000012",
+                "state": "open", "sales_order_id": ORDER_ID, "sales_order_number": "SO-00000042",
+                "line_id": LINE_ID, "sku": "NM-1000", "bom_revision": "A",
+                "quantity": each("2"), "completed": each("0"), "open": each("2")}]}),
+        ),
+        (
+            "/v1/inventory/assembly-orders/",
+            200,
+            json!({"assembly_order_id": ASSEMBLY_ID, "components": [
+                {"sku": "NM-2000", "product_revision": "A", "per_unit": each("2"),
+                 "reserved": each("0"), "outstanding": each("4")}]}),
+        ),
+        ("/v1/sales/order-directory/combined", 200, directory()),
+        (STAGE, 200, stage()),
+        (AVAILABILITY, 200, availability()),
+        (
+            "/v1/procurement/order-purchase-orders",
+            200,
+            purchase_orders(),
+        ),
+    ])
+    .await;
+    let mut config = config(&owner, None);
+    config["manufacturing"] = json!(owner.addr);
+    let permissions = [
+        PROCESS.as_slice(),
+        &[
+            "manufacturing.assembly-order.read",
+            "inventory.assembly-order.read",
+        ],
+    ]
+    .concat();
+    let gateway = Gateway::start_with_config(&permissions, config, None).await;
+    let (status, body) = gateway
+        .send(
+            TENANT,
+            &json!({"text": "Kann ich davon schon ein Stück fertigmelden? (AO-00000012)"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["answer"],
+        "Montageauftrag AO-00000012 für Auftrag SO-00000042: 0 von 2 × NM-1000 A fertig. \
+         Die reservierten Komponenten reichen jetzt für 0 von 2 offenen. \
+         Es fehlen noch: 4 NM-2000 A."
+    );
+    let (_, body) = gateway
+        .send(
+            TENANT,
+            &json!({"text": "Was fehlt für die Montage? (AO-00000012)"}),
+        )
+        .await;
+    let answer = body["answer"].as_str().unwrap();
+    assert_eq!(body["source"], "deterministic");
+    assert!(answer.contains("NM-2000"), "{answer}");
+    assert_eq!(source(&body, "sales_order")["label"], "SO-00000042");
+}
+
+#[tokio::test]
 async fn an_overdue_purchase_order_is_no_promise_for_the_delivery() {
     let mut late = late_assembly("2099-01-08");
     late["lines"][0]["sources"][0]["latest_part"]["was_due"] = json!("2026-12-01");

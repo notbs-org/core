@@ -1775,7 +1775,8 @@ paths:
       tags: [Assistant]
       description: >
         The assistant's typed read tools of this owner that the caller may run in the requested
-        scope (top_customers with sales.order.read; open_quotations with sales.quotation.read;
+        scope (top_customers with sales.order.read; open_quotations and
+        quotation_versions with sales.quotation.read;
         open_invoices, overdue_invoices, invoice_payments and
         monthly_revenue with sales.invoice.read). invoice_payments takes an invoice_number and has
         one row per payment, or one without a payment. open_invoices and overdue_invoices take an
@@ -1785,6 +1786,8 @@ paths:
         cancelled in it. An authenticated
         caller without any of their permissions gets an empty list. open_quotations takes no
         arguments and lists up to 50 issued, unexpired quotations awaiting a decision, with the full count.
+        quotation_versions takes a quotation_number and lists every version, newest first, with its
+        state, total as on its paper and last valid day.
         overdue_orders (sales.order.read) takes no arguments and lists up to 50 confirmed orders
         whose delivery date has passed with goods not fully shipped, most overdue first, with the
         full count.

@@ -232,7 +232,7 @@ def service_history(record, component, replacement):
     assert inventory(path + "?after_revision=1", subject=technician)[2]["items"] == [second]
     now = {**component, "quantity": each(3)}
     assert history["delivered_components"] == [component] and history["current_components"] == [now]
-    assert installed() == [{**now, "state": "other quantity since delivery",
+    assert installed() == [{**now, "state": "at delivery and now, other quantity",
                             "delivered_quantity": component["quantity"]}]
     search = "/v1/assistant/tools/delivered_instances"
 
@@ -266,7 +266,7 @@ def service_history(record, component, replacement):
     assert status == 201 and entry["command"]["kind"] == "part_replaced", entry
     assert entry["command"]["removed"] == [shell] and entry["command"]["performed_on"] == today, entry
     rows = [{key: value for key, value in row.items() if key != "state"}
-            for row in installed() if row["state"] != "removed after delivery"]
+            for row in installed() if row["state"] != "at delivery only, removed since"]
     assert rows == [shell, {**drive, "serial_number": "DRV-0042", "within_serial_number": "CAB-0001"}], rows
     # Where-used finds the machine through the cabinet, in its current state only.
     assert matching(replacement, True) == [record] and matching(replacement, False) == []

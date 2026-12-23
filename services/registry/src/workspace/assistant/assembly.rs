@@ -3,8 +3,9 @@
 //! what its reserved components allow as finished. Preparing only reads; Manufacturing and
 //! Inventory decide again when a person confirms.
 use super::{
-    actions::{Kind, Prepared, sales_order},
-    process::{Run, part, text},
+    Language,
+    actions::{Kind, Prepared, assembly_number, sales_order},
+    process::{Run, bare, order_missing, part, text},
     tools::{Outcome, Tool},
 };
 use axum::http::StatusCode;
@@ -163,6 +164,166 @@ fn buildable(stock: &Value, open: u64) -> u64 {
         .fold(open, u64::min)
 }
 
+/// What is asked about one assembly order.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum About {
+    Missing,
+    /// How many can be finished now, or which Sales order it is for.
+    State,
+}
+
+/// "Was fehlt für die Montage? (AO-00000001)", "Kann ich davon schon ein Stück fertigmelden?":
+/// a question about one assembly order, never a request to complete it.
+pub(super) fn question(lower: &str) -> Option<(About, String, Language)> {
+    const ASKING: &[&str] = &[
+        "was", "wie", "wieviel", "wieviele", "warum", "kann", "können", "fehlt", "fehlen", "ist",
+        "sind", "welche", "welcher", "zu", "für", "what", "how", "why", "can", "is", "are",
+        "which",
+    ];
+    const REQUEST: &[&str] = &["du", "bitte", "you", "please"];
+    const MISSING: &[&str] = &[
+        "fehlt",
+        "fehlen",
+        "blockiert",
+        "missing",
+        "blocks",
+        "blocked",
+    ];
+    const GERMAN: &[&str] = &[
+        "fertig",
+        "fertigmelden",
+        "fertiggemeldet",
+        "fertigstellen",
+        "baubar",
+        "gebaut",
+        "auftrag",
+        "kundenauftrag",
+    ];
+    const ENGLISH: &[&str] = &[
+        "finish",
+        "finished",
+        "complete",
+        "completed",
+        "built",
+        "ready",
+        "sales",
+    ];
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let numbers: Vec<String> = words
+        .iter()
+        .filter_map(|word| assembly_number(word))
+        .collect();
+    let [number] = numbers.as_slice() else {
+        return None;
+    };
+    if !ASKING.contains(words.first()?) || has(REQUEST) || lower.contains("so-") {
+        return None;
+    }
+    let language = if has(GERMAN) || has(&["fehlt", "fehlen", "blockiert"]) {
+        Language::German
+    } else {
+        Language::English
+    };
+    if has(MISSING) {
+        Some((About::Missing, number.clone(), language))
+    } else {
+        (has(GERMAN) || has(ENGLISH)).then(|| (About::State, number.clone(), language))
+    }
+}
+
+/// How far the assembly order is and what it can finish now; what is missing comes from its
+/// Sales order, where buying and making the parts is followed.
+pub(super) async fn answer(
+    run: &mut Run<'_>,
+    about: About,
+    number: &str,
+) -> Result<(), StatusCode> {
+    let (outcome, mut found) = run
+        .read(Tool::AssemblyOrders, json!({"number": number}))
+        .await?;
+    if outcome == Outcome::Forbidden {
+        run.refused(super::process::ASSEMBLY);
+        return Ok(());
+    }
+    if outcome != Outcome::Found {
+        run.say(
+            format!("There is no assembly order {number} that you may see."),
+            format!("Es gibt keinen Montageauftrag {number}, den du sehen darfst."),
+        );
+        return Ok(());
+    }
+    let assembly = found["items"][0].take();
+    let id = canonical(&assembly["id"]).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let pieces = |key: &str| count(&assembly[key]).ok_or(StatusCode::SERVICE_UNAVAILABLE);
+    let (open, done, planned) = (pieces("open")?, pieces("completed")?, pieces("quantity")?);
+    let article =
+        part(&json!({"sku": assembly["sku"], "product_revision": assembly["bom_revision"]}));
+    let order = text(&assembly["sales_order_number"]);
+    let (of, von) = order.map_or_else(Default::default, |order| {
+        (
+            format!(" for order {order}"),
+            format!(" für Auftrag {order}"),
+        )
+    });
+    run.say(
+        format!("Assembly order {number}{of}: {done} of {planned} × {article} finished."),
+        format!("Montageauftrag {number}{von}: {done} von {planned} × {article} fertig."),
+    );
+    if assembly["state"] == "cancelled" {
+        run.say("It was cancelled.".into(), "Er wurde storniert.".into());
+        return Ok(());
+    }
+    if open == 0 {
+        return Ok(());
+    }
+    let (outcome, stock) = run
+        .read(Tool::AssemblyStock, json!({"assembly_order_id": id}))
+        .await?;
+    // Its Sales order says more than the components: what is ordered, late or to be made.
+    let order = order.filter(|_| {
+        about == About::Missing && run.granted.contains(&Tool::SalesOrderByNumber.catalog())
+    });
+    match outcome {
+        Outcome::Found => {
+            let now = buildable(&stock, open);
+            run.say(
+                format!(
+                    "The reserved components are enough to finish {now} of the {open} open now."
+                ),
+                format!("Die reservierten Komponenten reichen jetzt für {now} von {open} offenen."),
+            );
+            let missing = outstanding(&stock);
+            if order.is_none() && !missing.is_empty() {
+                run.say(
+                    format!("Still missing: {missing}."),
+                    format!("Es fehlen noch: {missing}."),
+                );
+            }
+        }
+        Outcome::Forbidden => run.refused(super::process::STOCK),
+        _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+    match order {
+        Some(order) => order_missing(run, order, false).await,
+        None => Ok(()),
+    }
+}
+
+/// The components an assembly order still waits for, "4 BG-4002 A, 2 PRT-3170".
+fn outstanding(stock: &Value) -> String {
+    stock["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|component| {
+            let outstanding = count(&component["outstanding"]).filter(|n| *n > 0)?;
+            Some(format!("{outstanding} {}", part(component)))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
     let (outcome, mut found) = run
         .read(Tool::AssemblyOrders, json!({"number": number}))
@@ -215,16 +376,7 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
         }
         _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
     }
-    let missing: Vec<String> = stock["components"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|component| {
-            let outstanding = count(&component["outstanding"]).filter(|n| *n > 0)?;
-            Some(format!("{outstanding} {}", part(component)))
-        })
-        .collect();
-    let missing = missing.join(", ");
+    let missing = outstanding(&stock);
     let quantity = buildable(&stock, open);
     if quantity == 0 {
         run.say(
@@ -268,6 +420,26 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_names_its_assembly_order() {
+        let about = |text: &str| question(text).map(|(about, number, _)| (about, number));
+        let number = || "AO-00000001".to_owned();
+        assert_eq!(
+            about("was fehlt für die montage? (ao-00000001)"),
+            Some((About::Missing, number()))
+        );
+        assert_eq!(
+            about("kann ich davon schon ein stück fertigmelden? (ao-00000001)"),
+            Some((About::State, number()))
+        );
+        assert_eq!(
+            about("welcher kundenauftrag gehört dazu? (ao-00000001)"),
+            Some((About::State, number()))
+        );
+        assert_eq!(about("complete assembly ao-00000001"), None);
+        assert_eq!(about("kannst du ao-00000001 bitte fertigmelden?"), None);
+    }
 
     #[test]
     fn reserved_components_bound_what_can_be_finished() {

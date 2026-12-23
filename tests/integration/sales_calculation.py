@@ -385,7 +385,10 @@ def no_leak(quotation, number, sales, quoter, current):
                           ("copy", {"quotation_id": str(uuid4()), "customer_id": str(uuid4())})):
         assert sales(f"{calculation}/{command}", body, bearer=quoter)[0] == 403, command
     tools = {tool["name"] for tool in sales("/v1/assistant/tools", bearer=quoter)[2]["tools"]}
-    assert "quotation_version_changes" in tools
+    assert {"quotation_version_changes", "quotation_versions"} <= tools
+    versions = sales("/v1/assistant/tools/quotation_versions", {"quotation_number": number}, bearer=quoter)[2]["rows"]
+    assert [row["version"] for row in versions] == list(range(len(versions), 0, -1)), versions
+    assert all(row["state"].startswith("replaced") for row in versions[2:]), versions
     for internal in ("similar_calculations", "quotation_calculation", "calculation_changes"):
         assert internal not in tools
         assert sales(f"/v1/assistant/tools/{internal}", {}, bearer=quoter)[0] == 403

@@ -533,6 +533,7 @@ async fn answer_goal(
         if goal.document_id.is_none()
             && goal.request_id.is_none()
             && let Some(answer) = assistant::which(&cleaned, &noted, language)
+                .or_else(|| assistant::impossible_count(&cleaned, &noted, language))
         {
             return Ok(answered(Source::Deterministic, answer, language));
         }

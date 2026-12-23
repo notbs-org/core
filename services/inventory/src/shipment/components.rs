@@ -165,7 +165,7 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Which parts are in a delivered product, by its serial_number, each with its status: in it since delivery, built in after delivery, other quantity since delivery (then delivered_quantity has the old one), or removed after delivery (no longer in it). Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
+        description: "Which parts are in a delivered product, by its serial_number, each with its status: whether it was in it at delivery (bei Auslieferung), is in it now (heute verbaut), or both. What was delivered is every row \"at delivery\", also those removed since; delivered_quantity is the old quantity where it changed. Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
         parameters: vec![
@@ -243,21 +243,21 @@ fn compared(
             Some(at) => {
                 let old = was.remove(at);
                 if old.get("quantity") == row.get("quantity") {
-                    "in it since delivery"
+                    "at delivery and now"
                 } else {
                     if let Some(quantity) = old.get("quantity") {
                         row.insert("delivered_quantity".into(), quantity.clone());
                     }
-                    "other quantity since delivery"
+                    "at delivery and now, other quantity"
                 }
             }
-            None => "built in after delivery",
+            None => "now only, built in after delivery",
         };
         row.insert("state".into(), state.into());
         rows.push(row);
     }
     for mut row in was {
-        row.insert("state".into(), "removed after delivery".into());
+        row.insert("state".into(), "at delivery only, removed since".into());
         rows.push(row);
     }
     rows
@@ -284,10 +284,10 @@ fn a_part_says_whether_it_is_still_in_the_unit() {
     assert_eq!(
         states,
         [
-            (Some("DR-9002"), Some("built in after delivery")),
-            (Some(""), Some("other quantity since delivery")),
-            (Some("GR-1"), Some("in it since delivery")),
-            (Some("DR-0002"), Some("removed after delivery")),
+            (Some("DR-9002"), Some("now only, built in after delivery")),
+            (Some(""), Some("at delivery and now, other quantity")),
+            (Some("GR-1"), Some("at delivery and now")),
+            (Some("DR-0002"), Some("at delivery only, removed since")),
         ]
     );
     assert_eq!(rows[1]["delivered_quantity"], "4");

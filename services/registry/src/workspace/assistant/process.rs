@@ -124,6 +124,8 @@ enum Question {
     ArticlePriceAndStock(String, Option<u32>),
     /// What may be picked up now, for each Sales order named; none if the question names none.
     Pickup(Vec<String>),
+    /// What an assembly order, by its business number, lacks or how many can be finished.
+    Assembly(super::assembly::About, String),
     /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
     Order(super::conversation::About, String),
 }
@@ -156,6 +158,7 @@ impl Recognized {
             | Question::OrderStatusAndDate(_)
             | Question::Pickup(_)
             | Question::Order(..) => Tool::SalesOrderByNumber,
+            Question::Assembly(..) => Tool::AssemblyOrders,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) | Question::ArticlePriceAndStock(..) => Tool::ArticleStock,
@@ -309,7 +312,7 @@ const PURCHASE_ORDER_DATE: &[(&str, Language)] = &[
 ];
 
 /// A word without the punctuation around it, e.g. `PO-00000030,` → `PO-00000030`.
-fn bare(word: &str) -> &str {
+pub(super) fn bare(word: &str) -> &str {
     word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
 }
 
@@ -484,7 +487,7 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
 
 /// "Was kostet MCH-1001 und wie viele sind frei verfügbar?": one SKU, its price and its stock.
 /// "zwei", "2", "two": a piece count of up to a thousand.
-fn pieces(word: &str) -> Option<u32> {
+pub(super) fn pieces(word: &str) -> Option<u32> {
     const WORDS: &[(&str, u32)] = &[
         ("zwei", 2),
         ("drei", 3),
@@ -735,6 +738,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
                 question: Question::OrderMissing(number),
                 language,
             });
+    }
+    if let Some((about, number, language)) = super::assembly::question(&lower) {
+        return Some(Recognized {
+            question: Question::Assembly(about, number),
+            language,
+        });
     }
     if let Some((number, language, false)) = order_state(&lower) {
         return Some(Recognized {
@@ -1020,6 +1029,9 @@ pub(in crate::workspace) async fn answer(
         Question::Order(super::conversation::About::Reply, number) => {
             super::conversation::customer_reply(&mut run, &number).await?;
         }
+        Question::Assembly(about, number) => {
+            super::assembly::answer(&mut run, about, &number).await?;
+        }
         Question::Pickup(numbers) => {
             if numbers.is_empty() {
                 super::conversation::which_order(&mut run);
@@ -1136,7 +1148,11 @@ async fn purchase_order_arrival(run: &mut Run<'_>, number: &str) -> Result<(), S
 
 /// What order `number` still needs. With `dated` the answer starts with what is not ordered yet
 /// and the date it can be delivered.
-async fn order_missing(run: &mut Run<'_>, number: &str, dated: bool) -> Result<(), StatusCode> {
+pub(super) async fn order_missing(
+    run: &mut Run<'_>,
+    number: &str,
+    dated: bool,
+) -> Result<(), StatusCode> {
     let (outcome, directory) = run
         .primary(Tool::SalesOrderByNumber, json!({"order_number": number}))
         .await?;

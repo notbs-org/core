@@ -1133,7 +1133,8 @@ paths:
         approved, unpaid supplier invoices, earliest due first; supplier_invoices_to_check up to 50
         matched or exception invoices, oldest received first; both take no arguments and give the
         full count. supplier_invoice_by_number takes the whole number and returns the invoice in any
-        state with due date, cash discount and payment date.
+        state with due date, cash discount, payment date, its deviations from the purchase order and
+        the reason given when it was approved or disputed.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
