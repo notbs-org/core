@@ -55,7 +55,7 @@ const ALL: [&str; 4] = [
 ];
 // One call's reservation at the metered test price: every prompt here is longer than the
 // 1024 input tokens metered setups declare, so it reserves all of them, and 512 output tokens.
-const WORST: u64 = 1536 + 2 * 512;
+const WORST: u64 = 2048 + 2 * 512;
 
 fn metered_cost() -> Value {
     json!({"metered": {
@@ -142,7 +142,7 @@ impl Setup {
     fn metered(mut self, monthly: u64, ledger: &Path) -> Self {
         self.cost = metered_cost();
         self.monthly = monthly;
-        self.max_input_tokens = 1536;
+        self.max_input_tokens = 2048;
         self.ledger = Some(ledger.join("ledger.json"));
         self
     }
@@ -1045,8 +1045,8 @@ async fn scope_and_actor_identifiers_in_owner_data_reach_neither_the_model_nor_t
 #[tokio::test]
 async fn a_prompt_the_adapter_would_reject_locally_consumes_no_budget() {
     let directory = temp();
-    let mut setup = Setup::new().metered(3708 + 340 * 5, &directory);
-    setup.max_input_tokens = 1420;
+    let mut setup = Setup::new().metered(4048 + 340 * 5, &directory);
+    setup.max_input_tokens = 1700;
     let long = "m".repeat(200);
     let matches: Vec<_> = (0..10)
         .map(|index| {
@@ -1215,6 +1215,37 @@ async fn request_and_session_token_limits_are_enforced() {
         "unsupported"
     );
     assert_eq!(model.count(), 2);
+}
+
+#[tokio::test]
+async fn the_model_reads_the_conversation_and_may_ask_back() {
+    let ask = |question: &str| {
+        completion(
+            &json!({"action": "ask", "question": question}).to_string(),
+            Some((300, 20)),
+        )
+    };
+    let model = scripted(vec![
+        tool("article_search", &json!({"query": "motor"})),
+        done("Article NM2-AUT-00002 is Motor 24V.", &[1]),
+        ask("Do you mean NM2-AUT-00002?"),
+        ask("Do you mean NM2-AUT-00099?"),
+    ])
+    .await;
+    let owner = default_owner().await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let session = Uuid::from_u128(5).to_string();
+    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
+    gateway.send(TENANT, &say(QUESTION)).await;
+    let (_, body) = gateway
+        .send(TENANT, &say("And does it fit the old one?"))
+        .await;
+    assert_eq!(body["answer"], "Do you mean NM2-AUT-00002?", "{body}");
+    let request = &model.requests()[2].body;
+    assert!(request.contains("is Motor 24V."), "{request}");
+    // A question back may only name what was read or said.
+    let (_, body) = gateway.send(TENANT, &say("Which one is it then?")).await;
+    assert_eq!(reason(&body), "unsupported");
 }
 
 #[tokio::test]

@@ -10,6 +10,7 @@ use super::{
 };
 use axum::http::StatusCode;
 use nabs_identity::Scope;
+use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -22,6 +23,11 @@ use uuid::Uuid;
 const REMEMBER: Duration = Duration::from_secs(60 * 60);
 const MAX_CONVERSATIONS: usize = 1000;
 const MAX_DATES: usize = 8;
+/// The turns a model gets to read, and how much of each question and answer.
+const MAX_TURNS: usize = 4;
+const MAX_TURN_CHARS: usize = 700;
+/// Orders an answer named without saying which one is meant.
+const MAX_OPEN_ORDERS: usize = 5;
 
 /// Lead-ins that only say where the conversation goes back to.
 const LEAD_INS: &[&str] = &[
@@ -147,8 +153,8 @@ fn sentences(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// Each conversation's dates and order numbers from the last answer, for "this date" and
-/// "this order" in the next question.
+/// Each conversation's last turns, and the dates and orders the last answer named, for "this
+/// date" and "this order" in the next question.
 #[derive(Default)]
 pub(in crate::workspace) struct Notes(Mutex<HashMap<[Uuid; 4], (Instant, Noted)>>);
 
@@ -156,11 +162,63 @@ pub(in crate::workspace) struct Notes(Mutex<HashMap<[Uuid; 4], (Instant, Noted)>
 pub(in crate::workspace) struct Noted {
     dates: Vec<Date>,
     order: Option<String>,
+    /// The last answer named these and nothing settled which one is meant.
+    open_orders: Vec<String>,
+    /// Oldest first.
+    turns: Vec<Turn>,
+}
+
+/// One earlier question and what was answered; empty if there was no answer.
+#[derive(Clone, Serialize)]
+pub(in crate::workspace) struct Turn {
+    pub(super) question: String,
+    pub(super) answer: String,
+}
+
+impl Noted {
+    fn follow(&mut self, question: &str, answer: &str) {
+        let short = |text: &str| text.chars().take(MAX_TURN_CHARS).collect();
+        self.turns.push(Turn {
+            question: short(question),
+            answer: short(answer),
+        });
+        if self.turns.len() > MAX_TURNS {
+            self.turns.remove(0);
+        }
+        let dates = dates(answer);
+        if !dates.is_empty() || !answer.is_empty() {
+            self.dates = dates.into_iter().take(MAX_DATES).collect();
+        }
+        let mut answered = orders(answer);
+        answered.sort_unstable();
+        answered.dedup();
+        if let Some(asked) = orders(question).into_iter().next() {
+            self.order = Some(asked);
+            self.open_orders.clear();
+        } else if let [only] = &answered[..] {
+            self.order = Some(only.clone());
+            self.open_orders.clear();
+        } else if !answered.is_empty()
+            && !self
+                .order
+                .as_ref()
+                .is_some_and(|order| answered.contains(order))
+        {
+            // Several orders and none of them was the subject: do not pick one.
+            self.order = None;
+            answered.truncate(MAX_OPEN_ORDERS);
+            self.open_orders = answered;
+        }
+    }
+
+    pub(in crate::workspace) fn turns(&self) -> &[Turn] {
+        &self.turns
+    }
 }
 
 impl Notes {
-    /// Keep what the question and its answer named, unless they named nothing. The answer may
-    /// be missing: a question about an order stays about it.
+    /// Keep the turn and what it named. The answer may be missing: a question about an order
+    /// stays about it.
     pub(in crate::workspace) fn note(
         &self,
         scope: Scope,
@@ -169,13 +227,6 @@ impl Notes {
         answer: &str,
     ) {
         if session.is_nil() {
-            return;
-        }
-        let noted = Noted {
-            dates: dates(answer).into_iter().take(MAX_DATES).collect(),
-            order: orders(question).into_iter().chain(orders(answer)).next(),
-        };
-        if noted.dates.is_empty() && noted.order.is_none() {
             return;
         }
         let Ok(mut kept) = self.0.lock() else {
@@ -192,17 +243,12 @@ impl Notes {
             kept.remove(&oldest);
         }
         let key = [scope.tenant, scope.organization, scope.actor, session];
-        let previous = kept.remove(&key).map(|(_, noted)| noted);
-        let (previous_dates, previous_order) = previous
-            .map(|previous| (previous.dates, previous.order))
+        let mut noted = kept
+            .remove(&key)
+            .map(|(_, noted)| noted)
             .unwrap_or_default();
-        let order = noted.order.or(previous_order);
-        let dates = if noted.dates.is_empty() && answer.is_empty() {
-            previous_dates
-        } else {
-            noted.dates
-        };
-        kept.insert(key, (now, Noted { dates, order }));
+        noted.follow(question, answer);
+        kept.insert(key, (now, noted));
     }
 
     pub(in crate::workspace) fn recall(&self, scope: Scope, session: Uuid) -> Noted {
@@ -226,18 +272,9 @@ impl Notes {
 /// order number refers to the order of the last answer.
 pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> String {
     let lower = question.to_lowercase();
-    let Some(order) = &noted.order else {
+    let Some(order) = noted.order.as_ref().filter(|_| needs_order(&lower)) else {
         return question;
     };
-    if !asked_orders(&lower).is_empty()
-        || lower.contains("po-")
-        || !(reply_asked(&lower)
-            || ready_asked(&lower)
-            || shipping_asked(&lower)
-            || points_back(&lower))
-    {
-        return question;
-    }
     let end = question.trim_end_matches(['?', '.', '!']);
     let mark = &question[end.len()..];
     if lower.starts_with(|c: char| c.is_ascii_alphabetic()) && is_english(&lower) {
@@ -245,6 +282,34 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     } else {
         format!("{end} zu Auftrag {order}{mark}")
     }
+}
+
+/// Whether the question is about one order without naming it.
+fn needs_order(lower: &str) -> bool {
+    asked_orders(lower).is_empty()
+        && !lower.contains("po-")
+        && (reply_asked(lower) || ready_asked(lower) || shipping_asked(lower) || points_back(lower))
+}
+
+/// "Ist davon noch etwas abzuholen?" after an answer that named several orders: ask which one,
+/// never pick one.
+pub(in crate::workspace) fn which(
+    question: &str,
+    noted: &Noted,
+    language: Language,
+) -> Option<Answer> {
+    if noted.open_orders.is_empty() || !needs_order(&question.to_lowercase()) {
+        return None;
+    }
+    let list = |or: &str| {
+        let (last, first) = noted.open_orders.split_last()?;
+        Some(format!("{} {or} {last}", first.join(", ")))
+    };
+    Some(said(
+        language,
+        format!("Which order do you mean: {}?", list("or")?),
+        format!("Welchen Auftrag meinst du: {}?", list("oder")?),
+    ))
 }
 
 /// "Was fehlt denn dafür noch und wann kommt es?" is about the order just talked about.
@@ -466,11 +531,16 @@ pub(in crate::workspace) fn answer_days(
 }
 
 fn said(language: Language, english: String, german: String) -> Answer {
+    plain(match language {
+        Language::English => english,
+        Language::German => german,
+    })
+}
+
+/// A sentence that rests on no record: a date sum or a question back to the person.
+pub(super) fn plain(text: String) -> Answer {
     Answer {
-        answer: Some(match language {
-            Language::English => english,
-            Language::German => german,
-        }),
+        answer: Some(text),
         grounding: Grounding::Verified,
         steps: Vec::new(),
         sources: Vec::new(),
@@ -519,10 +589,12 @@ const PICKUP: &[&str] = &[
     "abholen",
     "abholt",
     "abgeholt",
+    "abzuholen",
     "abholer",
     "selbstabholer",
     "mitnehmen",
     "mitnimmt",
+    "mitzunehmen",
     "mitgenommen",
     "mitgeben",
     "aufladen",
@@ -1090,8 +1162,8 @@ mod tests {
             "Wann kommt die Ware? (PO-00000030)"
         );
         let noted = Noted {
-            dates: Vec::new(),
             order: Some("SO-00000015".into()),
+            ..Noted::default()
         };
         assert_eq!(
             with_order(
@@ -1100,6 +1172,37 @@ mod tests {
             ),
             "Was fehlt denn dafür noch und wann kommt es zu Auftrag SO-00000015?"
         );
+    }
+
+    #[test]
+    fn asks_which_order_when_the_answer_named_several() {
+        let mut noted = Noted::default();
+        noted.follow(
+            "Welcher Auftrag von Lea passt am besten?",
+            "Am besten passt SO-00000003 mit zwei Büchern, sonst SO-00000004.",
+        );
+        let asked = "Ist davon noch etwas abzuholen?";
+        assert_eq!(with_order(asked.into(), &noted), asked);
+        assert_eq!(
+            which(asked, &noted, Language::German)
+                .unwrap()
+                .answer
+                .as_deref(),
+            Some("Welchen Auftrag meinst du: SO-00000003 oder SO-00000004?")
+        );
+        assert!(which("Wie viele Kunden haben wir?", &noted, Language::German).is_none());
+        // Named once, it stays the subject, also when an answer mentions another one.
+        noted.follow("SO-00000003", "Zwei Bücher, versandt.");
+        noted.follow(
+            "Und wer blockiert?",
+            "SO-00000003 und SO-00000004 sind fertig.",
+        );
+        assert!(which(asked, &noted, Language::German).is_none());
+        assert!(with_order(asked.into(), &noted).contains("SO-00000003"));
+        for _ in 0..9 {
+            noted.follow("Weiter", "Ja");
+        }
+        assert_eq!(noted.turns().len(), MAX_TURNS);
     }
 
     #[test]
@@ -1120,7 +1223,7 @@ mod tests {
             dates: dates(
                 "PO-00000030 von Kalquarn kommt laut Lieferantenbestätigung am 18.02.2027; bestellt war der 30.12.2026.",
             ),
-            order: None,
+            ..Noted::default()
         };
         let answer = answer_days(&asked, &noted, language);
         assert_eq!(
@@ -1148,8 +1251,8 @@ mod tests {
             Some((About::Reply, "SO-00000015".into(), Language::German))
         );
         let noted = Noted {
-            dates: Vec::new(),
             order: Some("SO-00000015".into()),
+            ..Noted::default()
         };
         assert_eq!(
             with_order(

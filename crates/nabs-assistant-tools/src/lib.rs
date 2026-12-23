@@ -198,6 +198,16 @@ impl Table {
     /// names (see [`present`]). Rows keep every cell, so the IDs still link the records.
     pub fn present(&mut self, german: bool) {
         present(&mut self.columns, german);
+        for row in &mut self.rows {
+            let basis = match row.get("age_basis").and_then(Value::as_str) {
+                Some("at_least") if german => "mindestens",
+                Some("receipts") if german => "aus Wareneingängen",
+                Some("at_least") => "at least",
+                Some("receipts") => "from receipts",
+                _ => continue,
+            };
+            row.insert("age_basis".into(), basis.into());
+        }
     }
 
     /// The distinct texts of one column, in row order, for example the SKUs to ask about next.
@@ -239,6 +249,25 @@ pub fn present(columns: &mut Vec<Column>, german: bool) {
 /// The German label of an English column label the tools use.
 pub fn german(label: &str) -> Option<&'static str> {
     Some(match label {
+        "Issued in 12 months" => "Abgang in 12 Monaten",
+        "Severity" => "Dringlichkeit",
+        "Finding" => "Befund",
+        "Reference quantity" => "Vergleichsmenge",
+        "Change in percent" => "Änderung in Prozent",
+        "Reference" => "Vergleich",
+        "Suggestion" => "Vorschlag",
+        "Tags" => "Tags",
+        "Fact" => "Angabe",
+        "What" => "Was",
+        "Year" => "Jahr",
+        "Count" => "Anzahl",
+        "Of" => "Von insgesamt",
+        "Percent" => "Prozent",
+        "Outstanding" => "Offen",
+        "Overdue" => "Überfällig",
+        "Number" => "Nummer",
+        "Key" => "Schlüssel",
+        "Subject" => "Betreff",
         "After" => "Nachher",
         "Age basis" => "Altersbasis",
         "Amount" => "Betrag",

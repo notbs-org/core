@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 use time::{Date, Month};
 
-use super::Step;
+use super::{Step, conversation::Turn};
 
 /// Micro units, so that amounts and quantities compare exactly.
 const SCALE: i128 = 1_000_000;
@@ -76,16 +76,28 @@ impl Known {
 
 /// The figures of `answer` that nothing read supports, as written. Supported is what a cited
 /// result says, a record number the person named, a figure of the question that the answer
-/// denies, and what follows from two other figures of the same answer.
+/// denies, and what follows from other figures of the same answer. Earlier answers of the
+/// conversation were checked the same way and count as read; earlier questions as asked.
 pub(super) fn unsupported(
     answer: &str,
     question: &str,
+    earlier: &[Turn],
     evidence: Option<&[u8]>,
     steps: &[Step],
 ) -> Vec<String> {
-    let known = Known::read(steps, evidence);
-    let asked: HashSet<Figure> = written(question)
-        .into_iter()
+    let mut known = Known::read(steps, evidence);
+    for turn in earlier {
+        known.figures.extend(
+            written(&turn.answer)
+                .into_iter()
+                .flat_map(|(_, forms)| forms),
+        );
+    }
+    let asked: HashSet<Figure> = earlier
+        .iter()
+        .map(|turn| turn.question.as_str())
+        .chain([question])
+        .flat_map(written)
         .flat_map(|(_, forms)| forms)
         .collect();
     let figures = written(answer);
@@ -100,24 +112,35 @@ pub(super) fn unsupported(
     let (asked_for, open): (Vec<_>, Vec<_>) = open
         .into_iter()
         .partition(|(_, forms)| forms.iter().any(|form| asked.contains(form)));
-    let operands: Vec<&Figure> = backed
+    let mut operands: Vec<Figure> = backed
         .iter()
         .chain(&asked_for)
-        .flat_map(|(_, forms)| forms)
+        .flat_map(|(_, forms)| forms.clone())
         .collect();
-    let (derived, open): (Vec<_>, Vec<_>) = open
-        .into_iter()
-        .partition(|(_, forms)| forms.iter().any(|form| follows(form, &operands)));
+    // A calculation may take several steps, each from what is shown before it.
+    let mut open = open;
+    let mut calculated = false;
+    loop {
+        let (derived, rest): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .partition(|(_, forms)| forms.iter().any(|form| follows(form, &operands)));
+        open = rest;
+        if derived.is_empty() {
+            break;
+        }
+        calculated = true;
+        operands.extend(derived.into_iter().flat_map(|(_, forms)| forms));
+    }
     let mut missing: Vec<String> = open.into_iter().map(|(word, _)| word).collect();
-    if derived.is_empty() && !denies(answer) {
+    if !calculated && !denies(answer) {
         missing.extend(asked_for.into_iter().map(|(word, _)| word));
     }
     missing
 }
 
 /// Whether `figure` is the sum, difference, product, percentage or number of days between two
-/// others.
-fn follows(figure: &Figure, operands: &[&Figure]) -> bool {
+/// others, or how often one whole number goes into the other and what is left over.
+fn follows(figure: &Figure, operands: &[Figure]) -> bool {
     let Figure::Number(result) = figure else {
         return false;
     };
@@ -127,7 +150,12 @@ fn follows(figure: &Figure, operands: &[&Figure]) -> bool {
             .any(|second| match (first, second) {
                 (Figure::Number(a), Figure::Number(b)) => {
                     let product = a.checked_mul(*b);
+                    let (small, large) = (*a.min(b), *a.max(b));
                     a + b == *result
+                        || (small > 0
+                            && small % SCALE == 0
+                            && large % SCALE == 0
+                            && (large / small * SCALE == *result || large % small == *result))
                         || (a - b).abs() == *result
                         || product == result.checked_mul(SCALE)
                         || product == result.checked_mul(SCALE * 100)
@@ -271,7 +299,33 @@ mod tests {
             data_truncated: false,
             sources: Vec::new(),
         };
-        unsupported(answer, question, Some(&[1]), &[step])
+        unsupported(answer, question, &[], Some(&[1]), &[step])
+    }
+
+    #[test]
+    fn calculates_in_steps_and_remembers_the_conversation() {
+        let turn = Turn {
+            question: "Wir haben 27 Bücher und 2 Displays, je Paket 10 und 1.".into(),
+            answer: "Das sind zwei Pakete für SO-00000003.".into(),
+        };
+        let check = |answer: &str, question: &str, earlier: &[Turn]| {
+            unsupported(answer, question, earlier, None, &[])
+        };
+        assert!(
+            check(
+                "5 % von 137.800 € sind 6.890 €, es bleiben 130.910 €.",
+                "Was sind 5 % Rabatt auf 137.800 €?",
+                &[],
+            )
+            .is_empty()
+        );
+        let later = "Für SO-00000003: 27 geteilt durch 10 sind 2 Pakete, 7 Bücher bleiben übrig.";
+        assert!(check(later, "Und was bleibt übrig?", std::slice::from_ref(&turn)).is_empty());
+        assert!(!check(later, "Und was bleibt übrig?", &[]).is_empty());
+        assert_eq!(
+            check("Es sind 4.711 Stück.", "Und was bleibt übrig?", &[turn]),
+            ["4.711"]
+        );
     }
 
     #[test]

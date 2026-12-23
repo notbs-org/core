@@ -426,7 +426,7 @@ async fn evaluate_goal(
     let result = answer_goal(workspace.clone(), request, progress, &mut conversation).await;
     if let (Some((scope, session, question)), Ok(Json(body))) = (conversation, &result) {
         let text = match body {
-            ResultBody::AssistantAnswer { answer, .. } => answer.text(),
+            ResultBody::AssistantAnswer { answer, .. } if !answer.quotes() => answer.text(),
             _ => None,
         };
         workspace
@@ -527,6 +527,12 @@ async fn answer_goal(
                 return Err(StatusCode::BAD_REQUEST);
             }
             let answer = assistant::answer_days(&dates, &noted, language);
+            return Ok(answered(Source::Deterministic, answer, language));
+        }
+        if goal.document_id.is_none()
+            && goal.request_id.is_none()
+            && let Some(answer) = assistant::which(&cleaned, &noted, language)
+        {
             return Ok(answered(Source::Deterministic, answer, language));
         }
         cleaned.as_str()
@@ -945,6 +951,7 @@ async fn assistant_goal(
         bearer,
         typed: &typed,
         previous: previous.as_ref(),
+        noted: &workspace.notes.recall(grants.scope, session),
     };
     match assistant.run(&workspace.owners, request).await {
         Ok(mut answer) => {

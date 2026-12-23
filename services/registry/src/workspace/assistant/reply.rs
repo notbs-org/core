@@ -8,11 +8,15 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::{collections::HashSet, fmt};
 
+const MAX_ASK_BYTES: usize = 400;
+
 pub(super) enum Checked<'a> {
     Read(Invocation),
     Typed(&'a Offered, Value),
     Final(String, Vec<u8>),
     Propose(String, Map<String, Value>),
+    /// A question back to the person.
+    Ask(String),
     Unsupported,
 }
 
@@ -114,6 +118,16 @@ pub(super) fn check<'a>(
                 return Err(Invalid::Evidence);
             }
             Ok(Checked::Final(answer.trim().to_owned(), evidence))
+        }
+        Reply::Ask { question } => {
+            let question = question.trim();
+            if question.is_empty()
+                || question.len() > MAX_ASK_BYTES
+                || question.chars().any(char::is_control)
+            {
+                return Err(Invalid::Shape);
+            }
+            Ok(Checked::Ask(question.to_owned()))
         }
         Reply::Propose { command, arguments } => Ok(Checked::Propose(command, arguments)),
         Reply::Unsupported {} => Ok(Checked::Unsupported),
