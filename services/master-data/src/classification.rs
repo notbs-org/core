@@ -140,6 +140,10 @@ pub(crate) fn routes(auth: Auth) -> Router<Store> {
                 .layer(permit(READ)),
         )
         .route(
+            "/v1/classification/classes/{id}/attribute-order",
+            put(facets::put_order).layer(permit(DEFINE)),
+        )
+        .route(
             "/v1/classification/classes/{id}/revisions/{revision}/articles:search",
             post(search::search)
                 .layer(DefaultBodyLimit::max(8192))

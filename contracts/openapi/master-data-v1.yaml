@@ -363,8 +363,9 @@ paths:
       description: >
         Requires master-data.classification.read and master-data.article.read in the verified scope.
         Summarizes the current assignments pinned to one published class revision so a catalog
-        screen can offer filters that exist. Attributes follow the class slot order. Enum, boolean and
-        multi-select attributes list every allowed value with its exact count (zero included);
+        screen can offer filters that exist. Attributes come first in the order a person set
+        (setClassificationAttributeOrder), then by relevance, then in the class slot order; criteria
+        do not change the order. Enum, boolean and multi-select attributes list every allowed value with its exact count (zero included);
         integer and decimal attributes report the exact minimum and maximum recorded value and
         the definition unit; text attributes report only how many values are recorded. recorded
         counts Articles that hold a value for the attribute and unknown counts the matching
@@ -399,6 +400,34 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/classification/classes/{id}/attribute-order:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/ClassificationId'
+    put:
+      operationId: setClassificationAttributeOrder
+      description: >
+        Requires master-data.classification.define. Sets which attributes of the class come first
+        in the facets, for every revision of the class. Attributes it does not name follow by
+        relevance; an empty list goes back to the order by relevance. The last write wins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClassificationAttributeOrder' }
+      responses:
+        '200':
+          description: The order as saved.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClassificationAttributeOrder' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
   /v1/classification/classes/{id}/revisions/{revision}/articles:search:
     parameters:
@@ -3591,10 +3620,20 @@ components:
               revision: { type: integer, minimum: 1 }
               assignment_revision: { $ref: '#/components/schemas/PackRevision' }
         next_after: *classificationNextAfter
+    ClassificationAttributeOrder:
+      type: object
+      additionalProperties: false
+      required: [attribute_ids]
+      properties:
+        attribute_ids:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/ClassificationId' }
     ClassificationFacets:
       type: object
       additionalProperties: false
-      required: [class_id, class_revision, articles, attributes]
+      required: [class_id, class_revision, articles, ordered_by_hand, attributes]
       properties:
         class_id: { $ref: '#/components/schemas/ClassificationId' }
         class_revision: { type: integer, minimum: 1 }
@@ -3602,6 +3641,9 @@ components:
           type: integer
           minimum: 0
           description: Current assignments of this class revision that satisfy the criteria.
+        ordered_by_hand:
+          type: boolean
+          description: A person set the attribute order of the class; otherwise it follows the relevance.
         attributes:
           type: array
           maxItems: 16
@@ -3609,7 +3651,7 @@ components:
     ClassificationFacet:
       type: object
       additionalProperties: false
-      required: [attribute_id, name, type, required, recorded, unknown]
+      required: [attribute_id, name, type, required, recorded, unknown, relevance]
       properties:
         attribute_id: { $ref: '#/components/schemas/ClassificationId' }
         name: { $ref: '#/components/schemas/ClassificationText' }
@@ -3617,6 +3659,13 @@ components:
         required: { type: boolean }
         recorded: { type: integer, minimum: 0 }
         unknown: { type: integer, minimum: 0 }
+        relevance:
+          description: >
+            How well the attribute tells the Articles of the class apart, computed over all of them at
+            read time: the share that records it times how evenly the values differ. Free text counts half.
+          type: integer
+          minimum: 0
+          maximum: 100
         unit:
           description: Registered unit code of a decimal attribute.
           type: string

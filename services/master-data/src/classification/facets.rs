@@ -4,23 +4,32 @@
 //! for the current assignments of a published class revision. It reads the same
 //! owner data and applies the same typed criteria as the article list, so the
 //! counts always describe the Articles that list would return.
+//!
+//! Attributes come in the order that helps to find an Article: the one a person set for
+//! the class, then by relevance over all Articles of the class. Filters never reorder them.
 use super::{
-    Rejection, Result, accepts_boolean, accepts_multi_select, accepts_range,
+    Rejection, Result, accepts_boolean, accepts_multi_select, accepts_range, body,
     catalog::{Criterion, criteria_filter, validate_filters},
-    exact_path,
+    exact_path, id,
     model::{Attribute, Class, FacetKind, Object},
-    repository::{CLASSES, Record, attributes, collection, facet_counts, read},
+    repository::{
+        ATTRIBUTE_ORDERS, CLASSES, CURRENT_CLASSES, Record, attributes, collection, facet_counts,
+        read, set_attribute_order,
+    },
 };
 use crate::{domain::Scope, store::Store};
 use axum::{
     Extension, Json,
-    extract::{Path, Query, State, rejection::QueryRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::HeaderMap,
 };
 use mongodb::bson::{Bson, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -34,6 +43,8 @@ pub(super) struct Facets {
     class_id: Uuid,
     class_revision: i32,
     articles: u64,
+    /// A person set the order; otherwise it follows the relevance.
+    ordered_by_hand: bool,
     attributes: Vec<Facet>,
 }
 
@@ -46,6 +57,8 @@ pub(super) struct Facet {
     required: bool,
     recorded: u64,
     unknown: u64,
+    /// 0 to 100: how well the attribute tells the Articles of the class apart.
+    relevance: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,6 +115,57 @@ fn pairs(result: &Document, field: &str) -> HashMap<(String, String), u64> {
         .collect()
 }
 
+/// Recorded for many Articles, with values that differ: that is what narrows a search. A free
+/// text counts half, because it differs everywhere without grouping anything.
+fn relevance(articles: u64, recorded: u64, squares: u64, text: bool) -> u8 {
+    if articles == 0 || recorded == 0 {
+        return 0;
+    }
+    let (articles, recorded, squares) = (
+        u128::from(articles),
+        u128::from(recorded),
+        u128::from(squares),
+    );
+    let differing = (recorded * recorded).saturating_sub(squares);
+    let weight = if text { 50 } else { 100 };
+    u8::try_from(weight * differing / (articles * recorded)).unwrap_or(100)
+}
+
+/// The attribute order of a class, first the most important. An empty list goes back to the
+/// order by relevance.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AttributeOrder {
+    attribute_ids: Vec<Uuid>,
+}
+
+pub(super) async fn put_order(
+    State(store): State<Store>,
+    Extension(scope): Extension<Scope>,
+    Path(key): Path<String>,
+    command: std::result::Result<Json<Object<AttributeOrder>>, JsonRejection>,
+) -> Result<Json<AttributeOrder>> {
+    let id = id(&key)?;
+    let order = body(command)?;
+    let class: Record<Class> = read(
+        &collection(store.database(), CURRENT_CLASSES),
+        scope,
+        id,
+        None,
+    )
+    .await?
+    .ok_or(Rejection::Missing)?;
+    let known: HashSet<Uuid> = class.body.attribute_ids().collect();
+    let chosen: HashSet<Uuid> = order.attribute_ids.iter().copied().collect();
+    if chosen.len() != order.attribute_ids.len() || !chosen.is_subset(&known) {
+        return Err(Rejection::Invalid(
+            "The order names an attribute twice or one the class does not have",
+        ));
+    }
+    set_attribute_order(&store, scope, id, order.clone()).await?;
+    Ok(Json(order))
+}
+
 fn hidden(definition: &Attribute, headers: &HeaderMap) -> bool {
     (definition.is_boolean() && !accepts_boolean(headers))
         || (definition.is_multi_select() && !accepts_multi_select(headers))
@@ -128,6 +192,7 @@ pub(super) async fn facets(
 ) -> Result<Json<Facets>> {
     let class = exact_path(path)?;
     let Query(query) = query.map_err(|_| Rejection::BadQuery)?;
+    let narrowed = query.criteria.is_some();
     let filters = criteria(query.criteria)?;
     let record: Record<Class> = read(
         &collection(store.database(), CLASSES),
@@ -141,6 +206,27 @@ pub(super) async fn facets(
 
     let definitions = attributes(&store, scope, record.body.attribute_ids()).await?;
     let result = facet_counts(&store, scope, class, &filters).await?;
+    // The relevance describes the class, so it stays the same while a person narrows the list.
+    let whole = if narrowed {
+        Some(facet_counts(&store, scope, class, &criteria(None)?).await?)
+    } else {
+        None
+    };
+    let whole = whole.as_ref().unwrap_or(&result);
+    let class_articles = rows(whole, "total")
+        .next()
+        .map_or(0, |row| count(row.get("n")));
+    let class_recorded = by_attribute(whole, "recorded");
+    let spread = by_attribute(whole, "spread");
+    let order: Vec<Uuid> = read::<AttributeOrder>(
+        &collection(store.database(), ATTRIBUTE_ORDERS),
+        scope,
+        class.0,
+        None,
+    )
+    .await?
+    .map(|record| record.body.attribute_ids)
+    .unwrap_or_default();
     let articles = rows(&result, "total")
         .next()
         .map_or(0, |row| count(row.get("n")));
@@ -159,6 +245,9 @@ pub(super) async fn facets(
         }
         let key = id.to_string();
         let seen = recorded.get(&key).map_or(0, |row| count(row.get("n")));
+        let of_class = |source: &HashMap<String, Document>| {
+            source.get(&key).map_or(0, |row| count(row.get("n")))
+        };
         let mut facet = Facet {
             attribute_id: id,
             name: definition.name.clone(),
@@ -166,6 +255,12 @@ pub(super) async fn facets(
             required,
             recorded: seen,
             unknown: articles.saturating_sub(seen),
+            relevance: relevance(
+                class_articles,
+                of_class(&class_recorded),
+                of_class(&spread),
+                matches!(definition.facet_kind(), FacetKind::Text),
+            ),
             unit: None,
             min: None,
             max: None,
@@ -224,10 +319,37 @@ pub(super) async fn facets(
         }
         summary.push(facet);
     }
+    // Stable: attributes of equal relevance keep the order of the class.
+    summary.sort_by_key(|facet| {
+        let place = order
+            .iter()
+            .position(|id| *id == facet.attribute_id)
+            .unwrap_or(usize::MAX);
+        (place, std::cmp::Reverse(facet.relevance))
+    });
     Ok(Json(Facets {
         class_id: class.0,
         class_revision: class.1,
         articles,
+        ordered_by_hand: !order.is_empty(),
         attributes: summary,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relevance;
+
+    #[test]
+    fn relevance_favours_recorded_values_that_differ() {
+        // Four values spread evenly over all 100 articles.
+        assert_eq!(relevance(100, 100, 4 * 25 * 25, false), 75);
+        // Everyone has the same value: nothing to narrow.
+        assert_eq!(relevance(100, 100, 100 * 100, false), 0);
+        // Recorded for half of the articles only.
+        assert_eq!(relevance(100, 50, 2 * 25 * 25, false), 25);
+        // A free text that differs everywhere counts half.
+        assert_eq!(relevance(100, 100, 100, true), 49);
+        assert_eq!(relevance(0, 0, 0, false), 0);
+    }
 }

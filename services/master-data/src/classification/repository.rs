@@ -19,6 +19,8 @@ use uuid::Uuid;
 pub(super) const ATTRIBUTES: &str = "classification_attributes";
 pub(super) const CLASSES: &str = "article_class_revisions";
 pub(super) const CURRENT_CLASSES: &str = "article_class_current";
+/// The attribute order a person set for a class, instead of the one by relevance.
+pub(super) const ATTRIBUTE_ORDERS: &str = "article_class_attribute_orders";
 pub(super) const ASSIGNMENTS: &str = "article_classification_revisions";
 pub(super) const CURRENT_ASSIGNMENTS: &str = "article_classification_current";
 const DB_TIMEOUT: Duration = Duration::from_secs(2);
@@ -133,7 +135,12 @@ pub(crate) async fn ensure_indexes(database: &Database) -> Result<()> {
             .max_time(DB_TIMEOUT)
             .await?;
     }
-    for name in [ATTRIBUTES, CURRENT_CLASSES, CURRENT_ASSIGNMENTS] {
+    for name in [
+        ATTRIBUTES,
+        CURRENT_CLASSES,
+        CURRENT_ASSIGNMENTS,
+        ATTRIBUTE_ORDERS,
+    ] {
         collection::<Attribute>(database, name)
             .create_index(
                 IndexModel::builder()
@@ -606,6 +613,22 @@ pub(super) async fn attributes(
 /// Counts the current assignments of one class revision that meet `filters`,
 /// and summarizes their recorded values per attribute. One bounded read of the
 /// scoped class index; nothing is cached or sampled.
+/// Keeps the order a person set for a class; the last one wins.
+pub(super) async fn set_attribute_order<T: Serialize + Send + Sync>(
+    store: &Store,
+    scope: Scope,
+    class: Uuid,
+    order: T,
+) -> Result<()> {
+    let mut selector = Store::scope_selector(scope);
+    selector.insert("id", class.to_string());
+    collection::<T>(store.database(), ATTRIBUTE_ORDERS)
+        .replace_one(selector, Record::new(scope, class, 1, order))
+        .upsert(true)
+        .await?;
+    Ok(())
+}
+
 pub(super) async fn facet_counts(
     store: &Store,
     scope: Scope,
@@ -624,6 +647,20 @@ pub(super) async fn facet_counts(
             "recorded": [
                 slot(),
                 { "$group": { "_id": attribute, "n": { "$sum": 1 } } },
+            ],
+            // How evenly the values spread: the sum of squared counts per attribute.
+            "spread": [
+                slot(),
+                { "$group": {
+                    "_id": { "a": attribute, "v": { "$ifNull": [
+                        "$body.values.nominal.values", "$body.values.nominal.value",
+                    ] } },
+                    "n": { "$sum": 1 },
+                } },
+                { "$group": {
+                    "_id": "$_id.a",
+                    "n": { "$sum": { "$toLong": { "$multiply": ["$n", "$n"] } } },
+                } },
             ],
             "scalar": [
                 slot(),

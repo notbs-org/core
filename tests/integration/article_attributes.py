@@ -214,7 +214,24 @@ def main():
             summary = facets(call, classes["screws"])
             assert summary["articles"] == SCREWS and summary["class_revision"] == 1
             shape = by_name(summary)
-            assert [facet["name"] for facet in summary["attributes"]] == ["Material", "Thread", "Length", "Weight"]
+            # The most telling attribute comes first; a person can set another order for the class.
+            relevant = [facet["name"] for facet in summary["attributes"]]
+            assert relevant == ["Length", "Material", "Weight", "Thread"], summary
+            assert [facet["relevance"] for facet in summary["attributes"]] == sorted(
+                (facet["relevance"] for facet in summary["attributes"]), reverse=True)
+            assert summary["ordered_by_hand"] is False
+            order = f"{CLASSES}/{classes['screws']}/attribute-order"
+            by_hand = {"attribute_ids": [shape["Thread"]["attribute_id"], shape["Weight"]["attribute_id"]]}
+            assert call("PUT", order, by_hand, subject=READER)[0] == 403
+            assert call.ok(200, "PUT", order, by_hand, subject=STEWARD) == by_hand
+            for wrong in (motors["voltage"], str(uuid4())):
+                call.ok(422, "PUT", order, {"attribute_ids": [wrong]}, subject=STEWARD)
+            call.ok(404, "PUT", f"{CLASSES}/{uuid4()}/attribute-order", by_hand, subject=STEWARD)
+            ordered = facets(call, classes["screws"])
+            assert ordered["ordered_by_hand"] is True
+            assert [facet["name"] for facet in ordered["attributes"]] == ["Thread", "Weight", "Length", "Material"]
+            call.ok(200, "PUT", order, {"attribute_ids": []}, subject=STEWARD)
+            assert facets(call, classes["screws"]) == summary
             material = shape["Material"]
             assert material["type"] == "enum" and material["required"] and material["unknown"] == 0
             assert {entry["value"]: entry["count"] for entry in material["values"]} == {
