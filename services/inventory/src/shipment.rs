@@ -22,6 +22,7 @@ pub(crate) mod components;
 pub(crate) mod events;
 pub(crate) mod http;
 pub(crate) mod instances;
+mod warranty;
 
 use crate::warehouse::journal;
 use crate::{

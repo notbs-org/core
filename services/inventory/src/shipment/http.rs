@@ -30,7 +30,10 @@ const BODY_LIMIT: usize = 64 * 1024;
 const DB_TIME: Duration = Duration::from_secs(8);
 
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
-    super::cases::routes(super::instances::routes(super::changes::routes(router))).route(
+    super::warranty::routes(super::cases::routes(super::instances::routes(
+        super::changes::routes(router),
+    )))
+    .route(
         "/v1/inventory/sales-orders/{order_id}/shipments",
         get(read_order)
             .post(ship)

@@ -12,7 +12,7 @@ use axum::{
 use futures_util::TryStreamExt;
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
-    bson::{DateTime, Document, doc},
+    bson::{self, DateTime, Document, doc},
     error::Error,
     options::{IndexOptions, ReturnDocument},
 };
@@ -31,6 +31,7 @@ const CONFLICT: StatusCode = StatusCode::CONFLICT;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const DB_TIME: Duration = Duration::from_secs(8);
 const PAGE: i64 = 50;
+const MOST_DUE: i64 = 200;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +40,16 @@ enum CaseState {
     Open,
     InWork,
     Done,
+}
+
+/// What kind of work a case asks for. While a commissioning case is open, the unit is being
+/// commissioned; the work that closes it is the acceptance, from which the warranty runs.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CaseKind {
+    #[default]
+    Fault,
+    Commissioning,
 }
 
 /// What a person states about a case; everything but the problem can follow later.
@@ -88,6 +99,8 @@ struct ServiceCase {
     id: String,
     number: String,
     revision: u32,
+    #[serde(default)]
+    kind: CaseKind,
     state: CaseState,
     instance_id: String,
     serial_number: String,
@@ -214,6 +227,9 @@ struct Listing {
     /// `open` is everything not done yet.
     #[serde(default)]
     state: Option<Wanted>,
+    /// Without it the newest case comes first.
+    #[serde(default)]
+    order: Option<Order>,
     #[serde(default)]
     number: Option<String>,
     /// The number of the last case read.
@@ -226,6 +242,13 @@ struct Listing {
 enum Wanted {
     Open,
     Done,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Order {
+    /// The most urgent first, cases without a date last.
+    Due,
 }
 
 #[derive(Serialize)]
@@ -265,6 +288,16 @@ async fn list(
     if numbers.into_iter().flatten().any(|n| !case_number(n)) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if let Some(Order::Due) = query.order {
+        if numbers.iter().any(|number| number.is_some()) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let items = bounded(by_due(&state.db, filter)).await?;
+        return Ok(Json(Page {
+            items,
+            next_after: None,
+        }));
+    }
     match (&query.number, &query.after) {
         (Some(number), None) => filter.insert("case.number", number),
         (None, Some(after)) => filter.insert("case.number", doc! {"$lt": after}),
@@ -296,6 +329,26 @@ async fn list(
     .await
 }
 
+async fn by_due(db: &Database, filter: Document) -> Result<Vec<ServiceCase>, StatusCode> {
+    let found: Vec<Document> = cases(db)
+        .aggregate([
+            doc! {"$match": filter},
+            doc! {"$set": {"due": {"$ifNull": ["$case.due_on", "9999"]}}},
+            doc! {"$sort": {"due": 1, "case.number": 1}},
+            doc! {"$limit": MOST_DUE},
+        ])
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .try_collect()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    found
+        .into_iter()
+        .map(|row| bson::from_document::<Stored>(row).map(|stored| stored.case))
+        .collect::<Result<_, _>>()
+        .map_err(|_| UNAVAILABLE)
+}
+
 async fn one(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -313,6 +366,8 @@ async fn one(
 struct Create {
     id: String,
     instance_id: String,
+    #[serde(default)]
+    kind: CaseKind,
     #[serde(default)]
     mail_id: Option<String>,
     #[serde(flatten)]
@@ -338,6 +393,7 @@ async fn next_number(db: &Database, scope: Scope) -> Result<String, StatusCode> 
 /// The same request again answers with the case it created.
 fn replayed(case: ServiceCase, command: &Create) -> Result<ServiceCase, StatusCode> {
     (case.instance_id == command.instance_id
+        && case.kind == command.kind
         && case.mail_id == command.mail_id
         && (case.revision > 1 || case.facts == command.facts))
         .then_some(case)
@@ -376,6 +432,7 @@ async fn create(
             id: command.id.clone(),
             number: next_number(db, scope).await?,
             revision: 1,
+            kind: command.kind,
             state: CaseState::Open,
             instance_id: command.instance_id.clone(),
             serial_number: serial_number(number).ok_or(UNAVAILABLE)?,
@@ -470,29 +527,54 @@ async fn change(
     .await
 }
 
-/// Closes a case of this unit with the recorded work, in the same transaction. `false` when it
-/// is not an open case of the unit.
+/// Closes a case of this unit with the recorded work, in the same transaction, and keeps the day
+/// of the work as the unit's acceptance when it was a commissioning. `false` when it is not an
+/// open case of the unit.
 pub(super) async fn close(
     session: &mut ClientSession,
     db: &Database,
     scope: Scope,
     (case, instance): (&str, &str),
-    (work, at): (u32, &str),
+    (work, at, day): (u32, &str, &str),
 ) -> Result<bool, Error> {
     let mut filter = by_id(scope, case);
     filter.insert("case.instance_id", instance);
     filter.insert("case.state", doc! {"$ne": "done"});
     let closed = cases(db)
-        .update_one(
+        .find_one_and_update(
             filter,
             doc! {
                 "$set": {"case.state": "done", "case.done_at": at, "case.work_revision": i64::from(work)},
                 "$inc": {"case.revision": 1_i64},
             },
         )
-        .session(session)
+        .session(&mut *session)
         .await?;
-    Ok(closed.matched_count == 1)
+    let Some(closed) = closed else {
+        return Ok(false);
+    };
+    if closed.case.kind == CaseKind::Commissioning {
+        db.collection::<Document>(SERIAL_NUMBERS)
+            .update_one(
+                components::filter(scope, instance),
+                doc! {"$set": {"service.acceptedOn": day}},
+            )
+            .session(session)
+            .await?;
+    }
+    Ok(true)
+}
+
+/// The units that are being commissioned.
+pub(super) async fn commissioning(db: &Database, scope: Scope) -> Result<Vec<String>, Error> {
+    let mut filter = scoped(scope);
+    filter.insert("case.kind", "commissioning");
+    filter.insert("case.state", doc! {"$in": ["open", "in_work"]});
+    let units = cases(db).distinct("case.instance_id", filter).await?;
+    Ok(units
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect())
 }
 
 /// How many cases are not done yet, per unit.
@@ -527,7 +609,7 @@ pub(crate) const TOOL: &str = "service_cases";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Service cases (Servicefälle) of delivered products: what is wrong, who looks after it and until when, and for a case that is done the work that closed it. By number such as SF-00000001, by serial number, or all open ones.".into(),
+        description: "Service cases (Servicefälle) of delivered products, faults and commissioning (Inbetriebnahme): what is wrong, who looks after it and until when, and for a case that is done the work that closed it. By number such as SF-00000001, by serial number, or all open ones.".into(),
         permission: READ.into(),
         kind: "service_case".into(),
         parameters: vec![
@@ -539,6 +621,7 @@ pub(crate) fn spec() -> Spec {
         ],
         columns: vec![
             Column::new("number", "Service case", ColumnType::Text),
+            Column::new("kind", "Kind", ColumnType::Text),
             Column::new("state", "Status", ColumnType::Text),
             Column::new("serial_number", "Serial number", ColumnType::Text),
             Column::new("sku", "SKU", ColumnType::Text),
@@ -604,6 +687,13 @@ pub(crate) async fn read(
                 }
             };
             set("number", Some(&case.number));
+            set(
+                "kind",
+                Some(match case.kind {
+                    CaseKind::Fault => "fault",
+                    CaseKind::Commissioning => "commissioning",
+                }),
+            );
             set("state", Some(state));
             set("serial_number", Some(&case.serial_number));
             set("sku", Some(&case.sku));

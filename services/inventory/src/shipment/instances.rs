@@ -1,6 +1,7 @@
 //! The serial claim is also the immutable delivery record. Its existing key
 //! still prevents shipping a number again, including numbers claimed before versioning.
 use super::components::Component;
+use super::warranty;
 use super::{ArticleVersion, Command, Pick, Rejected, SERIAL_NUMBERS, ShippedQuantity, reject};
 use crate::query::{Inventory, authorize};
 use axum::{
@@ -77,6 +78,12 @@ pub(super) struct Instance {
     pub(super) article_version: Option<ArticleVersion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) components: Vec<Component>,
+    /// What service added since the delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service: Option<warranty::Service>,
+    /// Computed by a search, never stored.
+    #[serde(default, skip_serializing)]
+    warranty_end: Option<String>,
 }
 
 impl Instance {
@@ -156,6 +163,8 @@ impl Delivery<'_> {
                 customer_id: self.customer.map(|id| id.to_string()),
                 article_version: version,
                 components: line.components.get(index).cloned().unwrap_or_default(),
+                service: None,
+                warranty_end: None,
             };
             rows.push((
                 serial.clone(),
@@ -211,7 +220,7 @@ pub(crate) const TOOL: &str = "delivered_instances";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Delivered products and their product file (Produktakte, Servicefälle) by serial, customer, shipped version or installed part. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
+        description: "Delivered products and their product file (Produktakte, Servicefälle) by serial, customer, shipped version, installed part or service state (Inbetriebnahme, Gewährleistung), with the acceptance day and the end of the warranty. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
         permission: "inventory.instance.read".into(),
         kind: "instance".into(),
         parameters: vec![
@@ -222,17 +231,24 @@ pub(crate) fn spec() -> Spec {
             Param::new("contains_article_id", ParamType::Id, "Installed article, also inside a numbered part"),
             Param::new("contains_version_id", ParamType::Id, "Installed version"),
             Param::new("current", ParamType::Boolean, "Match parts after service changes"),
+            Param::new("state", ParamType::Choice, "Being commissioned, or the warranty runs or is over")
+                .choices(&["commissioning", "in_warranty", "warranty_over"]),
             Param::new("limit", ParamType::Integer, "Newest deliveries first").maximum(50),
         ],
         columns: [
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
-            ("customer_id", "Customer ID"), ("shipped_at", "Shipped at"), ("open_cases", "Open service cases"),
+            ("customer_id", "Customer ID"), ("shipped_at", "Shipped at"),
+            ("state", "Service state"), ("accepted_on", "Accepted on"), ("warranty_until", "Warranty until"), ("open_cases", "Open service cases"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
             ("instance_id", "Instance ID"), ("delivery_note", "Delivery note"),
             ("sales_order_id", "Sales order ID"),
         ].into_iter().map(|(key, label)| {
             // A name takes the place of this ID where the reader has one.
-            let kind = if key == "customer_id" { ColumnType::Id } else { ColumnType::Text };
+            let kind = match key {
+                "customer_id" => ColumnType::Id,
+                "accepted_on" | "warranty_until" => ColumnType::Date,
+                _ => ColumnType::Text,
+            };
             Column::new(key, label, kind)
         }).collect(),
     }
@@ -375,12 +391,31 @@ async fn find(
             ],
         );
     }
+    let commissioning = super::cases::commissioning(db, scope).await?;
+    let today = warranty::today();
+    pipeline.push(doc! {"$match": filter});
+    pipeline.push(warranty::end(warranty::months(db, scope).await?));
+    match args.get("state").and_then(Value::as_str) {
+        Some("commissioning") => {
+            pipeline.push(doc! {"$match": {"instanceId": {"$in": &commissioning}}});
+        }
+        Some(state) => {
+            let day = if state == "in_warranty" {
+                doc! {"$gte": &today}
+            } else {
+                doc! {"$lt": &today, "$ne": null}
+            };
+            pipeline.push(
+                doc! {"$match": {"instanceId": {"$nin": &commissioning}, "warrantyEnd": day}},
+            );
+        }
+        None => {}
+    }
     let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(25);
     let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
     // Count and page the same matches; never limit the candidate units before
     // checking the last change, which can add or remove the searched part.
     pipeline.extend([
-        doc! {"$match": filter},
         doc! {"$unset": ["latest", "components"]},
         doc! {"$facet": {
             "units": [{"$sort": {"shippedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
@@ -407,7 +442,7 @@ async fn find(
         let mut row = Map::from_iter([
             ("serial_number".into(), instance.key.serial_number.into()),
             ("sku".into(), instance.key.sku.into()),
-            ("instance_id".into(), instance.instance_id.into()),
+            ("instance_id".into(), instance.instance_id.clone().into()),
             ("shipment_id".into(), instance.shipment_id.into()),
             ("sales_order_id".into(), instance.sales_order_id.into()),
             (
@@ -419,6 +454,13 @@ async fn find(
                     .into(),
             ),
         ]);
+        warranty::describe(
+            &mut row,
+            commissioning.contains(&instance.instance_id),
+            instance.service,
+            instance.warranty_end,
+            &today,
+        );
         if let Some(id) = instance.customer_id {
             row.insert("customer_id".into(), id.into());
         }
@@ -497,6 +539,8 @@ struct Lookup {
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
+    state: Option<warranty::Stage>,
+    #[serde(default)]
     offset: Option<u32>,
 }
 
@@ -523,7 +567,10 @@ async fn lookup(
         ("contains_version_id", &query.contains_version_id),
     ];
     let used = contained.iter().any(|(_, id)| id.is_some());
-    let listed = query.customer_id.is_some() || query.query.is_some() || query.offset.is_some();
+    let listed = query.customer_id.is_some()
+        || query.query.is_some()
+        || query.state.is_some()
+        || query.offset.is_some();
     match &query.serial_number {
         Some(number) if !used && !listed => {
             let serial = super::serial_number(number)
@@ -548,6 +595,9 @@ async fn lookup(
             if let Some(text) = &query.query {
                 let text = super::serial_number(text).ok_or(StatusCode::BAD_REQUEST)?;
                 args.insert("query".into(), text.into());
+            }
+            if let Some(state) = query.state {
+                args.insert("state".into(), state.name().into());
             }
             let offset = query.offset.unwrap_or(0);
             if offset > MAX_OFFSET {
@@ -611,24 +661,29 @@ async fn one(
 ) -> std::result::Result<Json<Map<String, Value>>, StatusCode> {
     let scope = authorize(&state.auth, &headers, READ)?;
     canonical(&id).ok_or(StatusCode::BAD_REQUEST)?;
+    bounded(unit(&state.db, scope, &id))
+        .await?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+pub(super) async fn unit(
+    db: &Database,
+    scope: Scope,
+    id: &str,
+) -> Result<Option<Map<String, Value>>> {
     let args = Map::from_iter([("instance_id".into(), id.into())]);
-    let db = &state.db;
-    bounded(async {
-        let Some(mut unit) = described(db, scope, &args).await?.0.pop() else {
-            return Ok(None);
-        };
-        let name = |key: &str| unit[key].as_str().unwrap_or_default().to_owned();
-        if let Some((order, at)) =
-            crate::assembly::built(db, scope, &name("sku"), &name("serial_number")).await?
-        {
-            unit.insert("assembly_order_id".into(), order.into());
-            unit.insert("built_at".into(), at.into());
-        }
-        Ok(Some(unit))
-    })
-    .await?
-    .map(Json)
-    .ok_or(StatusCode::NOT_FOUND)
+    let Some(mut unit) = described(db, scope, &args).await?.0.pop() else {
+        return Ok(None);
+    };
+    let name = |key: &str| unit[key].as_str().unwrap_or_default().to_owned();
+    if let Some((order, at)) =
+        crate::assembly::built(db, scope, &name("sku"), &name("serial_number")).await?
+    {
+        unit.insert("assembly_order_id".into(), order.into());
+        unit.insert("built_at".into(), at.into());
+    }
+    Ok(Some(unit))
 }
 
 /// Whether the caller may tie documents and mail to this unit: who may record work on it.

@@ -1430,7 +1430,7 @@ paths:
         serial number or SKU starts with query (page with offset); or units with exactly this
         serial_number; or (where-used) units containing an article and/or version, directly or
         inside a numbered part one level down. serial_number, contains_* and the list filters
-        (customer_id, query, offset) exclude each other.
+        (customer_id, query, state, offset) exclude each other.
         Newest delivery first, at most 50; total counts all matches. Version, article and
         customer are omitted where the delivery recorded no evidence for them.
       parameters:
@@ -1438,6 +1438,7 @@ paths:
         - { in: query, name: sku, schema: { $ref: '#/components/schemas/ReceiptSku' } }
         - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: query, schema: { $ref: '#/components/schemas/SerialNumber' }, description: How the serial number or SKU starts. }
+        - { in: query, name: state, schema: { $ref: '#/components/schemas/InstanceServiceState' } }
         - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
         - { in: query, name: contains_article_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: contains_version_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -1498,11 +1499,14 @@ paths:
       - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
     get:
       operationId: listServiceCases
-      description: Requires inventory.instance.read. Service cases of delivered units, newest first, 50 per page.
+      description: >
+        Requires inventory.instance.read. Service cases of delivered units, newest first, 50 per page; or with
+        order=due the first 200, most urgent first and those without a date last.
       parameters:
         - { in: query, name: instance_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: state, schema: { type: string, enum: [open, done] }, description: open is everything not done yet. }
+        - { in: query, name: order, schema: { type: string, enum: [due] }, description: Not together with number or after. }
         - { in: query, name: number, schema: { $ref: '#/components/schemas/ServiceCaseNumber' }, description: Not together with after. }
         - { in: query, name: after, schema: { $ref: '#/components/schemas/ServiceCaseNumber' }, description: next_after of the page before. }
       responses:
@@ -1515,7 +1519,7 @@ paths:
                 additionalProperties: false
                 required: [items, next_after]
                 properties:
-                  items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/ServiceCase' } }
+                  items: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ServiceCase' } }
                   next_after: { oneOf: [{ $ref: '#/components/schemas/ServiceCaseNumber' }, { type: 'null' }] }
         '400': { description: Invalid scope or ID }
         '401': { description: Missing or invalid bearer token }
@@ -1586,6 +1590,80 @@ paths:
         '404': { description: No such service case in this scope }
         '409': { description: The case is done or changed meanwhile }
         '422': { description: Text or date outside its limits }
+        '503': { description: Storage unavailable }
+  /v1/inventory/service-settings:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getServiceSettings
+      description: Requires inventory.instance.read. How long the company's warranty runs; revision 0 before it was first set.
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceSettings' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '503': { description: Storage unavailable }
+    put:
+      operationId: putServiceSettings
+      description: >
+        Requires inventory.instance.read and inventory.instance.change. The months apply at once to every delivered
+        unit without an agreed end of its own.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision]
+              properties:
+                expected_revision: { type: integer, minimum: 0 }
+                warranty_months: { type: [integer, 'null'], minimum: 1, maximum: 120, description: Null shows no warranty. }
+      responses:
+        '200':
+          description: The saved settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceSettings' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '409': { description: The settings changed meanwhile }
+        '422': { description: Months outside the limits }
+        '503': { description: Storage unavailable }
+  /v1/inventory/instances/{instance_id}/warranty:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    put:
+      operationId: agreeInstanceWarranty
+      description: Requires inventory.instance.read and inventory.instance.change. Keeps the end agreed for this unit, or returns to the company's months.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                warranty_until: { type: [string, 'null'], format: date, description: The last day; null or absent returns to the company's months. }
+      responses:
+        '200':
+          description: The unit with its warranty
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveredInstance' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such delivered unit in this scope }
+        '422': { description: Not a date }
         '503': { description: Storage unavailable }
   /v1/inventory/instances/{instance_id}/label:
     parameters:
@@ -2551,7 +2629,7 @@ components:
         reason: { type: string, minLength: 1, maxLength: 500, description: Short text of the work. }
         kind:
           type: string
-          enum: [maintenance, repair, part_replaced, retrofit, inspection]
+          enum: [maintenance, repair, part_replaced, retrofit, inspection, commissioning]
           description: part_replaced needs at least one removed and one installed part.
         performed_on: { type: string, format: date, description: 'Day of the work; at most one day after today (UTC). changed_at is when it was recorded.' }
         case_id: { $ref: '#/components/schemas/CanonicalId', description: 'The service case this work closes, in the same step; 409 when it is not an open case of this unit.' }
@@ -2610,8 +2688,30 @@ components:
         customer_id: { $ref: '#/components/schemas/CanonicalId' }
         shipped_at: { type: string, format: date-time }
         open_cases: { type: integer, minimum: 0, description: Service cases of this unit that are not done. }
+        state: { $ref: '#/components/schemas/InstanceServiceState' }
+        accepted_on: { type: string, format: date, description: The day of the work that closed its commissioning case. }
+        warranty_until: { type: string, format: date, description: 'The last day of the warranty: as agreed, else the company''s months from the acceptance or, without one, the delivery.' }
+        warranty_agreed: { type: boolean, description: The end was agreed for this unit. }
         assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: 'Only when read by ID: the assembly order that built it here.' }
         built_at: { type: string, format: date-time, description: 'Only when read by ID: when it was reported finished here.' }
+    InstanceServiceState:
+      type: string
+      enum: [commissioning, in_warranty, warranty_over]
+      description: >
+        commissioning while a commissioning case is open, else whether the warranty still runs. Absent while the
+        company set no months and nothing was agreed.
+    ServiceSettings:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        warranty_months: { type: integer, minimum: 1, maximum: 120 }
+        updated_by_name: { $ref: '#/components/schemas/ActorName' }
+    ServiceCaseKind:
+      type: string
+      enum: [fault, commissioning]
+      description: The work that closes a commissioning case is the unit's acceptance.
     ServiceCaseNumber: { type: string, pattern: '^SF-[0-9]{8}$' }
     ServiceCaseName: { type: string, maxLength: 120 }
     ServiceCaseProblem: { type: string, minLength: 1, maxLength: 500 }
@@ -2621,6 +2721,7 @@ components:
       properties:
         id: { $ref: '#/components/schemas/CanonicalId', description: The caller's ID of the new case; repeating the request answers with the same case. }
         instance_id: { $ref: '#/components/schemas/CanonicalId', description: The delivered unit. }
+        kind: { $ref: '#/components/schemas/ServiceCaseKind', description: fault when left out. }
         problem: { $ref: '#/components/schemas/ServiceCaseProblem', description: What is wrong or wanted. }
         contact: { $ref: '#/components/schemas/ServiceCaseName', description: Who reported it. }
         assignee: { $ref: '#/components/schemas/ServiceCaseName', description: Who looks after it. }
@@ -2640,11 +2741,12 @@ components:
     ServiceCase:
       type: object
       additionalProperties: false
-      required: [id, number, revision, state, instance_id, serial_number, sku, problem, created_at, created_by]
+      required: [id, number, revision, kind, state, instance_id, serial_number, sku, problem, created_at, created_by]
       properties:
         id: { $ref: '#/components/schemas/CanonicalId' }
         number: { $ref: '#/components/schemas/ServiceCaseNumber' }
         revision: { type: integer, minimum: 1 }
+        kind: { $ref: '#/components/schemas/ServiceCaseKind' }
         state: { type: string, enum: [open, in_work, done] }
         instance_id: { $ref: '#/components/schemas/CanonicalId' }
         serial_number: { $ref: '#/components/schemas/SerialNumber' }

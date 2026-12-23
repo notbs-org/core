@@ -91,6 +91,7 @@ enum Kind {
     PartReplaced,
     Retrofit,
     Inspection,
+    Commissioning,
 }
 
 impl Command {
@@ -399,7 +400,12 @@ async fn append(db: &Database, scope: Scope, entry: &Entry) -> Result<bool, Erro
                 .session(&mut *session)
                 .await?;
             let change = &entry.change;
-            let work = (change.revision, change.changed_at.as_str());
+            let day = change
+                .command
+                .performed_on
+                .as_deref()
+                .unwrap_or(&change.changed_at[..10]);
+            let work = (change.revision, change.changed_at.as_str(), day);
             let closed =
                 super::cases::close(session, db, *scope, (case, &entry.instance_id), work).await?;
             // An error rolls the entry back.

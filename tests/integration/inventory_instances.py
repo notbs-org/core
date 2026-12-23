@@ -66,6 +66,54 @@ def prove_service_cases(port, machine, customer):
     call(port, 204, "GET", f"instances/{machine}/document-attach-check")
 
 
+def prove_warranty(port, machine, legacy):
+    """The work that closes a commissioning case is the acceptance; the warranty runs from it, unless agreed."""
+    def states():
+        return {row["instance_id"]: row for row in find(port, 200, {})["items"]}
+
+    def listed(state):
+        found = find(port, 200, {"state": state})
+        assert found["total"] == len(found["items"]), found
+        return [row["instance_id"] for row in found["items"]]
+    settings = "service-settings"
+    assert call(port, 200, "GET", settings) == {"revision": 0}
+    assert "state" not in states()[legacy], "nothing is known without months"
+    call(port, 422, "PUT", settings, {"expected_revision": 0, "warranty_months": 0})
+    saved = call(port, 200, "PUT", settings, {"expected_revision": 0, "warranty_months": 120})
+    assert (saved["revision"], saved["warranty_months"]) == (1, 120), saved
+    call(port, 409, "PUT", settings, {"expected_revision": 0, "warranty_months": 12})
+    assert states()[legacy]["warranty_until"] == "2036-11-01"
+    opened = {"id": str(uuid4()), "instance_id": machine, "kind": "commissioning", "problem": "Commission the machine",
+              "due_on": "2026-12-01"}
+    case = call(port, 201, "POST", "service-cases", opened)
+    assert case["kind"] == "commissioning", case
+    later = call(port, 201, "POST", "service-cases",
+                 {"id": str(uuid4()), "instance_id": legacy, "problem": "No date yet"})
+    due = call(port, 200, "GET", "service-cases?state=open&order=due")["items"]
+    assert [item["id"] for item in due] == [case["id"], later["id"]], due
+    call(port, 400, "GET", f"service-cases?order=due&after={case['number']}")
+    row = states()[machine]
+    assert row["state"] == "commissioning" and "warranty_until" not in row, row
+    assert (listed("commissioning"), listed("in_warranty"), listed("warranty_over")) == ([machine], [legacy], [])
+    call(port, 201, "POST", f"instances/{machine}/changes", {
+        "command_id": str(uuid4()), "expected_revision": 1, "kind": "commissioning", "case_id": case["id"],
+        "performed_on": "2026-12-10", "reason": "Accepted"})
+    row = states()[machine]
+    assert (row["state"], row["accepted_on"], row["warranty_until"], row["warranty_agreed"]) == (
+        "in_warranty", "2026-12-10", "2036-12-10", False), row
+    warranty = f"instances/{legacy}/warranty"
+    call(port, 422, "PUT", warranty, {"warranty_until": "10.12.2026"})
+    call(port, 404, "PUT", f"instances/{uuid4()}/warranty", {"warranty_until": None})
+    agreed = call(port, 200, "PUT", warranty, {"warranty_until": "2026-11-30"})
+    assert (agreed["warranty_until"], agreed["warranty_agreed"]) == ("2026-11-30", True), agreed
+    assert (listed("in_warranty"), listed("warranty_over")) == ([machine], [legacy])
+    table = call(port, 200, "POST", "/v1/assistant/tools/delivered_instances", {"state": "warranty_over"})
+    assert [r["instance_id"] for r in table["rows"]] == [legacy], table
+    call(port, 200, "PUT", warranty, {"warranty_until": None})
+    assert states()[legacy]["state"] == "in_warranty"
+    find(port, 400, {"state": "in_warranty", "serial_number": "SN-2026-001"})
+
+
 def prove_instances(inventory, env, mongo, db):
     machine, legacy = str(uuid4()), str(uuid4())
     article, version, customer = str(uuid4()), str(uuid4()), str(uuid4())
@@ -140,6 +188,7 @@ def prove_instances(inventory, env, mongo, db):
                           {"contains_article_id": drive.upper()}, {"contains_article_id": drive, "current": "1x"}):
                 find(port, 400, query)
             prove_service_cases(port, machine, customer)
+            prove_warranty(port, machine, legacy)
             find(port, 403, {"serial_number": "SN-2026-001"}, subject="synthetic-planning-reader")
             find(port, 403, {"serial_number": "SN-2026-001"}, organization=identity.OTHER_ORGANIZATION)
     print("Delivered unit lookup by serial number, where-used, SKU, scope and missing evidence passed")

@@ -26,7 +26,9 @@ TEXTS = {
         "part_replaced": "Worn part replaced, noise gone",
         "cases": (("Machine is noisy at full speed", "Kim Example, maintenance", "Lars Lager"),
                   ("Conveyor belt stops after ten minutes", "Kim Example, maintenance", "Lars Lager"),
-                  ("Please check the settings after moving the machine", None, None)), "transfer": "Transfer", "down_payment": "Down payment",
+                  ("Please check the settings after moving the machine", None, None),
+                  ("Commission the machine and train the operators", "Kim Example, maintenance", "Lars Lager")),
+        "commissioned": "Machine commissioned, acceptance run without findings", "transfer": "Transfer", "down_payment": "Down payment",
         "dispute": "Price per piece differs from the order; credit note requested",
         "approve": "Checked against the goods receipt", "count": "Counted on the shelf: two pieces damaged",
         "drawing": "Assembly drawing", "drawing_note": "Synthetic demo drawing, not to scale",
@@ -53,7 +55,9 @@ TEXTS = {
         "part_replaced": "Verschlissenes Teil getauscht, Geräusch behoben",
         "cases": (("Maschine wird bei voller Drehzahl laut", "Kim Beispiel, Instandhaltung", "Lars Lager"),
                   ("Förderband bleibt nach zehn Minuten stehen", "Kim Beispiel, Instandhaltung", "Lars Lager"),
-                  ("Bitte Einstellungen nach dem Umzug der Maschine prüfen", None, None)), "transfer": "Überweisung",
+                  ("Bitte Einstellungen nach dem Umzug der Maschine prüfen", None, None),
+                  ("Maschine in Betrieb nehmen und Bediener einweisen", "Kim Beispiel, Instandhaltung", "Lars Lager")),
+        "commissioned": "Maschine in Betrieb genommen, Abnahmelauf ohne Befund", "transfer": "Überweisung",
         "down_payment": "Anzahlung", "dispute": "Stückpreis weicht von der Bestellung ab; Gutschrift angefordert",
         "approve": "Gegen den Wareneingang geprüft", "count": "Inventur am Regal: zwei Teile beschädigt",
         "drawing": "Zusammenbauzeichnung", "drawing_note": "Synthetische Demo-Zeichnung, nicht maßstäblich",
@@ -824,10 +828,21 @@ class History:
 
         service = next(line for line in created["paid"]["lines"] if line["sku"] == srv[1])
         self.sales.call("POST", f"/v1/sales/orders/{created['paid']['id']}/service-lines/{service['id']}/done", {})
+        # One machine is accepted, one has an agreed warranty that is over, one is being commissioned.
+        self.inventory.call("PUT", "/v1/inventory/service-settings", {"expected_revision": 0, "warranty_months": 24})
+        accepted = self.service_case(serial(1), 3, due=-62, kind="commissioning")
+        self.inventory.call("POST", f"/v1/inventory/instances/{accepted['instance_id']}/changes", {
+            "command_id": self.uuid("service", f"{serial(1)}-commissioning"), "expected_revision": 0,
+            "kind": "commissioning", "performed_on": self.day(-62), "case_id": accepted["id"],
+            "reason": self.text["commissioned"]}, expect=(201,))
+        self.count("service_entries")
         self.retrofit(serial(1), sp[0])
         self.service(serial(2), sp[3], sp[4])
         self.service_case(serial(2), 1, due=2, state="in_work")
+        self.inventory.call("PUT", f"/v1/inventory/instances/{self.delivered(serial(2))}/warranty",
+                            {"warranty_until": self.day(-12)})
         self.service_case(serial(3), 2, due=9)
+        self.service_case(serial(3), 3, due=5, kind="commissioning")
         return created
 
     def open_work(self, roles):
@@ -867,19 +882,19 @@ class History:
 
     def retrofit(self, serial_number, sku):
         self.inventory.call("POST", f"/v1/inventory/instances/{self.delivered(serial_number)}/changes", {
-            "command_id": self.uuid("service", serial_number), "expected_revision": 0, "kind": "retrofit",
+            "command_id": self.uuid("service", serial_number), "expected_revision": 1, "kind": "retrofit",
             "performed_on": self.day(-61),
             "reason": self.text["retrofit"], "installed": [self.part(sku)]}, expect=(201,))
         self.count("service_entries")
 
-    def service_case(self, serial_number, index, due, state="open"):
+    def service_case(self, serial_number, index, due, state="open", kind="fault"):
         """A service case of a delivered machine: what is wrong, who looks after it and until when."""
         problem, contact, assignee = self.text["cases"][index]
         facts = {"problem": problem, "due_on": self.day(due), **({"contact": contact} if contact else {}),
                  **({"assignee": assignee} if assignee else {})}
         _, case = self.inventory.call("POST", "/v1/inventory/service-cases", {
             "id": self.uuid("service-case", f"{serial_number}-{index}"),
-            "instance_id": self.delivered(serial_number), **facts}, expect=(201,))
+            "instance_id": self.delivered(serial_number), "kind": kind, **facts}, expect=(201,))
         if state != "open":
             _, case = self.inventory.call("PUT", f"/v1/inventory/service-cases/{case['id']}", {
                 "expected_revision": case["revision"], "state": state, **facts})
