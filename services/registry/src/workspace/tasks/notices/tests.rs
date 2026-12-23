@@ -18,6 +18,7 @@ fn now() -> Now {
     Now {
         today: "2026-03-10".into(),
         soon: "2026-03-12".into(),
+        ahead: "2026-04-09".into(),
         at: "2026-03-10T08:00:00Z".into(),
     }
 }

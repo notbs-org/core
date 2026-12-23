@@ -7,7 +7,7 @@ use crate::access::{
     MANAGE,
     model::{Member, RoleView},
 };
-use nabs_record_file::task::TakenOver;
+use nabs_record_file::{Severity, task::TakenOver};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -16,6 +16,7 @@ fn now() -> Now {
     Now {
         today: "2026-03-10".into(),
         soon: "2026-03-12".into(),
+        ahead: "2026-04-09".into(),
         at: "2026-03-10T08:00:00Z".into(),
     }
 }
@@ -274,11 +275,11 @@ fn mail_goes_to_the_role_of_its_purpose_and_a_cut_list_is_incomplete() {
         (item.kind.as_str(), item.area.as_str()),
         ("mail-new", "sales")
     );
-    assert_eq!(item.severity, nabs_record_file::Severity::Warning);
+    assert_eq!(item.severity, Severity::Warning);
     assert_eq!(item.due, None);
     // A customer's request is due the day it came in, so it ranks with the day's work.
     let request = &found.open[1].item;
-    assert_eq!(request.severity, nabs_record_file::Severity::Warning);
+    assert_eq!(request.severity, Severity::Warning);
     assert_eq!(request.due.as_deref(), Some("2026-03-11"));
 }
 
@@ -573,7 +574,7 @@ fn ready_orders_due_soon_are_shipped_and_quotations_followed_up() {
     assert_eq!(open[0].item.kind, "sales-order-ship");
     assert_eq!(open[0].item.area, "warehouse");
     // Late: the date passed.
-    assert_eq!(open[0].item.severity, nabs_record_file::Severity::Warning);
+    assert_eq!(open[0].item.severity, Severity::Warning);
 
     let quotation = |n: u128, status: &str, valid: &str| {
         json!({"id": Uuid::from_u128(n).to_string(), "status": status, "quotation_number": format!("SQ-{n}"),
@@ -587,15 +588,32 @@ fn ready_orders_due_soon_are_shipped_and_quotations_followed_up() {
         ],
         &now(),
     );
-    let found: Vec<(&str, nabs_record_file::Severity)> = open
+    let found: Vec<(&str, Severity)> = open
         .iter()
         .map(|o| (o.item.kind.as_str(), o.item.severity))
         .collect();
     assert_eq!(
         found,
         [
-            ("quotation-follow-up", nabs_record_file::Severity::Warning),
-            ("quotation-follow-up", nabs_record_file::Severity::Info)
+            ("quotation-follow-up", Severity::Warning),
+            ("quotation-follow-up", Severity::Info)
         ]
     );
+}
+
+#[test]
+fn maintenance_that_comes_up_is_a_step_and_presses_once_it_is_due() {
+    let unit = |due: &str| {
+        json!({"instance_id": Uuid::from_u128(7).to_string(), "serial_number": "PS-2026-0002",
+               "sku": "PS-200", "every_months": 12, "due_on": due})
+    };
+    let open = sources::maintenance(&[unit("2026-03-10"), unit("2026-04-01")], &now());
+    let severities: Vec<_> = open.iter().map(|item| item.item.severity).collect();
+    assert_eq!(severities, [Severity::Warning, Severity::Info]);
+    let item = &open[0].item;
+    assert_eq!(
+        item.title.text,
+        "Maintenance of PS-2026-0002 (PS-200) is due"
+    );
+    assert_eq!(item.record.kind, "delivered-unit");
 }

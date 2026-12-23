@@ -653,7 +653,8 @@ async fn described(
     Ok((items, total))
 }
 
-/// One delivered unit by its ID, with when and by which assembly order it was built here.
+/// One delivered unit by its ID, with when and by which assembly order it was built here and
+/// when its next maintenance is due.
 async fn one(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -682,6 +683,12 @@ pub(super) async fn unit(
     {
         unit.insert("assembly_order_id".into(), order.into());
         unit.insert("built_at".into(), at.into());
+    }
+    if let Some(maintenance) = super::maintenance::of_unit(db, scope, id).await? {
+        unit.insert(
+            "maintenance".into(),
+            serde_json::to_value(maintenance).map_err(Error::custom)?,
+        );
     }
     Ok(Some(unit))
 }

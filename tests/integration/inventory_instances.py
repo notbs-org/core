@@ -115,6 +115,32 @@ def prove_warranty(port, machine, legacy):
     call(port, 200, "PUT", warranty, {"warranty_until": None})
     assert states()[legacy]["state"] == "in_warranty"
     find(port, 400, {"state": "in_warranty", "serial_number": "SN-2026-001"})
+def prove_maintenance(port, machine, customer):
+    """An interval counts from the delivery, then from the last maintenance; other work does not move it."""
+    unit, path = "instances/" + machine, f"instances/{machine}/maintenance"
+    assert "maintenance" not in call(port, 200, "GET", unit)
+    assert call(port, 200, "PUT", path, {"every_months": 3}) == {"every_months": 3, "due_on": "2027-03-01"}
+    assert call(port, 200, "PUT", path, {"every_months": 2}) == {"every_months": 2, "due_on": "2027-02-01"}
+    assert call(port, 200, "GET", "maintenance?due_by=2027-01-31") == {"items": [], "total": 0}
+    assert call(port, 200, "GET", "maintenance?due_by=2027-02-01") == {"total": 1, "items": [
+        {"instance_id": machine, "serial_number": "SN-2026-001", "sku": "NM-MACHINE",
+         "customer_id": customer, "every_months": 2, "due_on": "2027-02-01"}]}
+    # The end of a shorter month: two months after 31 December is 28 February.
+    revision = call(port, 200, "GET", unit + "/changes")["revision"]
+    for step, (kind, day) in enumerate((("maintenance", "2025-12-31"), ("inspection", "2026-01-05"))):
+        call(port, 201, "POST", unit + "/changes", {
+            "command_id": str(uuid4()), "expected_revision": revision + step, "kind": kind,
+            "performed_on": day, "reason": "Regular visit"})
+    assert call(port, 200, "GET", unit)["maintenance"] == {"every_months": 2, "due_on": "2026-02-28"}
+    for months in (0, 121):
+        call(port, 422, "PUT", path, {"every_months": months})
+    call(port, 404, "PUT", f"instances/{uuid4()}/maintenance", {"every_months": 12})
+    call(port, 400, "GET", "maintenance?due_by=tomorrow")
+    call(port, 403, "GET", "maintenance?due_by=2027-02-01", subject="synthetic-planning-reader")
+    call(port, 403, "PUT", path, {"every_months": 12}, subject="synthetic-planning-reader")
+    for _ in range(2):
+        call(port, 204, "DELETE", path)
+    assert "maintenance" not in call(port, 200, "GET", unit)
 
 
 def prove_instances(inventory, env, mongo, db):
@@ -192,6 +218,7 @@ def prove_instances(inventory, env, mongo, db):
                 find(port, 400, query)
             prove_service_cases(port, machine, customer)
             prove_warranty(port, machine, legacy)
+            prove_maintenance(port, machine, customer)
             find(port, 403, {"serial_number": "SN-2026-001"}, subject="synthetic-planning-reader")
             find(port, 403, {"serial_number": "SN-2026-001"}, organization=identity.OTHER_ORGANIZATION)
     print("Delivered unit lookup by serial number, where-used, SKU, scope and missing evidence passed")

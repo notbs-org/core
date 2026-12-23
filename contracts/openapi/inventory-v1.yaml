@@ -1466,7 +1466,7 @@ paths:
       - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
     get:
       operationId: getDeliveredInstance
-      description: Requires inventory.instance.read. One delivered unit, with when it was built here where an assembly order recorded its serial number.
+      description: Requires inventory.instance.read. One delivered unit, with when it was built here where an assembly order recorded its serial number and when its next maintenance is due where an interval is set.
       responses:
         '200':
           description: The delivered unit
@@ -1477,6 +1477,70 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing exact permission in this scope }
         '404': { description: No such delivered unit in this scope }
+        '503': { description: Storage unavailable }
+  /v1/inventory/instances/{instance_id}/maintenance:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    put:
+      operationId: setMaintenanceInterval
+      description: Requires inventory.instance.read and inventory.instance.change. Sets how often this unit wants maintenance. The due date is never stored; it follows from the last recorded change of kind maintenance or, before the first, from the delivery.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [every_months]
+              properties:
+                every_months: { $ref: '#/components/schemas/MaintenanceMonths' }
+      responses:
+        '200':
+          description: The interval and when the next maintenance is due
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Maintenance' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such delivered unit in this scope }
+        '422': { description: Interval outside its limits }
+        '503': { description: Storage unavailable }
+    delete:
+      operationId: endMaintenanceInterval
+      description: Requires inventory.instance.read and inventory.instance.change. This unit wants no regular maintenance any more; recorded work stays.
+      responses:
+        '204': { description: No interval is set }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '503': { description: Storage unavailable }
+  /v1/inventory/maintenance:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listDueMaintenance
+      description: Requires inventory.instance.read. Delivered units whose next maintenance is due by a day, the longest due first; at most 50, total counts all.
+      parameters:
+        - { in: query, name: due_by, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Units due for maintenance
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, total]
+                properties:
+                  items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/DueMaintenance' } }
+                  total: { type: integer, minimum: 0 }
+        '400': { description: Invalid scope or day }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
         '503': { description: Storage unavailable }
   /v1/inventory/instances/{instance_id}/document-attach-check:
     parameters:
@@ -2694,6 +2758,7 @@ components:
         warranty_agreed: { type: boolean, description: The end was agreed for this unit. }
         assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: 'Only when read by ID: the assembly order that built it here.' }
         built_at: { type: string, format: date-time, description: 'Only when read by ID: when it was reported finished here.' }
+        maintenance: { $ref: '#/components/schemas/Maintenance', description: 'Only when read by ID and an interval is set.' }
     InstanceServiceState:
       type: string
       enum: [commissioning, in_warranty, warranty_over]
@@ -2712,6 +2777,25 @@ components:
       type: string
       enum: [fault, commissioning]
       description: The work that closes a commissioning case is the unit's acceptance.
+    MaintenanceMonths: { type: integer, minimum: 1, maximum: 120, description: Months from one maintenance to the next. }
+    Maintenance:
+      type: object
+      additionalProperties: false
+      required: [every_months, due_on]
+      properties:
+        every_months: { $ref: '#/components/schemas/MaintenanceMonths' }
+        due_on: { type: string, format: date, description: When the next maintenance is due. }
+    DueMaintenance:
+      type: object
+      additionalProperties: false
+      required: [instance_id, serial_number, sku, every_months, due_on]
+      properties:
+        instance_id: { $ref: '#/components/schemas/CanonicalId' }
+        serial_number: { $ref: '#/components/schemas/SerialNumber' }
+        sku: { $ref: '#/components/schemas/ReceiptSku' }
+        customer_id: { $ref: '#/components/schemas/CanonicalId' }
+        every_months: { $ref: '#/components/schemas/MaintenanceMonths' }
+        due_on: { type: string, format: date }
     ServiceCaseNumber: { type: string, pattern: '^SF-[0-9]{8}$' }
     ServiceCaseName: { type: string, maxLength: 120 }
     ServiceCaseProblem: { type: string, minLength: 1, maxLength: 500 }

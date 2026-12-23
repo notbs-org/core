@@ -141,6 +141,12 @@ pub(super) const SERVICE_CASE: Kind = Kind {
     act: "inventory.instance.change",
     text: "Service case {case} for {unit}: {problem}",
 };
+pub(super) const MAINTENANCE: Kind = Kind {
+    id: "maintenance-due",
+    area: "warehouse",
+    act: "inventory.instance.change",
+    text: "Maintenance of {unit} ({sku}) is due",
+};
 pub(super) const PROPOSAL: Kind = Kind {
     id: "assistant-proposal",
     area: super::arrange::PERSONAL,
@@ -192,6 +198,7 @@ pub(super) const KINDS: &[&Kind] = &[
     &REORDER,
     &ASSEMBLY,
     &SERVICE_CASE,
+    &MAINTENANCE,
     &PROPOSAL,
 ];
 
@@ -285,6 +292,12 @@ pub(super) const SOURCES: &[Source] = &[
         read: "inventory.instance.read",
         kinds: &[&SERVICE_CASE],
     },
+    Source {
+        name: "maintenance",
+        owner: Owner::Inventory,
+        read: "inventory.instance.read",
+        kinds: &[&MAINTENANCE],
+    },
 ];
 
 /// The open items of one source. `complete`: the list covers every record of its kinds in the
@@ -329,6 +342,8 @@ pub(super) struct Now {
     pub(super) today: String,
     /// Two days ahead: goods due by then are expected.
     pub(super) soon: String,
+    /// 30 days ahead: maintenance due by then wants an appointment with the customer.
+    pub(super) ahead: String,
     pub(super) at: String,
 }
 
@@ -950,6 +965,43 @@ pub(super) fn service_cases(items: &[Value], now: &Now) -> Vec<Open> {
         .collect()
 }
 
+/// Delivered units whose maintenance comes up; recording it on the unit moves its date.
+pub(super) fn maintenance(items: &[Value], now: &Now) -> Vec<Open> {
+    items
+        .iter()
+        .filter_map(|unit| {
+            let due = date(text(unit, "/due_on"));
+            let late = due.as_ref().is_some_and(|due| *due <= now.today);
+            let serial = text(unit, "/serial_number");
+            Some(
+                Draft {
+                    kind: &MAINTENANCE,
+                    record: RecordRef::new(
+                        "delivered-unit",
+                        id(unit, "/instance_id")?,
+                        serial.as_deref(),
+                    ),
+                    area: None,
+                    params: vec![
+                        ("unit", serial.clone().unwrap_or_default()),
+                        ("sku", text(unit, "/sku").unwrap_or_default()),
+                    ],
+                    detail: None,
+                    refs: Vec::new(),
+                    due,
+                    severity: if late {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    },
+                    since: None,
+                }
+                .open(now),
+            )
+        })
+        .collect()
+}
+
 /// Supplier invoices waiting for a decision (matched, exception) or approved and overdue.
 pub(super) fn supplier_invoices(items: &[Value], now: &Now) -> Vec<Open> {
     items
@@ -1429,6 +1481,20 @@ pub(super) async fn read_source(
             Ok(Found {
                 open: service_cases(items, now),
                 complete: page.get("next_after").is_none_or(Value::is_null),
+                partial: false,
+                events: Vec::new(),
+            })
+        }
+        "maintenance" => {
+            let path = format!("/v1/inventory/maintenance?due_by={}", now.ahead);
+            let page = read(o, source.owner, &path, s, b).await?;
+            let items = page
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or(Failed::Unavailable)?;
+            Ok(Found {
+                open: maintenance(items, now),
+                complete: page.get("total").and_then(Value::as_u64) == Some(items.len() as u64),
                 partial: false,
                 events: Vec::new(),
             })

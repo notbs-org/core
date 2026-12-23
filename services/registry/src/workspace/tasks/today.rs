@@ -62,8 +62,10 @@ impl View {
                         | "sales-invoice-overdue"
                         | "supplier-invoice-overdue"
                         | "sales-order-ship"
-                ) || (matches!(kind, "supplier-invoice-check" | "service-case")
-                    && item.severity != Severity::Info)
+                ) || (matches!(
+                    kind,
+                    "supplier-invoice-check" | "service-case" | "maintenance-due"
+                ) && item.severity != Severity::Info)
             }
             Self::Sales => {
                 matches!(
@@ -78,6 +80,7 @@ impl View {
                         | "sales-invoice-overdue"
                         | "partner-duplicate"
                         | "service-case"
+                        | "maintenance-due"
                 ) || (kind == "mail-new" && item.area == "sales")
             }
             Self::Purchasing => {
@@ -99,6 +102,7 @@ impl View {
                     | "sales-order-ship"
                     | "assembly-order-complete"
                     | "service-case"
+                    | "maintenance-due"
             ),
             Self::Production => kind == "assembly-order-complete",
         }
@@ -130,6 +134,7 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         "reorder" => 380,
         "supplier-invoice-check" => 350,
         "quotation-issue" | "quotation-customer" => 300,
+        "maintenance-due" => 280,
         "mail-new" => 250,
         _ => 200,
     };

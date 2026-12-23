@@ -46,6 +46,7 @@ fn now() -> Result<Now, StatusCode> {
     Ok(Now {
         today: today.to_string(),
         soon: (today + time::Duration::days(2)).to_string(),
+        ahead: (today + time::Duration::days(30)).to_string(),
         at: at
             .format(&Rfc3339)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,

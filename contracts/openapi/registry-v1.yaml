@@ -702,6 +702,7 @@ paths:
                       - reorder
                       - assembly-orders
                       - service-cases
+                      - maintenance
         '400':
           description: A query string or invalid scope
         '401':
