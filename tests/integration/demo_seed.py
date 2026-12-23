@@ -54,7 +54,7 @@ def check(profile, summary):
                        ("shipments", 6), ("delivered_units", 3), ("invoices", 4), ("payments", 2),
                        ("service_entries", 3), ("service_cases", 3), ("slow_movers", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),
                        ("price_history_articles", 6), ("supplier_invoices", 6), ("export_runs", 2),
-                       ("stock_corrections", 1), ("classes", 3), ("classified_articles", 12),
+                       ("stock_corrections", 1), ("classes", 9), ("classified_articles", 60),
                        ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 23),
                        ("bom_references", 2), ("bom_imports", 1),
                        ("versions_spare_parts_only", 1), ("quotations_to_convert", 1), ("calculations", 8), ("quotation_versions_open", 1),

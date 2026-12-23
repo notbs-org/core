@@ -22,7 +22,7 @@ const MAX_DATA_BYTES: usize = 32 * 1024;
 /// colleagues (`active_users`), the installation's AI budget (`ai_spend`), whole tables as files
 /// (`table_export`) and everything about
 /// internal calculations, so that hours, costs, markup and margin stay in the house.
-const OFFERED: [&str; 34] = [
+const OFFERED: [&str; 35] = [
     // Articles, prices, stock and production
     "article_by_sku",
     "article_get",
@@ -53,6 +53,7 @@ const OFFERED: [&str; 34] = [
     "sales_order_stage",
     // Invoices, open items and revenue
     "invoice_export",
+    "invoice_payments",
     "monthly_revenue",
     "open_invoices",
     "open_supplier_invoices",
@@ -161,7 +162,7 @@ impl Readable {
                 arguments.values().for_each(|value| seen.record(value));
                 let invocation = tools::validate(tool.name(), &arguments, &[*tool], &seen)
                     .map_err(|_| Refusal::InvalidArguments)?;
-                let executed = tools::execute(&invocation, &CONTEXT, owners, scope, bearer)
+                let mut executed = tools::execute(&invocation, &CONTEXT, owners, scope, bearer)
                     .await
                     .map_err(|status| match status {
                         StatusCode::FORBIDDEN => Refusal::Forbidden,
@@ -171,6 +172,13 @@ impl Readable {
                     Outcome::Forbidden => return Err(Refusal::Forbidden),
                     Outcome::Rejected => return Err(Refusal::InvalidArguments),
                     Outcome::Found | Outcome::NoMatch | Outcome::NoEvidence => {}
+                }
+                if let (Tool::OrderAvailability, Some(record)) =
+                    (tool, executed.data.as_object_mut())
+                    && let Some(pending) = record.remove("blocked")
+                {
+                    // Not whether the order is at risk, which a program would read into the name.
+                    record.insert("order_change_not_applied".into(), pending);
                 }
                 let (record, truncated) =
                     compact_to(&executed.data, &[50, 25, 12, 6, 3, 1], MAX_DATA_BYTES);

@@ -191,7 +191,8 @@ pub(crate) fn spec() -> Spec {
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
             ("customer_id", "Customer"), ("shipped_at", "Shipped at"), ("open_cases", "Open service cases"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
-            ("instance_id", "Instance ID"), ("shipment_id", "Shipment ID"),
+            ("instance_id", "Instance ID"), ("delivery_note", "Delivery note"),
+            ("sales_order_id", "Sales order ID"),
         ].into_iter().map(|(key, label)| Column::new(key, label, ColumnType::Text)).collect(),
     }
 }
@@ -209,8 +210,15 @@ pub(crate) async fn search(
         .collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let open = super::cases::open_per_unit(db, scope, &ids).await?;
+    let notes = delivery_notes(db, scope, &rows).await?;
     for row in &mut rows {
-        row.remove("sales_order_id");
+        // People know a delivery by its number, not by its ID.
+        if let Some(note) = row
+            .remove("shipment_id")
+            .and_then(|id| notes.get(id.as_str()?))
+        {
+            row.insert("delivery_note".into(), note.as_str().into());
+        }
         let cases = row
             .get("instance_id")
             .and_then(Value::as_str)
@@ -220,6 +228,38 @@ pub(crate) async fn search(
         row.insert("open_cases".into(), cases.to_string().into());
     }
     Ok(Table::new(spec, args, rows, total))
+}
+
+/// The delivery note number of each shipment the rows name.
+async fn delivery_notes(
+    db: &Database,
+    scope: Scope,
+    rows: &[Map<String, Value>],
+) -> Result<HashMap<String, String>> {
+    let keys: Vec<Document> = rows
+        .iter()
+        .filter_map(|row| row.get("shipment_id")?.as_str())
+        .map(|id| {
+            doc! {"tenantId": scope.tenant.to_string(), "organizationId": scope.organization.to_string(), "shipmentId": id}
+        })
+        .collect();
+    let mut cursor = db
+        .collection::<Document>(super::SHIPMENTS)
+        .find(doc! {"_id": {"$in": keys}})
+        .projection(doc! {"deliveryNoteNumber": 1})
+        .await?;
+    let mut notes = HashMap::new();
+    while cursor.advance().await? {
+        let found: Document = cursor.deserialize_current()?;
+        if let (Ok(key), Ok(number)) = (
+            found.get_document("_id"),
+            found.get_str("deliveryNoteNumber"),
+        ) && let Ok(id) = key.get_str("shipmentId")
+        {
+            notes.insert(id.to_owned(), number.to_owned());
+        }
+    }
+    Ok(notes)
 }
 
 /// The text itself inside a regular expression.

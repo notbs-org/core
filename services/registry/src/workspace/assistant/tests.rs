@@ -1377,6 +1377,14 @@ fn clarification_reasons_for_ai_outcomes_have_stable_names() {
 }
 
 #[test]
+fn each_delivery_of_an_order_keeps_its_lines_and_quantities() {
+    let line = json!({"line_id": ARTICLE_ID, "quantity": {"value": "2", "unit": "EA"},
+        "versions": [{"article_version": {"label": "v1.0"}}]});
+    let order = json!({"items": [{"order": {"current": {"fulfillment": {"shipments": [{"lines": [line]}]}}}}]});
+    assert_eq!(super::tools::compact(&order), (order, false));
+}
+
+#[test]
 fn article_commercial_facts_reach_the_model_without_actor_identifiers() {
     let supplier = Uuid::from_u128(42).to_string();
     let owner_article = json!({

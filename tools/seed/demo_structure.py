@@ -4,7 +4,8 @@ demo_history.py calls this before the business history. Everything comes from th
 data, so every run produces the same records, in the company's language:
 
 - units beyond pieces and hours: metres, kilograms, litres and a box of 100 that screws are bought in;
-- classes with attributes (power, voltage, size) filled for motors, sensors and cylinders;
+- nine classes (motors, sensors, valves, screws, cables and others) with attributes such as power, voltage,
+  size and length filled in;
 - an article phased out with a preferred successor and one blocked, and a version that only remains
   for spare parts;
 - with Manufacturing: a machine with a four-level bill of materials (machine, assemblies, a drive
@@ -31,7 +32,14 @@ TEXTS = {
         "motors": ("Motors", "Electric motor", ["Drive", "Servo motor"]),
         "sensors": ("Sensors", "Sensor", ["Proximity switch", "Light sensor"]),
         "cylinders": ("Cylinders", "Pneumatic cylinder", ["Actuator"]),
-        "power": "Rated power", "voltage": "Rated voltage", "size": "Size",
+        "valves": ("Valves", "Solenoid valve", ["Directional valve"]),
+        "gearboxes": ("Gearboxes", "Gearbox", ["Reducer"]),
+        "guides": ("Linear guides", "Linear guide", ["Guide rail", "Guide carriage"]),
+        "screws_class": ("Screws", "Screw", ["Bolt"]),
+        "cables": ("Cables", "Control cable", ["Wire"]),
+        "supplies": ("Power supplies", "Power supply", ["Power pack"]),
+        "power": "Rated power", "voltage": "Rated voltage", "size": "Size", "function": "Function",
+        "port": "Port", "ratio": "Ratio", "length": "Length", "current": "Rated current", "cores": "Cores",
         "phase_out": "Successor with the same fit, lower price", "successor": "Same fit, mounting unchanged",
         "blocked": "Quality hold: batch under investigation", "spare_only": "Kept for installed machines",
         "draft": "Lighter frame for the next series",
@@ -51,7 +59,14 @@ TEXTS = {
         "motors": ("Motoren", "Elektromotor", ["Antrieb", "Servomotor"]),
         "sensors": ("Sensoren", "Sensor", ["Näherungsschalter", "Lichttaster"]),
         "cylinders": ("Zylinder", "Pneumatikzylinder", ["Aktor"]),
-        "power": "Nennleistung", "voltage": "Nennspannung", "size": "Baugröße",
+        "valves": ("Ventile", "Magnetventil", ["Wegeventil"]),
+        "gearboxes": ("Getriebe", "Getriebe", ["Untersetzung"]),
+        "guides": ("Linearführungen", "Linearführung", ["Profilschiene", "Führungswagen"]),
+        "screws_class": ("Schrauben", "Schraube", ["Zylinderschraube"]),
+        "cables": ("Leitungen", "Steuerleitung", ["Kabel"]),
+        "supplies": ("Netzteile", "Netzteil", ["Stromversorgung"]),
+        "power": "Nennleistung", "voltage": "Nennspannung", "size": "Baugröße", "function": "Funktion",
+        "port": "Anschluss", "ratio": "Übersetzung", "length": "Länge", "current": "Nennstrom", "cores": "Adern",
         "phase_out": "Nachfolger mit gleicher Passung, günstiger", "successor": "Gleiche Passung, Anbau unverändert",
         "blocked": "Qualitätssperre: Charge wird geprüft", "spare_only": "Nur noch für ausgelieferte Maschinen",
         "draft": "Leichteres Gestell für die nächste Serie",
@@ -64,16 +79,32 @@ TEXTS = {
     },
 }
 # Codes are the same in both languages; units are registered once per company.
-UNITS = ("M", "KG", "L", "BOX", "KW", "V")
+UNITS = ("M", "KG", "L", "BOX", "KW", "V", "A", "MM")
+# What a class says about its articles: the attribute's unit (None is text) and, per class, where the
+# article name holds the value; a plain text is the value of every article.
+ATTRIBUTES = {"power": "KW", "voltage": "V", "current": "A", "length": "MM", "size": None, "function": None,
+              "port": None, "ratio": None, "cores": None}
+NUMBER = r"\d+(?:[.,]\d+)?"
+CLASSES = {
+    "motors": {"families": ("Servo motor", "Three-phase motor", "Servoantrieb", "Drehstrommotor", "Getriebemotor"),
+               "power": rf"({NUMBER}) kW", "voltage": "400"},
+    "sensors": {"families": ("Inductive sensor", "Photoelectric sensor", "Induktiver Näherungsschalter", "Lichttaster"),
+                "size": r"\b(M\d+)\b", "voltage": "24"},
+    "cylinders": {"families": ("Pneumatic cylinder", "Compact cylinder", "Pneumatikzylinder", "Kompaktzylinder"),
+                  "size": rf"({NUMBER})"},
+    "valves": {"families": ("Solenoid valve", "Magnetventil"), "function": r"\b(\d/\d)\b", "port": r"\b(G\d/\d)\b",
+               "voltage": "24"},
+    "gearboxes": {"families": ("Planetary gearbox", "Worm gearbox", "Planetengetriebe", "Schneckengetriebe"),
+                  "size": rf"({NUMBER})", "ratio": r"i=(\d+)"},
+    "guides": {"families": ("Linear guide rail", "Guide carriage size", "Profilschiene", "Führungswagen"),
+               "size": rf"({NUMBER})", "length": r"\bL(\d+) mm"},
+    "screws_class": {"families": ("Socket head screw", "Zylinderschraube"), "size": r"\b(M\d+)", "length": r"x(\d+)\b"},
+    "cables": {"families": ("Control cable", "Steuerleitung"), "cores": r"\b(\d+)[Gx]\d"},
+    "supplies": {"families": ("Power supply", "Netzteil"), "voltage": rf"({NUMBER}) V", "current": rf"({NUMBER}) A"},
+}
 BOMS = "/v1/manufacturing/boms"
 IMPORT = "/v1/manufacturing/boms:import"
 SETTINGS = "/v1/manufacturing/settings"
-
-
-def number(text):
-    """The first decimal number in a name, with a decimal comma or point."""
-    found = re.search(r"\d+(?:[.,]\d+)?", text)
-    return found.group(0).replace(",", ".") if found else None
 
 
 class Structure:
@@ -131,55 +162,39 @@ class Structure:
 
     # -- classes ---------------------------------------------------------------------------------
     def classes(self):
-        """Motors, sensors and cylinders as classes; their attributes filled from the article names."""
+        """The article classes; their attributes filled from the article names."""
         text = self.text
         other = "en" if self.language == "de" else "de"
         names = TEXTS[other]
-        attributes = {
-            "power": {"name": text["power"], "constraint": {"type": "decimal", "unit": "KW"}},
-            "voltage": {"name": text["voltage"], "constraint": {"type": "decimal", "unit": "V"}},
-            "size": {"name": text["size"], "constraint": {"type": "text"}},
-        }
-        ids = {key: self.uuid("attribute", key) for key in attributes}
-        for key, definition in attributes.items():
+        ids = {key: self.uuid("attribute", key) for key in ATTRIBUTES}
+        for key, unit in ATTRIBUTES.items():
             self.master.call("PUT", f"/v1/classification/attributes/{ids[key]}", {
-                **definition, "localizations": {self.language: {"label": text[key]}, other: {"label": names[key]}}},
+                "name": text[key], "constraint": {"type": "decimal", "unit": unit} if unit else {"type": "text"},
+                "localizations": {self.language: {"label": text[key]}, other: {"label": names[key]}}},
                 expect=(201, 409))
-        slots = {"motors": ("power", "voltage"), "sensors": ("size", "voltage"), "cylinders": ("size",)}
-        # Article name families of each class, in both languages' word lists.
-        families = {"motors": ("Servo motor", "Three-phase motor", "Servoantrieb", "Drehstrommotor", "Getriebemotor"),
-                    "sensors": ("Inductive sensor", "Photoelectric sensor", "Induktiver Näherungsschalter",
-                                "Lichttaster"),
-                    "cylinders": ("Pneumatic cylinder", "Compact cylinder", "Pneumatikzylinder", "Kompaktzylinder")}
-        articles = self.history.data["articles"]
-        for key, attribute_keys in slots.items():
+        for key, rule in CLASSES.items():
+            wanted = {attribute: pattern for attribute, pattern in rule.items() if attribute != "families"}
             label, singular, synonyms = text[key]
             class_id = self.uuid("class", key)
-            other_label, other_singular, other_synonyms = names[key]
+            _, other_singular, other_synonyms = names[key]
             self.master.call("PUT", f"/v1/classification/classes/{class_id}/revisions/1", {
-                "name": label, "attributes": [{"attribute_id": ids[a], "required": False} for a in attribute_keys],
+                "name": label, "attributes": [{"attribute_id": ids[a], "required": False} for a in wanted],
                 "localizations": {self.language: {"label": singular, "synonyms": synonyms},
                                   other: {"label": other_singular, "synonyms": other_synonyms}}},
                 expect=(201, 409))
             self.history.count("classes")
-            members = [a for a in articles if any(a["name"].startswith(f) for f in families[key])][:8]
+            members = [a for a in self.history.data["articles"] if a["name"].startswith(rule["families"])][:12]
             for item in members:
                 values = []
-                for attribute in attribute_keys:
-                    if attribute == "power":
-                        power = number(item["name"])
-                        if power and "kW" in item["name"]:
-                            values.append({"attribute_id": ids["power"],
-                                           "nominal": {"type": "decimal", "value": power, "unit": "KW"}})
-                    elif attribute == "voltage":
-                        values.append({"attribute_id": ids["voltage"],
-                                       "nominal": {"type": "decimal", "value": "400" if key == "motors" else "24",
-                                                   "unit": "V"}})
-                    else:
-                        thread = re.search(r"\bM\d+\b", item["name"])
-                        size = number(item["name"]) if key == "cylinders" else thread and thread.group(0)
-                        if size:
-                            values.append({"attribute_id": ids["size"], "nominal": {"type": "text", "value": size}})
+                for attribute, pattern in wanted.items():
+                    found = re.search(pattern, item["name"]) if "(" in pattern else None
+                    value = found.group(1) if found else None if "(" in pattern else pattern
+                    if not value:
+                        continue
+                    unit = ATTRIBUTES[attribute]
+                    values.append({"attribute_id": ids[attribute], "nominal": {
+                        "type": "decimal", "value": value.replace(",", "."), "unit": unit}
+                        if unit else {"type": "text", "value": value}})
                 article = self.article(item["sku"])
                 self.master.call("PUT", f"/v1/articles/{article['id']}/classification/revisions/1", {
                     "class_id": class_id, "class_revision": 1, "values": values}, expect=(201, 409))

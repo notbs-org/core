@@ -497,7 +497,8 @@ def main():
     assert status == 200 and table["total"] == 1, (status, table)
     unit = table["rows"][0]
     assert unit["instance_id"] == first["lines"][0]["serials"][0]["instance_id"], (unit, first)
-    assert unit["customer_id"] == customer["id"] and unit["shipment_id"] == first_id
+    assert unit["customer_id"] == customer["id"] and unit["sales_order_id"] == order["id"]
+    assert unit["delivery_note"] == first["delivery_note_number"], (unit, first)
     assert unit["version_id"] == first["lines"][0]["versions"][0]["article_version"]["version_id"]
     assert unit["shipped_at"] == first["shipped_at"]
     machines, spares = booked_out(MACHINE, machines, 1), booked_out(SPARE, spares, 8)

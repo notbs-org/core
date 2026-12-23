@@ -48,7 +48,8 @@ opening stock in one warehouse. With Sales: two open quotations.
 With Procurement as well (`demo_history.py`):
 
 - **Structure** (`demo_structure.py`): articles kept in metres, kilograms and litres, and screws bought in
-  boxes of 100; classes for motors, sensors and cylinders with power, voltage and size filled in; a valve
+  boxes of 100; nine classes (motors, sensors, cylinders, valves, gearboxes, linear guides, screws, cables,
+  power supplies) with power, voltage, size, length and the like filled in; a valve
   phased out with its preferred successor, a blocked contactor, the first machine version kept only for
   spare parts. With `--manufacturing-url`: the first machine's four-level bill of materials (frame, drive
   unit with drive module and gearbox unit, control cabinet, safety guard, bought parts; screws and a
