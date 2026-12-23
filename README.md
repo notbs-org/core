@@ -3,6 +3,12 @@
   <img src="https://notbs.org/brand/horizontal-light.svg" alt="Not Another Business System" width="420">
 </picture>
 
+[**Live demo**](https://demo.notbs.org) · [Watch videos](https://notbs.org/en/demos/#videos) ·
+[Self-host](https://notbs.org/en/docs/install/) ·
+[⭐ Star on GitHub](https://github.com/notbs-org/core) · [Deutsch](https://notbs.org/)
+
+[![A calculation becomes an offer: changing the markup changes price and margin, and the customer sees only packages, texts and prices.](https://notbs.org/readme/calculate-and-quote.gif)](https://notbs.org/en/demos/#videos)
+
 # Not Another Business System
 
 Not Another Business System is free, open-source business software that you run yourself.
@@ -25,12 +31,12 @@ wholesaler with its own warehouse.
 
 Early development: try it with the sample data, not with your real business data yet.
 
-[Website](https://notbs.org/en/) · [Live demo](https://demo.notbs.org) ·
-[Installation guide](https://notbs.org/en/docs/install/) · [Join in](https://notbs.org/en/contribute/) ·
-[Deutsch](https://notbs.org/)
-
 Free to use and self-host, also for businesses, with no paid enterprise edition
-([Apache-2.0](LICENSE)).
+([Apache-2.0](LICENSE)). More on the [website](https://notbs.org/en/).
+
+| Every order on one board, with what holds it up | One page per order, with the next step |
+| --- | --- |
+| [![Order flow board with columns from procurement to payment](https://notbs.org/readme/order-flow.webp)](https://notbs.org/en/demos/) | [![Order file with its timeline, linked records and a date at risk](https://notbs.org/readme/order-file.webp)](https://notbs.org/en/demos/) |
 
 ## Join in
 
