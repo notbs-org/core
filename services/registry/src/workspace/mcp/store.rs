@@ -28,6 +28,9 @@ struct Switch {
     #[serde(rename = "_id")]
     id: Document,
     enabled: bool,
+    /// Whether programs may also prepare changes; only with `enabled`.
+    #[serde(default)]
+    proposals: bool,
     changed_by: String,
     changed_at: DateTime,
 }
@@ -43,6 +46,13 @@ struct Program {
     /// The account that used it first, for the limit per person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_used_by: Option<String>,
+}
+
+/// What the company allows its people's programs.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Allowed {
+    pub(super) reads: bool,
+    pub(super) proposals: bool,
 }
 
 /// The outcome of [`Store::used`].
@@ -82,15 +92,19 @@ impl Store {
     }
 
     /// Off until an administrator switched it on.
-    pub(super) async fn enabled(&self, scope: Scope) -> Result<bool, StatusCode> {
+    pub(super) async fn allowed(&self, scope: Scope) -> Result<Allowed, StatusCode> {
         let found = within(self.switches.find_one(doc! {"_id": key(scope)})).await?;
-        Ok(found.is_some_and(|switch| switch.enabled))
+        Ok(found.map_or_else(Allowed::default, |switch| Allowed {
+            reads: switch.enabled,
+            proposals: switch.enabled && switch.proposals,
+        }))
     }
 
-    pub(super) async fn switch(&self, scope: Scope, enabled: bool) -> Result<(), StatusCode> {
+    pub(super) async fn switch(&self, scope: Scope, allowed: Allowed) -> Result<(), StatusCode> {
         let switch = Switch {
             id: key(scope),
-            enabled,
+            enabled: allowed.reads,
+            proposals: allowed.proposals,
             changed_by: scope.actor.to_string(),
             changed_at: DateTime::now(),
         };

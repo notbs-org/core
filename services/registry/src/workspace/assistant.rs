@@ -25,6 +25,7 @@ mod mail;
 mod offer;
 mod partner;
 mod process;
+mod program;
 mod records;
 mod register;
 mod reply;
@@ -78,6 +79,7 @@ pub(in crate::workspace) use lookup::{
     recognize_list,
 };
 pub(in crate::workspace) use process::{Language, answer as answer_exactly, recognize};
+pub(in crate::workspace) use program::{Proposable, proposable};
 pub(in crate::workspace) use register::{read_document, read_request};
 pub(in crate::workspace) use typed::{Capability, Memory, Offered, capabilities, discover};
 
@@ -454,6 +456,23 @@ impl Answer {
     /// The command prepared for confirmation, to be stored by the gateway.
     pub(in crate::workspace) fn take_prepared(&mut self) -> Option<Prepared> {
         self.prepared.take()
+    }
+
+    /// Name the program that prepared the command, for the person who confirms it.
+    pub(in crate::workspace) fn prepared_by(&mut self, program: &str) {
+        if let Some(prepared) = &mut self.prepared {
+            prepared.details["program"] = program.into();
+        }
+    }
+
+    /// The stored proposal's ID and expiry.
+    pub(in crate::workspace) fn proposed(&self) -> Option<(&str, &str)> {
+        let proposal = self.proposal.as_ref()?;
+        Some((proposal["id"].as_str()?, proposal["expires_at"].as_str()?))
+    }
+
+    pub(in crate::workspace) fn candidates(&self) -> &[actions::Candidate] {
+        &self.candidates
     }
 
     pub(in crate::workspace) fn propose(&mut self, proposal: Value) {

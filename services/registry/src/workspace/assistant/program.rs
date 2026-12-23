@@ -1,0 +1,379 @@
+//! What a person's own AI program may prepare over MCP: the assistant's commands with arguments
+//! a program can name in plain words. Preparing stores a proposal and writes nothing; the person
+//! confirms it in the Workspace. Users, roles, imports and the company's letterhead stay out.
+use super::{
+    Answer, Kind,
+    actions::{self, Command, Item, Party, Wanted},
+    process::{Language, Run},
+    register::Role,
+    tools::{InvalidArguments, SeenIds},
+};
+use crate::workspace::{intent::Catalog, owner::Owners};
+use axum::http::{HeaderValue, StatusCode};
+use nabs_identity::Scope;
+use nabs_mcp::{Effect, Refusal, Tool as Description};
+use serde_json::{Map, Value, json};
+
+/// One command a program may prepare for this person.
+pub(in crate::workspace) struct Proposable(Kind);
+
+const KINDS: [Kind; 12] = [
+    Kind::SalesQuotation,
+    Kind::SalesOrderFromQuotation,
+    Kind::PurchaseOrderDrafts,
+    Kind::StockPurchaseOrder,
+    Kind::GoodsReceipt,
+    Kind::Shipment,
+    Kind::QuotationMail,
+    Kind::InvoiceMail,
+    Kind::PurchaseOrderMail,
+    Kind::ServiceCase,
+    Kind::ArticleRegistration,
+    Kind::PartnerRegistration,
+];
+
+/// The commands whose rights the person holds and whose services run here.
+pub(in crate::workspace) fn proposable(granted: &[Catalog], owners: &Owners) -> Vec<Proposable> {
+    KINDS
+        .into_iter()
+        .filter(|kind| granted.contains(&kind.catalog()) && kind.served(owners))
+        .map(Proposable)
+        .collect()
+}
+
+fn text(description: &str, most: usize) -> Value {
+    json!({"type": "string", "minLength": 1, "maxLength": most, "description": description})
+}
+
+fn lines() -> Value {
+    json!({
+        "type": "array", "minItems": 1, "maxItems": actions::MAX_LINES,
+        "items": {
+            "type": "object",
+            "properties": {
+                "article": text("The article's SKU, or its exact name", 120),
+                "quantity": {"type": "integer", "minimum": 1, "maximum": actions::MAX_QUANTITY},
+            },
+            "required": ["article", "quantity"],
+            "additionalProperties": false,
+        },
+    })
+}
+
+impl Proposable {
+    /// Name, purpose, properties and the required ones.
+    fn shape(&self) -> (&'static str, &'static str, Value, &'static [&'static str]) {
+        match self.0 {
+            Kind::SalesQuotation => (
+                "propose_quotation",
+                "A draft quotation at today's sales prices.",
+                json!({"customer": text("The customer's code or exact name", 120), "lines": lines()}),
+                &["customer", "lines"],
+            ),
+            Kind::StockPurchaseOrder => (
+                "propose_stock_purchase",
+                "A draft purchase order for stock from one supplier.",
+                json!({"supplier": text("The supplier's code or exact name", 120), "lines": lines()}),
+                &["supplier", "lines"],
+            ),
+            Kind::SalesOrderFromQuotation => (
+                "propose_order_from_quotation",
+                "The Sales order from an accepted quotation.",
+                json!({"quotation_number": text("For example SQ-00000012", 24)}),
+                &["quotation_number"],
+            ),
+            Kind::PurchaseOrderDrafts => (
+                "propose_purchase_orders",
+                "Draft purchase orders for the parts a confirmed Sales order still misses.",
+                json!({"order_number": text("For example SO-00000042", 24)}),
+                &["order_number"],
+            ),
+            Kind::GoodsReceipt => (
+                "propose_goods_receipt",
+                "Book the receipt of everything still open on an issued purchase order.",
+                json!({"purchase_order_number": text("For example PO-00000007", 24)}),
+                &["purchase_order_number"],
+            ),
+            Kind::Shipment => (
+                "propose_shipment",
+                "Ship what is reserved and ready for a confirmed Sales order.",
+                json!({"order_number": text("For example SO-00000042", 24)}),
+                &["order_number"],
+            ),
+            Kind::QuotationMail => (
+                "propose_quotation_mail",
+                "Send an issued quotation with its PDF to the customer's contact address.",
+                json!({"quotation_number": text("For example SQ-00000012", 24)}),
+                &["quotation_number"],
+            ),
+            Kind::InvoiceMail => (
+                "propose_invoice_mail",
+                "Send an issued invoice with its PDF to the customer's contact address.",
+                json!({"invoice_number": text("For example INV-00000012", 24)}),
+                &["invoice_number"],
+            ),
+            Kind::PurchaseOrderMail => (
+                "propose_purchase_order_mail",
+                "Send an issued purchase order with its PDF to the supplier's contact address.",
+                json!({"purchase_order_number": text("For example PO-00000007", 24)}),
+                &["purchase_order_number"],
+            ),
+            Kind::ServiceCase => (
+                "propose_service_case",
+                "A service case for a delivered product. Name the customer, the product or both.",
+                json!({
+                    "customer": text("The customer's code or name", 120),
+                    "product": text("Serial number, article number or name of the product", 120),
+                    "problem": text("What is wrong, in the customer's words", 2000),
+                    "contact": text("Who reported it", 120),
+                    "assignee": text("The colleague who takes care of it", 120),
+                    "due_on": {"type": "string", "format": "date"},
+                }),
+                &["problem"],
+            ),
+            Kind::ArticleRegistration => (
+                "propose_article",
+                "A new article as a draft. Search first whether it already exists.",
+                json!({"sku": text("The new article number", 32), "name": text("Its name", 120)}),
+                &["sku", "name"],
+            ),
+            _ => (
+                "propose_partner",
+                "A new customer or supplier. Search first whether it already exists.",
+                json!({
+                    "role": {"type": "string", "enum": ["customer", "supplier"]},
+                    "name": text("The company's name", 120),
+                    "contact": text("A mail address or phone number", 120),
+                }),
+                &["role", "name"],
+            ),
+        }
+    }
+
+    pub(in crate::workspace) fn describe(&self) -> Description {
+        let (name, purpose, mut properties, required) = self.shape();
+        properties["language"] = json!({
+            "type": "string", "enum": ["de", "en"],
+            "description": "The language the person speaks with you",
+        });
+        let mut needed = vec!["language"];
+        needed.extend(required);
+        let mut input = Map::new();
+        input.insert("type".into(), json!("object"));
+        input.insert("properties".into(), properties);
+        input.insert("required".into(), json!(needed));
+        input.insert("additionalProperties".into(), json!(false));
+        Description {
+            name: name.into(),
+            purpose: format!(
+                "Prepares: {purpose} Nothing is written until the person opens the returned \
+                 link and confirms."
+            ),
+            input,
+            output: None,
+            permissions: self
+                .0
+                .catalog()
+                .permissions()
+                .iter()
+                .map(|permission| (*permission).to_owned())
+                .collect(),
+            effect: Effect::Propose,
+        }
+    }
+
+    fn command(
+        &self,
+        mut arguments: Map<String, Value>,
+    ) -> Result<(Command, Language), InvalidArguments> {
+        let language = match arguments
+            .remove("language")
+            .as_ref()
+            .and_then(Value::as_str)
+        {
+            Some("de") => Language::German,
+            Some("en") => Language::English,
+            _ => return Err(InvalidArguments),
+        };
+        let (name, _, properties, required) = self.shape();
+        if arguments.keys().any(|key| properties.get(key).is_none())
+            || required.iter().any(|key| !arguments.contains_key(*key))
+        {
+            return Err(InvalidArguments);
+        }
+        let of = |key: &str| said(arguments.get(key));
+        let command = match self.0 {
+            Kind::SalesQuotation => Command::Quotation {
+                customer: Party::Name(of("customer")?),
+                lines: wanted(&arguments["lines"])?,
+            },
+            Kind::StockPurchaseOrder => Command::StockPurchase {
+                supplier: of("supplier")?,
+                lines: wanted(&arguments["lines"])?,
+            },
+            Kind::ArticleRegistration => Command::Article {
+                sku: Some(of("sku")?),
+                name: Some(of("name")?),
+                attached: None,
+            },
+            Kind::PartnerRegistration => Command::Partner {
+                role: match of("role")?.as_str() {
+                    "customer" => Role::Customer,
+                    "supplier" => Role::Supplier,
+                    _ => return Err(InvalidArguments),
+                },
+                name: Some(of("name")?),
+                contact: arguments
+                    .contains_key("contact")
+                    .then(|| of("contact"))
+                    .transpose()?,
+                attached: None,
+            },
+            // The model's own check of numbers and service cases; neither takes an ID.
+            kind => actions::validate(name, &arguments, &[kind], &SeenIds::default())?,
+        };
+        Ok((command, language))
+    }
+
+    /// Read what the command needs with the person's own credentials. The answer holds the
+    /// prepared command, or says why there is none.
+    pub(in crate::workspace) async fn prepare(
+        &self,
+        owners: &Owners,
+        granted: &[Catalog],
+        denied: &[&'static str],
+        arguments: Map<String, Value>,
+        scope: Scope,
+        bearer: &HeaderValue,
+    ) -> Result<Answer, Refusal> {
+        let (command, language) = self
+            .command(arguments)
+            .map_err(|_| Refusal::InvalidArguments)?;
+        let mut run = Run::new(owners, granted, denied, scope, bearer, language);
+        actions::prepare(command, &mut run)
+            .await
+            .map_err(|status| match status {
+                StatusCode::FORBIDDEN => Refusal::Forbidden,
+                _ => Refusal::Unavailable,
+            })?;
+        Ok(run.finish())
+    }
+}
+
+fn said(value: Option<&Value>) -> Result<String, InvalidArguments> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| {
+            (1..=120).contains(&text.chars().count()) && !text.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
+        .ok_or(InvalidArguments)
+}
+
+fn wanted(lines: &Value) -> Result<Vec<Wanted>, InvalidArguments> {
+    lines
+        .as_array()
+        .filter(|lines| (1..=actions::MAX_LINES).contains(&lines.len()))
+        .ok_or(InvalidArguments)?
+        .iter()
+        .map(|line| {
+            let line = line
+                .as_object()
+                .filter(|line| line.len() == 2)
+                .ok_or(InvalidArguments)?;
+            let quantity = line
+                .get("quantity")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| (1..=actions::MAX_QUANTITY).contains(value))
+                .ok_or(InvalidArguments)?;
+            Ok(Wanted::new(
+                quantity,
+                Item::Text(said(line.get("article"))?),
+            ))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn every_command_is_described_and_accepts_what_it_describes() {
+        for kind in KINDS {
+            let tool = Proposable(kind);
+            let described = tool.describe();
+            assert_eq!(described.effect, Effect::Propose);
+            assert!(!described.permissions.is_empty());
+            let mut given = Map::new();
+            for (key, schema) in described.input["properties"].as_object().unwrap() {
+                let value = match key.as_str() {
+                    "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
+                    "due_on" => json!("2026-12-24"),
+                    "quotation_number"
+                    | "order_number"
+                    | "purchase_order_number"
+                    | "invoice_number" => json!("12"),
+                    _ => schema["enum"]
+                        .get(0)
+                        .cloned()
+                        .unwrap_or_else(|| json!("Beispiel")),
+                };
+                given.insert(key.clone(), value);
+            }
+            let (command, language) = tool
+                .command(given.clone())
+                .unwrap_or_else(|_| panic!("{}", described.name));
+            assert_eq!(command.kind(), kind, "{}", described.name);
+            assert_eq!(language, Language::German);
+            given.insert("tenant_id".into(), json!("x"));
+            assert!(tool.command(given).is_err(), "{}", described.name);
+        }
+    }
+
+    #[test]
+    fn a_program_names_the_words_and_never_more_than_allowed() {
+        let quotation = Proposable(Kind::SalesQuotation);
+        let of = |lines: Value| {
+            quotation.command(arguments(
+                json!({"language": "de", "customer": "KD-1001", "lines": lines}),
+            ))
+        };
+        let (command, _) = of(json!([{"article": "SPR-2001", "quantity": 4}])).unwrap();
+        assert_eq!(
+            command,
+            Command::Quotation {
+                customer: Party::Name("KD-1001".into()),
+                lines: vec![Wanted::new(4, Item::Text("SPR-2001".into()))],
+            }
+        );
+        for lines in [
+            json!([]),
+            json!([{"article": "SPR-2001", "quantity": 0}]),
+            json!([{"article": "SPR-2001", "quantity": 1001}]),
+            json!([{"article": "SPR-2001", "quantity": 1, "price": "0.01"}]),
+            json!("SPR-2001"),
+        ] {
+            assert!(of(lines).is_err());
+        }
+    }
+
+    #[test]
+    fn administration_stays_out() {
+        for kind in [
+            Kind::AddUser,
+            Kind::SetUserRoles,
+            Kind::CompanyProfile,
+            Kind::MasterDataImport,
+            Kind::StockImport,
+        ] {
+            assert!(!KINDS.contains(&kind));
+        }
+    }
+}

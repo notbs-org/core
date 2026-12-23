@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-const MAX_LINES: usize = 50;
-const MAX_QUANTITY: u32 = 1000;
+pub(super) const MAX_LINES: usize = 50;
+pub(super) const MAX_QUANTITY: u32 = 1000;
 const MAX_NAME_CHARS: usize = 120;
 
 /// What a prepared command does, in the owner's terms.

@@ -315,6 +315,7 @@ impl Goal {
     }
 }
 
+#[derive(Clone)]
 struct Grants {
     scope: Scope,
     catalog: Vec<Catalog>,

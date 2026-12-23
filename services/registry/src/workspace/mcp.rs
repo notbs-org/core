@@ -1,15 +1,21 @@
-//! Reading with one's own AI program: the assistant's read tools over the Model Context
+//! Working with one's own AI program: the assistant's read tools over the Model Context
 //! Protocol, one address per company, off until an administrator switches it on (ADR 0010).
+//! With a second switch a program may also prepare the assistant's commands.
 //!
 //! A program signs a person in through Keycloak and gets a token that is valid only here. Every
 //! request checks that token, the person's membership and the company's switch, then exchanges
 //! the token for one the owners accept, so they decide with the person's own rights. The
-//! program never sees that second token, and no command is reachable.
+//! program never sees that second token. It cannot confirm what it prepared: that takes the person
+//! in the Workspace.
 mod limits;
 mod programs;
 mod store;
 
-use super::{Grants, Workspace, assistant::Readable, assistant::readable, typed_tools};
+use super::{
+    Grants, Workspace,
+    assistant::{Proposable, Readable, proposable, readable},
+    typed_tools,
+};
 use crate::{
     access::{Access, keycloak::MCP, keycloak::NoExchange},
     preferences::membership,
@@ -33,7 +39,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
-use store::{Store, Used};
+use store::{Allowed, Store, Used};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -44,11 +50,16 @@ const REQUESTS_PER_MINUTE: u32 = 120;
 const LONGEST_CALL: Duration = Duration::from_secs(30);
 /// How long an exchanged token is reused before Keycloak confirms the session again.
 const REUSE: Duration = Duration::from_secs(60);
+/// Proposals that may wait for the person before a program can add another. It stays below what a
+/// person may keep, so that a program does not push out what the assistant prepared.
+const MAX_WAITING: usize = 20;
 const MAX_RESULT_BYTES: usize = 48 * 1024;
 const INSTRUCTIONS: &str = "Reads the business records of one company in Not Another Business \
     System with the rights of the person signed in: articles, prices, stock, customers and \
     suppliers, quotations, orders, purchase orders, invoices, open items, revenue and \
-    documents. It cannot change anything. IDs \
+    documents. Tools named propose_ exist only where the company allows them. They prepare a \
+    change and return a link; nothing is written until the person opens it and confirms, so \
+    give them the link and never say that something was created, booked or sent. IDs \
     come from earlier results; money and quantities are exact decimals and must be repeated \
     exactly.";
 
@@ -124,21 +135,89 @@ struct Caller {
     /// The program's OAuth client and the name it registered with.
     client: String,
     program: Option<String>,
+    /// Whether the company lets programs prepare changes.
+    proposals: bool,
 }
 
 #[derive(Clone)]
-struct Reads(Arc<Workspace>);
+struct Offer {
+    workspace: Arc<Workspace>,
+    /// `https://host` as people reach the installation.
+    origin: String,
+}
 
-impl Tools for Reads {
+enum Entry {
+    Read(Readable),
+    Propose(Proposable, Grants),
+}
+
+impl Offer {
+    /// Store the command for the person and say where they confirm it.
+    async fn prepare(
+        &self,
+        caller: &Caller,
+        command: Proposable,
+        grants: Grants,
+        arguments: Map<String, Value>,
+    ) -> Result<Output, Refusal> {
+        let scope = caller.scope;
+        if self.workspace.proposals.pending(scope).len() >= MAX_WAITING {
+            let said = "Too many proposals already wait for the person. They confirm or discard \
+                        some in Not Another Business System first.";
+            return Ok(output(json!({"prepared": false, "answer": said})));
+        }
+        let mut answer = command
+            .prepare(
+                &self.workspace.owners,
+                &grants.catalog,
+                &grants.denied,
+                arguments,
+                scope,
+                &caller.bearer,
+            )
+            .await?;
+        answer.prepared_by(caller.program.as_deref().unwrap_or(&caller.client));
+        self.workspace
+            .propose(scope, &mut answer)
+            .map_err(|_| Refusal::Unavailable)?;
+        let mut data = json!({
+            "prepared": answer.proposed().is_some(),
+            "answer": answer.text(),
+        });
+        if let Some((id, expires)) = answer.proposed() {
+            data["confirm_at"] = json!(format!(
+                "{}/?proposal={id}&tenant={}&organization={}",
+                self.origin, scope.tenant, scope.organization
+            ));
+            data["expires_at"] = json!(expires);
+        }
+        if !answer.candidates().is_empty() {
+            data["candidates"] = json!(answer.candidates());
+        }
+        Ok(output(data))
+    }
+}
+
+fn output(data: Value) -> Output {
+    Output {
+        data,
+        truncated: false,
+    }
+}
+
+impl Tools for Offer {
     type Caller = Caller;
-    type Entry = Readable;
+    type Entry = Entry;
 
     fn may(&self, caller: &Caller, permission: &str) -> bool {
-        self.0.auth.authorize(&caller.headers, permission).is_ok()
+        self.workspace
+            .auth
+            .authorize(&caller.headers, permission)
+            .is_ok()
     }
 
-    async fn list(&self, caller: &Caller) -> Result<Vec<(Tool, Readable)>, Refusal> {
-        let workspace = &self.0;
+    async fn list(&self, caller: &Caller) -> Result<Vec<(Tool, Entry)>, Refusal> {
+        let workspace = &self.workspace;
         let quotes = workspace.owners.quote_enabled();
         let mut grants = match Grants::resolve(&workspace.auth, &caller.headers, quotes) {
             Ok(grants) => grants,
@@ -148,20 +227,34 @@ impl Tools for Reads {
         };
         grants.local = workspace.local.offer(&caller.headers, &workspace.owners);
         let typed = typed_tools(workspace, &grants, &caller.bearer).await;
-        Ok(readable(&typed, &grants.catalog, &workspace.owners)
+        let mut offered: Vec<(Tool, Entry)> = readable(&typed, &grants.catalog, &workspace.owners)
             .into_iter()
-            .map(|tool| (tool.describe(), tool))
-            .collect())
+            .map(|tool| (tool.describe(), Entry::Read(tool)))
+            .collect();
+        if caller.proposals {
+            for tool in proposable(&grants.catalog, &workspace.owners) {
+                offered.push((tool.describe(), Entry::Propose(tool, grants.clone())));
+            }
+        }
+        Ok(offered)
     }
 
     async fn call(
         &self,
         caller: &Caller,
-        tool: Readable,
+        entry: Entry,
         arguments: Map<String, Value>,
     ) -> Result<Output, Refusal> {
-        tool.run(&self.0.owners, arguments, caller.scope, &caller.bearer)
-            .await
+        match entry {
+            Entry::Read(tool) => {
+                let owners = &self.workspace.owners;
+                tool.run(owners, arguments, caller.scope, &caller.bearer)
+                    .await
+            }
+            Entry::Propose(command, grants) => {
+                self.prepare(caller, command, grants, arguments).await
+            }
+        }
     }
 
     /// Who called which tool through which program; never an argument or a result.
@@ -275,12 +368,12 @@ impl Mcp {
         else {
             return Err(self.challenge(path, true).into());
         };
-        if !self
+        let allowed = self
             .store
-            .enabled(scope)
+            .allowed(scope)
             .await
-            .map_err(|status| Box::new(status.into_response()))?
-        {
+            .map_err(|status| Box::new(status.into_response()))?;
+        if !allowed.reads {
             self.refused("switched_off", company, Some(scope.actor));
             return Err(problem(
                 StatusCode::FORBIDDEN,
@@ -328,6 +421,7 @@ impl Mcp {
             bearer,
             client,
             program,
+            proposals: allowed.proposals,
         })
     }
 
@@ -430,6 +524,18 @@ async fn metadata(
 #[serde(deny_unknown_fields)]
 struct Switch {
     enabled: bool,
+    /// Whether programs may also prepare changes that the person confirms in the Workspace.
+    #[serde(default)]
+    proposals: bool,
+}
+
+impl From<Allowed> for Switch {
+    fn from(allowed: Allowed) -> Self {
+        Self {
+            enabled: allowed.reads,
+            proposals: allowed.proposals,
+        }
+    }
 }
 
 async fn read_switch(
@@ -441,8 +547,7 @@ async fn read_switch(
         .auth
         .authorize(&headers, MANAGE)
         .map_err(crate::denial_status)?;
-    let enabled = mcp.store.enabled(scope).await?;
-    Ok(Json(Switch { enabled }))
+    Ok(Json(mcp.store.allowed(scope).await?.into()))
 }
 
 async fn save_switch(
@@ -455,15 +560,20 @@ async fn save_switch(
         .authorize(request.headers(), MANAGE)
         .map_err(crate::denial_status)?;
     let switch: Switch = crate::request_json(request).await?;
-    mcp.store.switch(scope, switch.enabled).await?;
+    let allowed = Allowed {
+        reads: switch.enabled,
+        proposals: switch.enabled && switch.proposals,
+    };
+    mcp.store.switch(scope, allowed).await?;
     tracing::info!(
         event = "mcp_access_switched",
         tenant = %scope.tenant,
         organization = %scope.organization,
         actor = %scope.actor,
-        enabled = switch.enabled,
+        enabled = allowed.reads,
+        proposals = allowed.proposals,
     );
-    Ok(Json(switch))
+    Ok(Json(allowed.into()))
 }
 
 #[derive(Serialize)]
@@ -478,6 +588,7 @@ struct Connection {
 #[derive(Serialize)]
 struct Connections {
     enabled: bool,
+    proposals: bool,
     address: String,
     programs: Vec<Connection>,
 }
@@ -496,7 +607,7 @@ async fn connections(
     headers: HeaderMap,
 ) -> Result<Json<Connections>, StatusCode> {
     let (scope, subject) = member(&mcp, &headers)?;
-    let enabled = mcp.store.enabled(scope).await?;
+    let allowed = mcp.store.allowed(scope).await?;
     let consents = mcp
         .access
         .keycloak()
@@ -523,7 +634,8 @@ async fn connections(
         .collect();
     programs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     Ok(Json(Connections {
-        enabled,
+        enabled: allowed.reads,
+        proposals: allowed.proposals,
         address: format!("{}/mcp/{}/{}", mcp.origin, scope.tenant, scope.organization),
         programs,
     }))
@@ -579,8 +691,12 @@ pub(super) fn routes(
         hosts: vec![origin.trim_start_matches("https://").to_owned()],
         max_result_bytes: MAX_RESULT_BYTES,
     };
+    let offer = Offer {
+        workspace: workspace.clone(),
+        origin: origin.clone(),
+    };
     let service = Router::new()
-        .fallback_service(nabs_mcp::service(Reads(workspace.clone()), server))
+        .fallback_service(nabs_mcp::service(offer, server))
         .into_service();
     let mcp = Arc::new(Mcp {
         auth: workspace.auth.for_audience(&format!("{origin}/mcp")),

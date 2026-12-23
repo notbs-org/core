@@ -147,7 +147,7 @@
     {"id": "registry.workspace-model.admin", "area": "administration", "label": "View the assistant's model settings", "de": "Modelleinstellungen des Assistenten ansehen"},
     {"id": "registry.workspace-model.policy.write", "area": "administration", "label": "Change the assistant's model settings", "de": "Modelleinstellungen des Assistenten ändern"},
     {"id": "documents.search.admin", "area": "administration", "label": "View the document search status", "de": "Status der Dokumentensuche ansehen"},
-    {"id": "registry.mcp.manage", "area": "administration", "label": "Switch reading by people's own AI programs (MCP) on and off", "de": "Lesen durch eigene KI-Programme (MCP) ein- und ausschalten"},
+    {"id": "registry.mcp.manage", "area": "administration", "label": "Decide what people's own AI programs (MCP) may do", "de": "Festlegen, was eigene KI-Programme (MCP) dürfen"},
     {"id": "registry.observer.discover", "area": "administration", "label": "View the change observer", "de": "Änderungsbeobachter ansehen"},
     {"id": "registry.observer.manage", "area": "administration", "label": "Switch the change observer on and off", "de": "Änderungsbeobachter ein- und ausschalten"},
     {"id": "platform.health.read", "area": "administration", "label": "View system health", "de": "Systemzustand ansehen"},

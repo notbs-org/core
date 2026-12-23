@@ -35,8 +35,9 @@ with the facts it used. For changes it prepares a command; nothing is written un
 person confirms it. A language model is optional: deterministic search and direct navigation work
 without one, and the operator chooses a local or remote model.
 
-People can also read with an AI program of their own over MCP, with their own rights and without
-changing anything. It is off until an administrator allows it for the company
+People can also read with an AI program of their own over MCP, with their own rights. If the
+company allows that too, the program prepares changes the person confirms in the Workspace. Both
+are off until an administrator allows them
 ([ADR 0010](adr/0010-mcp-read-access.md)).
 
 ## Documents and the inbox

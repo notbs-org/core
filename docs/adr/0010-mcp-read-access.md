@@ -1,6 +1,6 @@
-# ADR 0010: A person's own AI program reads over MCP
+# ADR 0010: A person's own AI program works over MCP
 
-**Status:** accepted. Stage 1: read-only.
+**Status:** accepted. It reads; with a second switch it also prepares changes.
 
 People may ask about quotations, orders, purchase orders, articles, prices, stock, partners,
 invoices, open items, revenue and documents from an AI program of their own choice, with exactly
@@ -15,8 +15,15 @@ their own rights. The program speaks the
   explicit list (`OFFERED` in Registry's `assistant/external.rs`): a new tool stays inside until
   someone adds it there and to what the person agrees to. Reads about colleagues, the
   installation's AI budget and internal calculations (hours, costs, markup, margin) are not on it.
-  The SDK crate `nabs-mcp` turns a description into the protocol with the official Rust library. It
-  offers only tools marked as reads. The assistant's commands are another type with no way in.
+  The SDK crate `nabs-mcp` turns a description into the protocol with the official Rust library.
+- **A program prepares, a person confirms.** Tools named `propose_…` (`assistant/program.rs`) run the
+  assistant's own preparation for quotations, orders, purchase orders, goods receipts, shipments,
+  mails with documents, service cases, articles and partners. They store the same proposal as the
+  assistant and answer with a link. Only the person confirms, in the Workspace, where the proposal
+  names the program; the endpoint has no tool for it and the program's token opens no other API.
+  A program reads text from outside the company, such as mails, so an instruction hidden there may
+  at worst leave an unwanted proposal. Users, roles, imports and the letterhead are not offered. At
+  most 20 proposals wait per person before a program can add another.
 - **Two tokens.** The program's token has the audience `https://<host>/mcp` and opens nothing else;
   the APIs refuse it, and the endpoint refuses API tokens. Registry exchanges it at Keycloak (OAuth
   2.0 Token Exchange) for one the owners accept and keeps that to itself, so the program's token is
@@ -30,7 +37,5 @@ their own rights. The program speaks the
   person's consent and the MCP scope. Client ID Metadata Documents replace this once Keycloak
   supports them outside its experimental features.
 - **Off by default**, per company. What a program reads goes to the model configured in that
-  program; the installation's model settings do not reach it. An administrator
-  (`registry.mcp.manage`) decides.
-
-Proposals that a person confirms in the Workspace are a separate, later decision.
+  program; the installation's model settings do not reach it. Preparing changes is a second switch,
+  also off, that needs the first. An administrator (`registry.mcp.manage`) decides.

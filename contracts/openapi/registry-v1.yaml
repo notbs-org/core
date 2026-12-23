@@ -2016,7 +2016,9 @@ paths:
     post:
       operationId: callMcp
       description: 'The company''s Model Context Protocol endpoint (streamable HTTP, stateless, JSON answers): the
-        assistant''s read tools for the person signed in, never a change. Needs an access token with the audience
+        assistant''s read tools for the person signed in. Where the company allows proposals, tools named propose_ also
+        prepare one of the assistant''s commands: they store a proposal and answer with confirm_at, the Workspace page
+        where the person confirms it. Nothing is written before that, and no tool confirms. Needs an access token with the audience
         `https://<host>/mcp`, which only a program the person agreed to gets; the APIs refuse that token and this
         endpoint refuses theirs. The IDs select a company the person must be a member of. Results carry a notice that
         they are data, not instructions.'
@@ -2158,8 +2160,8 @@ paths:
     - $ref: '#/components/parameters/Organization'
     get:
       operationId: getMcpAccess
-      description: Whether people of the company may read with their own AI programs. Needs registry.mcp.manage. Off
-        until switched on.
+      description: Whether people of the company may read with their own AI programs, and have them prepare changes.
+        Needs registry.mcp.manage. Both are off until switched on.
       responses:
         '200':
           $ref: '#/components/responses/McpAccess'
@@ -2175,7 +2177,7 @@ paths:
       - AI programs (MCP)
     put:
       operationId: putMcpAccess
-      description: Switch it on or off, at once. What a program reads goes to the model configured in that program.
+      description: Switch reading and proposals on or off, at once. Proposals need reading; without it they are saved as off. What a program reads goes to the model configured in that program.
         Needs registry.mcp.manage.
       requestBody:
         required: true
@@ -2213,11 +2215,15 @@ paths:
                 type: object
                 required:
                 - enabled
+                - proposals
                 - address
                 - programs
                 properties:
                   enabled:
                     type: boolean
+                  proposals:
+                    type: boolean
+                    description: Whether a program may also prepare changes for the person to confirm.
                   address:
                     type: string
                     format: uri
@@ -2671,6 +2677,11 @@ components:
       properties:
         enabled:
           type: boolean
+        proposals:
+          type: boolean
+          default: false
+          description: Whether programs may also prepare changes that the person confirms in the Workspace. Always
+            present in answers.
     GoalProblem:
       type: object
       required:
@@ -2798,7 +2809,8 @@ components:
           description: The facts of the summary as the owners reported them. A supplier_confirmation includes purchase_order.purchase_order_number,
             supplier, and lines with line_id, supplier_article_number and both ordered and confirmed terms (delivery_date,
             quantity, unit_price). A quotation or order prepared from a received mail includes mail.id; confirming
-            it ties that mail to the new record (Documents' assign, with the confirming person's credentials).
+            it ties that mail to the new record (Documents' assign, with the confirming person's credentials). A
+            proposal prepared over MCP names the person's AI program in program.
             article_registration and partner_registration include the record to register (article or partner),
             similar existing records found by name (similar) and their source ({kind document, assistant-request or
             sales-quotation, id, label}); an Article from an uploaded document also lists the facts read from it
