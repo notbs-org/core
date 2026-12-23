@@ -638,7 +638,7 @@ pub(super) fn linked(table: &nabs_assistant_tools::Table) -> Vec<Citation> {
             "invoice_number",
             "/v1/sales/invoices/",
         ),
-        "instance" => (
+        "instance" | "service_case" => (
             Owner::Inventory.service(),
             "instance",
             "instance_id",

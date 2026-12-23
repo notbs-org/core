@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     query::Inventory,
-    shipment::{components, instances},
+    shipment::{cases, components, instances},
     values::count_unit,
 };
 use axum::{
@@ -145,13 +145,14 @@ fn bin_spec() -> Spec {
     }
 }
 
-fn specs() -> [Spec; 5] {
+fn specs() -> [Spec; 6] {
     [
         stock_spec(),
         age_spec(),
         bin_spec(),
         instances::spec(),
         components::spec(),
+        cases::spec(),
     ]
 }
 
@@ -193,7 +194,18 @@ async fn run(
         .and_then(|arguments| spec.arguments(&arguments).ok())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     if spec.name == components::TOOL {
-        return http::bounded(components::read(&state.db, scope, &spec, arguments))
+        if !["serial_number", "instance_id"]
+            .iter()
+            .any(|key| arguments.contains_key(*key))
+        {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let mut table = http::bounded(components::read(&state.db, scope, &spec, arguments)).await?;
+        components::name(&headers, scope, &mut table).await;
+        return Ok(Json(table));
+    }
+    if spec.name == cases::TOOL {
+        return http::bounded(cases::read(&state.db, scope, &spec, arguments))
             .await
             .map(Json);
     }

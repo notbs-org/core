@@ -198,6 +198,17 @@ impl Table {
     /// names (see [`present`]). Rows keep every cell, so the IDs still link the records.
     pub fn present(&mut self, german: bool) {
         present(&mut self.columns, german);
+        if german && self.kind == "service_case" {
+            for row in &mut self.rows {
+                let state = match row.get("state").and_then(Value::as_str) {
+                    Some("open") => "offen",
+                    Some("in work") => "in Arbeit",
+                    Some("done") => "erledigt",
+                    _ => continue,
+                };
+                row.insert("state".into(), state.into());
+            }
+        }
         for row in &mut self.rows {
             let basis = match row.get("age_basis").and_then(Value::as_str) {
                 Some("at_least") if german => "mindestens",
@@ -224,7 +235,7 @@ impl Table {
 
 /// Columns for a person: labels in German when `german`, and no `{record}_id` column when the
 /// same record's number or code column is there (`{record}_number`, `{record}_code`, or `sku`
-/// for `article_id`). An ID without such a column stays, as the only reference to its record.
+/// for `article_id`, the serial number for `instance_id`). An ID without such a column stays, as the only reference to its record.
 pub fn present(columns: &mut Vec<Column>, german: bool) {
     let keys: Vec<String> = columns.iter().map(|column| column.key.clone()).collect();
     let named = |record: &str| {
@@ -232,6 +243,8 @@ pub fn present(columns: &mut Vec<Column>, german: bool) {
             *key == format!("{record}_number")
                 || *key == format!("{record}_code")
                 || (record == "article" && key == "sku")
+                || (record == "instance" && key == "serial_number")
+                || (record == "version" && (key == "version" || key == "sku"))
         })
     };
     columns.retain(|column| {
@@ -294,6 +307,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Delivery date" => "Liefertermin",
         "Documents (ZIP)" => "Belege (ZIP)",
         "Due" => "Fällig",
+        "Done on" => "Erledigt am",
         "Due date" => "Fälligkeit",
         "Export ID" => "Export-ID",
         "Exported at" => "Exportiert am",
@@ -314,6 +328,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Kind" => "Art",
         "Last issue" => "Letzter Abgang",
         "Last sign-in" => "Letzte Anmeldung",
+        "Looked after by" => "Zuständig",
         "Lead time (days)" => "Lieferzeit (Tage)",
         "Margin" => "Marge",
         "Material" => "Material",
@@ -337,6 +352,8 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Payment" => "Zahlung",
         "Payment reference" => "Verwendungszweck",
         "Price" => "Preis",
+        "Problem" => "Problem",
+        "Product" => "Produkt",
         "Purchase order" => "Bestellung",
         "Purchase order ID" => "Bestell-ID",
         "Purchase price" => "Einkaufspreis",
@@ -351,6 +368,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Reason" => "Grund",
         "Recorded since" => "Erfasst seit",
         "Relation" => "Beziehung",
+        "Reported by" => "Gemeldet von",
         "Reserved" => "Reserviert",
         "Revision" => "Revision",
         "Roles" => "Rollen",
@@ -360,6 +378,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Sales price at quantity" => "Verkaufspreis bei Menge",
         "Sales quantity breaks" => "Verkaufsstaffeln",
         "Serial number" => "Seriennummer",
+        "Service case" => "Servicefall",
         "Shipped at" => "Geliefert am",
         "Shipping status" => "Lieferstatus",
         "SKU" => "Artikelnummer",
@@ -377,6 +396,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Version" => "Version",
         "Version ID" => "Versions-ID",
         "Warehouse" => "Lager",
+        "Work done" => "Ausgeführte Arbeit",
         _ => return None,
     })
 }

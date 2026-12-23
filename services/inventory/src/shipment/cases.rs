@@ -16,9 +16,10 @@ use mongodb::{
     error::Error,
     options::{IndexOptions, ReturnDocument},
 };
-use nabs_assistant_tools::canonical;
+use nabs_assistant_tools::{Column, ColumnType, Param, ParamType, Spec, Table, canonical};
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{collections::HashMap, time::Duration};
 
 const CASES: &str = "service_cases";
@@ -519,6 +520,109 @@ pub(super) async fn open_per_unit(
         );
     }
     Ok(open)
+}
+
+pub(crate) const TOOL: &str = "service_cases";
+
+pub(crate) fn spec() -> Spec {
+    Spec {
+        name: TOOL.into(),
+        description: "Service cases (Servicefälle) of delivered products: what is wrong, who looks after it and until when, and for a case that is done the work that closed it. By number such as SF-00000001, by serial number, or all open ones.".into(),
+        permission: READ.into(),
+        kind: "service_case".into(),
+        parameters: vec![
+            Param::new("number", ParamType::Text, "Case number, SF- and eight digits").maximum(11),
+            Param::new("serial_number", ParamType::Text, "Serial number of the product").maximum(64),
+            Param::new("customer_id", ParamType::Id, "Customer"),
+            Param::new("state", ParamType::Choice, "open is everything not done yet")
+                .choices(&["open", "done"]),
+        ],
+        columns: vec![
+            Column::new("number", "Service case", ColumnType::Text),
+            Column::new("state", "Status", ColumnType::Text),
+            Column::new("serial_number", "Serial number", ColumnType::Text),
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("problem", "Problem", ColumnType::Text),
+            Column::new("contact", "Reported by", ColumnType::Text),
+            Column::new("assignee", "Looked after by", ColumnType::Text),
+            Column::new("due_on", "Due", ColumnType::Date),
+            Column::new("work", "Work done", ColumnType::Text),
+            Column::new("done_on", "Done on", ColumnType::Date),
+            Column::new("instance_id", "Instance ID", ColumnType::Id),
+        ],
+    }
+}
+
+/// The cases a question names, newest first, each with the work that closed it.
+pub(crate) async fn read(
+    db: &Database,
+    scope: Scope,
+    spec: &Spec,
+    args: Map<String, Value>,
+) -> Result<Table, Error> {
+    let mut filter = scoped(scope);
+    for (param, field) in [
+        ("number", "case.number"),
+        ("serial_number", "case.serial_number"),
+        ("customer_id", "case.customer_id"),
+    ] {
+        if let Some(value) = args.get(param).and_then(Value::as_str) {
+            filter.insert(field, value);
+        }
+    }
+    match args.get("state").and_then(Value::as_str) {
+        Some("open") => filter.insert("case.state", doc! {"$in": ["open", "in_work"]}),
+        Some("done") => filter.insert("case.state", "done"),
+        _ => None,
+    };
+    let total = cases(db).count_documents(filter.clone()).await?;
+    let found: Vec<Stored> = cases(db)
+        .find(filter)
+        .sort(doc! {"case.number": -1})
+        .limit(PAGE)
+        .await?
+        .try_collect()
+        .await?;
+    let done: Vec<(&str, u32)> = found
+        .iter()
+        .filter_map(|stored| Some((stored.case.instance_id.as_str(), stored.case.work_revision?)))
+        .collect();
+    let work = super::changes::work(db, scope, &done).await?;
+    let rows = found
+        .iter()
+        .map(|stored| {
+            let case = &stored.case;
+            let state = match case.state {
+                CaseState::Open => "open",
+                CaseState::InWork => "in work",
+                CaseState::Done => "done",
+            };
+            let mut row = Map::new();
+            let mut set = |key: &str, value: Option<&str>| {
+                if let Some(value) = value {
+                    row.insert(key.into(), value.into());
+                }
+            };
+            set("number", Some(&case.number));
+            set("state", Some(state));
+            set("serial_number", Some(&case.serial_number));
+            set("sku", Some(&case.sku));
+            set("problem", Some(&case.facts.problem));
+            set("contact", case.facts.contact.as_deref());
+            set("assignee", case.facts.assignee.as_deref());
+            set("due_on", case.facts.due_on.as_deref());
+            set("instance_id", Some(&case.instance_id));
+            if let Some((reason, day)) = case
+                .work_revision
+                .and_then(|revision| work.get(&(case.instance_id.clone(), revision)))
+            {
+                set("work", Some(reason));
+                set("done_on", Some(day));
+            }
+            row
+        })
+        .collect();
+    Ok(Table::new(spec, args, rows, total))
 }
 
 #[cfg(test)]

@@ -22,9 +22,9 @@ TEXTS = {
         "bins": ("Shelf A, level 1", "Shelf A, level 2", "Shelf A, level 3", "Shelf B, level 1", "Shelf B, level 2",
                  "Floor space C"),
         "spare_version": "Hardened shaft, same fit", "machine_version": "Stronger mounting plate",
-        "retrofit": "Service visit: second drive belt fitted", "inspection": "Annual inspection, no findings",
-        "drive_replaced": "Drive bearing noise; drive replaced",
-        "cases": (("Drive is noisy at full speed", "Kim Example, maintenance", "Lars Lager"),
+        "retrofit": "Service visit: additional part fitted", "inspection": "Annual inspection, no findings",
+        "part_replaced": "Worn part replaced, noise gone",
+        "cases": (("Machine is noisy at full speed", "Kim Example, maintenance", "Lars Lager"),
                   ("Conveyor belt stops after ten minutes", "Kim Example, maintenance", "Lars Lager"),
                   ("Please check the settings after moving the machine", None, None)), "transfer": "Transfer", "down_payment": "Down payment",
         "dispute": "Price per piece differs from the order; credit note requested",
@@ -48,10 +48,10 @@ TEXTS = {
         "bins": ("Regal A, Ebene 1", "Regal A, Ebene 2", "Regal A, Ebene 3", "Regal B, Ebene 1", "Regal B, Ebene 2",
                  "Bodenfläche C"),
         "spare_version": "Gehärtete Welle, gleiche Passung", "machine_version": "Verstärkte Montageplatte",
-        "retrofit": "Serviceeinsatz: zweiter Antriebsriemen eingebaut",
+        "retrofit": "Serviceeinsatz: zusätzliches Teil eingebaut",
         "inspection": "Jährliche Inspektion ohne Befund",
-        "drive_replaced": "Lagergeräusch am Antrieb; Antrieb getauscht",
-        "cases": (("Antrieb wird bei voller Drehzahl laut", "Kim Beispiel, Instandhaltung", "Lars Lager"),
+        "part_replaced": "Verschlissenes Teil getauscht, Geräusch behoben",
+        "cases": (("Maschine wird bei voller Drehzahl laut", "Kim Beispiel, Instandhaltung", "Lars Lager"),
                   ("Förderband bleibt nach zehn Minuten stehen", "Kim Beispiel, Instandhaltung", "Lars Lager"),
                   ("Bitte Einstellungen nach dem Umzug der Maschine prüfen", None, None)), "transfer": "Überweisung",
         "down_payment": "Anzahlung", "dispute": "Stückpreis weicht von der Bestellung ab; Gutschrift angefordert",
@@ -911,7 +911,7 @@ class History:
         self.inventory.call("POST", changes, {
             "command_id": self.uuid("service", f"{serial_number}-drive"), "expected_revision": 1,
             "kind": "part_replaced", "performed_on": self.day(-34), "case_id": case["id"],
-            "reason": self.text["drive_replaced"], "removed": [cabinet], "installed": [fresh]},
+            "reason": self.text["part_replaced"], "removed": [cabinet], "installed": [fresh]},
             expect=(201,))
         self.count("service_entries", 2)
 

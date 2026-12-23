@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     Database, IndexModel,
     bson::{DateTime, Document, doc},
@@ -26,7 +26,7 @@ use mongodb::{
 use nabs_assistant_tools::canonical;
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 const CHANGES: &str = "instance_changes";
 const READ: &str = "inventory.instance.read";
@@ -177,6 +177,45 @@ pub(super) async fn current(
     Ok(latest.map_or((0, delivered), |entry| {
         (entry.change.revision, entry.resulting)
     }))
+}
+
+/// What was done in the named history entries of the units, and on which day.
+pub(super) async fn work(
+    db: &Database,
+    scope: Scope,
+    entries: &[(&str, u32)],
+) -> Result<HashMap<(String, u32), (String, String)>, Error> {
+    if entries.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let wanted: Vec<Document> = entries
+        .iter()
+        .map(|(id, revision)| {
+            let mut one = filter(scope, id);
+            one.insert("change.revision", i64::from(*revision));
+            one
+        })
+        .collect();
+    let found: Vec<Entry> = db
+        .collection(CHANGES)
+        .find(doc! {"$or": wanted})
+        .await?
+        .try_collect()
+        .await?;
+    Ok(found
+        .into_iter()
+        .map(|entry| {
+            let change = entry.change;
+            let day = change
+                .command
+                .performed_on
+                .unwrap_or_else(|| change.changed_at.chars().take(10).collect());
+            (
+                (entry.instance_id, change.revision),
+                (change.command.reason, day),
+            )
+        })
+        .collect())
 }
 
 async fn unit(db: &Database, scope: Scope, id: &str) -> Result<Instance, StatusCode> {

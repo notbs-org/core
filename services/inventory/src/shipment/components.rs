@@ -1,6 +1,6 @@
 //! A shipper identifies installed parts explicitly. A planned BOM or a second
 //! line on a delivery note does not establish that one part is inside another.
-use super::{Command, SERIAL_NUMBERS, instances::Instance, shipment_key, shipments};
+use super::{Command, SERIAL_NUMBERS, articles, instances::Instance, shipment_key, shipments};
 use crate::{order_receipt::releases, values::counted};
 use axum::http::{HeaderMap, StatusCode};
 use mongodb::{
@@ -165,12 +165,18 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Known parts of an instance from delivered_instances. At delivery by default; current=true includes service changes. Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
+        description: "Which parts are in a delivered product now, after repairs, by its serial_number. as_delivered=true lists the parts at delivery instead; those may have been replaced since. Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
-        parameters: vec![Param::new("instance_id", ParamType::Id, "Delivered unit").required(),
-            Param::new("current", ParamType::Boolean, "Include subsequent changes")],
+        parameters: vec![
+            Param::new("serial_number", ParamType::Text, "Serial number of the delivered product").maximum(64),
+            Param::new("instance_id", ParamType::Id, "Delivered unit, instead of the serial number"),
+            Param::new("as_delivered", ParamType::Boolean, "The parts at delivery instead of now"),
+        ],
         columns: vec![
+            Column::new("product", "Product", ColumnType::Text),
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("name", "Name", ColumnType::Text),
             Column::new("article_id", "Article", ColumnType::Id),
             Column::new("version_id", "Version", ColumnType::Id),
             Column::new("quantity", "Quantity", ColumnType::Quantity),
@@ -187,29 +193,20 @@ pub(crate) async fn read(
     spec: &Spec,
     args: Map<String, Value>,
 ) -> Result<Table, Error> {
-    let id = args
-        .get("instance_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::custom("Missing instance"))?;
-    let instance = db
-        .collection::<Instance>(SERIAL_NUMBERS)
-        .find_one(filter(scope, id))
-        .await?;
     let mut rows = vec![];
-    if let Some(instance) = instance {
-        let parts = if args.get("current").and_then(Value::as_bool) == Some(true) {
-            super::changes::current(db, scope, id, instance.components)
-                .await?
-                .1
+    // Two articles can carry the same serial number, so every part names its product.
+    for (id, product, delivered) in super::instances::named(db, scope, &args).await? {
+        let parts = if args.get("as_delivered").and_then(Value::as_bool) == Some(true) {
+            delivered
         } else {
-            instance.components
+            super::changes::current(db, scope, &id, delivered).await?.1
         };
         for mut component in parts {
             let children = std::mem::take(&mut component.components);
             let within = component.serial_number.clone();
-            rows.push(row(component, None)?);
+            rows.push(row(component, &product, None)?);
             for child in children {
-                rows.push(row(child, within.clone())?);
+                rows.push(row(child, &product, within.clone())?);
             }
         }
     }
@@ -217,12 +214,29 @@ pub(crate) async fn read(
     Ok(Table::new(spec, args, rows, total))
 }
 
-fn row(component: Component, within: Option<String>) -> Result<Map<String, Value>, Error> {
+fn row(
+    component: Component,
+    product: &str,
+    within: Option<String>,
+) -> Result<Map<String, Value>, Error> {
     let Value::Object(mut row) = serde_json::to_value(component).map_err(Error::custom)? else {
         return Err(Error::custom("Invalid component"));
     };
+    row.insert("product".into(), product.into());
     if let Some(serial) = within {
         row.insert("within_serial_number".into(), serial.into());
     }
     Ok(row)
+}
+
+/// Give the parts their article number and name.
+pub(crate) async fn name(headers: &HeaderMap, scope: Scope, table: &mut Table) {
+    let id = |row: &Map<String, Value>| row.get("article_id")?.as_str().map(str::to_owned);
+    let names = articles::names(headers, scope, table.rows.iter().filter_map(id).collect()).await;
+    for row in &mut table.rows {
+        if let Some((sku, name)) = id(row).and_then(|id| names.get(&id)) {
+            row.insert("sku".into(), sku.as_str().into());
+            row.insert("name".into(), name.as_str().into());
+        }
+    }
 }

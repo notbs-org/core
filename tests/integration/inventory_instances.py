@@ -16,7 +16,8 @@ def call(port, expected, method, path, body=None, *, subject="synthetic-service-
                "Content-Type": "application/json", "Authorization": "Bearer " + identity.token(subject=subject)}
     conn = HTTPConnection("127.0.0.1", port, timeout=8)
     try:
-        conn.request(method, "/v1/inventory/" + path, json.dumps(body) if body is not None else None, headers)
+        target = path if path.startswith("/") else "/v1/inventory/" + path
+        conn.request(method, target, json.dumps(body) if body is not None else None, headers)
         response = conn.getresponse()
         data = response.read()
         assert response.status == expected, (method, path, body, response.status, data)
@@ -54,6 +55,9 @@ def prove_service_cases(port, machine, customer):
     call(port, 201, "POST", f"instances/{machine}/changes", work)
     done = call(port, 200, "GET", path)
     assert (done["state"], done["work_revision"]) == ("done", 1), done
+    table = call(port, 200, "POST", "/v1/assistant/tools/service_cases", {"number": case["number"]})
+    row = table["rows"][0]
+    assert (row["state"], row["work"], row["done_on"]) == ("done", "Belt tensioned", "2026-12-20"), row
     call(port, 409, "POST", f"instances/{machine}/changes",
          {**work, "command_id": str(uuid4()), "expected_revision": 1})
     call(port, 409, "PUT", path, {"expected_revision": done["revision"], "state": "open", **facts})

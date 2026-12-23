@@ -169,6 +169,43 @@ impl Delivery<'_> {
     }
 }
 
+/// The units a tool call names by serial number or ID: their ID, SKU and delivered parts.
+pub(super) async fn named(
+    db: &Database,
+    scope: Scope,
+    args: &Map<String, Value>,
+) -> Result<Vec<(String, String, Vec<Component>)>> {
+    const MOST: i64 = 5;
+    let mut filter = doc! {
+        "_id.tenantId": scope.tenant.to_string(), "_id.organizationId": scope.organization.to_string(),
+        "instanceId": {"$exists": true},
+    };
+    let mut named = false;
+    for (param, field) in [
+        ("serial_number", "_id.serialNumber"),
+        ("instance_id", "instanceId"),
+    ] {
+        if let Some(value) = args.get(param).and_then(Value::as_str) {
+            filter.insert(field, value);
+            named = true;
+        }
+    }
+    if !named {
+        return Ok(Vec::new());
+    }
+    let mut cursor = db
+        .collection::<Instance>(super::SERIAL_NUMBERS)
+        .find(filter)
+        .limit(MOST)
+        .await?;
+    let mut units = Vec::new();
+    while cursor.advance().await? {
+        let unit = cursor.deserialize_current()?;
+        units.push((unit.instance_id, unit.key.sku, unit.components));
+    }
+    Ok(units)
+}
+
 pub(crate) const TOOL: &str = "delivered_instances";
 
 pub(crate) fn spec() -> Spec {

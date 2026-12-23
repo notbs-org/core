@@ -10,7 +10,7 @@ use nabs_owner_http::{
     hyper_transport::{JsonResponseError, check_no_store_json_response},
 };
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 const MASTER_DATA: (&str, &str) = ("master-data:8080", "master-data");
@@ -25,6 +25,8 @@ struct Article {
     #[serde(with = "uuid::serde::hyphenated")]
     organization_id: Uuid,
     sku: String,
+    #[serde(default)]
+    name: String,
     #[serde(default)]
     commercial: Option<Commercial>,
 }
@@ -76,6 +78,49 @@ pub(crate) async fn serial_numbered(
         .try_collect::<Vec<_>>()
         .await?;
     Ok(found.into_iter().flatten().collect())
+}
+
+/// The article number and name of each ID. What Master Data does not say to this caller is left
+/// out: the parts are Inventory's fact, their names only make them readable.
+pub(crate) async fn names(
+    headers: &HeaderMap,
+    scope: Scope,
+    ids: BTreeSet<String>,
+) -> BTreeMap<String, (String, String)> {
+    let (Some(bearer), Ok(peer)) = (
+        headers.get(header::AUTHORIZATION),
+        owner_http::peer(MASTER_DATA.0, MASTER_DATA.1),
+    ) else {
+        return BTreeMap::new();
+    };
+    let scope = OwnerScope {
+        tenant_id: scope.tenant,
+        organization_id: scope.organization,
+    };
+    let peer = &peer;
+    stream::iter(ids)
+        .map(|id| async move {
+            let request = Request {
+                method: Method::Get,
+                path: format!("/v1/articles/{id}"),
+                query: None,
+                body: None,
+            };
+            let reply = peer
+                .send(bearer, scope, request, MAX_RESPONSE_BYTES, &[200])
+                .await;
+            check_no_store_json_response::<Article>(reply, MAX_RESPONSE_BYTES, &[200])
+                .ok()
+                .filter(|article| {
+                    (article.tenant_id, article.organization_id)
+                        == (scope.tenant_id, scope.organization_id)
+                })
+                .map(|article| (id, (article.sku, article.name)))
+        })
+        .buffer_unordered(PARALLEL_LOOKUPS)
+        .filter_map(|found| async move { found })
+        .collect()
+        .await
 }
 
 fn numbered(article: Article, scope: OwnerScope, sku: &str) -> Result<bool, StatusCode> {
