@@ -71,13 +71,24 @@ impl Language {
         }
     }
 
-    /// A quantity as a customer reads it: `16.5 h`, `16,5 Std.`, `1 pauschal`, `3 Stk.`.
+    /// A quantity as a customer reads it: `16.5 h`, `16,5 Std.`, `1 pauschal`, `3 Stk.`, `2,5 kg`.
     pub(super) fn quantity(self, value: &Quantity) -> String {
         let unit = match value.unit.as_str() {
             "H" => self.say("h", "Std."),
             "LS" => self.say("flat rate", "pauschal"),
             "EA" => self.say("EA", "Stk."),
-            other => other,
+            other if self == Self::English => other,
+            "G" => "g",
+            "KG" => "kg",
+            "T" => "t",
+            "MM" => "mm",
+            "CM" => "cm",
+            "M" => "m",
+            "M2" => "m²",
+            "M3" => "m³",
+            "ML" => "ml",
+            "L" => "l",
+            other => value.unit.standard().map_or(other, |unit| unit.name("de")),
         };
         format!("{} {unit}", self.number(value.value.to_string()))
     }
@@ -1434,10 +1445,16 @@ mod tests {
         let german = Language::German;
         assert_eq!(german.amount("1234567.5"), "1.234.567,50");
         assert_eq!(german.date("2027-02-15"), "15.02.2027");
-        assert_eq!(
-            german.quantity(&Quantity::parse("2.5", "H").unwrap()),
-            "2,5 Std."
-        );
+        for (value, unit, german, english) in [
+            ("2.5", "H", "2,5 Std.", "2.5 h"),
+            ("2.5", "KG", "2,5 kg", "2.5 KG"),
+            ("4", "CASE", "4 Karton", "4 CASE"),
+            ("1", "SYN-DRUM", "1 SYN-DRUM", "1 SYN-DRUM"),
+        ] {
+            let quantity = Quantity::parse(value, unit).unwrap();
+            assert_eq!(Language::German.quantity(&quantity), german);
+            assert_eq!(Language::English.quantity(&quantity), english);
+        }
         assert_eq!(amount("0.5"), "0.50");
         assert_eq!(amount("1234567.125"), "1,234,567.125");
         assert_eq!(amount("100"), "100.00");
