@@ -116,7 +116,8 @@ pub(super) fn on_hand_question(lower: &str) -> Option<(Option<&str>, Language)> 
             .iter()
             .find_map(|word| what.strip_prefix(word))
             .unwrap_or(what);
-        // "Welche davon" asks about the last result; a comparison needs more than words.
+        // "Welche davon" asks about the last result; a comparison needs more than words, and
+        // "Bestand von X auf 3 setzen" is a command.
         let clear = !what.split(' ').any(|word| {
             matches!(
                 word,
@@ -139,6 +140,7 @@ pub(super) fn on_hand_question(lower: &str) -> Option<(Option<&str>, Language)> 
                     | "auftrag"
                     | "order"
                     | "noch"
+                    | "setzen"
             )
         });
         clear.then_some((Some(what), *language))

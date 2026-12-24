@@ -921,10 +921,12 @@ const COUNTS: &[(&str, Language)] = &[
     ("wir haben {n} {item} gezählt", Language::German),
     ("setze den bestand von {item} auf {n}", Language::German),
     ("setze bestand von {item} auf {n}", Language::German),
+    ("bestand von {item} auf {n} setzen", Language::German),
     (
         "setze den anfangsbestand von {item} auf {n}",
         Language::German,
     ),
+    ("anfangsbestand von {item} auf {n} setzen", Language::German),
     ("anfangsbestand von {item} ist {n}", Language::German),
 ];
 
