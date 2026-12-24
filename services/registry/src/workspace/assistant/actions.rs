@@ -2177,6 +2177,13 @@ async fn prepare_shipment(run: &mut Run<'_>, number: &str) -> Result<(), StatusC
         }
     }
     let waiting = waiting.join(", ");
+    if body_lines.is_empty() && waiting.is_empty() {
+        run.say(
+            format!("Order {number} has nothing left to ship."),
+            format!("Bei Auftrag {number} ist nichts mehr zu liefern."),
+        );
+        return Ok(());
+    }
     if body_lines.is_empty() {
         run.say(
             format!(
