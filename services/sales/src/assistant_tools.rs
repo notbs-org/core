@@ -150,6 +150,13 @@ fn overdue_orders() -> Spec {
     }
 }
 
+/// An invoice number as people say it: `INV-00000012`, or just `12`.
+fn invoice_number(given: &str) -> String {
+    given
+        .parse::<u32>()
+        .map_or_else(|_| given.to_owned(), |number| format!("INV-{number:08}"))
+}
+
 /// What was paid on one invoice, and what is still open.
 fn invoice_payments() -> Spec {
     Spec {
@@ -163,7 +170,7 @@ fn invoice_payments() -> Spec {
             Param::new(
                 "invoice_number",
                 ParamType::Text,
-                "Invoice number, for example INV-00000012",
+                "Invoice number, for example INV-00000012, or just 12",
             )
             .required()
             .maximum(40),
@@ -749,10 +756,10 @@ async fn run(
         return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }
     if spec.name == PAYMENTS {
-        let number = arguments["invoice_number"].as_str().unwrap_or_default();
+        let number = invoice_number(arguments["invoice_number"].as_str().unwrap_or_default());
         let saved = tokio::time::timeout(
             Duration::from_secs(5),
-            app.orders.invoice_by_number(scope, number),
+            app.orders.invoice_by_number(scope, &number),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -976,6 +983,12 @@ mod tests {
                 spec.name
             );
         }
+    }
+
+    #[test]
+    fn an_invoice_is_found_by_its_bare_number_too() {
+        assert_eq!(invoice_number("12"), "INV-00000012");
+        assert_eq!(invoice_number("INV-00000012"), "INV-00000012");
     }
 
     #[test]
