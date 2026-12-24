@@ -458,7 +458,30 @@ fn between<'a>(text: &'a str, lower: &str, prefix: &str, suffix: &str) -> Option
     .then(|| text.get(prefix.len()..text.len() - suffix.len()))?
 }
 
+/// The open page sends its record along, "Ich arbeite jetzt daran (SO-00000012)". It is what
+/// "daran" means; a sentence that needs no record does not become one about it.
+fn on_page(original: &str) -> Option<String> {
+    let (said, code) = original.strip_suffix(')')?.rsplit_once(" (")?;
+    record(code)?;
+    let mut words: Vec<String> = said.split(' ').map(str::to_owned).collect();
+    for at in 0..words.len() {
+        let word = words[at].to_lowercase();
+        if matches!(word.as_str(), "daran" | "hieran" | "dran") {
+            words[at] = format!("an {code}");
+        } else if matches!(word.as_str(), "this" | "it")
+            && at > 0
+            && words[at - 1].eq_ignore_ascii_case("on")
+        {
+            words[at] = code.to_owned();
+        }
+    }
+    Some(words.join(" "))
+}
+
 pub(super) fn recognize(original: &str, lower: &str) -> Option<(Command, Language)> {
+    if let Some(said) = on_page(original) {
+        return recognize(&said, &said.to_lowercase());
+    }
     let command = |said, language| Some((Command::WorkingTime(said), language));
     if let Some((_, language)) = STOP.iter().find(|(form, _)| *form == lower) {
         return command(Said::new(Action::Stop), *language);
@@ -701,6 +724,8 @@ fn ended(run: &mut Run<'_>, mine: &Mine, before: i64) {
             format!("{was} ends after {}.", long(minutes, Language::English)),
             format!("{was} endet nach {}.", long(minutes, Language::German)),
         );
+    } else if before == 0 {
+        run.say(format!("{was} ends."), format!("{was} endet."));
     }
 }
 
@@ -720,8 +745,8 @@ pub(super) async fn prepare(run: &mut Run<'_>, said: Said) -> Result<(), StatusC
     let store = run.owners.time().ok_or(UNAVAILABLE)?.clone();
     if !store.used(run.scope).await? {
         run.say(
-            "Your company does not record working time. An administrator can switch it on under Administration, Functions.".into(),
-            "Deine Firma erfasst keine Arbeitszeit. Ein Administrator kann das in der Administration unter Funktionen einschalten.".into(),
+            "Your company does not record working time. An administrator can switch it on under Administration, Companies.".into(),
+            "Deine Firma erfasst keine Arbeitszeit. Ein Administrator kann das in der Administration unter Firmen einschalten.".into(),
         );
         return Ok(());
     }
@@ -1042,12 +1067,12 @@ async fn show(run: &mut Run<'_>, mine: &Mine, action: Action) -> Result<(), Stat
         };
         run.say(
             format!(
-                "{english} finished: {} ({}).",
+                "{english} {} finished: {}.",
                 long(all, Language::English),
                 list(Language::English)
             ),
             format!(
-                "{german} abgeschlossen: {} ({}).",
+                "{german} {} abgeschlossen: {}.",
                 long(all, Language::German),
                 list(Language::German)
             ),
@@ -1133,7 +1158,22 @@ mod tests {
             of("Ich arbeite jetzt an der Werkstatt").unwrap().about,
             Some(About::Else("Werkstatt".into()))
         );
+        for text in [
+            "Ich arbeite jetzt daran (SO-00000012)",
+            "I'm working on this (SO-00000012)",
+        ] {
+            let said = of(text).unwrap();
+            assert_eq!((said.action, said.about), (Action::Start, so(12)), "{text}");
+        }
+        let said = of("Ich habe 2 Stunden daran gearbeitet (SO-00000012)").unwrap();
+        assert_eq!((said.about, said.minutes), (so(12), Some(120)));
+        // The open page does not matter here.
+        let said = of("Ich arbeite jetzt an der Werkstatt (SO-00000012)").unwrap();
+        assert_eq!(said.about, Some(About::Else("Werkstatt".into())));
+        let said = of("Das waren nur 50 Minuten (SO-00000012)").unwrap();
+        assert_eq!((said.action, said.of), (Action::Correct, None));
         assert_eq!(of("Pause").unwrap().action, Action::Stop);
+        assert_eq!(of("Feierabend (SO-00000012)").unwrap().action, Action::Stop);
         assert_eq!(of("Ich arbeite an Auftrag 12 was fehlt mir noch"), None);
     }
 
