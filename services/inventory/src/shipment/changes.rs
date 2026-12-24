@@ -53,14 +53,12 @@ pub(crate) async fn indexes(db: &Database) -> Result<(), Error> {
 }
 
 pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
-    router
-        .route(
-            "/v1/inventory/instances/{instance_id}/changes",
-            get(history)
-                .post(record)
-                .layer(DefaultBodyLimit::max(32 * 1024)),
-        )
-        .route("/v1/inventory/instances/{instance_id}/label", get(label))
+    router.route(
+        "/v1/inventory/instances/{instance_id}/changes",
+        get(history)
+            .post(record)
+            .layer(DefaultBodyLimit::max(32 * 1024)),
+    )
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -235,23 +233,6 @@ async fn unit(db: &Database, scope: Scope, id: &str) -> Result<Instance, StatusC
 
 async fn delivered(db: &Database, scope: Scope, id: &str) -> Result<Vec<Component>, StatusCode> {
     Ok(unit(db, scope, id).await?.components)
-}
-
-/// The serial number label of a delivered unit.
-async fn label(
-    State(state): State<Inventory>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
-    let scope = authorize(&state.auth, &headers, READ)?;
-    let unit = tokio::time::timeout(Duration::from_secs(8), unit(&state.db, scope, &id))
-        .await
-        .map_err(|_| UNAVAILABLE)??;
-    let label = unit.label();
-    Ok(nabs_label::response(
-        &format!("{}-label", label.number),
-        nabs_label::small(&[label]),
-    ))
 }
 
 #[derive(Deserialize)]

@@ -91,14 +91,6 @@ impl Instance {
     pub(super) fn names(&self) -> (&str, &str) {
         (&self.key.sku, &self.key.serial_number)
     }
-
-    pub(super) fn label(self) -> nabs_label::Small {
-        let version = self.article_version.map(|version| version.label);
-        nabs_label::Small {
-            number: self.key.serial_number,
-            lines: std::iter::once(self.key.sku).chain(version).collect(),
-        }
-    }
 }
 
 pub(super) struct Delivery<'a> {
