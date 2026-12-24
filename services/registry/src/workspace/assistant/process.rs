@@ -95,6 +95,11 @@ impl Language {
                         | "erstelle"
                         | "bestelle"
                         | "liefere"
+                        | "ich"
+                        | "gestern"
+                        | "heute"
+                        | "stunden"
+                        | "feierabend"
                 )
             });
         if german { Self::German } else { Self::English }

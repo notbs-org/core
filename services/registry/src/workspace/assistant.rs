@@ -41,6 +41,7 @@ mod tagging;
 mod tools;
 mod typed;
 pub(super) mod users;
+mod working_time;
 
 use super::{
     intent::{Catalog, Clarification},

@@ -148,6 +148,9 @@
     {"id": "registry.workspace-model.policy.write", "area": "administration", "label": "Change the assistant's model settings", "de": "Modelleinstellungen des Assistenten ändern"},
     {"id": "documents.search.admin", "area": "administration", "label": "View the document search status", "de": "Status der Dokumentensuche ansehen"},
     {"id": "registry.mcp.manage", "area": "administration", "label": "Decide what people's own AI programs (MCP) may do", "de": "Festlegen, was eigene KI-Programme (MCP) dürfen"},
+    {"id": "registry.functions.manage", "area": "administration", "label": "Choose which functions the company uses", "de": "Festlegen, welche Funktionen die Firma nutzt"},
+    {"id": "registry.working-time.record", "area": "production", "label": "Record one's own working time", "de": "Eigene Arbeitszeit erfassen"},
+    {"id": "registry.working-time.read", "area": "production", "label": "View everybody's working time", "de": "Arbeitszeiten aller ansehen"},
     {"id": "registry.observer.discover", "area": "administration", "label": "View the change observer", "de": "Änderungsbeobachter ansehen"},
     {"id": "registry.observer.manage", "area": "administration", "label": "Switch the change observer on and off", "de": "Änderungsbeobachter ein- und ausschalten"},
     {"id": "platform.health.read", "area": "administration", "label": "View system health", "de": "Systemzustand ansehen"},
@@ -162,6 +165,7 @@
   "roles": [
     {"id": "administrator", "name": "Administrator", "de": "Administrator", "permissions": "all"},
     {"id": "sales", "name": "Sales", "de": "Vertrieb", "permissions": [
+      "registry.working-time.record",
       "sales.quotation.read", "sales.quotation.draft.write", "sales.quotation.issue",
       "sales.quotation.record-decision", "sales.quotation.convert", "sales.order.read",
       "sales.order.draft.create", "sales.order.confirm", "sales.order.change", "sales.order.cancel",
@@ -182,6 +186,7 @@
       "procurement.purchase-order.read"
     ]},
     {"id": "calculation", "name": "Calculation", "de": "Kalkulation", "permissions": [
+      "registry.working-time.record",
       "sales.calculation.read", "sales.calculation.write",
       "sales.quotation.read", "sales.quotation.draft.write",
       "master-data.article.read", "master-data.article-image.read", "master-data.classification.read",
@@ -191,6 +196,7 @@
       "documents.directory.read", "documents.document.read", "documents.version.read"
     ]},
     {"id": "purchasing", "name": "Purchasing", "de": "Einkauf", "permissions": [
+      "registry.working-time.record",
       "procurement.manual-draft.read",
       "procurement.manual-draft.write", "procurement.supplier-quote-draft.read", "procurement.supplier-quote-draft.write",
       "procurement.purchase-order.read", "procurement.purchase-order.draft.write", "procurement.purchase-order.issue",
@@ -213,6 +219,7 @@
       "manufacturing.assembly-order.read"
     ]},
     {"id": "warehouse", "name": "Warehouse", "de": "Lager", "permissions": [
+      "registry.working-time.record",
       "inventory.warehouse.read", "inventory.warehouse-stock.read", "inventory.warehouse-stock.directory.read",
       "inventory.warehouse-stock.journal.read", "inventory.warehouse-stock.place", "inventory.warehouse-stock.transfer",
       "inventory.warehouse-stock.reverse", "inventory.warehouse-stock.settle", "inventory.warehouse-stock.reserve",

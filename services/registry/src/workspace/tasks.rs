@@ -52,7 +52,7 @@ fn now() -> Result<Now, StatusCode> {
     })
 }
 
-fn bearer(headers: &HeaderMap) -> Result<HeaderValue, StatusCode> {
+pub(super) fn bearer(headers: &HeaderMap) -> Result<HeaderValue, StatusCode> {
     let mut bearer = headers
         .get(header::AUTHORIZATION)
         .ok_or(StatusCode::UNAUTHORIZED)?

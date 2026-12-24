@@ -384,7 +384,7 @@ class History:
         self.manufacturing = clients.get("manufacturing")
         self.master, self.sales = clients["master"], clients["sales"]
         self.inventory, self.procurement = clients["inventory"], clients["procurement"]
-        self.documents = clients.get("documents")
+        self.documents, self.registry = clients.get("documents"), clients.get("registry")
         self.data, self.ids = data, partner_ids
         self.articles = {a["sku"]: a for a in data["articles"]}
         self.today = today or datetime.now(timezone.utc).date()

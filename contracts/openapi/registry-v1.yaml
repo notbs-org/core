@@ -33,6 +33,11 @@ tags:
     closes the item. With one active person in an area (or when Registry does not manage users) everything open
     there is simply "mine": no take-over, no absence handling. Absent people''s take-overs count as open in the
     area again.'
+- name: Working time
+  description: What people work on and for how long, to know what an order cost. One thing runs at a time; starting the
+    next one ends it. Everybody records and corrects their own.
+- name: Functions
+  description: Optional functions a company switches on. What is off does not appear in the Workspace.
 - name: AI programs (MCP)
   description: People's own AI programs read with their rights over the Model Context Protocol. Off by default per company.
 - name: Inbox
@@ -902,6 +907,216 @@ paths:
           description: Take-overs unavailable
       tags:
       - Tasks
+  /v1/workspace/working-time:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listWorkingTime
+      description: >-
+        What runs now and the person's own entries of some days, the newest first; without from and to the last seven days. Requires registry.working-time.record, and registry.working-time.read to see those of others. 409 while the company does not record working time.
+      parameters:
+      - in: query
+        name: from
+        description: The first day
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        description: The last day, at most 366 days later
+        schema: {type: string, format: date}
+      - in: query
+        name: person
+        description: "`all` or a person's ID instead of one's own entries"
+        schema: {type: string}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeList'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
+    post:
+      operationId: addWorkingTime
+      description: >-
+        Time already spent. The same id again changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkingTimeAddition'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeLeft'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
+  /v1/workspace/working-time:start:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: startWorkingTime
+      description: >-
+        The person works on this from now on, until they start something else or stop. What ran before ends and is returned as entry; under half a minute it was a slip and leaves nothing, after twelve hours its duration stays open.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkingTimeStart'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeLeft'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
+  /v1/workspace/working-time:stop:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: stopWorkingTime
+      description: >-
+        A break or the end of the day. Nothing running is fine too.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeLeft'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
+  /v1/workspace/working-time/{id}/correct:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: correctWorkingTime
+      description: >-
+        Change one's own entry; only the fields given change. 0 minutes remove it. For the work running now, minutes say how long it has been going on so far.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkingTimeCorrection'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeLeft'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
+  /v1/workspace/working-time/records/{kind}/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - in: path
+      name: kind
+      required: true
+      schema:
+        enum: [sales_order, assembly_order, service_case]
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: workingTimeOnRecord
+      description: >-
+        The hours on a record; a Sales order includes those of its assembly orders. Requires the right to read the record. People are named only with registry.working-time.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeOnRecord'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
   /v1/workspace/absence:
     parameters:
     - $ref: '#/components/parameters/Tenant'
@@ -1755,6 +1970,58 @@ paths:
           $ref: '#/components/responses/Problem'
       tags:
       - Users, roles and API accesses
+  /v1/registry/functions:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: readFunctions
+      description: >-
+        Which optional functions the company uses. Any member; everything is off until switched on.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Functions'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Functions
+    put:
+      operationId: changeFunctions
+      description: >-
+        Switch optional functions on or off. Nothing recorded is deleted. Requires registry.functions.manage. 409 when somebody changed them meanwhile.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FunctionsChange'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Functions'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Functions
   /v1/registry/sign-in-text:
     get:
       operationId: readSignInText
@@ -2907,6 +3174,7 @@ components:
           - record_tagging
           - company_profile
           - service_case
+          - working_time
         status:
           enum:
           - pending
@@ -3044,6 +3312,253 @@ components:
           shared:
             type: boolean
             description: More than one active person works this area; the item can be taken over.
+    Functions:
+      type: object
+      additionalProperties: false
+      required: [revision, working_time, bank_statement]
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          description: 0 until somebody switched something.
+        working_time:
+          type: boolean
+          description: People record working time on orders, assembly orders and service cases.
+        bank_statement:
+          type: boolean
+          description: Payments are taken from the bank's statement file.
+    FunctionsChange:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, working_time, bank_statement]
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 0
+        working_time:
+          type: boolean
+        bank_statement:
+          type: boolean
+    WorkingTimeOn:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      description: A record by its id or number, or `other` with a label in one's own words.
+      properties:
+        kind:
+          enum: [sales_order, assembly_order, service_case, other]
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+          maxLength: 32
+          description: The record's number, when its id is not known.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 200
+    WorkingTimeSubject:
+      type: object
+      additionalProperties: false
+      required: [kind, label]
+      properties:
+        kind:
+          enum: [sales_order, assembly_order, service_case, other]
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+        label:
+          type: string
+          description: The customer, article or problem of the record, or the person's own words.
+        order:
+          type: object
+          description: The Sales order an assembly order builds for.
+          additionalProperties: false
+          required: [id, number]
+          properties:
+            id:
+              type: string
+              format: uuid
+            number:
+              type: string
+    WorkingTimeRunning:
+      type: object
+      additionalProperties: false
+      required: [id, subject, day, started_at, minutes, note]
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject:
+          $ref: '#/components/schemas/WorkingTimeSubject'
+        day:
+          type: string
+          format: date
+        started_at:
+          type: string
+          format: date-time
+        minutes:
+          type: integer
+          minimum: 0
+          description: How long it has been going on.
+        note:
+          type: [string, 'null']
+    WorkingTimeEntry:
+      type: object
+      additionalProperties: false
+      required: [id, subject, day, minutes, started_at, ended_at, note]
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject:
+          $ref: '#/components/schemas/WorkingTimeSubject'
+        day:
+          type: string
+          format: date
+        minutes:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1440
+          description: Null while nobody said how long forgotten work really took.
+        started_at:
+          type: [string, 'null']
+          format: date-time
+        ended_at:
+          type: [string, 'null']
+          format: date-time
+        note:
+          type: [string, 'null']
+        person:
+          type: object
+          description: Only when others' entries were asked for.
+          required: [id, name]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: [string, 'null']
+    WorkingTimeList:
+      type: object
+      additionalProperties: false
+      required: [running, items, minutes, truncated]
+      properties:
+        running:
+          oneOf:
+          - $ref: '#/components/schemas/WorkingTimeRunning'
+          - type: 'null'
+        items:
+          type: array
+          maxItems: 2000
+          items:
+            $ref: '#/components/schemas/WorkingTimeEntry'
+        minutes:
+          type: integer
+          description: The sum of items.
+        truncated:
+          type: boolean
+    WorkingTimeLeft:
+      type: object
+      additionalProperties: false
+      required: [running, entry]
+      properties:
+        running:
+          oneOf:
+          - $ref: '#/components/schemas/WorkingTimeRunning'
+          - type: 'null'
+        entry:
+          description: The entry that ended, was added or was changed.
+          oneOf:
+          - $ref: '#/components/schemas/WorkingTimeEntry'
+          - type: 'null'
+    WorkingTimeStart:
+      type: object
+      additionalProperties: false
+      required: [id, subject]
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject:
+          $ref: '#/components/schemas/WorkingTimeOn'
+        minutes:
+          type: integer
+          minimum: 0
+          maximum: 1439
+          description: Already working on it for so long; what ran before ends then.
+        day:
+          type: string
+          format: date
+          description: The person's own day; today (UTC) without it.
+        note:
+          type: string
+          maxLength: 200
+    WorkingTimeAddition:
+      type: object
+      additionalProperties: false
+      required: [id, subject, minutes]
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject:
+          $ref: '#/components/schemas/WorkingTimeOn'
+        minutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        day:
+          type: string
+          format: date
+        note:
+          type: string
+          maxLength: 200
+    WorkingTimeCorrection:
+      type: object
+      additionalProperties: false
+      properties:
+        subject:
+          $ref: '#/components/schemas/WorkingTimeOn'
+        minutes:
+          type: integer
+          minimum: 0
+          maximum: 1440
+        day:
+          type: string
+          format: date
+        note:
+          type: string
+          maxLength: 200
+          description: Empty removes it.
+    WorkingTimeOnRecord:
+      type: object
+      additionalProperties: false
+      required: [minutes, own_minutes, running]
+      properties:
+        minutes:
+          type: integer
+        own_minutes:
+          type: integer
+        running:
+          type: integer
+          description: How many people work on it right now.
+        people:
+          type: array
+          items:
+            type: object
+            required: [id, name, minutes]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: [string, 'null']
+              minutes:
+                type: integer
     Absence:
       type: object
       required:

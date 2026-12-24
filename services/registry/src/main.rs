@@ -2,6 +2,7 @@
 //! workspace assistant, and the users and roles of each company.
 mod access;
 mod bundle;
+mod functions;
 mod lifecycle;
 mod notifications;
 mod preferences;
@@ -331,7 +332,13 @@ async fn main() -> io::Result<()> {
     {
         tracing::warn!(%error, "Waiting assistant proposals could not be read back");
     }
+    if let Some(notices) = &notices
+        && let Err(error) = notices.index_working_time().await
+    {
+        tracing::warn!(%error, "Working time is not indexed");
+    }
     let preferences = preferences::routes(registry.auth.clone(), &database);
+    let functions = functions::routes(registry.auth.clone(), &database);
     let ready = database.clone();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let port = listener.local_addr()?.port();
@@ -370,6 +377,7 @@ async fn main() -> io::Result<()> {
             .with_state(registry)
             .merge(workspace)
             .merge(preferences)
+            .merge(functions)
             .merge(notifications)
             .merge(access::routes(access))
             .layer(middleware::map_response(response_headers))

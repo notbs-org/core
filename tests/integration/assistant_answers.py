@@ -12,6 +12,7 @@ import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -55,6 +56,8 @@ def owner_facts(path, query):
             "fulfillment": {"status": "not_shipped", "shipments": [], "lines": [
                 {"line_id": LINE_ID, "ordered": each(3), "shipped": each(0), "open": each(3)}]},
         }}], "next_after": None}
+    if path == f"/v1/sales/orders/{ORDER_ID}":
+        return 200, {"id": ORDER_ID, "order_number": "SO-00000042", "customer": {"name": "Synthetic Bakery"}}
     if path == f"/v1/sales/stage/sales-order/{ORDER_ID}":
         return 200, {"item": {
             "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
@@ -396,6 +399,66 @@ def verify_actions(port, writes):
     assert answer["missing_permissions"] == ["inventory.shipment.write", "inventory.reservation.read"], answer
 
 
+FUNCTIONS = "/v1/registry/functions"
+TIME = "/v1/workspace/working-time"
+
+
+def verify_working_time(port, writes):
+    """Off until switched on; then one thing at a time, said, confirmed and corrected."""
+    before = len(writes)
+    assert call(port, (200,), FUNCTIONS, subject="synthetic-editor")[1] == {
+        "revision": 0, "working_time": False, "bank_statement": False}
+    assert "Administrator" in ask(port, "Ich arbeite jetzt an SO-42")["answer"]
+    proposal_call(port, "GET", TIME, (409,))
+    switch = {"expected_revision": 0, "working_time": True, "bank_statement": False}
+    proposal_call(port, "PUT", FUNCTIONS, (403,), body=switch, subject="synthetic-editor")
+    assert proposal_call(port, "PUT", FUNCTIONS, (200,), body=switch)["revision"] == 1
+    proposal_call(port, "PUT", FUNCTIONS, (409,), body=switch)
+    proposal_call(port, "GET", TIME, (403,), subject="synthetic-editor")
+
+    def said(question):
+        proposal = ask(port, question)["proposal"]
+        assert proposal["command"] == "working_time", proposal
+        return proposal["summary"], proposal_call(port, "POST", proposal["confirm"], (200, 201))["result"]["body"]
+
+    summary, left = said("Ich arbeite seit 2 Stunden an SO-42")
+    assert summary == "Du arbeitest seit 2 Std. an SO-00000042 (Synthetic Bakery).", summary
+    assert left["running"]["subject"]["id"] == ORDER_ID and left["running"]["minutes"] == 120, left
+    assert left["entry"] is None, left
+    # The next thing ends it; a repeated start changes nothing.
+    summary, left = said("Ich arbeite jetzt an der Werkstatt")
+    assert summary == "Ab jetzt arbeitest du an Werkstatt. SO-00000042 (Synthetic Bakery) endet nach 2 Std.", summary
+    assert left["entry"]["minutes"] == 120 and left["running"]["subject"]["label"] == "Werkstatt", left
+    again = {"id": left["running"]["id"], "subject": {"kind": "other", "label": "Werkstatt"}}
+    assert proposal_call(port, "POST", f"{TIME}:start", (200,), body=again)["entry"] is None
+    summary, left = said("Das waren nur 90 Minuten")
+    assert "auf 1 Std. 30 Min. ändern" in summary and left["entry"]["minutes"] == 90, (summary, left)
+    summary, left = said("gestern 3 Stunden an Auftrag 42")
+    assert left["entry"]["minutes"] == 180, left
+    # A start by mistake leaves nothing behind.
+    _, left = said("Feierabend")
+    assert left == {"running": None, "entry": None}, left
+    assert "4 Std. 30 Min." in ask(port, "Wie viele Stunden sind auf SO-42?")["answer"]
+    on_order = proposal_call(port, "GET", f"{TIME}/records/sales_order/{ORDER_ID}", (200,))
+    assert on_order["minutes"] == on_order["own_minutes"] == 270 and "people" not in on_order, on_order
+    proposal_call(port, "GET", f"{TIME}?person=all", (403,))
+    others = proposal_call(port, "GET", f"{TIME}?person=all", (200,), subject="synthetic-reader")
+    assert [item["person"]["id"] for item in others["items"]] == [identity.ACTOR] * 2, others
+    # A record can be named by its number, too.
+    by_number = {"id": str(uuid.uuid4()), "minutes": 30, "subject": {"kind": "sales_order", "number": "SO-00000042"}}
+    left = proposal_call(port, "POST", TIME, (201,), body=by_number)
+    assert left["entry"]["subject"]["id"] == ORDER_ID, left
+    proposal_call(port, "POST", f"{TIME}/{by_number['id']}/correct", (200,), body={"minutes": 0})
+    # Only one's own entries can be corrected; 0 minutes remove one.
+    entry = f"{TIME}/{others['items'][0]['id']}/correct"
+    proposal_call(port, "POST", entry, (404,), body={"minutes": 5}, subject="synthetic-reader")
+    proposal_call(port, "POST", entry, (422,), body={"minutes": 5000})
+    proposal_call(port, "POST", entry, (200,), body={"minutes": 0})
+    assert len(proposal_call(port, "GET", TIME, (200,))["items"]) == 1
+    # Nothing of it went to another owner.
+    assert len(writes) == before
+
+
 def verify_model(port, prompts, seen):
     answer = ask(port, FREE_QUESTION, allow_model=True)
     assert answer["source"] == "model" and answer["grounding"] == "verified", answer
@@ -419,8 +482,10 @@ def exercise(mongo_uri, directory):
         return [{"tenant_id": identity.TENANT, "organization_id": identity.ORGANIZATION,
                  "permissions": list(permissions)}]
 
-    policy["principals"]["synthetic-writer"]["grants"] = grant(*PROCESS, *ACTIONS)
-    policy["principals"]["synthetic-reader"]["grants"] = grant(*PROCESS, *ACTIONS)
+    policy["principals"]["synthetic-writer"]["grants"] = grant(
+        *PROCESS, *ACTIONS, "registry.functions.manage", "registry.working-time.record")
+    policy["principals"]["synthetic-reader"]["grants"] = grant(
+        *PROCESS, *ACTIONS, "registry.working-time.record", "registry.working-time.read")
     policy["principals"]["synthetic-editor"]["grants"] = grant("sales.order.read")
     policy_path.write_text(json.dumps(policy))
     config_file = directory / "workspace.json"
@@ -434,6 +499,7 @@ def exercise(mongo_uri, directory):
             verify_exact(port, seen)
             verify_permissions(port, seen)
             verify_actions(port, writes)
+            verify_working_time(port, writes)
             verify_partner_file(port, seen)
             assert ask(port, FREE_QUESTION, allow_model=True)["reason"] == "model_disabled"
         config["model"] = {
@@ -457,5 +523,5 @@ if __name__ == "__main__":
         TemporaryDirectory(prefix="assistant-answers-") as directory,
     ):
         exercise(uris["registry"], Path(directory))
-    print("Assistant answers and actions: exact lookups without a model, model phrasing, sources, "
+    print("Assistant answers and actions: exact lookups without a model, model phrasing, sources, working time, "
           "permissions, and commands written only on confirmation passed")
