@@ -7,7 +7,7 @@
 //! waiting for its last part. Asking reserves and orders nothing.
 use super::{
     actions::{Kind, Prepared, Shape, order_entry, quotation_number, without_pieces},
-    process::{Article, Language, Run, chosen, de_date, de_day, part, quantity, text},
+    process::{Article, Language, Run, chosen, days, de_date, de_day, part, quantity, text},
     tools::{Outcome, Tool},
 };
 use crate::workspace::intent;
@@ -179,7 +179,7 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
         }
         // In an open assembly order, or one the company still has to start.
         kind @ ("assembly" | "build") => {
-            let days = row["lead_time_days"].as_u64()?;
+            let (days, tage) = days(row["lead_time_days"].as_u64()?);
             let parts = text(&row["parts_date"])?;
             let parts_de = de_date(parts);
             let latest = &row["latest_part"];
@@ -205,11 +205,9 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             if kind == "build" {
                 return Some((
                     format!(
-                        "{amount} to build ourselves by {date}: {sku} {english}, plus {days} days of assembly"
+                        "{amount} to build ourselves by {date}: {sku} {english}, plus {days} of assembly"
                     ),
-                    format!(
-                        "{amount} selbst bauen bis {de}: {sku} {german}, plus {days} Tage Montage"
-                    ),
+                    format!("{amount} selbst bauen bis {de}: {sku} {german}, plus {tage} Montage"),
                 ));
             }
             let name = text(&row["assembly_order_id"]).and_then(|id| names.get(id));
@@ -217,22 +215,22 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             let order_de = name.map_or("einem Montageauftrag", String::as_str);
             (
                 format!(
-                    "{amount} assembled in {order} by {date}: {sku} {english}, plus {days} days of assembly"
+                    "{amount} assembled in {order} by {date}: {sku} {english}, plus {days} of assembly"
                 ),
                 format!(
-                    "{amount} montiert in {order_de} bis {de}: {sku} {german}, plus {days} Tage Montage"
+                    "{amount} montiert in {order_de} bis {de}: {sku} {german}, plus {tage} Montage"
                 ),
             )
         }
         "new_purchase" => {
             let supplier = text(&row["supplier"]["name"]).unwrap_or("?");
-            let days = row["lead_time_days"].as_u64()?;
+            let (days, tage) = days(row["lead_time_days"].as_u64()?);
             (
                 format!(
-                    "{amount} to buy from {supplier}, not ordered yet ({days} days lead time, there on {date} if ordered today)"
+                    "{amount} to buy from {supplier}, not ordered yet ({days} lead time, there on {date} if ordered today)"
                 ),
                 format!(
-                    "{amount} zukaufen bei {supplier}, noch nicht bestellt ({days} Tage Lieferzeit, bei Bestellung heute da am {de})"
+                    "{amount} zukaufen bei {supplier}, noch nicht bestellt ({tage} Lieferzeit, bei Bestellung heute da am {de})"
                 ),
             )
         }
@@ -839,15 +837,11 @@ pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), St
     match (earliest, agreed) {
         (Some(date), Some(agreed)) if date > agreed => {
             let late = super::conversation::days(agreed, date).unwrap_or(1);
-            let (days, tage) = if late == 1 {
-                ("day", "Tag")
-            } else {
-                ("days", "Tage")
-            };
+            let (days, tage) = days(late.unsigned_abs());
             run.say(
-                format!("The agreed date {agreed} of {number} cannot be kept: {date} is the earliest{if_ordered}, {late} {days} later."),
+                format!("The agreed date {agreed} of {number} cannot be kept: {date} is the earliest{if_ordered}, {days} later."),
                 format!(
-                    "Der zugesagte Termin {} für {number} ist nicht zu halten: frühestens {}{wenn_bestellt}, {late} {tage} später.",
+                    "Der zugesagte Termin {} für {number} ist nicht zu halten: frühestens {}{wenn_bestellt}, {tage} später.",
                     de_date(agreed),
                     de_date(date)
                 ),

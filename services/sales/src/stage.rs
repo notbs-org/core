@@ -223,10 +223,10 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
         if let Some((sku, missing)) = supply.missing_parts.first() {
             let missing = missing.to_string();
             let others = (supply.missing_parts.len() - 1).to_string();
-            let more = if others == "0" {
-                String::new()
-            } else {
-                format!(" ({others} more parts missing)")
+            let more = match others.as_str() {
+                "0" => String::new(),
+                "1" => " (1 more part missing)".to_owned(),
+                _ => format!(" ({others} more parts missing)"),
             };
             // The step names what is possible: assemble the line, set the article's supplier,
             // leave it to purchasing or order it from the purchase proposal.
@@ -538,7 +538,10 @@ fn stage_of(
             card.reason(reason(
                 health,
                 "sales-order.reason.missing-parts",
-                format!("{missing} parts are neither in stock nor ordered"),
+                match supply.missing {
+                    1 => "1 part is neither in stock nor ordered".to_owned(),
+                    _ => format!("{missing} parts are neither in stock nor ordered"),
+                },
                 &[("parts", &missing)],
             ));
             starts.push((health, confirmed.clone()));
@@ -560,11 +563,16 @@ fn stage_of(
                 Some(was_due) => ("has been overdue since", "was_due", was_due),
                 None => ("arrives on", "supply_date", &built.parts_date),
             };
+            let days = if built.lead_time_days == "1" {
+                "day"
+            } else {
+                "days"
+            };
             let mut found = reason(
                 Health::AtRisk,
                 "sales-order.reason.assembly-after-due",
                 format!(
-                    "Assembly order {number} is ready on {} after the delivery date {due}: {} {arrives} {date} ({basis} on {order}), plus {} days of assembly",
+                    "Assembly order {number} is ready on {} after the delivery date {due}: {} {arrives} {date} ({basis} on {order}), plus {} {days} of assembly",
                     built.ready, built.part, built.lead_time_days
                 ),
                 &[
@@ -1397,6 +1405,10 @@ mod tests {
                 "sales-order.reason.missing-parts",
                 "sales-order.reason.supply-after-due"
             ]
+        );
+        assert_eq!(
+            card.reasons[0].title.text,
+            "1 part is neither in stock nor ordered"
         );
         assert_eq!(
             card.reasons[1].record.as_ref().unwrap().number.as_deref(),

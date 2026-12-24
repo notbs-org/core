@@ -854,6 +854,14 @@ pub(super) fn one_period(mut sentence: String) -> String {
     sentence
 }
 
+/// `1 day` or `5 days`, in English and German.
+pub(super) fn days(count: u64) -> (String, String) {
+    match count {
+        1 => ("1 day".to_owned(), "1 Tag".to_owned()),
+        _ => (format!("{count} days"), format!("{count} Tage")),
+    }
+}
+
 pub(super) fn de_date(text: &str) -> String {
     let day = text.get(..10).unwrap_or(text);
     match day.as_bytes() {
@@ -2220,5 +2228,11 @@ mod tests {
         assert_eq!(sum([&json!(3)]), None);
         let (three, half) = (quantity(&three).unwrap(), quantity(&half).unwrap());
         assert_eq!(minus(&three, &half).unwrap().to_string(), "2.5 EA");
+    }
+
+    #[test]
+    fn one_day_is_not_one_days() {
+        assert_eq!(days(1), ("1 day".to_owned(), "1 Tag".to_owned()));
+        assert_eq!(days(0), ("0 days".to_owned(), "0 Tage".to_owned()));
     }
 }

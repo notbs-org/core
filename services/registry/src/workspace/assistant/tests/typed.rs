@@ -339,6 +339,11 @@ async fn owners() -> Mock {
                 json!({"used": each("5"), "capacity": each("10")}),
                 json!({"status": "No capacity set"}),
             ],
+            // Two revisions of one machine.
+            "bom_where_used" if arguments["sku"] == "NM-FRAME" => vec![
+                article("NM-1000", "Machine NM", "1500.00"),
+                article("NM-1000", "Machine NM", "1500.00"),
+            ],
             "bom_where_used" => vec![
                 article("NM-1000", "Machine NM", "1500.00"),
                 article("NM-2000", "Machine NM2", "1200.00"),
@@ -584,6 +589,12 @@ async fn the_done_when_questions_are_answered_and_followed_up_without_a_model() 
         json!({"sku": "NM2-AUT-00003"})
     );
 
+    let revisions = ask(&gateway, "Wo wird NM-FRAME verwendet?", None).await;
+    assert_eq!(
+        revisions["answer"], "1 Artikel enthält NM-FRAME: NM-1000 Machine NM.",
+        "{revisions}"
+    );
+
     let cheapest = ask(&gateway, "welcher ist der billigste?", Some(SESSION)).await;
     assert_eq!(
         cheapest["answer"], "Am günstigsten ist NM-2000 Machine NM2 mit 1.200,00 €/EA.",
@@ -798,7 +809,7 @@ async fn open_items() -> Mock {
             SALES_OPEN,
             200,
             json!({"items": [open_item(INVOICE_ID, "INV-00000012", "Synthetic Customer",
-                                       "2026-11-30", 19, "overdue")]}),
+                                       "2026-11-30", 1, "overdue")]}),
         ),
         (
             SUPPLIER_OPEN,
@@ -833,7 +844,7 @@ async fn what_is_overdue_reads_both_sides_the_caller_may_read() {
     assert_eq!(
         answer["answer"],
         "Overdue customer invoices: 1. INV-00000012 (Synthetic Customer, EUR 595.00, due \
-         2026-11-30, 19 days overdue). Supplier invoices overdue or due within 7 days: 1. R-77 \
+         2026-11-30, 1 day overdue). Supplier invoices overdue or due within 7 days: 1. R-77 \
          (Synthetic Supplier, EUR 595.00, due 2026-12-01)."
     );
     assert_eq!(

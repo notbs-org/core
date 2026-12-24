@@ -8,7 +8,7 @@
 use super::{
     Answer, Grounding, Step, Usage, amount, difference, export, invoices, latest, packages,
     partner,
-    process::{Language, de_date, one_period},
+    process::{Language, days, de_date, one_period},
     records, stage, stock,
     tools::{self, Outcome, compact},
     typed::{self, Offered},
@@ -1480,16 +1480,17 @@ pub(in crate::workspace) async fn answer(
                     format!("Keine freigegebene Stückliste enthält {sku}."),
                 )
             } else {
+                let count = articles(&table).len();
+                let (contain, enthalten) = if count == 1 {
+                    ("article contains", "enthält")
+                } else {
+                    ("articles contain", "enthalten")
+                };
                 pick(
                     english,
+                    format!("{count} {contain} {sku}: {}.", list(&table, english)),
                     format!(
-                        "{} articles contain {sku}: {}.",
-                        table.rows.len(),
-                        list(&table, english)
-                    ),
-                    format!(
-                        "{} Artikel enthalten {sku}: {}.",
-                        table.rows.len(),
+                        "{count} Artikel {enthalten} {sku}: {}.",
                         list(&table, english)
                     ),
                 )
@@ -2106,6 +2107,16 @@ fn text_of(row: &Map<String, Value>, key: &str) -> String {
     }
 }
 
+fn days_overdue(row: &Map<String, Value>, english: bool) -> String {
+    match row.get("days_overdue").and_then(Value::as_u64) {
+        Some(count) => {
+            let (en, de) = days(count);
+            pick(english, en, de)
+        }
+        None => "?".to_owned(),
+    }
+}
+
 /// The count and the most overdue orders.
 fn overdue_orders_text(table: &Table, english: bool) -> String {
     bounded_summary(
@@ -2121,12 +2132,13 @@ fn overdue_orders_text(table: &Table, english: bool) -> String {
                 (_, true) => "not shipped",
                 (_, false) => "nicht geliefert",
             };
-            let (date, days) = (text_of(row, "delivery_date"), text_of(row, "days_overdue"));
+            let date = text_of(row, "delivery_date");
+            let late = days_overdue(row, english);
             let details = pick(
                 english,
-                format!("due {date}, {days} days late, {shipping}"),
+                format!("due {date}, {late} late, {shipping}"),
                 format!(
-                    "Liefertermin {}, {days} Tage überfällig, {shipping}",
+                    "Liefertermin {}, {late} überfällig, {shipping}",
                     de_date(&date)
                 ),
             );
@@ -2255,13 +2267,13 @@ fn overdue_items_text(table: &Table, english: bool) -> String {
                 let due = text_of(row, "due_date");
                 let state = match (row.get("status").and_then(Value::as_str), english) {
                     (Some("overdue"), true) => {
-                        format!("due {due}, {} days overdue", text_of(row, "days_overdue"))
+                        format!("due {due}, {} overdue", days_overdue(row, english))
                     }
                     (Some("overdue"), false) => {
                         format!(
-                            "fällig am {}, {} Tage überfällig",
+                            "fällig am {}, {} überfällig",
                             de_date(&due),
-                            text_of(row, "days_overdue")
+                            days_overdue(row, english)
                         )
                     }
                     (_, true) => format!("due {due}"),
@@ -2632,11 +2644,23 @@ fn label(row: &Map<String, Value>) -> String {
     }
 }
 
-/// The first rows by label, and how many more there are.
+/// The rows by label, an article with several revisions once.
+fn articles(table: &Table) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for item in table.rows.iter().map(label) {
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    items
+}
+
+/// The first articles, and how many more there are.
 fn list(table: &Table, english: bool) -> String {
     const SHOWN: usize = 10;
-    let mut items: Vec<String> = table.rows.iter().take(SHOWN).map(label).collect();
-    let more = table.rows.len().saturating_sub(SHOWN);
+    let mut items = articles(table);
+    let more = items.len().saturating_sub(SHOWN);
+    items.truncate(SHOWN);
     if more > 0 {
         items.push(pick(
             english,
@@ -2773,17 +2797,17 @@ fn prices(row: &Map<String, Value>, sees_purchase_prices: bool, english: bool) -
         ),
     };
     let number = row.get("supplier_article_number").and_then(Value::as_str);
-    let days = row.get("lead_time_days").and_then(Value::as_u64);
-    match (number, days) {
-        (Some(number), Some(days)) => text.push_str(&pick(
+    let lead_time = row.get("lead_time_days").and_then(Value::as_u64).map(days);
+    match (number, lead_time) {
+        (Some(number), Some((days, tage))) => text.push_str(&pick(
             english,
-            format!(" (supplier article number {number}, lead time {days} days)"),
-            format!(" (Lieferantenartikelnummer {number}, Lieferzeit {days} Tage)"),
+            format!(" (supplier article number {number}, lead time {days})"),
+            format!(" (Lieferantenartikelnummer {number}, Lieferzeit {tage})"),
         )),
-        (None, Some(days)) => text.push_str(&pick(
+        (None, Some((days, tage))) => text.push_str(&pick(
             english,
-            format!(" (lead time {days} days)"),
-            format!(" (Lieferzeit {days} Tage)"),
+            format!(" (lead time {days})"),
+            format!(" (Lieferzeit {tage})"),
         )),
         _ => {}
     }
