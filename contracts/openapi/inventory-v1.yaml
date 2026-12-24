@@ -643,7 +643,7 @@ paths:
       operationId: listWarehouseStockCounts
       description: >
         Requires inventory.warehouse-stock.count.read. Counts are scoped to this warehouse
-        and ordered by ascending count UUID. Optionally select one exact position by passing
+        and listed newest first. Optionally select one exact position by passing
         location_id and sku together, with revision omitted for an unrevisioned item.
       parameters:
         - { in: query, name: location_id, schema: { $ref: '#/components/schemas/CanonicalId' } }

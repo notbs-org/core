@@ -288,7 +288,8 @@ def exercise_list(port, root, main):
     path = root + "/stock-counts"
     all_rows = request(port, path, 200)[1]["rows"]
     assert len(all_rows) == 9
-    assert [row["count_id"] for row in all_rows] == sorted(row["count_id"] for row in all_rows)
+    recorded = [(row["recorded_at"], row["count_id"]) for row in all_rows]
+    assert recorded == sorted(recorded, reverse=True)
     filtered = path + f"?sku=COUNT-1&revision=A&location_id={main['location_id']}&limit=1"
     first = request(port, filtered, 200)[1]
     assert first["next_after"] == first["rows"][0]["count_id"]

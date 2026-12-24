@@ -991,3 +991,57 @@ async fn a_large_shop_sees_every_article_on_its_shelves() {
     let shown: usize = shelves.iter().map(|shelf| shelf.articles.len()).sum();
     assert_eq!(shown, 2001);
 }
+
+#[tokio::test]
+#[ignore = "requires INVENTORY_RECEIPT_TEST_MONGO_URI"]
+async fn the_newest_count_is_listed_first() {
+    use super::stock_count;
+    let shop = shop().await;
+    stock_count::provision(&shop.db).await.unwrap();
+    // The IDs are random; here they even run against the time.
+    let counts = [(3, "2026-12-01"), (2, "2026-12-02"), (1, "2026-12-02")];
+    for (id, day) in counts {
+        let mut key = store::key(shop.scope, shop.warehouse.id);
+        key.insert("countId", Uuid::from_u128(id).to_string());
+        let row = doc! {
+            "_id": key, "movement_id": null, "schemaVersion": 1,
+            "observation": {
+                "count_id": Uuid::from_u128(id).to_string(),
+                "warehouse_id": shop.warehouse.id.to_string(),
+                "location_id": shop.bench.to_string(), "sku": "BOOK", "revision": null,
+                "unit": "EA", "snapshot": { "warehouse_revision": 1, "stock_revision": 1 },
+                "expected_physical": "1", "expected_reserved": "0", "observed_physical": "1",
+                "variance": "0", "reason": "Cycle count", "actor": shop.scope.actor.to_string(),
+                "recorded_at": format!("{day}T10:00:00Z"),
+            },
+        };
+        shop.insert("stock_counts", row).await;
+    }
+    let position = stock_count::Position {
+        location_id: shop.bench,
+        item: Item {
+            sku: "BOOK".into(),
+            revision: None,
+        },
+    };
+    for position in [None, Some(position)] {
+        let (mut listed, mut after) = (Vec::new(), None);
+        loop {
+            let list = stock_count::list(
+                &shop.db,
+                shop.scope,
+                shop.warehouse.id,
+                position.clone(),
+                after,
+                1,
+            );
+            let page = serde_json::to_value(list.await.unwrap()).unwrap();
+            listed.push(page["rows"][0]["count_id"].as_str().unwrap().to_owned());
+            after = page["next_after"].as_str().map(|id| id.parse().unwrap());
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(listed, [2, 1, 3].map(|id| Uuid::from_u128(id).to_string()));
+    }
+}
