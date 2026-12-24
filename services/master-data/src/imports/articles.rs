@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use mongodb::bson::doc;
-use nabs_values::{Currency, Quantity, UnitPrice};
+use nabs_values::{Currency, Quantity, STANDARD_UNITS, UnitPrice};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -170,10 +170,30 @@ fn kind(text: &str) -> Option<Kind> {
     }
 }
 
+/// The code of a unit given by its code or, for a standard unit, by its name ("Stück", "Piece").
+fn unit(text: &str, registered: &[String]) -> Option<String> {
+    let text = text.to_lowercase();
+    STANDARD_UNITS
+        .iter()
+        .find(|unit| {
+            [unit.code, unit.name_de, unit.name_en]
+                .iter()
+                .any(|name| name.to_lowercase() == text)
+        })
+        .map(|unit| unit.code.to_owned())
+        .or_else(|| {
+            registered
+                .iter()
+                .find(|code| code.eq_ignore_ascii_case(&text))
+                .cloned()
+        })
+}
+
 /// The row as wanted, with the preferred supplier resolved by its partner code.
 fn wanted(
     row: &Row,
     suppliers: &BTreeMap<String, Uuid>,
+    units: &[String],
     SeesPurchasePrices(sees): SeesPurchasePrices,
 ) -> Result<Wanted, Vec<String>> {
     let mut errors = Vec::new();
@@ -206,7 +226,7 @@ fn wanted(
         let unit = row.get(unit).or(row.get("unit")).unwrap_or("EA");
         let per = row.get(per).or(row.get("price_per")).unwrap_or("1");
         let per = decimal(per)
-            .and_then(|per| Quantity::parse(&per, &unit.to_uppercase()).ok())
+            .and_then(|per| Quantity::parse(&per, &self::unit(unit, units)?).ok())
             .filter(|per| per.value.is_positive());
         let currency = row.get(currency).or(row.get("currency"));
         (currency.map(str::to_uppercase), per)
@@ -219,15 +239,17 @@ fn wanted(
         None => Cell::Keep,
         Some(CLEAR) => Cell::Clear,
         Some(amount) => {
-            if per.is_none() {
-                errors.push(
-                    "price_per and unit: a positive number per unit code such as EA".to_owned(),
-                );
-            }
+            let Some(per) = per else {
+                let rule = "price_per and unit: a positive number per known unit such as EA";
+                if !errors.iter().any(|error| error == rule) {
+                    errors.push(rule.to_owned());
+                }
+                return Cell::Keep;
+            };
             let price = (|| {
                 let currency: Currency = currency.as_deref()?.parse().ok()?;
                 let amount = decimal(amount)?.parse().ok()?;
-                UnitPrice::new(amount, currency, per.clone()?)
+                UnitPrice::new(amount, currency, per.clone())
                     .ok()
                     .filter(|price| !price.amount.is_negative())
             })();
@@ -501,13 +523,14 @@ pub(crate) async fn run(
         .map(str::to_uppercase)
         .collect();
     let suppliers = crate::partners::import::suppliers(store, scope, &codes).await?;
+    let units = store.registered_unit_codes(scope, 500).await?;
     let mut reports = Vec::with_capacity(rows.len());
     for (row, (number, sku)) in rows.iter().zip(keys) {
         if let Some(repeat) = repeats.get(&number) {
             reports.push(Report::error(number, &sku, vec![repeat.clone()]));
             continue;
         }
-        let wanted = match wanted(row, &suppliers, sees) {
+        let wanted = match wanted(row, &suppliers, &units, sees) {
             Ok(wanted) => wanted,
             Err(errors) => {
                 reports.push(Report::error(number, &sku, errors));
@@ -577,7 +600,8 @@ mod tests {
     }
 
     fn wanted_of(cells: &[(&str, &str)]) -> Result<Wanted, Vec<String>> {
-        wanted(&row(cells), &suppliers(), SeesPurchasePrices(true))
+        let units = ["BAG-9".to_owned()];
+        wanted(&row(cells), &suppliers(), &units, SeesPurchasePrices(true))
     }
 
     fn facts_of(cells: &[(&str, &str)], stored: Option<&Facts>) -> Result<Option<Facts>, String> {
@@ -733,6 +757,37 @@ mod tests {
         assert_eq!(
             facts_of(&hourly[..5], None),
             Err("A service is priced per hour (unit H) or as a flat rate (unit LS)".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_unit_is_read_by_its_code_or_its_name() {
+        let read = |unit| {
+            wanted_of(&[
+                ("sku", "FED-100"),
+                ("name", "Druckfeder"),
+                ("kind", "goods"),
+                ("sales_price", "0,085"),
+                ("purchase_price", "0,05"),
+                ("currency", "EUR"),
+                ("unit", unit),
+            ])
+        };
+        for (unit, code) in [
+            ("m", "M"),
+            ("Stück", "EA"),
+            ("piece", "EA"),
+            ("bag-9", "BAG-9"),
+        ] {
+            let Cell::Set(price) = read(unit).unwrap().commercial.sales_price else {
+                panic!("{unit}")
+            };
+            assert_eq!(price.per.unit.as_str(), code);
+        }
+        // Two prices share the unit: it is wrong once, and the prices are not.
+        assert_eq!(
+            read("STK").unwrap_err(),
+            ["price_per and unit: a positive number per known unit such as EA"]
         );
     }
 

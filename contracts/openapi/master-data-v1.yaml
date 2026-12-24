@@ -2786,7 +2786,7 @@ paths:
 
         Articles: `sku`, `name` and the commercial facts: `kind` (goods, machine, spare_part,
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
-        and `unit` (default EA), where the purchase price is quoted in another way also `purchase_currency`,
+        and `unit` (default EA; a standard or registered unit, a standard one also by its German or English name), where the purchase price is quoted in another way also `purchase_currency`,
         `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together, optionally
         `supplier_article_number` (kept while the supplier stays the same), and `minimum_stock` in whole pieces. A missing
         column or an empty cell keeps the stored value, so re-importing an export with gaps
