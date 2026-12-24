@@ -706,9 +706,9 @@ paths:
         minimum, and proposes buying it up to the minimum again from its preferred supplier,
         one purchase order per supplier and currency, or several of at most 50 lines. Stock of every product revision counts;
         a line names the revision only where Inventory keeps exactly one. An article the company
-        builds and that has no preferred supplier is in unresolved with the reason assembled. At most 200 articles
-        with a minimum stock are checked; complete is false when there are more. A read: it
-        writes nothing.
+        builds and that has no preferred supplier is in unresolved with the reason assembled. Checks up to
+        1,000 articles with a minimum stock in SKU order and proposes at most 200; complete is
+        false when there are more to check. A read: it writes nothing.
       responses:
         '200':
           description: The current reorder proposal.
@@ -2569,6 +2569,7 @@ components:
         complete: { type: boolean }
         articles:
           type: array
+          maxItems: 200
           items:
             allOf:
               - { $ref: '#/components/schemas/OrderPart' }

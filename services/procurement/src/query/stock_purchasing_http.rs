@@ -11,8 +11,8 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        BelowMinimum, Inconsistent, OnOrder, Part, Pieces, ProposedOrder, Refused, StockLevel,
-        UnresolvedPart, Wanted, owners, reorder, stated,
+        ArticleFacts, BelowMinimum, Inconsistent, OnOrder, Part, Pieces, ProposedOrder, Refused,
+        StockLevel, UnresolvedPart, Wanted, owners, reorder, stated,
         store::{Basis, Created, PurchaseOrder},
     },
     wire::{canonical_id, revision},
@@ -34,6 +34,8 @@ const BODY_LIMIT: usize = 2 * 1024;
 pub(super) const STATED_BODY_LIMIT: usize = 32 * 1024;
 const MAX_LINES: usize = 50;
 const MAX_TEXT: usize = 200;
+/// Articles are checked in batches of this many, until as many are proposed.
+const REORDER_BATCH: usize = 200;
 /// A stated line orders at most this many pieces.
 const MAX_STATED: i64 = 1_000_000;
 
@@ -48,23 +50,28 @@ pub(super) fn routes() -> Router<Api> {
 
 #[derive(Serialize)]
 struct ReorderView {
-    /// False when more articles have a minimum stock than one proposal checks.
+    /// False when there are more articles with a minimum stock to check.
     complete: bool,
     articles: Vec<BelowMinimum>,
     purchase_orders: Vec<ProposedOrder>,
     unresolved: Vec<UnresolvedPart>,
 }
 
-/// The current reorder proposal and, per proposed SKU, what it counted as on order.
-async fn current_reorder(
+/// What one batch of articles has, waits for and still gets.
+struct Checked {
+    facts: HashMap<String, Option<ArticleFacts>>,
+    on_order: HashMap<String, OnOrder>,
+    levels: Vec<StockLevel>,
+}
+
+async fn check_stock(
     api: &Api,
     bearer: &HeaderValue,
     scope: Scope,
     deadline: Instant,
-) -> Result<(ReorderView, HashMap<String, OnOrder>), StatusCode> {
-    let (skus, complete) = owners::stocked_articles(bearer, scope).await?;
-    before(deadline)?;
-    let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
+    skus: &[String],
+) -> Result<Checked, StatusCode> {
+    let facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
     before(deadline)?;
     let parts: Vec<Part> = skus
         .iter()
@@ -77,10 +84,9 @@ async fn current_reorder(
     let stocks =
         owners::article_stocks(&api.inventory, bearer, scope, parts.into_iter(), true).await?;
     before(deadline)?;
-    let on_order = api.order_purchases.on_order_by_sku(scope, &skus).await?;
-    let broken = |_: Inconsistent| StatusCode::SERVICE_UNAVAILABLE;
+    let on_order = api.order_purchases.on_order_by_sku(scope, skus).await?;
     let mut levels = Vec::with_capacity(skus.len());
-    for sku in &skus {
+    for sku in skus {
         // An article removed or changed since the list was read is skipped, not guessed.
         let Some(minimum_stock) = facts
             .get(sku)
@@ -120,11 +126,45 @@ async fn current_reorder(
             waiting,
         });
     }
-    let mut below = Vec::new();
-    for level in &levels {
-        if level.reorder().map_err(broken)?.is_some() {
-            below.push(level.part.sku.clone());
+    Ok(Checked {
+        facts,
+        on_order,
+        levels,
+    })
+}
+
+/// The current reorder proposal and, per proposed SKU, what it counted as on order.
+async fn current_reorder(
+    api: &Api,
+    bearer: &HeaderValue,
+    scope: Scope,
+    deadline: Instant,
+) -> Result<(ReorderView, HashMap<String, OnOrder>), StatusCode> {
+    let (skus, all) = owners::stocked_articles(bearer, scope).await?;
+    before(deadline)?;
+    let broken = |_: Inconsistent| StatusCode::SERVICE_UNAVAILABLE;
+    let (mut facts, mut on_order) = (HashMap::new(), HashMap::new());
+    let (mut levels, mut below) = (Vec::new(), Vec::new());
+    let mut complete = all;
+    for batch in skus.chunks(REORDER_BATCH) {
+        if below.len() == REORDER_BATCH {
+            complete = false;
+            break;
         }
+        let read = check_stock(api, bearer, scope, deadline, batch).await?;
+        for level in read.levels {
+            if level.reorder().map_err(broken)?.is_none() {
+                continue;
+            }
+            if below.len() == REORDER_BATCH {
+                complete = false;
+                break;
+            }
+            below.push(level.part.sku.clone());
+            levels.push(level);
+        }
+        facts.extend(read.facts);
+        on_order.extend(read.on_order);
     }
     api.manufacturing
         .mark_assembled(bearer, scope, &mut facts, &below, &[])

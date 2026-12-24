@@ -616,7 +616,7 @@ pub(crate) async fn articles(
 }
 
 /// At most this many articles with a minimum stock are checked in one reorder proposal.
-pub(crate) const MAX_STOCKED_ARTICLES: usize = 200;
+const MAX_STOCKED_ARTICLES: usize = 1_000;
 const ARTICLE_PAGE: usize = 50;
 
 #[derive(Deserialize)]
