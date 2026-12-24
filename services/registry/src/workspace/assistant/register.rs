@@ -1287,18 +1287,23 @@ pub(super) async fn prepare_partner(
         format!("Register {english} {code} \"{name}\"{place}."),
         format!("{german} {code} „{name}“{place} anlegen."),
     );
-    if address.is_none() {
-        run.say(
+    match (&address, &contact) {
+        (Some(_), Some(contact)) => run.say(
+            format!("Contact: {contact}."),
+            format!("Kontakt: {contact}."),
+        ),
+        (Some(_), None) => {}
+        // Master Data keeps a contact only together with an address.
+        (None, Some(contact)) => run.say(
+            format!("Add the address and the contact {contact} on the partner after confirming; Sales needs the address for documents."),
+            format!("Die Adresse und den Kontakt {contact} trägst du nach dem Bestätigen am Partner nach; Belege brauchen die Adresse."),
+        ),
+        (None, None) => run.say(
             "Add the address on the partner after confirming; Sales needs it for documents."
                 .to_owned(),
             "Die Adresse trägst du nach dem Bestätigen am Partner nach; Belege brauchen sie."
                 .to_owned(),
-        );
-    } else if let Some(contact) = &contact {
-        run.say(
-            format!("Contact: {contact}."),
-            format!("Kontakt: {contact}."),
-        );
+        ),
     }
     let tags = suggested_tags(run, &[Some(name.as_str())]).await;
     say_tags(run, &tags);

@@ -289,6 +289,29 @@ async fn records_found_by_words_are_tagged_only_after_confirmation() {
 }
 
 #[tokio::test]
+async fn a_contact_without_an_address_is_named_for_later() {
+    let owner = serve(owners()).await;
+    let gateway = Gateway::start_with_config(
+        &["master-data.partner.read", "master-data.partner.register"],
+        config(&owner),
+        None,
+    )
+    .await;
+    let goal = json!({"text": "Lege Kunde Muster GmbH info@muster.example an",
+                      "mode": "assistant_v1", "allow_model": false});
+    let (_, body) = gateway.send(TENANT, &goal).await;
+    let answer = body["answer"].as_str().unwrap_or_default();
+    assert!(
+        answer.contains(
+            "Die Adresse und den Kontakt info@muster.example trägst du nach dem Bestätigen am \
+             Partner nach"
+        ),
+        "{body}"
+    );
+    assert_eq!(body["proposal"]["request"]["body"]["name"], "Muster GmbH");
+}
+
+#[tokio::test]
 async fn a_new_company_address_is_saved_with_the_rest_of_the_profile() {
     const PROFILE: &str = "/v1/company-profile";
     let details = json!({
