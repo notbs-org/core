@@ -466,6 +466,8 @@ fn section_name(section: &str, english: bool) -> &'static str {
         ("goods_receipts", false) => "Wareneingänge",
         ("supplier_invoices", true) => "supplier invoices",
         ("supplier_invoices", false) => "Lieferantenrechnungen",
+        ("service_cases", true) => "service cases",
+        ("service_cases", false) => "Servicefälle",
         (_, true) => "mail",
         (_, false) => "Mails",
     }
@@ -510,6 +512,11 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
         "partner-file.supplier-invoice-deviation" => {
             format!("Rechnung {record} passt nicht zur Bestellung – prüfen")
         }
+        "partner-file.service-case" => format!(
+            "Servicefall {record} an {}: {}",
+            param("serial_number"),
+            param("problem")
+        ),
         "partner-file.mail-unanswered" => format!("Mail „{record}“ ist noch nicht beantwortet"),
         "partner-file.purchase-delays-order" => format!(
             "Bestellung {record} kommt erst am {} statt am {}, nach dem Liefertermin {} von Auftrag {} – früher liefern lassen oder neuen Termin mit dem Kunden abstimmen",
@@ -648,7 +655,24 @@ mod tests {
             next: None,
             due: Some("2027-02-15".into()),
         });
+        parts.exceptions.push(partner_file::Exception {
+            severity: Severity::Problem,
+            record: RecordRef::new("service-case", Uuid::from_u128(3), Some("SF-00000002")),
+            title: reason(
+                "partner-file.service-case",
+                &[
+                    ("serial_number", "PK-2026-0007"),
+                    ("problem", "Förderband bleibt stehen"),
+                ],
+            ),
+            next: None,
+            due: None,
+        });
         let text = answer(&table(&parts), "K-10001", false, false);
+        assert!(
+            text.contains("Servicefall SF-00000002 an PK-2026-0007: Förderband bleibt stehen"),
+            "{text}"
+        );
         assert!(
             text.contains(
                 "Auftrag SO-00000015 ist gefährdet: Bestellung PO-00000030 kommt erst am 18.02.2027, nach dem Liefertermin 15.02.2027"
