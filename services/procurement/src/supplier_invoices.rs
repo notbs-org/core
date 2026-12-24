@@ -104,7 +104,10 @@ impl Check {
             let (whole, fraction) = matched.ordered_price.as_deref()?.split_once('.')?;
             let price = format!("{whole}.{}", fraction.trim_end_matches('0'));
             let ordered: Decimal = price.trim_end_matches('.').parse().ok()?;
-            if Some(line.price_basis) != Decimal::new(1, 0).ok() {
+            // With a discount or charge on the line, the price alone does not say what it costs.
+            if Some(line.price_basis) != Decimal::new(1, 0).ok()
+                || !adjustment_text(line).is_empty()
+            {
                 return None;
             }
             let each = line.unit_price.checked_sub(&ordered).ok()?;
@@ -839,6 +842,7 @@ mod tests {
             )
         };
         assert_eq!(check("8.5").deviations, vec![]);
+        assert!(check("8.5").price_differences(&invoice).is_empty());
         let dearer = check("8");
         assert_eq!(codes(&dearer), ["price"]);
         assert_eq!(
