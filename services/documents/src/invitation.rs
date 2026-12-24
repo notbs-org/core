@@ -49,7 +49,7 @@ pub(crate) async fn send(
     }
     let base = public_url().ok_or_else(|| conflict("This installation has no public address"))?;
     let company = app.mail.company(scope).await?;
-    let mailbox = mail::choose(&company, None)
+    let mailbox = mail::choose(&company, Some(mail::Purpose::System))
         .ok_or_else(|| conflict("Every mailbox of this company is switched off"))?;
     let from = mailbox
         .sender()

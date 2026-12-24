@@ -253,6 +253,13 @@ def exercise_test_and_errors(call, ports):
     call.fails(403, "POST", "/v1/documents/mailbox/test", who="reader")
 
 
+def invited(ports, token, sender=ADDRESS):
+    """Whether the invitation with this token reached the mailbox from this sender."""
+    mails = [message_from_bytes(raw, policy=policy.default) for raw in inbox(ports)[1]]
+    return any(sender in mail["From"] and f"/invitation#{token}" in mail.get_body(("plain",)).get_content()
+               for mail in mails if "Dein Zugang" in str(mail["Subject"]))
+
+
 def exercise_outbound(call, md, ports):
     article = register(md, "MAIL-QUOTE-01", "Synthetic quotation article")
     data = doc.pdf("Angebot SQ-1001")
@@ -291,12 +298,11 @@ def exercise_outbound(call, md, ports):
     # An invitation is mailed with its link and not kept among the sent mail.
     invitation = {"to": ADDRESS, "token": "ab" * 32}
     call.ok(204, "POST", "/v1/documents/mail/invitation", invitation)
-    eventually(lambda: any(f"/invitation#{invitation['token']}" in message_from_bytes(raw, policy=policy.default)
-                           .get_content() for raw in inbox(ports)[1]
-                           if "Dein Zugang" in str(message_from_bytes(raw, policy=policy.default)["Subject"])),
-               "the invitation in the mailbox")
+    eventually(lambda: invited(ports, invitation["token"]), "the invitation in the mailbox")
     call.fails(422, "POST", "/v1/documents/mail/invitation", {**invitation, "token": "short"})
-    assert "Dein Zugang" not in str(call.ok(200, "GET", "/v1/documents/mail"))
+    sent_subjects = [mail["subject"] for mail in call.ok(200, "GET", "/v1/documents/mail")["items"]
+                     if mail["direction"] == "outbound"]
+    assert sent_subjects and not any("Dein Zugang" in subject for subject in sent_subjects), sent_subjects
 
     # Mail to the company's own account arrives in the inbox: the sent bytes are the stored ones.
     own = {**request, "command_id": uuid4().hex, "to": [ADDRESS], "about": None}
@@ -548,6 +554,21 @@ def exercise_mailboxes(call, ports):
     call.fails(409, "POST", "/v1/documents/mail/outbound", {
         "command_id": uuid4().hex, "to": ["kunde@example.test"], "subject": "Hallo", "text": "x"},
         scope=NO_MAILBOX)
+    # The system account only sends, and it sends the invitations; company mail never uses it.
+    system = {"purposes": ["system"], "smtp": {**box["smtp"], "from": "noreply@example.test"}}
+    call.fails(422, "POST", path, {**system, "purposes": ["system", "sales"]}, scope=NO_MAILBOX)
+    call.fails(422, "POST", path, {**system, "purposes": ["sales"]}, scope=NO_MAILBOX)
+    sender = call.ok(201, "POST", path, system, scope=NO_MAILBOX)
+    assert sender["imap"] is None, sender
+    tested = call.ok(200, "POST", f"{path}/{sender['id']}/test", scope=NO_MAILBOX)
+    assert tested["imap"] is None and tested["smtp"]["ok"], tested
+    token = "cd" * 32
+    call.ok(204, "POST", "/v1/documents/mail/invitation", {"to": ADDRESS, "token": token}, scope=NO_MAILBOX)
+    eventually(lambda: invited(ports, token, "noreply@example.test"), "the invitation from the system account")
+    call.fails(409, "POST", "/v1/documents/mail/outbound", {
+        "command_id": uuid4().hex, "to": ["kunde@example.test"], "subject": "Hallo", "text": "x"},
+        scope=NO_MAILBOX)
+    call.ok(204, "DELETE", f"{path}/{sender['id']}", scope=NO_MAILBOX)
     call.ok(204, "DELETE", f"{path}/{created['id']}", scope=NO_MAILBOX)
     assert call.ok(200, "GET", path, scope=NO_MAILBOX)["items"] == []
 
