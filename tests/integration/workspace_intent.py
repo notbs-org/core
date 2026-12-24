@@ -250,7 +250,7 @@ def verify_list_keys(port):
         "documents.files", "admin.health", "admin.log-window", "stock-threshold",
         "supplier-prices", "sales-orders.fulfillment", "sales-calculations", "build-builds",
         "build-parts", "build-recent", "stock-run-used", "manufacturing.assembly-orders",
-        "delivered-units", "service-cases",
+        "delivered-units", "service-cases", "working-time",
     ):
         path = LAYOUT + key
         call(port, (200,), path, method="PUT", body=empty, **reader)
@@ -1294,7 +1294,7 @@ def workspace_policy(env):
             "inventory.stock-threshold.read", "master-data.supplier-catalog.read",
             "procurement.supplier-quote-draft.read", "sales.calculation.read",
             "manufacturing.assembly-order.read", "manufacturing.stock-run.read",
-            "inventory.instance.read",
+            "inventory.instance.read", "registry.working-time.record",
         ]}],
     }
     policy_path.write_text(json.dumps(policy))

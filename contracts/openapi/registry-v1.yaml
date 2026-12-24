@@ -3784,6 +3784,9 @@ components:
         - service-cases
         description: inventory.instance.read
       - enum:
+        - working-time
+        description: registry.working-time.record
+      - enum:
         - sales-invoices
         description: sales.invoice.read
       - enum:
