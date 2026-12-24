@@ -1755,6 +1755,51 @@ paths:
           $ref: '#/components/responses/Problem'
       tags:
       - Users, roles and API accesses
+  /v1/registry/sign-in-text:
+    get:
+      operationId: readSignInText
+      description: The text people read on the sign-in page, for example the company's name; empty without one. It is the same for every company of the installation. Requires registry.users.manage.
+      responses:
+        '200':
+          description: The text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignInText'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+    put:
+      operationId: changeSignInText
+      description: Change the text on the sign-in page, up to 200 characters in one or more lines; an empty text removes it. Everyone who opens the page can read it. Requires registry.users.manage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignInText'
+      responses:
+        '200':
+          description: The saved text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignInText'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
   /v1/admin/users/{userId}:
     parameters:
     - $ref: '#/components/parameters/Tenant'
@@ -2713,6 +2758,12 @@ components:
 
         '
   schemas:
+    SignInText:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string, maxLength: 200}
     SuggestedCost:
       type: object
       required: [kind, title]

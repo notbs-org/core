@@ -19,6 +19,8 @@ use uuid::Uuid;
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_USERS: usize = 1000;
+/// The client with which people sign in to the Workspace.
+const WORKSPACE: &str = "nabs-workspace";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -580,6 +582,43 @@ impl Keycloak {
                 .next()
                 .map(|client| client.id)
                 .ok_or(Failure::NotFound),
+            _ => Err(Failure::Unavailable),
+        }
+    }
+
+    /// The text on the sign-in page: the description of the Workspace's client, which the
+    /// login theme prints.
+    pub(crate) async fn sign_in_text(&self) -> Result<String, Failure> {
+        let client = self.workspace().await?.1;
+        Ok(client
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    pub(crate) async fn set_sign_in_text(&self, text: &str) -> Result<(), Failure> {
+        let (id, mut client) = self.workspace().await?;
+        client.insert("description".into(), json!(text));
+        expect_no_content(
+            self.admin(
+                Method::PUT,
+                &format!("/clients/{id}"),
+                Some(Value::Object(client)),
+            )
+            .await?,
+        )
+    }
+
+    async fn workspace(&self) -> Result<(Uuid, serde_json::Map<String, Value>), Failure> {
+        let id = self.client(WORKSPACE).await?;
+        match self
+            .admin(Method::GET, &format!("/clients/{id}"), None)
+            .await?
+        {
+            (StatusCode::OK, body) => serde_json::from_slice(&body)
+                .map(|client| (id, client))
+                .map_err(|_| Failure::Unavailable),
             _ => Err(Failure::Unavailable),
         }
     }
