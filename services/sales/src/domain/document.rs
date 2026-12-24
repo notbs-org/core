@@ -315,8 +315,8 @@ impl Heading {
 }
 
 impl Heading {
-    /// The letter head of this document to `customer`.
-    fn letter(&self, customer: &Customer) -> Letter {
+    /// The letter head of this document to `customer`. The country prints only on a letter abroad.
+    fn letter(&self, customer: &Customer, sender: Option<&Letterhead>) -> Letter {
         let say = |english, german| self.language.say(english, german);
         let (label, address) = if self.ship_to {
             (
@@ -336,6 +336,7 @@ impl Heading {
             customer.code.clone(),
         ));
         let attention = say("Attn.", "z. Hd.");
+        let abroad = sender.is_none_or(|sender| sender.address.country != address.country);
         Letter {
             title: self.title.to_owned(),
             number: self.number.clone(),
@@ -356,8 +357,8 @@ impl Heading {
                     .chain([
                         address.street.clone(),
                         format!("{} {}", address.postal_code, address.city),
-                        address.country.clone(),
                     ])
+                    .chain(abroad.then(|| address.country.clone()))
                     .collect(),
             },
         }
@@ -612,7 +613,7 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
 
 /// Renders the document as PDF bytes, with the letterhead it was issued with, if any.
 pub(crate) fn render(heading: &Heading, offer: &Offer, letterhead: Option<&Letterhead>) -> Vec<u8> {
-    let mut pages = Document::new(heading.letter(offer.customer()), letterhead);
+    let mut pages = Document::new(heading.letter(offer.customer(), letterhead), letterhead);
     let gross = offer.prices_include_vat();
     table_head(&mut pages, heading.language, gross);
     for (index, line) in offer.lines().iter().enumerate() {
@@ -674,7 +675,7 @@ pub(crate) fn render_invoice(
         terms: Vec::new(),
         ship_to: false,
     };
-    let mut pages = Document::new(heading.letter(&invoice.customer), letterhead);
+    let mut pages = Document::new(heading.letter(&invoice.customer, letterhead), letterhead);
     if let Some(own) = cancellation {
         let dated = language.date(&invoice.issued_at);
         let number = &invoice.invoice_number;
@@ -914,7 +915,10 @@ pub(crate) fn render_delivery_note(
 ) -> Vec<u8> {
     let heading = Heading::delivery_note(note);
     let language = heading.language;
-    let mut pages = Document::new(heading.letter(note.order.offer().customer()), letterhead);
+    let mut pages = Document::new(
+        heading.letter(note.order.offer().customer(), letterhead),
+        letterhead,
+    );
     delivery_head(&mut pages, language);
     for (index, line) in note.lines.iter().enumerate() {
         let serials = serial_lines(&line.serial_numbers);
@@ -1154,6 +1158,20 @@ mod tests {
         let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
         pdf.contains(&format!("({})", String::from_utf8_lossy(bytes)))
             || pdf.contains(&format!("<{hex}>"))
+    }
+
+    #[test]
+    fn a_letter_names_the_country_only_abroad() {
+        let offer = offer(1);
+        let last_line = |sender: Option<&Letterhead>| {
+            let letter = heading().letter(offer.customer(), sender);
+            letter.recipient.lines.last().cloned().unwrap()
+        };
+        let mut sender = crate::domain::letterhead_fixture();
+        assert_eq!(last_line(Some(&sender)), "10115 Berlin");
+        sender.address.country = "AT".into();
+        assert_eq!(last_line(Some(&sender)), "DE");
+        assert_eq!(last_line(None), "DE");
     }
 
     #[test]
