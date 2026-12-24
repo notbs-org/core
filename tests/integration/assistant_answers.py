@@ -455,6 +455,23 @@ def verify_working_time(port, writes):
     proposal_call(port, "GET", f"{TIME}?person=all", (403,))
     others = proposal_call(port, "GET", f"{TIME}?person=all", (200,), subject="synthetic-reader")
     assert [item["person"]["id"] for item in others["items"]] == [identity.ACTOR] * 2, others
+    # What one marks stays at hand, for oneself alone, and can be taken off again.
+    mark = f"{TIME}:favourite"
+    shop = {"kind": "other", "label": "Werkstatt"}
+    order = {"kind": "sales_order", "id": ORDER_ID}
+    proposal_call(port, "POST", mark, (200,), body={"subject": shop, "favourite": True})
+    for _ in range(2):
+        kept = proposal_call(port, "POST", mark, (200,), body={"subject": order, "favourite": True})["favourites"]
+        assert [subject["label"] for subject in kept] == ["Werkstatt", "Synthetic Bakery"], kept
+    assert proposal_call(port, "GET", TIME, (200,))["favourites"] == kept
+    assert proposal_call(port, "GET", TIME, (200,), subject="synthetic-reader")["favourites"] == []
+    unknown = {"kind": "sales_order", "number": "SO-99999999"}
+    proposal_call(port, "POST", mark, (404,), body={"subject": unknown, "favourite": True})
+    proposal_call(port, "POST", mark, (422,), body={"subject": unknown, "favourite": False})
+    left = proposal_call(port, "POST", mark, (200,), body={"subject": shop, "favourite": False})
+    assert left["favourites"] == kept[1:], left
+    left = proposal_call(port, "POST", mark, (200,), body={"subject": order, "favourite": False})
+    assert left["favourites"] == [], left
     # A record can be named by its number, too.
     by_number = {"id": str(uuid.uuid4()), "minutes": 30, "subject": {"kind": "sales_order", "number": "SO-00000042"}}
     left = proposal_call(port, "POST", TIME, (201,), body=by_number)

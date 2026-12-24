@@ -35,6 +35,7 @@ const MOST_MINUTES: i32 = 24 * 60;
 const MOST_DAYS: i64 = 366;
 const MOST_ENTRIES: i64 = 2000;
 const MAX_TEXT: usize = 200;
+const MOST_FAVOURITES: usize = 50;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -194,10 +195,17 @@ struct Current {
     running: Running,
 }
 
+/// What a person marked to record with one click, in the order they marked it.
+#[derive(Deserialize)]
+struct Favourites {
+    subjects: Vec<Subject>,
+}
+
 #[derive(Clone)]
 pub(super) struct Store {
     running: Collection<Current>,
     entries: Collection<Entry>,
+    favourites: Collection<Favourites>,
     functions: functions::Store,
 }
 
@@ -230,6 +238,8 @@ impl Store {
         Self {
             running: database.collection_with_options("workspace_working_now_v1", options()),
             entries: database.collection_with_options("workspace_working_time_v1", options()),
+            favourites: database
+                .collection_with_options("workspace_working_favourites_v1", options()),
             functions: functions::Store::new(database),
         }
     }
@@ -256,6 +266,39 @@ impl Store {
             .await
             .map_err(unavailable)?
             .map(|current| current.running))
+    }
+
+    async fn favourites(&self, scope: Scope) -> Result<Vec<Subject>, StatusCode> {
+        Ok(
+            bounded(self.favourites.find_one(doc! {"_id": person(scope)}))
+                .await
+                .map_err(unavailable)?
+                .map_or_else(Vec::new, |kept| kept.subjects),
+        )
+    }
+
+    /// Adds a favourite at the end; marking it again changes nothing.
+    async fn mark(&self, scope: Scope, subject: &Subject) -> Result<(), StatusCode> {
+        let same = same(subject.kind, subject.id.as_deref(), &subject.label);
+        let subject = mongodb::bson::to_bson(subject).map_err(|_| UNAVAILABLE)?;
+        let known = doc! {"_id": person(scope), "subjects": {"$not": {"$elemMatch": same}}};
+        let push = doc! {"$push": {"subjects": subject}};
+        match bounded(self.favourites.update_one(known, push).upsert(true)).await {
+            Ok(_) => Ok(()),
+            // The person has favourites and this is one of them.
+            Err(error) if taken(&error) => Ok(()),
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+
+    async fn unmark(&self, scope: Scope, same: Document) -> Result<(), StatusCode> {
+        bounded(self.favourites.update_one(
+            doc! {"_id": person(scope)},
+            doc! {"$pull": {"subjects": same}},
+        ))
+        .await
+        .map_err(unavailable)?;
+        Ok(())
     }
 
     /// Writes an entry once: the same work ending twice leaves one entry.
@@ -377,6 +420,15 @@ impl Store {
         let mut filter = person(scope);
         filter.insert("day", doc! {"$gte": from, "$lte": to});
         self.find(filter).await
+    }
+}
+
+/// The same work among the favourites: a record by its ID, other work by its words.
+fn same(kind: SubjectKind, id: Option<&str>, label: &str) -> Document {
+    let kind = mongodb::bson::to_bson(&kind).unwrap_or_default();
+    match id {
+        Some(id) => doc! {"kind": kind, "id": id},
+        None => doc! {"kind": kind, "label": label},
     }
 }
 
@@ -678,8 +730,10 @@ async fn list(
     let truncated = entries.len() > MOST_ENTRIES as usize;
     entries.truncate(MOST_ENTRIES as usize);
     let running = caller.store.running(caller.scope).await?;
+    let favourites = caller.store.favourites(caller.scope).await?;
     Ok(Json(json!({
         "running": running.map(|running| running.view(caller.now)),
+        "favourites": favourites,
         "items": entries.iter().map(|entry| entry.view(others)).collect::<Vec<_>>(),
         "minutes": total(&entries),
         "truncated": truncated,
@@ -814,6 +868,48 @@ async fn add(
     };
     caller.store.add(&entry).await?;
     Ok((StatusCode::CREATED, left(&caller, Some(&entry)).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mark {
+    subject: Named,
+    favourite: bool,
+}
+
+/// `POST /v1/workspace/working-time:favourite`: keeps work at hand to record it with a click, or
+/// no longer. What is no longer readable can still be taken off.
+async fn favourite(State(workspace): State<Arc<Workspace>>, request: Request) -> Reply {
+    let headers = request.headers().clone();
+    let caller = caller(&workspace, &headers).await?;
+    let mark: Mark = crate::request_json(request).await?;
+    if mark.favourite {
+        let subject = subject(&workspace, &headers, &caller, mark.subject).await?;
+        if caller.store.favourites(caller.scope).await?.len() >= MOST_FAVOURITES {
+            return Err(Refused::Said(
+                StatusCode::CONFLICT,
+                "Too many favourites",
+                "Take one off the list first.",
+            ));
+        }
+        caller.store.mark(caller.scope, &subject).await?;
+    } else {
+        let id = mark.subject.id.map(|id| id.to_string());
+        let label = said(mark.subject.label)?;
+        if id.is_some() == (mark.subject.kind == SubjectKind::Other)
+            || id.is_none() && label.is_none()
+        {
+            return Err(INVALID);
+        }
+        let same = same(
+            mark.subject.kind,
+            id.as_deref(),
+            label.as_deref().unwrap_or_default(),
+        );
+        caller.store.unmark(caller.scope, same).await?;
+    }
+    let favourites = caller.store.favourites(caller.scope).await?;
+    Ok(Json(json!({"favourites": favourites})))
 }
 
 #[derive(Deserialize)]
@@ -973,6 +1069,7 @@ pub(super) fn routes() -> Router<Arc<Workspace>> {
         .route("/v1/workspace/working-time", get(list).post(add))
         .route("/v1/workspace/working-time:start", post(start))
         .route("/v1/workspace/working-time:stop", post(stop))
+        .route("/v1/workspace/working-time:favourite", post(favourite))
         .route("/v1/workspace/working-time/{id}/correct", post(correct))
         .route(
             "/v1/workspace/working-time/records/{kind}/{id}",
