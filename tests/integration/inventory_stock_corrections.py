@@ -154,10 +154,11 @@ def prove_stock_import(port, correct, mongo, db, stock):
     upload(port, b"{}", 415, "application/json")
     assert upload(port, b"sku;name\nCORR-1;x\n", 422)["detail"] == "The header row must name the columns sku and quantity"
     csv = ("SKU;Revision;Quantity;Reason;Note\nCORR-1;A;9;;on the shelf\nCORR-NEW;A;10;Two broken;\n"
-           "CORR-OPEN;A;5;;\nbad sku;;1;;\nCORR-TWICE;A;20;;GENERAL\nCORR-TWICE;A;5;;A-01\n").encode()
+           "CORR-OPEN;A;5;;\nbad sku;;1;;\nCORR-TWICE;A;20;;GENERAL\nCORR-TWICE;A;5;;A-01\nCORR-LATER;A;;;\n").encode()
     before = mongo(db + "print(dbi.stock_corrections.countDocuments({}))")
     checked = upload(port, csv, 201)
     assert checked["status"] == "checked" and checked["ignored_columns"] == ["Note"], checked
+    assert checked["uncounted_rows"] == 1, checked
     assert checked["check"]["counts"] == {"new": 1, "changed": 1, "unchanged": 1, "error": 3}, checked
     rows = {row["row"]: row for row in checked["check"]["rows"]}
     assert (rows[3]["expected"], rows[3]["counted"], rows[3]["reason"]) == (12, 10, "Two broken")

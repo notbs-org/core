@@ -36,7 +36,8 @@ use uuid::Uuid;
 const CORRECT: &str = "inventory.stock-correction.write";
 const PATH: &str = "/v1/inventory/stock-imports";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
-const MAX_ROWS: usize = 1000;
+/// As many as an article import takes: both may come from one file.
+const MAX_ROWS: usize = 2000;
 const MAX_REASON_CHARS: usize = 200;
 /// At most this many rows answer `only=errors`; the counts still tell all.
 const MAX_ERROR_ROWS: usize = 100;
@@ -178,6 +179,9 @@ struct Import {
     created_by: Uuid,
     created_at: DateTime,
     ignored_columns: Vec<String>,
+    /// Rows without a quantity: nothing was counted, so nothing is booked.
+    #[serde(default)]
+    uncounted_rows: u32,
     check: Vec<Report>,
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +269,7 @@ impl Import {
             "created_at": time(self.created_at),
             "created_by": self.created_by,
             "ignored_columns": self.ignored_columns,
+            "uncounted_rows": self.uncounted_rows,
             "check": {
                 "counts": counts_view(&self.check, &CHECKED),
                 "withdrawals": withdrawn(&self.check),
@@ -319,8 +324,18 @@ fn names_columns(header: &[String]) -> bool {
         .all(|name| header.iter().any(|heading| column(heading) == Some(name)))
 }
 
+/// What a file says about stock.
+#[derive(Debug)]
+struct Counted {
+    ignored_columns: Vec<String>,
+    /// An article list with a stock column leaves it empty for services and machines built to
+    /// order; such a row counts nothing.
+    uncounted_rows: u32,
+    rows: Vec<Row>,
+}
+
 /// The rows of a file, or why it cannot be imported at all.
-fn rows_of(table: table::Table) -> Result<(Vec<String>, Vec<Row>), &'static str> {
+fn rows_of(table: table::Table) -> Result<Counted, &'static str> {
     let mut known: BTreeMap<usize, &'static str> = BTreeMap::new();
     let mut ignored = Vec::new();
     for (index, heading) in table.header.iter().enumerate() {
@@ -339,9 +354,9 @@ fn rows_of(table: table::Table) -> Result<(Vec<String>, Vec<Row>), &'static str>
         return Err("The file has no rows below the header");
     }
     if table.rows.len() > MAX_ROWS {
-        return Err("A file may hold at most 1000 rows");
+        return Err("A file may hold at most 2000 rows");
     }
-    let rows = table
+    let (rows, uncounted): (Vec<Row>, Vec<Row>) = table
         .rows
         .into_iter()
         .map(|(row, cells)| Row {
@@ -353,8 +368,15 @@ fn rows_of(table: table::Table) -> Result<(Vec<String>, Vec<Row>), &'static str>
                 .filter_map(|(index, value)| Some((*known.get(&index)?, value)))
                 .collect(),
         })
-        .collect();
-    Ok((ignored, rows))
+        .partition(|row| row.cells.contains_key("quantity"));
+    if rows.is_empty() {
+        return Err("No row has a quantity");
+    }
+    Ok(Counted {
+        ignored_columns: ignored,
+        uncounted_rows: u32::try_from(uncounted.len()).unwrap_or(u32::MAX),
+        rows,
+    })
 }
 
 /// The correction a valid row asks for, or what is wrong with it.
@@ -618,8 +640,12 @@ async fn check(
             return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, detail));
         }
     };
-    let (ignored_columns, rows) = match rows_of(table) {
-        Ok(parts) => parts,
+    let Counted {
+        ignored_columns,
+        uncounted_rows,
+        rows,
+    } = match rows_of(table) {
+        Ok(counted) => counted,
         Err(detail) => return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, detail)),
     };
     let warehouse = warehouse(&state, warehouses, scope).await?;
@@ -636,6 +662,7 @@ async fn check(
         created_by: scope.actor,
         created_at: DateTime::now(),
         ignored_columns,
+        uncounted_rows,
         check,
         phase: Phase::Checked,
         applied: None,
@@ -727,6 +754,7 @@ mod tests {
 
     fn parse(csv: &str) -> Result<(Vec<String>, Vec<Row>), &'static str> {
         rows_of(table::read(table::CSV, csv.as_bytes()).unwrap())
+            .map(|counted| (counted.ignored_columns, counted.rows))
     }
 
     #[test]
@@ -757,8 +785,23 @@ mod tests {
     }
 
     #[test]
+    fn an_article_list_counts_only_the_rows_with_a_quantity() {
+        let csv = "sku;name;quantity\nNM-1;Bolt;3\nNM-2;Repair;\nNM-3;Nut;0\n";
+        let counted = rows_of(table::read(table::CSV, csv.as_bytes()).unwrap()).unwrap();
+        assert_eq!(counted.uncounted_rows, 1);
+        assert_eq!(
+            counted.rows.iter().map(|row| row.row).collect::<Vec<_>>(),
+            [2, 4]
+        );
+        assert_eq!(
+            parse("sku;name;quantity\nNM-1;Bolt;\n").unwrap_err(),
+            "No row has a quantity"
+        );
+    }
+
+    #[test]
     fn a_bad_row_names_every_problem() {
-        let (_, rows) = parse("sku,quantity,reason\nnm 1,1.5,x\n,,\u{20}\nNM-1,,\n").unwrap();
+        let (_, rows) = parse("sku,quantity,reason\nnm 1,1.5,x\n,1,\u{20}\n").unwrap();
         assert_eq!(
             request(&rows[0]).unwrap_err(),
             [
@@ -766,7 +809,7 @@ mod tests {
                 "The quantity 1.5 is not a whole number of pieces from 0 to 1000000",
             ]
         );
-        assert_eq!(request(&rows[1]).unwrap_err(), ["The quantity is missing"]);
+        assert_eq!(request(&rows[1]).unwrap_err(), ["The SKU is missing"]);
     }
 
     #[test]

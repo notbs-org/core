@@ -1366,10 +1366,11 @@ paths:
       description: >
         Requires inventory.stock-correction.write and an actor in the verified organization.
         Upload opening stock or counted stock as one CSV (UTF-8 or Windows-1252, comma, semicolon
-        or tab separated) or XLSX file (the first sheet with these columns), at most 1 MiB and 1000 rows, and get its
+        or tab separated) or XLSX file (the first sheet with these columns), at most 1 MiB and 2000 rows, and get its
         check. The header row names `sku` and `quantity` (or `counted`) and optionally
         `product_revision` (or `revision`) and `reason`, in any order and case; other columns are
-        ignored and listed. Every row is previewed like previewStockCorrection: `new` (the first
+        ignored and listed. A row without a quantity counts nothing and is only counted in
+        `uncounted_rows`, so an article list with a stock column can be sent as it is. Every other row is previewed like previewStockCorrection: `new` (the first
         stock of the article), `changed`, `unchanged` or `error` (with the reasons; every row of a
         repeated article is an error, and so is the first stock of a service or of a number Master
         Data does not know, unless the row names a product revision). No stock changes before the import is applied.
@@ -1391,7 +1392,7 @@ paths:
         '409': { description: Every warehouse of the company is closed }
         '413': { description: The file is larger than 1 MiB }
         '415': { description: Neither CSV nor XLSX }
-        '422': { description: 'The file cannot be read, has no rows, too many rows or not the sku and quantity columns' }
+        '422': { description: 'The file cannot be read, has no rows with a quantity, too many rows or not the sku and quantity columns' }
         '503': { description: 'Inventory storage or Master Data unavailable, or stored rows inconsistent' }
   /v1/inventory/stock-imports/{import_id}:
     get:
@@ -2395,7 +2396,7 @@ components:
     StockImport:
       type: object
       additionalProperties: false
-      required: [id, kind, status, created_at, created_by, ignored_columns, check, result]
+      required: [id, kind, status, created_at, created_by, ignored_columns, uncounted_rows, check, result]
       properties:
         id: { $ref: '#/components/schemas/CanonicalId' }
         kind: { const: stock }
@@ -2403,6 +2404,7 @@ components:
         created_at: { type: string, format: date-time }
         created_by: { $ref: '#/components/schemas/CanonicalId' }
         ignored_columns: { type: array, items: { type: string } }
+        uncounted_rows: { type: integer, minimum: 0, description: Rows without a quantity. }
         check:
           type: object
           additionalProperties: false
@@ -2422,7 +2424,7 @@ components:
                 changed: { type: integer, minimum: 0 }
                 unchanged: { type: integer, minimum: 0 }
                 error: { type: integer, minimum: 0 }
-            rows: { type: array, maxItems: 1000, items: { $ref: '#/components/schemas/StockImportRow' } }
+            rows: { type: array, maxItems: 2000, items: { $ref: '#/components/schemas/StockImportRow' } }
         result:
           oneOf:
             - { type: 'null' }
@@ -2440,7 +2442,7 @@ components:
                     booked: { type: integer, minimum: 0 }
                     unchanged: { type: integer, minimum: 0 }
                     error: { type: integer, minimum: 0 }
-                rows: { type: array, maxItems: 1000, items: { $ref: '#/components/schemas/StockImportRow' } }
+                rows: { type: array, maxItems: 2000, items: { $ref: '#/components/schemas/StockImportRow' } }
     StockCorrectionLine:
       type: object
       additionalProperties: false
