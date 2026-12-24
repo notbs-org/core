@@ -99,6 +99,9 @@ pub(crate) struct ArticleSummary {
     pub(crate) sku: String,
     pub(crate) name: String,
     pub(crate) revision: u32,
+    /// What it is; nothing while its commercial facts are not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<crate::article_commercial::Kind>,
 }
 
 impl From<Article> for ArticleSummary {
@@ -108,6 +111,7 @@ impl From<Article> for ArticleSummary {
             sku: article.sku,
             name: article.name,
             revision: article.revision,
+            kind: article.commercial.map(|commercial| commercial.facts.kind),
         }
     }
 }

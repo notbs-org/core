@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.22.0
+  version: 0.23.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
@@ -4294,6 +4294,7 @@ components:
               sku: { type: string }
               name: { type: string }
               revision: { type: integer, minimum: 1 }
+              kind: { enum: [goods, machine, spare_part, bought_in_part, service], description: What it is; absent while its commercial facts are not set. }
               tags: { $ref: '../schemas/record-tags-v1.json#/$defs/Tags' }
               primary_image:
                 oneOf:

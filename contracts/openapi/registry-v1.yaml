@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Registry
-  version: 1.3.0
+  version: 1.4.0
   description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
     tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
     Article observer. One contract for one service; each area is a tag.'
@@ -3389,7 +3389,8 @@ components:
       type: object
       additionalProperties: false
       required: [kind]
-      description: A record by its id or number, or `other` with a label in one's own words.
+      description: >-
+        A record by its id or number. `other` with its label only takes work in one's own words, recorded before, off the favourites; anything else refuses it.
       properties:
         kind:
           enum: [sales_order, assembly_order, service_case, other]

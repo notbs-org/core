@@ -48,6 +48,9 @@ FREE_QUESTION = "Where do we stand with order 42?"
 MODEL_ANSWER = "NM-1000 still waits for 2 EA; 1 EA is on purchase order PO-00000007."
 
 
+CASE = {"id": str(uuid.uuid4()), "number": "SF-00000007", "problem": "Belt stops", "state": "open"}
+
+
 def each(value):
     return {"value": str(value), "unit": "EA"}
 
@@ -63,6 +66,10 @@ def owner_facts(path, query):
             "fulfillment": {"status": "not_shipped", "shipments": [], "lines": [
                 {"line_id": LINE_ID, "ordered": each(3), "shipped": each(0), "open": each(3)}]},
         }}], "next_after": None}
+    if path == "/v1/inventory/service-cases":
+        return 200, {"items": [CASE] if query == {"number": [CASE["number"]]} else []}
+    if path == f"/v1/inventory/service-cases/{CASE['id']}":
+        return 200, CASE
     if path == f"/v1/sales/orders/{ORDER_ID}":
         return 200, {"id": ORDER_ID, "order_number": "SO-00000042", "customer": {"name": "Synthetic Bakery"}}
     if path == f"/v1/sales/stage/sales-order/{ORDER_ID}":
@@ -437,10 +444,16 @@ def verify_working_time(port, writes):
     assert left["running"]["subject"]["id"] == ORDER_ID and left["running"]["minutes"] == 120, left
     assert left["entry"] is None, left
     # The next thing ends it; a repeated start changes nothing.
-    summary, left = said("Ich arbeite jetzt an der Werkstatt")
-    assert summary == "Ab jetzt arbeitest du an Werkstatt. SO-00000042 (Synthetic Bakery) endet nach 2 Std.", summary
-    assert left["entry"]["minutes"] == 120 and left["running"]["subject"]["label"] == "Werkstatt", left
-    again = {"id": left["running"]["id"], "subject": {"kind": "other", "label": "Werkstatt"}}
+    # Words alone are no record: the assistant asks for one, the API refuses them.
+    asked = ask(port, "Ich arbeite jetzt an der Werkstatt")
+    assert "proposal" not in asked and "gehört „Werkstatt“" in asked["answer"], asked
+    words = {"kind": "other", "label": "Werkstatt"}
+    proposal_call(port, "POST", f"{TIME}:start", (422,), body={"id": str(uuid.uuid4()), "subject": words})
+    proposal_call(port, "POST", f"{TIME}:favourite", (422,), body={"subject": words, "favourite": True})
+    summary, left = said("Ich arbeite jetzt an SF-7")
+    assert summary == "Ab jetzt arbeitest du an SF-00000007 (Belt stops). SO-00000042 (Synthetic Bakery) endet nach 2 Std.", summary
+    assert left["entry"]["minutes"] == 120 and left["running"]["subject"]["label"] == "Belt stops", left
+    again = {"id": left["running"]["id"], "subject": {"kind": "service_case", "id": CASE["id"]}}
     assert proposal_call(port, "POST", f"{TIME}:start", (200,), body=again)["entry"] is None
     summary, left = said("Das waren nur 90 Minuten")
     assert "auf 1 Std. 30 Min. ändern" in summary and left["entry"]["minutes"] == 90, (summary, left)
@@ -457,12 +470,12 @@ def verify_working_time(port, writes):
     assert [item["person"]["id"] for item in others["items"]] == [identity.ACTOR] * 2, others
     # What one marks stays at hand, for oneself alone, and can be taken off again.
     mark = f"{TIME}:favourite"
-    shop = {"kind": "other", "label": "Werkstatt"}
+    shop = {"kind": "service_case", "id": CASE["id"]}
     order = {"kind": "sales_order", "id": ORDER_ID}
     proposal_call(port, "POST", mark, (200,), body={"subject": shop, "favourite": True})
     for _ in range(2):
         kept = proposal_call(port, "POST", mark, (200,), body={"subject": order, "favourite": True})["favourites"]
-        assert [subject["label"] for subject in kept] == ["Werkstatt", "Synthetic Bakery"], kept
+        assert [subject["label"] for subject in kept] == ["Belt stops", "Synthetic Bakery"], kept
     assert proposal_call(port, "GET", TIME, (200,))["favourites"] == kept
     assert proposal_call(port, "GET", TIME, (200,), subject="synthetic-reader")["favourites"] == []
     unknown = {"kind": "sales_order", "number": "SO-99999999"}
@@ -488,13 +501,13 @@ def verify_working_time(port, writes):
     assert ask(port, "Meine Stunden heute")["answer"] == today
     proposal_call(port, "POST", f"{TIME}/{later['id']}/correct", (200,), body={"minutes": 0})
     # An old "break" does not end what was begun since.
-    said("Ich arbeite jetzt an der Werkstatt")
+    said("Ich arbeite jetzt an SF-7")
     old = ask(port, "Pause")["proposal"]
     said("Ich arbeite jetzt an SO-42")
     proposal_call(port, "POST", old["confirm"], (409,))
-    said("Ich arbeite seit 5 Minuten an der Werkstatt")
+    said("Ich arbeite seit 5 Minuten an SF-7")
     summary, left = said("Ich arbeite seit 30 Minuten an SO-42")
-    assert summary.endswith("Die 5 Min. an Werkstatt werden nicht erfasst, weil das hier früher begann."), summary
+    assert summary.endswith("Die 5 Min. an SF-00000007 (Belt stops) werden nicht erfasst, weil das hier früher begann."), summary
     assert left["entry"] is None, left
     _, left = said("Feierabend")
     assert left["running"] is None, left

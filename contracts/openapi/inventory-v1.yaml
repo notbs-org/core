@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.30.0
+  version: 1.31.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -1411,7 +1411,7 @@ paths:
         - { in: query, name: serial_number, schema: { $ref: '#/components/schemas/SerialNumber' } }
         - { in: query, name: sku, schema: { $ref: '#/components/schemas/ReceiptSku' } }
         - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
-        - { in: query, name: query, schema: { $ref: '#/components/schemas/SerialNumber' }, description: How the serial number or SKU starts. }
+        - { in: query, name: query, schema: { $ref: '#/components/schemas/SerialNumber' }, description: 'How the serial number or SKU starts, the serial number of a part that is or was in the unit, or a detail of the unit or of a part in it now.' }
         - { in: query, name: state, schema: { $ref: '#/components/schemas/InstanceServiceState' } }
         - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
         - { in: query, name: contains_article_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -1658,11 +1658,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [revision, delivered_components, current_components, items, next_after_revision]
+                required: [revision, delivered_components, current_components, details, items, next_after_revision]
                 properties:
                   revision: { type: integer, minimum: 0 }
                   delivered_components: { $ref: '#/components/schemas/InstanceParts' }
                   current_components: { $ref: '#/components/schemas/InstanceParts' }
+                  details: { $ref: '#/components/schemas/InstanceDetails' }
                   items: { type: array, maxItems: 25, items: { $ref: '#/components/schemas/InstanceChange' } }
                   next_after_revision: { type: [integer, 'null'], minimum: 1 }
         '400': { description: 'Invalid scope, ID or cursor' }
@@ -1893,7 +1894,8 @@ paths:
         (1–100, default 25). Lists active bins of active warehouses, fullest first;
         unset bins have status "No capacity set" instead of used and capacity quantities.
         delivered_instances requires inventory.instance.read; filter by exact serial_number,
-        customer_id or shipped version_id. Returns up to 50 units (default 25), newest first,
+        customer_id or shipped version_id. A serial_number no unit has finds the units with such
+        a part, named in found_by; details are what is kept about the unit. Returns up to 50 units (default 25), newest first,
         with instance_id, serial_number, sku, article_id, version_id, version, shipment_id,
         customer_id, shipped_at and open_cases, the number of open service cases. Missing legacy evidence is omitted.
         instance_id resolves a numbered component to its serial number. contains_article_id
@@ -2571,6 +2573,17 @@ components:
       type: array
       maxItems: 50
       items: { $ref: '#/components/schemas/InstalledComponent' }
+    InstanceDetails:
+      type: array
+      maxItems: 20
+      description: What people keep about a unit or a part, for example Firmware 3.2.1. Each name once, in any case.
+      items:
+        type: object
+        additionalProperties: false
+        required: [name]
+        properties:
+          name: { type: string, minLength: 1, maxLength: 60 }
+          value: { type: string, maxLength: 200, description: Without one the name is a note. }
     RecordInstanceChange:
       type: object
       additionalProperties: false
@@ -2581,13 +2594,19 @@ components:
         reason: { type: string, minLength: 1, maxLength: 500, description: Short text of the work. }
         kind:
           type: string
-          enum: [maintenance, repair, part_replaced, retrofit, inspection, commissioning]
-          description: part_replaced needs at least one removed and one installed part.
+          enum: [maintenance, repair, part_replaced, retrofit, inspection, commissioning, details]
+          description: >
+            part_replaced needs at least one removed and one installed part. details is no work on
+            the unit: a serial number or a detail was written down, by removing the part as it was
+            recorded and installing the same part with what was added.
         performed_on: { type: string, format: date, description: 'Day of the work; at most one day after today (UTC). changed_at is when it was recorded.' }
         case_id: { $ref: '#/components/schemas/CanonicalId', description: 'The service case this work closes, in the same step; 409 when it is not an open case of this unit, or when it is a commissioning and accepted is not true. Work before the acceptance is recorded without case_id; the commissioning stays open.' }
         accepted: { type: boolean, default: false, description: 'The customer accepted the unit. Needs case_id of an open commissioning, closes it, and the warranty runs from performed_on.' }
         removed: { $ref: '#/components/schemas/InstanceParts' }
         installed: { $ref: '#/components/schemas/InstanceParts' }
+        details:
+          $ref: '#/components/schemas/InstanceDetails'
+          description: What is kept about the unit itself from now on; replaces the whole list. Without it, that stays as it is.
     InstanceChange:
       type: object
       required: [revision, changed_by, changed_at, command]
@@ -2617,6 +2636,7 @@ components:
             Parts inside this numbered part (requires serial_number), one level only; they count
             towards the 50 parts. To change them, remove the numbered part and install it again.
           items: { $ref: '#/components/schemas/InstalledComponent' }
+        details: { $ref: '#/components/schemas/InstanceDetails' }
     SerialNumber: { type: string, minLength: 1, maxLength: 64 }
     ShippedSerial:
       type: object
@@ -2645,6 +2665,7 @@ components:
         accepted_on: { type: string, format: date, description: The day of the work that closed its commissioning case. }
         warranty_until: { type: string, format: date, description: 'The last day of the warranty: as agreed, else the company''s months from the acceptance or, without one, the delivery.' }
         warranty_agreed: { type: boolean, description: The end was agreed for this unit. }
+        found_by: { type: string, description: 'Only with query: the part''s serial number or the detail that matched.' }
         assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: 'Only when read by ID: the assembly order that built it here.' }
         built_at: { type: string, format: date-time, description: 'Only when read by ID: when it was reported finished here.' }
     InstanceServiceState:

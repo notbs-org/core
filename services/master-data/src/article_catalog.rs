@@ -196,6 +196,8 @@ struct Item {
     sku: String,
     name: String,
     revision: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<crate::article_commercial::Kind>,
     management: crate::article_management::Summary,
     primary_image: Option<crate::article_images::PrimaryImage>,
     tags: Vec<String>,
@@ -383,6 +385,7 @@ async fn with_primary_images(
             sku: hit.article.sku,
             name: hit.article.name,
             revision: hit.article.revision,
+            kind: hit.article.kind,
             management: hit.management.unwrap_or_default().summary(),
             commercial: None,
             supplier_code: None,
@@ -439,7 +442,7 @@ async fn browse(
     pipeline.push(doc! { "$limit": i64::from(limit) + 1 });
     pipeline.push(doc! { "$project": {
         "_id": 0,
-        "article": { "_id": "$_id", "sku": "$sku", "name": "$name", "revision": "$revision" },
+        "article": { "_id": "$_id", "sku": "$sku", "name": "$name", "revision": "$revision", "kind": "$commercial.kind" },
         "assignment": 1,
         "management": "$management",
     }});

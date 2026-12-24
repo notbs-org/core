@@ -2,7 +2,7 @@
 //! changes, and its resulting parts let readers start at the latest entry.
 use super::{
     SERIAL_NUMBERS,
-    components::{self, Component},
+    components::{self, Component, Detail},
     duplicate,
     instances::Instance,
 };
@@ -19,7 +19,7 @@ use axum::{
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     Database, IndexModel,
-    bson::{DateTime, Document, doc},
+    bson::{self, DateTime, Document, doc},
     error::Error,
     options::IndexOptions,
 };
@@ -83,6 +83,9 @@ struct Command {
     removed: Vec<Component>,
     #[serde(default)]
     installed: Vec<Component>,
+    /// What is kept about the unit itself from now on; without it, that stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    details: Option<Vec<Detail>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -94,6 +97,8 @@ enum Kind {
     Retrofit,
     Inspection,
     Commissioning,
+    /// No work on the unit: a serial number or a detail was written down.
+    Details,
 }
 
 impl Command {
@@ -114,6 +119,10 @@ impl Command {
             && self.performed_on.as_deref().is_none_or(|day| {
                 crate::consumer::valid_date(day) && day <= iso(today.next_day()).as_str()
             })
+            && self
+                .details
+                .as_deref()
+                .is_none_or(components::valid_details)
             && !self
                 .installed
                 .iter()
@@ -144,6 +153,15 @@ struct Entry {
     instance_id: String,
     change: InstanceChange,
     resulting: Vec<Component>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resulting_details: Vec<Detail>,
+}
+
+/// A unit as it is after its last entry.
+pub(super) struct Current {
+    pub(super) revision: u32,
+    pub(super) parts: Vec<Component>,
+    pub(super) details: Vec<Detail>,
 }
 
 fn filter(scope: Scope, id: &str) -> Document {
@@ -172,15 +190,120 @@ pub(super) async fn current(
     scope: Scope,
     id: &str,
     delivered: Vec<Component>,
-) -> Result<(u32, Vec<Component>), Error> {
+) -> Result<Current, Error> {
     let latest = db
         .collection::<Entry>(CHANGES)
         .find_one(filter(scope, id))
         .sort(doc! {"change.revision":-1})
         .await?;
-    Ok(latest.map_or((0, delivered), |entry| {
-        (entry.change.revision, entry.resulting)
-    }))
+    Ok(latest.map_or(
+        Current {
+            revision: 0,
+            parts: delivered,
+            details: Vec::new(),
+        },
+        |entry| Current {
+            revision: entry.change.revision,
+            parts: entry.resulting,
+            details: entry.resulting_details,
+        },
+    ))
+}
+
+/// The last entry of each of these units.
+async fn latest(
+    db: &Database,
+    scope: Scope,
+    ids: &[&str],
+) -> Result<HashMap<String, Entry>, Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let found: Vec<Document> = db
+        .collection::<Entry>(CHANGES)
+        .aggregate([
+            doc! {"$match": {"tenant": scope.tenant.to_string(), "organization": scope.organization.to_string(), "instance_id": {"$in": ids}}},
+            doc! {"$sort": {"instance_id": 1, "change.revision": -1}},
+            doc! {"$group": {"_id": "$instance_id", "last": {"$first": "$$ROOT"}}},
+            doc! {"$replaceRoot": {"newRoot": "$last"}},
+        ])
+        .await?
+        .try_collect()
+        .await?;
+    found
+        .into_iter()
+        .map(|entry| {
+            let entry: Entry = bson::from_document(entry)?;
+            Ok((entry.instance_id.clone(), entry))
+        })
+        .collect()
+}
+
+/// What is kept about each of these units now, in words.
+pub(super) async fn details(
+    db: &Database,
+    scope: Scope,
+    ids: &[&str],
+) -> Result<HashMap<String, String>, Error> {
+    Ok(latest(db, scope, ids)
+        .await?
+        .into_iter()
+        .map(|(id, entry)| (id, components::in_words(&entry.resulting_details)))
+        .filter(|(_, words)| !words.is_empty())
+        .collect())
+}
+
+/// The units that service gave a part with a serial number starting like this, also when it was
+/// taken out since, or that have such a detail now; each with what was found.
+pub(super) async fn holding(
+    db: &Database,
+    scope: Scope,
+    text: &str,
+    starts: &Document,
+) -> Result<HashMap<String, String>, Error> {
+    const MOST: i64 = 500;
+    let anywhere: Vec<Document> = [
+        "resulting.serial_number",
+        "resulting.components.serial_number",
+        "resulting.details.name",
+        "resulting.details.value",
+        "resulting.components.details.name",
+        "resulting.components.details.value",
+        "resulting_details.name",
+        "resulting_details.value",
+    ]
+    .into_iter()
+    .map(|field| doc! {field: starts})
+    .collect();
+    let entries: Vec<Entry> = db
+        .collection(CHANGES)
+        .find(doc! {
+            "tenant": scope.tenant.to_string(), "organization": scope.organization.to_string(),
+            "$or": anywhere,
+        })
+        .sort(doc! {"change.changed_at": -1})
+        .limit(MOST)
+        .max_time(Duration::from_secs(5))
+        .await?
+        .try_collect()
+        .await?;
+    let ids: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry.instance_id.as_str())
+        .collect();
+    let latest = latest(db, scope, &ids).await?;
+    let mut found = HashMap::new();
+    for entry in &entries {
+        let now = latest.get(&entry.instance_id);
+        let what = components::number_like(&entry.resulting, text).or_else(|| {
+            let now = now.filter(|now| now.change.revision == entry.change.revision)?;
+            components::detail_like(&now.resulting_details, &now.resulting, text)
+        });
+        if let Some(what) = what {
+            found.entry(entry.instance_id.clone()).or_insert(what);
+        }
+    }
+    Ok(found)
 }
 
 /// What was done in the named history entries of the units, and on which day.
@@ -247,6 +370,8 @@ struct History {
     revision: u32,
     delivered_components: Vec<Component>,
     current_components: Vec<Component>,
+    /// What is kept about the unit itself, such as its software version.
+    details: Vec<Detail>,
     items: Vec<InstanceChange>,
     next_after_revision: Option<u32>,
 }
@@ -261,7 +386,11 @@ async fn history(
     let db = &state.db;
     tokio::time::timeout(Duration::from_secs(8), async {
         let initial = delivered(db, scope, &id).await?;
-        let (revision, now) = current(db, scope, &id, initial.clone())
+        let Current {
+            revision,
+            parts,
+            details,
+        } = current(db, scope, &id, initial.clone())
             .await
             .map_err(|_| UNAVAILABLE)?;
         let mut query = filter(scope, &id);
@@ -292,7 +421,8 @@ async fn history(
         Ok(Json(History {
             revision,
             delivered_components: initial,
-            current_components: now,
+            current_components: parts,
+            details,
             items,
             next_after_revision,
         }))
@@ -309,14 +439,20 @@ fn apply(mut parts: Vec<Component>, command: &Command) -> Result<Vec<Component>,
             return Err(INVALID);
         }
         let mut left = remove.quantity.value;
-        for part in parts.iter_mut().filter(|part| part.same(remove)) {
-            let take = left.min(part.quantity.value);
-            left = left.checked_sub(&take).map_err(|_| INVALID)?;
-            part.quantity.value = part
-                .quantity
-                .value
-                .checked_sub(&take)
-                .map_err(|_| INVALID)?;
+        // Of several alike, first the one with the details that were named.
+        for exact in [true, false] {
+            for part in parts
+                .iter_mut()
+                .filter(|part| part.same(remove) && (part.details == remove.details) == exact)
+            {
+                let take = left.min(part.quantity.value);
+                left = left.checked_sub(&take).map_err(|_| INVALID)?;
+                part.quantity.value = part
+                    .quantity
+                    .value
+                    .checked_sub(&take)
+                    .map_err(|_| INVALID)?;
+            }
         }
         if !left.is_zero() {
             return Err(CONFLICT);
@@ -337,7 +473,10 @@ fn apply(mut parts: Vec<Component>, command: &Command) -> Result<Vec<Component>,
         {
             return Err(CONFLICT);
         }
-        if let Some(part) = parts.iter_mut().find(|p| p.same(add)) {
+        if let Some(part) = parts
+            .iter_mut()
+            .find(|p| p.same(add) && p.details == add.details)
+        {
             part.quantity = part
                 .quantity
                 .checked_add(&add.quantity)
@@ -437,7 +576,11 @@ async fn record(
         if let Some(existing) = replay(db, scope, &id, &command).await? {
             return Ok((StatusCode::OK, Json(existing)));
         }
-        let (revision, parts) = current(db, scope, &id, initial)
+        let Current {
+            revision,
+            parts,
+            details,
+        } = current(db, scope, &id, initial)
             .await
             .map_err(|_| UNAVAILABLE)?;
         if revision != command.expected_revision {
@@ -449,6 +592,7 @@ async fn record(
         let added: Vec<_> = command.installed.iter().collect();
         components::verify(db, &headers, scope, &added).await?;
         let resulting = apply(parts, &command)?;
+        let resulting_details = command.details.clone().unwrap_or(details);
         let entry = Entry {
             tenant: scope.tenant.to_string(),
             organization: scope.organization.to_string(),
@@ -462,6 +606,7 @@ async fn record(
                 command,
             },
             resulting,
+            resulting_details,
         };
         match append(db, scope, &entry).await {
             Ok(false) => Err(CONFLICT),

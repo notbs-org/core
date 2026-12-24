@@ -113,8 +113,10 @@ PARTNER_PREFIX = {"customer": "K", "supplier": "L", "both": "KL"}
 ROLES = {"customer": ["customer"], "supplier": ["supplier"], "both": ["customer", "supplier"]}
 SKU_PREFIX = {"machine": "MCH", "spare_part": "SPR", "bought_in_part": "PRT", "service": "SRV"}
 # Work the company does itself, sold per hour: (name, internal cost, sales price) per H.
-SERVICES = [("Installation on site", 58, 95), ("Commissioning", 65, 110), ("Operator training", 50, 85)]
-SERVICES_DE = [("Montage vor Ort", 58, 95), ("Inbetriebnahme", 65, 110), ("Bedienerschulung", 50, 85)]
+SERVICES = [("Installation on site", 58, 95), ("Commissioning", 65, 110), ("Operator training", 50, 85),
+            ("Electrical design", 62, 105), ("PLC programming", 68, 115)]
+SERVICES_DE = [("Montage vor Ort", 58, 95), ("Inbetriebnahme", 65, 110), ("Bedienerschulung", 50, 85),
+               ("Elektrokonstruktion", 62, 105), ("SPS-Programmierung", 68, 115)]
 MARGIN = {"machine": (1.18, 1.42), "spare_part": (1.5, 2.2), "bought_in_part": (1.25, 1.6)}
 
 

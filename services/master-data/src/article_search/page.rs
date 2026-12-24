@@ -268,7 +268,7 @@ pub(crate) async fn read_page(
         }
         pipeline.push(doc! { "$project": {
             "_id": 0,
-            "article": { "_id": "$_id", "sku": "$sku", "name": "$name", "revision": "$revision" },
+            "article": { "_id": "$_id", "sku": "$sku", "name": "$name", "revision": "$revision", "kind": "$commercial.kind" },
             "assignment": 1,
             "management": "$management",
             "texts": { "$ifNull": [format!("${ATTRIBUTE_TEXT}"), []] },

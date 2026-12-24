@@ -44,6 +44,7 @@ pub(super) enum SubjectKind {
     SalesOrder,
     AssemblyOrder,
     ServiceCase,
+    /// Kept from before, when own words could be recorded; nothing new is.
     Other,
 }
 
@@ -78,7 +79,7 @@ pub(super) struct Subject {
     pub(super) order: Option<Record>,
 }
 
-/// What a person names: a record by its ID or number, or anything else in their own words.
+/// What a person names: a record by its ID or number.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Named {
@@ -649,14 +650,11 @@ async fn subject(
     named: Named,
 ) -> Reply<Subject> {
     if named.kind == SubjectKind::Other {
-        let label = said(named.label)?.filter(|_| named.id.is_none() && named.number.is_none());
-        return Ok(Subject {
-            kind: SubjectKind::Other,
-            id: None,
-            number: None,
-            label: label.ok_or(INVALID)?,
-            order: None,
-        });
+        return Err(Refused::Said(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Name a record",
+            "Working time belongs to an order, an assembly order or a service case.",
+        ));
     }
     let bearer = super::tasks::bearer(headers)?;
     resolve(&workspace.owners, named, caller.scope, &bearer)

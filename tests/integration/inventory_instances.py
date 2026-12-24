@@ -26,6 +26,29 @@ def call(port, expected, method, path, body=None, *, subject="synthetic-service-
         conn.close()
 
 
+def prove_details(port, machine, cabinet, drive, drive_v1):
+    """A part gets its number and details later, a unit its own; both are found by typing them."""
+    path, one = f"instances/{machine}/changes", {"value": "1", "unit": "EA"}
+    inside = dict(article_id=drive, version_id=drive_v1, quantity=one, serial_number="DRV-17")
+    old = dict(article_id=cabinet, version_id=cabinet, quantity=one, serial_number="CAB-1", components=[inside])
+    new = {**old, "components": [{**inside, "details": [{"name": "Firmware", "value": "3.2.1"}, {"name": "On loan"}]}]}
+    revision = call(port, 200, "GET", path)["revision"]
+    note = {"command_id": str(uuid4()), "expected_revision": revision, "kind": "details", "reason": "Drive: Firmware 3.2.1",
+            "performed_on": "2026-12-20", "removed": [old], "installed": [new],
+            "details": [{"name": "Software", "value": "2.4"}]}
+    call(port, 400, "POST", path, {**note, "details": [{"name": "A"}, {"name": "a"}]})
+    call(port, 201, "POST", path, note)
+    history = call(port, 200, "GET", path)
+    assert history["current_components"] == [new] and history["delivered_components"] == [old], history
+    assert history["details"] == note["details"], history
+    for text, found_by in (("drv-1", "DRV-17"), ("cab-1", "CAB-1"), ("3.2", "Firmware: 3.2.1"), ("on lo", "On loan"),
+                           ("software", "Software: 2.4")):
+        rows = find(port, 200, {"query": text})["items"]
+        assert [(row["instance_id"], row["found_by"]) for row in rows] == [(machine, found_by)], (text, rows)
+    assert find(port, 200, {"query": "nothing"})["items"] == []
+    assert "found_by" not in find(port, 200, {"query": "nm-ma"})["items"][0]
+
+
 def find(port, expected, query, **who):
     return call(port, expected, "GET", "instances?" + urlencode(query), **who)
 
@@ -192,6 +215,7 @@ def prove_instances(inventory, env, mongo, db):
                 find(port, 400, query)
             prove_service_cases(port, machine, customer)
             prove_warranty(port, machine, legacy)
+            prove_details(port, machine, cabinet, drive, drive_v1)
             find(port, 403, {"serial_number": "SN-2026-001"}, subject="synthetic-planning-reader")
             find(port, 403, {"serial_number": "SN-2026-001"}, organization=identity.OTHER_ORGANIZATION)
     print("Delivered unit lookup by serial number, where-used, SKU, scope and missing evidence passed")

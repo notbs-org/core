@@ -23,6 +23,7 @@ TEXTS = {
                  "Floor space C"),
         "spare_version": "Hardened shaft, same fit", "machine_version": "Stronger mounting plate",
         "retrofit": "Service visit: additional part fitted", "inspection": "Annual inspection, no findings",
+        "details": [{"name": "PLC software", "value": "2.4"}, {"name": "Remote maintenance set up"}],
         "part_replaced": "Worn part replaced, noise gone",
         "cases": (("Machine is noisy at full speed", "Kim Example, maintenance", "Lars Lager"),
                   ("Conveyor belt stops after ten minutes", "Kim Example, maintenance", "Lars Lager"),
@@ -52,6 +53,7 @@ TEXTS = {
         "spare_version": "Gehärtete Welle, gleiche Passung", "machine_version": "Verstärkte Montageplatte",
         "retrofit": "Serviceeinsatz: zusätzliches Teil eingebaut",
         "inspection": "Jährliche Inspektion ohne Befund",
+        "details": [{"name": "SPS-Software", "value": "2.4"}, {"name": "Fernwartung eingerichtet"}],
         "part_replaced": "Verschlissenes Teil getauscht, Geräusch behoben",
         "cases": (("Maschine wird bei voller Drehzahl laut", "Kim Beispiel, Instandhaltung", "Lars Lager"),
                   ("Förderband bleibt nach zehn Minuten stehen", "Kim Beispiel, Instandhaltung", "Lars Lager"),
@@ -902,13 +904,15 @@ class History:
         self.count("service_cases")
         return case
 
-    def part(self, sku, serial_number=None, inside=()):
+    def part(self, sku, serial_number=None, inside=(), **details):
         article = self.article(sku)
         part = {"article_id": article["id"], "version_id": article["current_version"]["id"], "quantity": each(1)}
         if serial_number:
             part["serial_number"] = serial_number
         if inside:
             part["components"] = list(inside)
+        if details:
+            part["details"] = [{"name": name, "value": value} for name, value in details.items()]
         return part
 
     def service(self, serial_number, cabinet_sku, drive_sku):
@@ -923,11 +927,12 @@ class History:
             "kind": "inspection", "performed_on": self.day(-96), "reason": self.text["inspection"]},
             expect=(201,))
         case = self.service_case(serial_number, 0, due=0)
-        fresh = {**cabinet, "components": [self.part(drive_sku, f"DR-{year}-9{number[1:]}")]}
+        fresh = {**cabinet, "components": [self.part(drive_sku, f"DR-{year}-9{number[1:]}", Firmware="3.2.1")]}
         self.inventory.call("POST", changes, {
             "command_id": self.uuid("service", f"{serial_number}-drive"), "expected_revision": 1,
             "kind": "part_replaced", "performed_on": self.day(-34), "case_id": case["id"],
-            "reason": self.text["part_replaced"], "removed": [cabinet], "installed": [fresh]},
+            "reason": self.text["part_replaced"], "removed": [cabinet], "installed": [fresh],
+            "details": self.text["details"]},
             expect=(201,))
         self.count("service_entries", 2)
 

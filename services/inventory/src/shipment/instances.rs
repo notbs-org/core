@@ -194,6 +194,15 @@ pub(super) async fn named(
     if !named {
         return Ok(Vec::new());
     }
+    if let Some(number) = args.get("serial_number").and_then(Value::as_str) {
+        let (rows, _) = by_number(db, scope, args, number).await?;
+        let ids: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row["instance_id"].as_str())
+            .collect();
+        filter.remove("_id.serialNumber");
+        filter.insert("instanceId", doc! {"$in": ids});
+    }
     let mut cursor = db
         .collection::<Instance>(super::SERIAL_NUMBERS)
         .find(filter)
@@ -207,16 +216,33 @@ pub(super) async fn named(
     Ok(units)
 }
 
+/// The units with exactly this serial number, else those with such a part in them.
+async fn by_number(
+    db: &Database,
+    scope: Scope,
+    args: &Map<String, Value>,
+    number: &str,
+) -> Result<(Vec<Map<String, Value>>, u64)> {
+    let own = find(db, scope, args).await?;
+    if own.1 > 0 {
+        return Ok(own);
+    }
+    let mut args = args.clone();
+    args.remove("serial_number");
+    args.insert("query".into(), number.into());
+    find(db, scope, &args).await
+}
+
 pub(crate) const TOOL: &str = "delivered_instances";
 
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Delivered products and their product file (Produktakte, Servicefälle) by serial, customer, shipped version, installed part or service state (Inbetriebnahme, Gewährleistung), with the acceptance day and the end of the warranty. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
+        description: "Delivered products and their product file (Produktakte, Servicefälle) by serial, customer, shipped version, installed part or service state (Inbetriebnahme, Gewährleistung), with the acceptance day, the end of the warranty and details people keep, such as the software version. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
         permission: "inventory.instance.read".into(),
         kind: "instance".into(),
         parameters: vec![
-            Param::new("serial_number", ParamType::Text, "Exact serial number").maximum(64),
+            Param::new("serial_number", ParamType::Text, "Serial number of the product or of a part in it").maximum(64),
             Param::new("instance_id", ParamType::Id, "Unit from an installed part"),
             Param::new("customer_id", ParamType::Id, "Customer"),
             Param::new("version_id", ParamType::Id, "Shipped version"),
@@ -231,6 +257,7 @@ pub(crate) fn spec() -> Spec {
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
             ("customer_id", "Customer ID"), ("shipped_at", "Shipped at"),
             ("state", "Service state"), ("accepted_on", "Accepted on"), ("warranty_until", "Warranty until"), ("open_cases", "Open service cases"),
+            ("details", "Details"), ("found_by", "Found by"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
             ("instance_id", "Instance ID"), ("delivery_note", "Delivery note"),
             ("sales_order_id", "Sales order ID"),
@@ -252,13 +279,17 @@ pub(crate) async fn search(
     spec: &Spec,
     args: Map<String, Value>,
 ) -> Result<Table> {
-    let (mut rows, total) = find(db, scope, &args).await?;
+    let (mut rows, total) = match args.get("serial_number").and_then(Value::as_str) {
+        Some(number) => by_number(db, scope, &args, number).await?,
+        None => find(db, scope, &args).await?,
+    };
     let ids: Vec<String> = rows
         .iter()
         .filter_map(|row| row.get("instance_id")?.as_str().map(str::to_owned))
         .collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let open = super::cases::open_per_unit(db, scope, &ids).await?;
+    let details = super::changes::details(db, scope, &ids).await?;
     let notes = delivery_notes(db, scope, &rows).await?;
     for row in &mut rows {
         // People know a delivery by its number, not by its ID.
@@ -268,12 +299,12 @@ pub(crate) async fn search(
         {
             row.insert("delivery_note".into(), note.as_str().into());
         }
-        let cases = row
-            .get("instance_id")
-            .and_then(Value::as_str)
-            .and_then(|id| open.get(id))
-            .copied()
-            .unwrap_or_default();
+        let id = row.get("instance_id").and_then(Value::as_str);
+        let cases = id.and_then(|id| open.get(id)).copied().unwrap_or_default();
+        let kept = id.and_then(|id| details.get(id)).cloned();
+        if let Some(kept) = kept {
+            row.insert("details".into(), kept.into());
+        }
         row.insert("open_cases".into(), cases.to_string().into());
     }
     Ok(Table::new(spec, args, rows, total))
@@ -363,13 +394,19 @@ async fn find(
         }}});
         filter = Document::new();
     }
-    if let Some(text) = args.get("query").and_then(Value::as_str) {
+    let text = args.get("query").and_then(Value::as_str);
+    let mut holding = HashMap::new();
+    if let Some(text) = text {
         let starts = doc! {"$regex": format!("^{}", literal(text)), "$options": "i"};
+        holding = super::changes::holding(db, scope, text, &starts).await?;
         filter.insert(
             "$or",
             vec![
                 doc! {"_id.serialNumber": starts.clone()},
-                doc! {"_id.sku": starts},
+                doc! {"_id.sku": starts.clone()},
+                doc! {"components.serial_number": starts.clone()},
+                doc! {"components.components.serial_number": starts},
+                doc! {"instanceId": {"$in": holding.keys().collect::<Vec<_>>()}},
             ],
         );
     }
@@ -407,8 +444,11 @@ async fn find(
     let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
     // Count and page the same matches; never limit the candidate units before
     // checking the last change, which can add or remove the searched part.
+    pipeline.push(doc! {"$unset": "latest"});
+    if text.is_none() {
+        pipeline.push(doc! {"$unset": "components"});
+    }
     pipeline.extend([
-        doc! {"$unset": ["latest", "components"]},
         doc! {"$facet": {
             "units": [{"$sort": {"shippedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
             "counts": [{"$count": "total"}],
@@ -431,6 +471,18 @@ async fn find(
     let Matches { units, total } = bson::from_document(cursor.deserialize_current()?)?;
     let mut rows = Vec::new();
     for instance in units {
+        let found_by = text
+            .filter(|text| {
+                let (sku, number) = instance.names();
+                let text = text.to_lowercase();
+                ![sku, number]
+                    .iter()
+                    .any(|own| own.to_lowercase().starts_with(&text))
+            })
+            .and_then(|text| {
+                super::components::number_like(&instance.components, text)
+                    .or_else(|| holding.get(&instance.instance_id).cloned())
+            });
         let mut row = Map::from_iter([
             ("serial_number".into(), instance.key.serial_number.into()),
             ("sku".into(), instance.key.sku.into()),
@@ -453,6 +505,9 @@ async fn find(
             instance.warranty_end,
             &today,
         );
+        if let Some(found_by) = found_by {
+            row.insert("found_by".into(), found_by.into());
+        }
         if let Some(id) = instance.customer_id {
             row.insert("customer_id".into(), id.into());
         }
@@ -527,7 +582,7 @@ struct Lookup {
     current: Option<bool>,
     #[serde(default)]
     customer_id: Option<String>,
-    /// How the serial number or SKU starts.
+    /// How the serial number, the SKU, a part's serial number or a detail starts.
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
