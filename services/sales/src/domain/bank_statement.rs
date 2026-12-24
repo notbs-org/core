@@ -7,7 +7,7 @@ use super::{parse_date, payment::RecordPayment};
 use nabs_values::{Currency, Money};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Largest file read; a month of a small company has a few hundred kilobytes.
@@ -44,6 +44,8 @@ pub(crate) enum Doubt {
     Payer,
     /// The text also names an invoice that does not exist.
     Number,
+    /// Together with the entries before it, more than what is open.
+    Together,
 }
 
 /// Why a file is not read as a bank statement.
@@ -93,6 +95,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
         child(document.root_element(), "BkToCstmrStmt").ok_or(Unreadable::NotStatement)?;
     let mut incoming = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut references: HashSet<String> = HashSet::new();
     for statement in children(statements, "Stmt") {
         let account = at(statement, &["Acct", "Id"])
             .map(all_text)
@@ -106,6 +109,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                 .filter(|date| parse_date(date).is_some())
                 .ok_or(Unreadable::Entry)?;
             let mut here = Vec::new();
+            let mut here_references = Vec::new();
             let (parts, adds_up) = parts(entry);
             for (amount, details) in parts {
                 if incoming.len() == MAX_PAYMENTS {
@@ -142,6 +146,16 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                 // Equal parts of one entry are several payments. An entry listed twice may be one.
                 let earlier = seen.get(&key).copied().unwrap_or_default();
                 here.push(key.clone());
+                // The bank gives every entry its own reference, however the payer is spelled.
+                let same_reference = says_something(&bank_reference).then(|| {
+                    [&account, &date, &bank_reference, &amount.amount()]
+                        .map(|part| part.as_str())
+                        .join("\n")
+                });
+                let repeated = same_reference
+                    .as_ref()
+                    .is_some_and(|reference| references.contains(reference));
+                here_references.extend(same_reference);
                 let count = earlier + here.iter().filter(|other| **other == key).count();
                 let readings = [" ", ""].map(|between| {
                     texts
@@ -149,7 +163,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                         .flat_map(|texts| invoice_numbers(&texts.join(between)))
                         .collect::<BTreeSet<_>>()
                 });
-                let doubt = if earlier > 0 {
+                let doubt = if earlier > 0 || repeated {
                     Some(Doubt::Repeated)
                 } else if !adds_up {
                     Some(Doubt::Total)
@@ -179,6 +193,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
             for key in here {
                 *seen.entry(key).or_default() += 1;
             }
+            references.extend(here_references);
         }
     }
     // The bank itself says that equal payments came in more than once.
@@ -282,11 +297,25 @@ fn texts(details: Node<'_, '_>) -> [Vec<String>; 3] {
     })
 }
 
+/// Not `NONREF` or `0`, which banks write when they have no reference.
+fn says_something(reference: &str) -> bool {
+    reference.chars().any(|ch| matches!(ch, '1'..='9'))
+}
+
 fn goes_back(text: &str) -> bool {
     let text = text.to_lowercase();
-    ["storn", "rückerstatt", "rueckerstatt", "refund", "reversal"]
-        .iter()
-        .any(|word| text.contains(word))
+    [
+        "storn",
+        "erstatt",
+        "rückzahl",
+        "rueckzahl",
+        "rückbuch",
+        "rueckbuch",
+        "refund",
+        "reversal",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
 }
 
 /// `INV-00000006`, also as people type it: `inv 6`, `INV00000006`, and the second one of
@@ -438,6 +467,13 @@ mod tests {
         // Both can be recorded, the second one after a look at it.
         let doubts: Vec<_> = payments(&doubled).iter().map(|entry| entry.doubt).collect();
         assert_eq!(doubts[..3], [None, Some(Doubt::Repeated), None]);
+        // The same reference of the bank is the same entry, however the payer is spelled.
+        let name = entry.split("<Nm>").nth(1).unwrap();
+        let name = name.split("</Nm>").next().unwrap();
+        let respelled = entry.replace(name, &name.to_uppercase());
+        assert_ne!(respelled, entry);
+        let both = payments(&EXAMPLE.replace(entry, &format!("{entry}{respelled}")));
+        assert_eq!(both[1].doubt, Some(Doubt::Repeated));
         let second: Vec<bool> = payments(&doubled)
             .iter()
             .map(|entry| entry.payment.second_payment)

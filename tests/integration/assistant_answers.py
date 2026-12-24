@@ -10,8 +10,10 @@ must name its sources. A prepared command writes nothing until the person confir
 confirmation is sent once with the person's own token, and the owner's refusal is passed on."""
 import base64
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import sys
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +23,11 @@ from urllib.parse import parse_qs, urlsplit
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
 from observer_registry import call, registry, setup
+
+sys.path.insert(0, str(Path(__file__).parents[2] / "tools" / "seed"))
+import demo_functions  # noqa: E402
+import demo_history  # noqa: E402
+from seed_master_data import Client  # noqa: E402
 
 
 GOAL = "/v1/workspace/goals"
@@ -163,6 +170,10 @@ def owners():
                                                 "delivery_note_number": "DN-00000001"})
 
         def do_GET(self):
+            if self.headers["X-Nabs-Tenant"] == identity.DEMO_TENANT:
+                order_id = self.path.removeprefix("/v1/sales/orders/")
+                return self.reply(200, {"id": order_id, "order_number": "SO-00000007",
+                                        "customer": {"name": "Synthetic Bakery"}})
             assert self.headers["X-Nabs-Tenant"] == identity.TENANT
             assert self.headers["X-Nabs-Organization"] == identity.ORGANIZATION
             subject = subject_of(self.headers["Authorization"])
@@ -452,13 +463,25 @@ def verify_working_time(port, writes):
     proposal_call(port, "POST", TIME, (201,), body=by_number)
     proposal_call(port, "POST", TIME, (409,), body={**by_number, "minutes": 17})
     proposal_call(port, "POST", f"{TIME}/{by_number['id']}/correct", (200,), body={"minutes": 0})
+    # What somebody east of here did "tomorrow" is not of today.
+    tomorrow = str(datetime.now(timezone.utc).date() + timedelta(days=1))
+    today = ask(port, "Meine Stunden heute")["answer"]
+    later = {**by_number, "id": str(uuid.uuid4()), "minutes": 67, "day": tomorrow}
+    proposal_call(port, "POST", TIME, (201,), body=later)
+    assert ask(port, "Meine Stunden heute")["answer"] == today
+    proposal_call(port, "POST", f"{TIME}/{later['id']}/correct", (200,), body={"minutes": 0})
     # An old "break" does not end what was begun since.
     said("Ich arbeite jetzt an der Werkstatt")
     old = ask(port, "Pause")["proposal"]
     said("Ich arbeite jetzt an SO-42")
     proposal_call(port, "POST", old["confirm"], (409,))
+    said("Ich arbeite seit 5 Minuten an der Werkstatt")
+    summary, left = said("Ich arbeite seit 30 Minuten an SO-42")
+    assert summary.endswith("Die 5 Min. an Werkstatt werden nicht erfasst, weil das hier früher begann."), summary
+    assert left["entry"] is None, left
     _, left = said("Feierabend")
     assert left["running"] is None, left
+    proposal_call(port, "POST", f"{TIME}/{left['entry']['id']}/correct", (200,), body={"minutes": 0})
     # Only one's own entries can be corrected; 0 minutes remove one.
     entry = f"{TIME}/{others['items'][0]['id']}/correct"
     proposal_call(port, "POST", entry, (404,), body={"minutes": 5}, subject="synthetic-reader")
@@ -467,6 +490,22 @@ def verify_working_time(port, writes):
     assert len(proposal_call(port, "GET", TIME, (200,))["items"]) == 1
     # Nothing of it went to another owner.
     assert len(writes) == before
+
+
+def verify_demo_hours(port):
+    """The demo seed switches the functions on and books its hours in both machine builders."""
+    bearer = identity.token(subject=identity.DEMO_SEED_SUBJECT)
+    for company, organization in (("de", identity.ORGANIZATION), ("en", identity.OTHER_ORGANIZATION)):
+        client = Client(f"http://127.0.0.1:{port}", identity.DEMO_TENANT, organization, bearer)
+        history = object.__new__(demo_history.History)
+        history.profile, history.counts, history.registry = f"machine-builder-{company}", {}, client
+        history.today = datetime.now(timezone.utc).date()
+        seed = object.__new__(demo_functions.Functions)
+        seed.history, seed.text, seed.shop = history, demo_functions.TEXTS[company], False
+        seed.company_functions()
+        assert history.counts == {"functions_switched_on": 1, "working_times": 8}, history.counts
+        booked = client.call("GET", TIME)[1]["items"]
+        assert (len(booked), sum(item["minutes"] for item in booked)) == (8, 1770), booked
 
 
 def verify_model(port, prompts, seen):
@@ -510,6 +549,7 @@ def exercise(mongo_uri, directory):
             verify_permissions(port, seen)
             verify_actions(port, writes)
             verify_working_time(port, writes)
+            verify_demo_hours(port)
             verify_partner_file(port, seen)
             assert ask(port, FREE_QUESTION, allow_model=True)["reason"] == "model_disabled"
         config["model"] = {

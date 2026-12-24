@@ -399,7 +399,8 @@ class Functions:
             registry.call("POST", "/v1/workspace/working-time", {
                 "id": self.uuid("working-time", str(index)), "day": self.history.day(-days_ago), "minutes": minutes,
                 "note": self.text["worked"][index % len(self.text["worked"])],
-                "subject": {"kind": "sales_order", "id": self.history.uuid("order", order)}})
+                "subject": {"kind": "sales_order", "id": self.history.uuid("order", order)}},
+                expect=(200, 201))
             self.count("working_times")
 
     def run(self):
