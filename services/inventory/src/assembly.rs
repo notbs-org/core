@@ -46,6 +46,7 @@ const ASSEMBLY_READ: &str = "manufacturing.assembly-order.read";
 /// The assembly orders of one Manufacturing page.
 const MAX_STATES: usize = 50;
 const COMPLETIONS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/completions";
+const LATE_PARTS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/late-parts";
 const READ: &str = "inventory.reservation.read";
 const CREATE: &str = "manufacturing.assembly-order.create";
 const COMPLETE: &str = "manufacturing.assembly-order.complete";
@@ -325,12 +326,16 @@ struct CompleteBody {
     quantity: Quantity,
     #[serde(default)]
     serial_numbers: Vec<String>,
+    #[serde(default)]
+    parts_later: bool,
 }
 
 struct Complete {
     command_id: Uuid,
     quantity: i32,
     serial_numbers: Vec<String>,
+    /// Finished although components are missing: they stay needed and are fitted later.
+    parts_later: bool,
 }
 
 impl CompleteBody {
@@ -355,6 +360,7 @@ impl CompleteBody {
             command_id: self.command_id,
             quantity,
             serial_numbers,
+            parts_later: self.parts_later,
         })
     }
 }
@@ -793,7 +799,8 @@ async fn complete_once(
             i64::from(open),
         )));
     }
-    // Every component first: a shortage refuses the completion before anything is booked.
+    // Every component first: a shortage refuses the completion before anything is booked,
+    // unless the missing parts are to follow.
     let mut rows = Vec::with_capacity(record.components.len());
     let mut missing = Vec::new();
     for component in &record.components {
@@ -810,9 +817,12 @@ async fn complete_once(
         if line.reserved < needed {
             missing.push((component.sku.clone(), i64::from(needed - line.reserved)));
         }
-        rows.push((row, line, needed));
+        let used = needed.min(line.reserved);
+        if used > 0 {
+            rows.push((row, line, used));
+        }
     }
-    if !missing.is_empty() {
+    if !missing.is_empty() && !complete.parts_later {
         let listed = missing
             .iter()
             .map(|(sku, pieces)| format!("{pieces} {sku}"))
@@ -826,8 +836,8 @@ async fn complete_once(
             missing,
         )));
     }
-    for (row, line, needed) in &rows {
-        shipment::book_out(session, db, scope, row, line, *needed).await?;
+    for (row, line, used) in &rows {
+        shipment::book_out(session, db, scope, row, line, *used).await?;
     }
     let line = order_line(session, db, scope, record.sales_order_id, record.line_id).await?;
     if line.sku != record.sku {
@@ -837,10 +847,10 @@ async fn complete_once(
     let serials = serial_numbers(session, db, scope, &record, complete, numbered).await?;
     let completed_at = DateTime::now();
     let mut moved = vec![(&line.stock, complete.quantity)];
-    for (row, _, needed) in &rows {
+    for (row, _, used) in &rows {
         moved.push((
             row.get_document("stock").map_err(|_| inconsistent())?,
-            -needed,
+            -used,
         ));
     }
     for (index, (stock, delta)) in moved.into_iter().enumerate() {
@@ -890,6 +900,60 @@ async fn complete_once(
     Ok((record, true))
 }
 
+/// What a row still needs for pieces that are finished already.
+fn late(record: &Record, component: &Component, needed: i32) -> i32 {
+    (needed - component.per_unit.saturating_mul(record.open())).max(0)
+}
+
+/// Books out the parts that arrived for pieces finished without them. A repeated call finds
+/// nothing left to book.
+async fn fit_late_parts(
+    session: &mut ClientSession,
+    db: &Database,
+    (scope, id): (Scope, Uuid),
+) -> Result<Record> {
+    let record = records(db)
+        .find_one(doc! {"_id": Key::new(scope, id).bson()?})
+        .session(&mut *session)
+        .await?
+        .ok_or_else(|| reject(Rejected::NotFound))?;
+    let (booking, at) = (Uuid::new_v4(), DateTime::now());
+    for (index, component) in record.components.iter().enumerate() {
+        let row = preview::reservations(db)
+            .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
+            .session(&mut *session)
+            .await?
+            .ok_or_else(inconsistent)?;
+        if row.contains_key("cancellation") {
+            continue;
+        }
+        let line = OpenLine::of(&row).ok_or_else(inconsistent)?;
+        let used = late(&record, component, line.requested).min(line.reserved);
+        if used == 0 {
+            continue;
+        }
+        shipment::book_out(session, db, scope, &row, &line, used).await?;
+        journal::book(
+            session,
+            db,
+            journal::Booked {
+                kind: journal::ASSEMBLY,
+                id: booking,
+                line: index,
+                stock: row.get_document("stock").map_err(|_| inconsistent())?,
+                location: None,
+                delta: -used,
+                actor: scope.actor,
+                at,
+                number: None,
+                reason: None,
+            },
+        )
+        .await?;
+    }
+    Ok(record)
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 struct ComponentView {
     line_id: Uuid,
@@ -902,6 +966,8 @@ struct ComponentView {
     /// Not in stock for this assembly yet: what purchasing still has to bring.
     outstanding: Quantity,
     consumed: Quantity,
+    /// Of `needed`: for pieces finished without the part; it is fitted later.
+    late: Quantity,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -960,6 +1026,7 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
             reserved: count(reserved)?,
             outstanding: count(outstanding)?,
             consumed: count(consumed)?,
+            late: count(late(record, component, needed))?,
         });
     }
     let count = |n: i32| pieces(n).ok_or_else(inconsistent);
@@ -1092,6 +1159,7 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
             COMPLETIONS,
             post(complete).layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
+        .route(LATE_PARTS, post(late_parts))
 }
 
 fn id(value: &str) -> std::result::Result<Uuid, StatusCode> {
@@ -1320,6 +1388,25 @@ async fn complete(
     Ok((status, Json(view)))
 }
 
+/// The missing parts of finished pieces are fitted now: one step, no body.
+async fn late_parts(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(assembly): Path<String>,
+) -> std::result::Result<Json<AssemblyView>, Refusal> {
+    authorize(&state.auth, &headers, READ).map_err(refuse)?;
+    let scope = authorize(&state.auth, &headers, COMPLETE).map_err(refuse)?;
+    let assembly = id(&assembly).map_err(refuse)?;
+    let db = &state.db;
+    let record = bounded(stock_admission::transaction(
+        db,
+        (db, (scope, assembly)),
+        |session, (db, order)| fit_late_parts(session, db, *order).boxed(),
+    ))
+    .await?;
+    bounded(view(db, scope, &record)).await.map(Json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1336,7 +1423,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a disposable MongoDB replica set"]
-    async fn mongo_what_a_removed_line_was_building_is_finished_into_stock() {
+    async fn mongo_a_machine_is_finished_without_its_line_and_before_its_last_part() {
         use crate::consumer::{FactLine, Intent, OrderFact};
         let client = mongodb::Client::with_uri_str(
             std::env::var("INVENTORY_RECEIPT_TEST_MONGO_URI").unwrap(),
@@ -1361,7 +1448,7 @@ mod tests {
         );
         balances
             .insert_one(doc! {
-                "_id": &part, "available": 2, "expected": 0, "onHand": 2, "schemaVersion": 1,
+                "_id": &part, "available": 1, "expected": 0, "onHand": 1, "schemaVersion": 1,
             })
             .await
             .unwrap();
@@ -1400,11 +1487,24 @@ mod tests {
         fact.lines.remove(0);
         sales_order::apply(&db, warehouse, &fact).await.unwrap();
 
-        let complete = Complete {
+        let mut complete = Complete {
             command_id: Uuid::new_v4(),
             quantity: 2,
             serial_numbers: Vec::new(),
+            parts_later: false,
         };
+        // Without a word the missing part refuses the completion; with one the machines are done.
+        let refused =
+            stock_admission::transaction(&db, (&db, scope, id, &complete), |session, ctx| {
+                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false)).boxed()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            refused.get_custom::<Rejected>(),
+            Some(Rejected::Short(_, missing)) if *missing == [("PRT-1".to_owned(), 1)]
+        ));
+        complete.parts_later = true;
         let (record, _) =
             stock_admission::transaction(&db, (&db, scope, id, &complete), |session, ctx| {
                 complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false)).boxed()
@@ -1418,6 +1518,45 @@ mod tests {
             (machines.get_i32("onHand"), machines.get_i32("available")),
             (Ok(2), Ok(2))
         );
+        assert_eq!(
+            stock(part.clone())
+                .await
+                .unwrap()
+                .unwrap()
+                .get_i32("onHand"),
+            Ok(0)
+        );
+        let figures = async || {
+            let seen = view(&db, scope, &record)
+                .await
+                .unwrap()
+                .components
+                .remove(0);
+            [seen.late, seen.outstanding, seen.consumed].map(|n| n.value.to_string())
+        };
+        assert_eq!(figures().await, ["1", "1", "1"]);
+
+        // The part arrives: goods receipt reserves it, one step fits it, a second does nothing.
+        let row = component_row_key(scope, &record, record.components[0].line_id);
+        balances
+            .update_one(doc! {"_id": &part}, doc! {"$inc": {"onHand": 1}})
+            .await
+            .unwrap();
+        preview::reservations(&db)
+            .update_one(
+                doc! {"_id": row},
+                doc! {"$set": {"reserved": 1, "outstanding": 0}},
+            )
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            stock_admission::transaction(&db, (&db, scope, id), |session, ctx| {
+                fit_late_parts(session, ctx.0, (ctx.1, ctx.2)).boxed()
+            })
+            .await
+            .unwrap();
+            assert_eq!(figures().await, ["0", "0", "2"]);
+        }
         assert_eq!(stock(part).await.unwrap().unwrap().get_i32("onHand"), Ok(0));
     }
 

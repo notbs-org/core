@@ -380,8 +380,8 @@ pub(super) async fn prepare_completion(run: &mut Run<'_>, number: &str) -> Resul
     let quantity = buildable(&stock, open);
     if quantity == 0 {
         run.say(
-            format!("Assembly order {number} cannot be finished yet; components still missing: {missing}."),
-            format!("Montageauftrag {number} kann noch nicht fertiggemeldet werden; es fehlen noch Komponenten: {missing}."),
+            format!("Components of assembly order {number} are still missing: {missing}. If the pieces are finished anyway, report that in the assembly order; the missing parts are fitted later."),
+            format!("Bei Montageauftrag {number} fehlen noch Komponenten: {missing}. Ist trotzdem alles fertig, melde es im Montageauftrag fertig; fehlende Teile werden nachgereicht."),
         );
         return Ok(());
     }
