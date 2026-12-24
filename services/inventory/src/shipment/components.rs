@@ -231,7 +231,7 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Which parts are in a delivered product, by its serial_number, each with its status: whether it was in it at delivery (bei Auslieferung), is in it now (heute verbaut), or both. What was delivered is every row \"at delivery\", also those removed since; delivered_quantity is the old quantity where it changed. Parts inside a numbered part name it in within_serial_number. details is what people keep about a part, such as its firmware or software version. No rows means no recorded parts.".into(),
+        description: "Which parts are in a delivered product, by its serial_number, each with its status: whether it was in it at delivery (bei Auslieferung), is in it now (heute verbaut), or both. Delivered was every row \"at delivery\"; delivered_quantity is the old quantity where it changed. within_serial_number names the part it sits in. details: firmware and other notes. No rows means no recorded parts.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
         parameters: vec![

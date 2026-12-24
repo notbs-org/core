@@ -432,6 +432,8 @@ async fn history(
 }
 
 fn apply(mut parts: Vec<Component>, command: &Command) -> Result<Vec<Component>, StatusCode> {
+    // What comes in stands where the first part went out, so the list keeps its order.
+    let mut place = None;
     for remove in &command.removed {
         if !remove.quantity.value.is_positive()
             || (remove.numbered() && crate::values::counted(&remove.quantity, 1) != Some(1))
@@ -439,6 +441,7 @@ fn apply(mut parts: Vec<Component>, command: &Command) -> Result<Vec<Component>,
             return Err(INVALID);
         }
         let mut left = remove.quantity.value;
+        place = place.or_else(|| parts.iter().position(|part| part.same(remove)));
         // Of several alike, first the one with the details that were named.
         for exact in [true, false] {
             for part in parts
@@ -482,7 +485,9 @@ fn apply(mut parts: Vec<Component>, command: &Command) -> Result<Vec<Component>,
                 .checked_add(&add.quantity)
                 .map_err(|_| INVALID)?;
         } else {
-            parts.push(add.clone());
+            let at = place.map_or(parts.len(), |at| at.min(parts.len()));
+            parts.insert(at, add.clone());
+            place = place.map(|at| at + 1);
         }
     }
     components::flatten(&parts.iter().collect::<Vec<_>>())?;
