@@ -207,6 +207,13 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
                 "product_revision": "A", "ordered": each(3), "shipped": each(0),
                 "ready": each(2), "outstanding": each(1)}], "shipments": []}),
         ),
+        "/v1/inventory/sales-orders/00000000-0000-4000-8000-0000000000c5/shipments" => (
+            200,
+            json!({"sales_order_id": SHIPPED_ORDER_ID, "lines": [{"line_id": LINE_ID,
+                "sku": "NM-1000", "product_revision": "A", "ordered": each(10),
+                "shipped": each(10), "ready": each(0), "outstanding": each(0)}],
+                "shipments": []}),
+        ),
         "/v1/imports/00000000-0000-4000-8000-0000000000f1?only=errors" => (
             200,
             json!({"id": IMPORT_ID, "kind": "partners", "status": "checked",
@@ -409,6 +416,13 @@ async fn each_command_is_prepared_from_owner_facts_and_nothing_is_written() {
         assert!(!body["sources"].as_array().unwrap().is_empty(), "{body}");
         assert!(!body.to_string().contains(&TENANT.to_string()));
     }
+    // Everything has shipped: said plainly, and nothing is prepared.
+    let (_, body) = gateway.ask("Ship order 43").await;
+    assert_eq!(
+        body["answer"],
+        "Order SO-00000043 has nothing left to ship."
+    );
+    assert!(body["proposal"].is_null(), "{body}");
     // Preparing only reads: no owner command was sent.
     assert!(writes(&owner).is_empty());
     for seen in owner.requests() {
