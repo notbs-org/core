@@ -663,7 +663,7 @@ impl Store {
     }
 
     fn article_summary_projection() -> Document {
-        doc! { "_id": 1, "sku": 1, "name": 1, "revision": 1 }
+        doc! { "_id": 1, "sku": 1, "name": 1, "revision": 1, "kind": "$commercial.kind" }
     }
 
     pub(crate) async fn article_summaries(

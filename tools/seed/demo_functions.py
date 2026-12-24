@@ -14,7 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal
 TEXTS = {
     "de": {
         "carton": ("PRT-3906", "Fettkartusche 400 g", "5.4", "8.9"),
-        "flat": ("SRV-5004", "Anfahrtspauschale", "120", "180"),
+        "flat": ("SRV-5009", "Anfahrtspauschale", "120", "180"),
         "flat_text": "An- und Abreise eines Monteurs bis 150 km, **einschließlich Fahrzeug**.",
         "goods_text": "**Komplett montiert und geprüft.**\n\n- Aufstellung und Abnahme bei Ihnen\n"
                       "- Betriebsanleitung und CE-Erklärung\n- 24 Monate Gewährleistung",
@@ -53,7 +53,7 @@ TEXTS = {
     },
     "en": {
         "carton": ("PRT-3906", "Grease cartridge 400 g", "5.4", "8.9"),
-        "flat": ("SRV-5004", "Travel flat rate", "120", "180"),
+        "flat": ("SRV-5009", "Travel flat rate", "120", "180"),
         "flat_text": "Travel of one fitter up to 150 km, **including the vehicle**.",
         "goods_text": "**Assembled and tested.**\n\n- Set up and accepted at your site\n"
                       "- Operating manual and CE declaration\n- 24 months warranty",

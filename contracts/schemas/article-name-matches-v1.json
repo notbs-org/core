@@ -14,7 +14,8 @@
           "id": { "type": "string", "format": "uuid" },
           "sku": { "$ref": "register-article-v1.json#/properties/sku" },
           "name": { "$ref": "register-article-v1.json#/properties/name" },
-          "revision": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+          "revision": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+          "kind": { "enum": ["goods", "machine", "spare_part", "bought_in_part", "service"], "description": "What it is; absent while its commercial facts are not set." }
         }
       }
     },

@@ -20,7 +20,7 @@ const MOST_MINUTES: i32 = 24 * 60;
 /// How far back a correction looks for the entry that was meant.
 const CORRECTED_DAYS: i64 = 31;
 
-pub(super) const DESCRIPTION: &str = r#"propose_working_time {"action": "start" | "stop" | "add" | "correct" | "remove", "record": text, "minutes": whole number, "day": YYYY-MM-DD}: the person's own working time. start: they work on something from now on (minutes: already for so long); stop: a break or the end of the day; add: time already spent (minutes needed); correct or remove: their latest entry, or the one on record. record is an order, assembly order or service case number, or in their words what it was; leave out what was not said, no search before it."#;
+pub(super) const DESCRIPTION: &str = r#"propose_working_time {"action": "start" | "stop" | "add" | "correct" | "remove", "record": text, "minutes": whole number, "day": YYYY-MM-DD}: the person's own working time. start: they work on something from now on (minutes: already for so long); stop: a break or the end of the day; add: time already spent (minutes needed); correct or remove: their latest entry, or the one on record. record is an order, assembly order or service case number, as they said it; leave out what was not said, no search before it."#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -668,14 +668,11 @@ fn called(subject: &Subject) -> String {
 async fn found(run: &mut Run<'_>, about: &About) -> Result<Option<(Subject, Value)>, StatusCode> {
     let (kind, number) = match about {
         About::Else(label) => {
-            let subject = Subject {
-                kind: SubjectKind::Other,
-                id: None,
-                number: None,
-                label: label.clone(),
-                order: None,
-            };
-            return Ok(Some((subject, json!({"kind": "other", "label": label}))));
+            run.say(
+                format!("Which order, assembly order or service case is \"{label}\" about? Tell me its number, for example SO-12."),
+                format!("Zu welchem Auftrag, Montageauftrag oder Servicefall gehört „{label}“? Sag mir die Nummer, zum Beispiel SO-12."),
+            );
+            return Ok(None);
         }
         About::Record(kind, number) => (*kind, number),
     };

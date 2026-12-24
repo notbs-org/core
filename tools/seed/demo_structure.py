@@ -38,6 +38,8 @@ TEXTS = {
         "screws_class": ("Screws", "Screw", ["Bolt"]),
         "cables": ("Cables", "Control cable", ["Wire"]),
         "supplies": ("Power supplies", "Power supply", ["Power pack"]),
+        "services": ("Engineering and services", "Service", ["Engineering", "Work"]),
+        "field": "Field", "place": "Place", "software": "Software",
         "power": "Rated power", "voltage": "Rated voltage", "size": "Size", "function": "Function",
         "port": "Port", "ratio": "Ratio", "length": "Length", "current": "Rated current", "cores": "Cores",
         "phase_out": "Successor with the same fit, lower price", "successor": "Same fit, mounting unchanged",
@@ -65,6 +67,8 @@ TEXTS = {
         "screws_class": ("Schrauben", "Schraube", ["Zylinderschraube"]),
         "cables": ("Leitungen", "Steuerleitung", ["Kabel"]),
         "supplies": ("Netzteile", "Netzteil", ["Stromversorgung"]),
+        "services": ("Engineering und Dienstleistung", "Dienstleistung", ["Engineering", "Arbeit"]),
+        "field": "Fachgebiet", "place": "Einsatzort", "software": "Software",
         "power": "Nennleistung", "voltage": "Nennspannung", "size": "Baugröße", "function": "Funktion",
         "port": "Anschluss", "ratio": "Übersetzung", "length": "Länge", "current": "Nennstrom", "cores": "Adern",
         "phase_out": "Nachfolger mit gleicher Passung, günstiger", "successor": "Gleiche Passung, Anbau unverändert",
@@ -83,8 +87,19 @@ UNITS = ("M", "KG", "L", "BOX", "KW", "V", "A", "MM")
 # What a class says about its articles: the attribute's unit (None is text) and, per class, where the
 # article name holds the value; a plain text is the value of every article.
 ATTRIBUTES = {"power": "KW", "voltage": "V", "current": "A", "length": "MM", "size": None, "function": None,
-              "port": None, "ratio": None, "cores": None}
+              "port": None, "ratio": None, "cores": None, "field": None, "place": None, "software": None}
 NUMBER = r"\d+(?:[.,]\d+)?"
+# A service's name does not say these: its field, where it is done and with which software.
+SERVICE_FACTS = {
+    "Montage vor Ort": ("Mechanik", "Beim Kunden", ""), "Inbetriebnahme": ("Automatisierung", "Beim Kunden", "TIA Portal"),
+    "Bedienerschulung": ("Schulung", "Beim Kunden", ""), "Elektrokonstruktion": ("Elektrotechnik", "Im Haus", "EPLAN"),
+    "SPS-Programmierung": ("Automatisierung", "Im Haus", "TIA Portal"),
+    "Installation on site": ("Mechanics", "At the customer", ""),
+    "Commissioning": ("Automation", "At the customer", "TIA Portal"),
+    "Operator training": ("Training", "At the customer", ""),
+    "Electrical design": ("Electrical engineering", "In-house", "EPLAN"),
+    "PLC programming": ("Automation", "In-house", "TIA Portal"),
+}
 CLASSES = {
     "motors": {"families": ("Servo motor", "Three-phase motor", "Servoantrieb", "Drehstrommotor", "Getriebemotor"),
                "power": rf"({NUMBER}) kW", "voltage": "400"},
@@ -100,6 +115,7 @@ CLASSES = {
                "size": rf"({NUMBER})", "length": r"\bL(\d+) mm"},
     "screws_class": {"families": ("Socket head screw", "Zylinderschraube"), "size": r"\b(M\d+)", "length": r"x(\d+)\b"},
     "cables": {"families": ("Control cable", "Steuerleitung"), "cores": r"\b(\d+)[Gx]\d"},
+    "services": {"families": tuple(SERVICE_FACTS), "field": 0, "place": 1, "software": 2},
     "supplies": {"families": ("Power supply", "Netzteil"), "voltage": rf"({NUMBER}) V", "current": rf"({NUMBER}) A"},
 }
 BOMS = "/v1/manufacturing/boms"
@@ -187,8 +203,11 @@ class Structure:
             for item in members:
                 values = []
                 for attribute, pattern in wanted.items():
-                    found = re.search(pattern, item["name"]) if "(" in pattern else None
-                    value = found.group(1) if found else None if "(" in pattern else pattern
+                    if isinstance(pattern, int):
+                        value = SERVICE_FACTS[item["name"]][pattern]
+                    else:
+                        found = re.search(pattern, item["name"]) if "(" in pattern else None
+                        value = found.group(1) if found else None if "(" in pattern else pattern
                     if not value:
                         continue
                     unit = ATTRIBUTES[attribute]

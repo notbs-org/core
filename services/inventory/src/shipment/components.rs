@@ -19,6 +19,70 @@ pub(super) const MAX: usize = 50;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
+const MAX_DETAILS: usize = 20;
+
+/// What people keep about a unit or a part, such as "Firmware" 3.2.1. Without a value it is a note.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Detail {
+    pub(super) name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) value: String,
+}
+
+/// Each name once, short enough to read.
+pub(super) fn valid_details(details: &[Detail]) -> bool {
+    let short = |text: &str, most: usize| {
+        text.trim() == text && text.chars().count() <= most && !text.chars().any(char::is_control)
+    };
+    let mut names = BTreeSet::new();
+    details.len() <= MAX_DETAILS
+        && details.iter().all(|detail| {
+            !detail.name.is_empty()
+                && short(&detail.name, 60)
+                && short(&detail.value, 200)
+                && names.insert(detail.name.to_lowercase())
+        })
+}
+
+/// `Firmware: 3.2.1, Leihgerät`
+pub(super) fn in_words(details: &[Detail]) -> String {
+    let words: Vec<_> = details
+        .iter()
+        .map(|detail| match detail.value.as_str() {
+            "" => detail.name.clone(),
+            value => format!("{}: {value}", detail.name),
+        })
+        .collect();
+    words.join(", ")
+}
+
+fn begins(value: &str, text: &str) -> bool {
+    value.to_lowercase().starts_with(&text.to_lowercase())
+}
+
+fn every(parts: &[Component]) -> impl Iterator<Item = &Component> {
+    parts
+        .iter()
+        .flat_map(|part| std::iter::once(part).chain(&part.components))
+}
+
+/// The serial number of a part that starts like this.
+pub(super) fn number_like(parts: &[Component], text: &str) -> Option<String> {
+    every(parts)
+        .filter_map(|part| part.serial_number.as_deref())
+        .find(|number| begins(number, text))
+        .map(str::to_owned)
+}
+
+/// The detail of the unit or of a part whose name or value starts like this.
+pub(super) fn detail_like(unit: &[Detail], parts: &[Component], text: &str) -> Option<String> {
+    unit.iter()
+        .chain(every(parts).flat_map(|part| &part.details))
+        .find(|detail| begins(&detail.value, text) || begins(&detail.name, text))
+        .map(|detail| in_words(std::slice::from_ref(detail)))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Component {
@@ -30,6 +94,8 @@ pub(crate) struct Component {
     /// A bought part's own number, for parts without a delivery record here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) serial_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) details: Vec<Detail>,
     /// Parts inside a serial-numbered part; one level only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) components: Vec<Component>,
@@ -67,7 +133,7 @@ pub(super) fn flatten<'a>(parts: &[&'a Component]) -> Result<Vec<&'a Component>,
         flat.push(*part);
         flat.extend(part.components.iter());
     }
-    if flat.len() > MAX {
+    if flat.len() > MAX || !flat.iter().all(|part| valid_details(&part.details)) {
         return Err(INVALID);
     }
     Ok(flat)
@@ -77,11 +143,14 @@ pub(super) fn filter(scope: Scope, id: &str) -> Document {
     doc! {"_id.tenantId":scope.tenant.to_string(), "_id.organizationId":scope.organization.to_string(), "instanceId":id}
 }
 
+/// The parts may go in; `noted` are parts that are only described and are already in the unit, so
+/// an article version withdrawn since then does not matter.
 pub(super) async fn verify(
     db: &Database,
     headers: &HeaderMap,
     scope: Scope,
     parts: &[&Component],
+    noted: &[&Component],
 ) -> Result<(), StatusCode> {
     let parts = flatten(parts)?;
     let mut wanted = BTreeMap::<_, BTreeSet<_>>::new();
@@ -120,7 +189,10 @@ pub(super) async fn verify(
             {
                 return Err(StatusCode::CONFLICT);
             }
-        } else {
+        } else if !noted
+            .iter()
+            .any(|known| known.article_id == part.article_id && known.version_id == part.version_id)
+        {
             wanted.entry(article).or_default().insert(version);
         }
     }
@@ -157,7 +229,7 @@ pub(super) async fn verify_shipment(
         .iter()
         .flat_map(|l| l.components.iter().flatten())
         .collect();
-    verify(db, headers, command.scope, &parts).await
+    verify(db, headers, command.scope, &parts, &[]).await
 }
 
 pub(crate) const TOOL: &str = "instance_components";
@@ -165,11 +237,11 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Which parts are in a delivered product, by its serial_number, each with its status: whether it was in it at delivery (bei Auslieferung), is in it now (heute verbaut), or both. What was delivered is every row \"at delivery\", also those removed since; delivered_quantity is the old quantity where it changed. Parts inside a numbered part name it in within_serial_number. No rows means no recorded parts.".into(),
+        description: "Which parts are in a delivered product, by its serial_number, each with its status: whether it was in it at delivery (bei Auslieferung), is in it now (heute verbaut), or both. Delivered was every row \"at delivery\"; delivered_quantity is the old quantity where it changed. within_serial_number names the part it sits in. details: firmware and other notes. No rows means no recorded parts.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
         parameters: vec![
-            Param::new("serial_number", ParamType::Text, "Serial number of the delivered product").maximum(64),
+            Param::new("serial_number", ParamType::Text, "Serial number of the delivered product or of a part in it").maximum(64),
             Param::new("instance_id", ParamType::Id, "Delivered unit, instead of the serial number"),
         ],
         columns: vec![
@@ -184,6 +256,7 @@ pub(crate) fn spec() -> Spec {
             Column::new("instance_id", "Installed unit", ColumnType::Id),
             Column::new("serial_number", "Serial number", ColumnType::Text),
             Column::new("within_serial_number", "Inside", ColumnType::Text),
+            Column::new("details", "Details", ColumnType::Text),
         ],
     }
 }
@@ -199,7 +272,9 @@ pub(crate) async fn read(
     for (id, product, delivered) in super::instances::named(db, scope, &args).await? {
         let was = flat(delivered.clone(), &product)?;
         let is = flat(
-            super::changes::current(db, scope, &id, delivered).await?.1,
+            super::changes::current(db, scope, &id, delivered)
+                .await?
+                .parts,
             &product,
         )?;
         rows.extend(compared(was, is));
@@ -294,14 +369,18 @@ fn a_part_says_whether_it_is_still_in_the_unit() {
 }
 
 fn row(
-    component: Component,
+    mut component: Component,
     product: &str,
     within: Option<String>,
 ) -> Result<Map<String, Value>, Error> {
+    let details = in_words(&std::mem::take(&mut component.details));
     let Value::Object(mut row) = serde_json::to_value(component).map_err(Error::custom)? else {
         return Err(Error::custom("Invalid component"));
     };
     row.insert("product".into(), product.into());
+    if !details.is_empty() {
+        row.insert("details".into(), details.into());
+    }
     if let Some(serial) = within {
         row.insert("within_serial_number".into(), serial.into());
     }
