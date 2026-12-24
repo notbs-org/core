@@ -1,12 +1,13 @@
 //! Which invoice an incoming payment of a bank statement belongs to. Only a proposal: a person
 //! confirms every payment.
 use super::{
-    bank_statement::Incoming,
+    bank_statement::{Doubt, Incoming},
     parse_date,
     payment::{Item, RecordPayment, Status},
 };
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use time::Date;
 use uuid::Uuid;
 
 /// People type a payment in on another day than the bank books it.
@@ -32,6 +33,8 @@ pub(crate) enum State {
     ProbablyRecorded,
     /// The text names one invoice, and at least the amount is open on it.
     Clear,
+    /// Like `Clear`, but something speaks against it: the doubt says what.
+    Check,
     /// The text names one invoice, but less is open on it.
     Exceeds,
     /// The text names several invoices.
@@ -53,6 +56,8 @@ pub(crate) struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payer: Option<String>,
     pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<Doubt>,
     /// The invoices the state is about: where the payment is recorded, else those its text names.
     pub invoices: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,7 +73,7 @@ struct ByHand<'a> {
 
 /// Matches the entries in the order of the file with the invoices they name, the payments
 /// recorded lately and the invoices with a balance.
-pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known]) -> Vec<Entry> {
+pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known], today: Date) -> Vec<Entry> {
     let listed: HashSet<Uuid> = incoming.iter().map(|e| e.payment.command_id).collect();
     let mut by_number = HashMap::new();
     let mut recorded_on = HashMap::new();
@@ -107,7 +112,17 @@ pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known]) -> Vec<Entry> {
     incoming
         .into_iter()
         .map(|entry| {
-            let (state, invoices) = state(&entry, &recorded_on, &by_number, &mut by_hand);
+            let (mut state, invoices) = state(&entry, &recorded_on, &by_number, &mut by_hand);
+            let doubt = match (state, &invoices[..]) {
+                (State::Recorded | State::ProbablyRecorded, _) => None,
+                (State::Clear, [item]) => entry
+                    .doubt
+                    .or_else(|| doubt(&entry, item, &by_number, today)),
+                _ => entry.doubt,
+            };
+            if state == State::Clear && doubt.is_some() {
+                state = State::Check;
+            }
             let proposal = (state == State::Unnamed)
                 .then(|| proposal(&entry, &open, &by_hand))
                 .flatten();
@@ -115,11 +130,36 @@ pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known]) -> Vec<Entry> {
                 payment: entry.payment,
                 payer: entry.payer,
                 state,
+                doubt,
                 invoices: invoices.into_iter().cloned().collect(),
                 proposal,
             }
         })
         .collect()
+}
+
+/// What speaks against recording the entry on the one invoice its text names.
+fn doubt(
+    entry: &Incoming,
+    item: &Item,
+    by_number: &HashMap<&str, &Item>,
+    today: Date,
+) -> Option<Doubt> {
+    let all_known = entry.readings.iter().any(|numbers| {
+        !numbers.is_empty() && numbers.iter().all(|n| by_number.contains_key(n.as_str()))
+    });
+    if !entry.payment.valid(today) {
+        Some(Doubt::Date)
+    } else if entry.payer.is_some()
+        && !same_customer(entry, item)
+        && entry.payment.amount != item.remaining
+    {
+        Some(Doubt::Payer)
+    } else if !all_known {
+        Some(Doubt::Number)
+    } else {
+        None
+    }
 }
 
 fn state<'a>(
@@ -238,6 +278,10 @@ mod tests {
     use super::*;
     use nabs_values::Money;
 
+    fn today() -> Date {
+        parse_date("2027-01-31").unwrap()
+    }
+
     fn eur(amount: &str) -> Money {
         Money::parse(amount, "EUR").unwrap()
     }
@@ -257,6 +301,8 @@ mod tests {
             payment: payment(id, amount, "2027-01-11"),
             payer: Some(payer.to_owned()),
             numbers: numbers.iter().map(|n| format!("INV-{n:08}")).collect(),
+            readings: [(); 2].map(|()| numbers.iter().map(|n| format!("INV-{n:08}")).collect()),
+            doubt: None,
         }
     }
 
@@ -281,7 +327,7 @@ mod tests {
     }
 
     fn states(incoming: Vec<Incoming>, known: &[Known]) -> Vec<(State, Vec<String>)> {
-        matched(incoming, known)
+        matched(incoming, known, today())
             .into_iter()
             .map(|entry| {
                 let numbers = entry.invoices.into_iter().map(|item| item.invoice_number);
@@ -327,6 +373,41 @@ mod tests {
     }
 
     #[test]
+    fn what_speaks_against_the_named_invoice_is_checked() {
+        let known = [
+            invoice(1, "Quirquarn GmbH", "500.00", &[]),
+            invoice(2, "Pelmenta GmbH", "80.00", &[]),
+        ];
+        let of = |entry: Incoming| {
+            let entry = matched(vec![entry], &known, today()).remove(0);
+            (entry.state, entry.doubt)
+        };
+        let clear = (State::Clear, None);
+        assert_eq!(of(paid_in(1, "80.00", "QUIRQUARN", &[1])), clear);
+        // Somebody else pays exactly what is open.
+        assert_eq!(of(paid_in(1, "500.00", "Pelmenta", &[1])), clear);
+        let doubted = |doubt| (State::Check, Some(doubt));
+        assert_eq!(
+            of(paid_in(1, "80.00", "Pelmenta", &[1])),
+            doubted(Doubt::Payer)
+        );
+        assert_eq!(
+            of(paid_in(1, "80.00", "Quirquarn", &[1, 99])),
+            doubted(Doubt::Number)
+        );
+        // A number broken into two lines is read right one way.
+        let mut broken = paid_in(1, "80.00", "Quirquarn", &[0, 1]);
+        broken.readings[1] = ["INV-00000001".to_owned()].into();
+        assert_eq!(of(broken), clear);
+        let mut later = paid_in(1, "80.00", "Quirquarn", &[1]);
+        later.payment.payment_date = "2030-01-01".to_owned();
+        assert_eq!(of(later), doubted(Doubt::Date));
+        let mut twice = paid_in(1, "80.00", "Quirquarn", &[1]);
+        twice.doubt = Some(Doubt::Repeated);
+        assert_eq!(of(twice), doubted(Doubt::Repeated));
+    }
+
+    #[test]
     fn a_payment_typed_in_by_hand_is_probably_the_one_of_the_bank() {
         let typed = |date: &str| [payment(900, "50.00", date)];
         let entry = |id, payer: &str, numbers: &[u32]| paid_in(id, "50.00", payer, numbers);
@@ -351,7 +432,7 @@ mod tests {
         // Of somebody else with another text it stays open, but is no proposal either.
         let mut other = paid_in(1, "50.00", "Somebody", &[]);
         other.payment.reference = "Other".to_owned();
-        let [entry] = &matched(vec![other], &known)[..] else {
+        let [entry] = &matched(vec![other], &known, today())[..] else {
             panic!("one entry");
         };
         assert_eq!(entry.state, State::Unnamed);
@@ -361,13 +442,16 @@ mod tests {
     #[test]
     fn proposes_only_the_one_invoice_that_fits_best() {
         let proposed = |incoming: Incoming, known: &[Known]| {
-            matched(vec![incoming], known).remove(0).proposal.map(|p| {
-                (
-                    p.invoice.invoice_number,
-                    p.amount_matches,
-                    p.customer_matches,
-                )
-            })
+            matched(vec![incoming], known, today())
+                .remove(0)
+                .proposal
+                .map(|p| {
+                    (
+                        p.invoice.invoice_number,
+                        p.amount_matches,
+                        p.customer_matches,
+                    )
+                })
         };
         let known = [
             invoice(1, "Müller Maschinenbau GmbH", "119.00", &[]),
@@ -402,6 +486,6 @@ mod tests {
             entry("70.00", "Somebody"),
             paid_in(2, "70.00", "Beispiel AG", &[4]),
         ];
-        assert!(matched(both, &known)[0].proposal.is_none());
+        assert!(matched(both, &known, today())[0].proposal.is_none());
     }
 }

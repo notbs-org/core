@@ -161,8 +161,10 @@ fn invoice_number(given: &str) -> String {
 fn invoice_payments() -> Spec {
     Spec {
         name: PAYMENTS.into(),
-        description: "Payments received on one invoice (Zahlungseingänge), oldest first, with \
-                      the balance after each. An unpaid invoice has one row without a payment."
+        description: "Payments recorded in NABS on one invoice (Zahlungseingänge), oldest first, \
+                      with the balance after each. An unpaid invoice has one row without a payment. \
+                      Nobody here sees the bank account: without a row say that no payment is \
+                      recorded, never that none came in."
             .into(),
         permission: VIEW.into(),
         kind: "invoice".into(),

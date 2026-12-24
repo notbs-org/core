@@ -65,6 +65,6 @@ async fn read(
         })
         .collect();
     Ok(Json(Statement {
-        items: matched(incoming, &known),
+        items: matched(incoming, &known, today),
     }))
 }

@@ -2111,13 +2111,24 @@ components:
               payer: { type: string, description: The name the bank states. }
               state:
                 type: string
-                enum: [recorded, probably_recorded, clear, exceeds, several, unnamed]
+                enum: [recorded, probably_recorded, clear, check, exceeds, several, unnamed]
                 description: >-
                   recorded: this entry is recorded on the invoice. probably_recorded: the invoice has
                   another payment with this amount within 7 days, for example typed in by hand; send
                   second_payment to record this one as well. clear: the text names exactly this invoice
-                  and at least the amount is open on it. exceeds: less is open on the invoice the text
+                  and at least the amount is open on it. check: the same, but the doubt speaks against
+                  it; a person looks at it first. exceeds: less is open on the invoice the text
                   names. several: the text names several invoices. unnamed: it names none.
+              doubt:
+                type: string
+                enum: [repeated, total, reversal, date, payer, number]
+                description: >-
+                  Why a person should look at it. repeated: the file has the same entry before. total:
+                  the parts of a collective entry do not add up to it, so it stays one payment.
+                  reversal: the text speaks of money going back. date: the booking date is in the
+                  future or more than five years ago and is refused. payer: somebody other than the
+                  customer paid, and not exactly what is open. number: the text also names an invoice
+                  that does not exist.
               invoices:
                 type: array
                 description: The invoices the state is about; empty when the text names none.

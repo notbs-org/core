@@ -770,20 +770,16 @@ pub(super) async fn prepare(run: &mut Run<'_>, said: Said) -> Result<(), StatusC
     match said.action {
         Action::Start => start(run, &mine, said).await,
         Action::Stop => {
-            if mine.running.is_none() {
+            let Some(running) = &mine.running else {
                 run.say(
                     "Nothing is running right now.".into(),
                     "Gerade läuft nichts.".into(),
                 );
                 return Ok(());
-            }
+            };
+            let stop = json!({"id": running.id});
             ended(run, &mine, 0);
-            propose(
-                run,
-                format!("{PATH}:stop"),
-                json!({}),
-                json!({"action": "stop"}),
-            );
+            propose(run, format!("{PATH}:stop"), stop, json!({"action": "stop"}));
             Ok(())
         }
         Action::Add => add(run, said, day.unwrap_or(today), today).await,

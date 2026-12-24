@@ -1020,7 +1020,18 @@ paths:
     post:
       operationId: stopWorkingTime
       description: >-
-        A break or the end of the day. Nothing running is fine too.
+        A break or the end of the day. Nothing running is fine too. With the id of the running
+        work, only that ends: 409 when something else was begun since.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
       responses:
         '200':
           description: OK
@@ -3772,6 +3783,9 @@ components:
         - delivered-units
         - service-cases
         description: inventory.instance.read
+      - enum:
+        - working-time
+        description: registry.working-time.record
       - enum:
         - sales-invoices
         description: sales.invoice.read
