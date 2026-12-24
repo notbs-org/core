@@ -412,6 +412,25 @@ fn purchase_order_date_named(lower: &str) -> Option<(String, Language)> {
     }
 }
 
+/// "Wann wird SO-00000028 geliefert?", "When will SO-00000028 be delivered?": the date to come,
+/// not whether it was shipped. "When can we deliver …" prepares a change of the date.
+pub(super) fn when_delivered(lower: &str) -> bool {
+    const WHEN: &[&str] = &["wann wird ", "wann werden ", "wann kommt ", "when will "];
+    const DELIVERY: &[&str] = &[
+        "geliefert",
+        "kommt",
+        "versandt",
+        "verschickt",
+        "delivered",
+        "arrive",
+        "shipped",
+    ];
+    WHEN.iter().any(|when| lower.starts_with(when))
+        && lower
+            .split_whitespace()
+            .any(|word| DELIVERY.contains(&bare(word)))
+}
+
 /// One Sales order asked about: its state or what holds it up, and whether also its date. "Wie
 /// ist der Stand von SO-00000015 und wann können wir liefern?", "Was blockiert SO-00000001 und
 /// was muss ich als Nächstes tun?"
@@ -465,7 +484,9 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
     let dated = has(DATE);
     // Without a date, only a question: "Order the missing parts for order 42" is a command.
-    if !has(STATE) || !dated && !words.first().is_some_and(|word| ASKING.contains(word)) {
+    if !has(STATE) && !when_delivered(lower)
+        || !dated && !words.first().is_some_and(|word| ASKING.contains(word))
+    {
         return None;
     }
     let german = has(&[
@@ -2099,6 +2120,38 @@ mod tests {
 
     fn question(text: &str) -> Option<Question> {
         recognize(text).map(|recognized| recognized.question)
+    }
+
+    #[test]
+    fn when_an_order_comes_asks_for_its_date() {
+        for (text, language) in [
+            ("Wann wird SO-00000028 geliefert?", Language::German),
+            ("Wann kommt Auftrag 28?", Language::German),
+            ("When will SO-00000028 be delivered?", Language::English),
+            ("When will order 28 arrive?", Language::English),
+        ] {
+            let found = recognize(text).expect(text);
+            assert_eq!(
+                found.question,
+                Question::OrderStatusAndDate("SO-00000028".into()),
+                "{text}"
+            );
+            assert_eq!(found.language, language, "{text}");
+        }
+        // What was shipped stays a question to the delivery notes.
+        for text in [
+            "Was SO-00000028 delivered?",
+            "Wann wurde SO-00000028 versandt?",
+        ] {
+            assert_eq!(
+                recognize(text).expect(text).question,
+                Question::Order(
+                    crate::workspace::assistant::conversation::About::Shipped,
+                    "SO-00000028".into()
+                ),
+                "{text}"
+            );
+        }
     }
 
     #[test]

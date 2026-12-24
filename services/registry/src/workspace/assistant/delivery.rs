@@ -62,6 +62,12 @@ pub(super) const ORDER: &[Shape] = &[
         " vorschlagen",
         Language::German,
     ),
+    // The number alone says that it is an order.
+    ("when can we deliver so-", "", Language::English),
+    ("when can we ship so-", "", Language::English),
+    ("propose a delivery date for so-", "", Language::English),
+    ("wann können wir so-", " liefern", Language::German),
+    ("liefertermin für so-", " vorschlagen", Language::German),
 ];
 
 pub(super) enum Asked<'a> {

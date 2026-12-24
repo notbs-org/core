@@ -1016,7 +1016,7 @@ pub(super) fn order_question(lower: &str) -> Option<(About, String, Language)> {
     let language = language_of(lower);
     if reply_asked(lower) {
         Some((About::Reply, number, language))
-    } else if shipping_asked(lower) {
+    } else if shipping_asked(lower) && !super::process::when_delivered(lower) {
         Some((About::Shipped, number, language))
     } else {
         None
