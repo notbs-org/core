@@ -70,8 +70,8 @@ tags:
     Registry rewrites the managed principals file and the owners read it again, without new tokens. The predefined
     roles (administrator, sales, purchasing, warehouse) ship with the release: unchanged they follow each release,
     changed or new roles list the release''s permissions they were not saved with as new_permissions until they
-    are saved again. No change may take registry.users.manage from the last enabled user who has it (409). First
-    passwords are temporary, returned once and never again. Responses are not cacheable; errors are application/problem+json.
+    are saved again. No change may take registry.users.manage from the last enabled user who has it (409). A person
+    sets the own password with an invitation link; its token is returned once and never again. Responses are not cacheable; errors are application/problem+json.
     Labels of areas and permissions and the names of unchanged predefined roles follow Accept-Language (de or en,
     the first of the two; English otherwise); a role name an administrator saved is returned as saved. API accesses
     let other systems (for example a CAD or PDM system) use the API with the OAuth client credentials grant: The
@@ -1624,7 +1624,7 @@ paths:
       - Users, roles and API accesses
     post:
       operationId: addAccessUser
-      description: 'Create the account with a temporary first password and give it roles. Only the e-mail address
+      description: 'Create the account, give it roles and return the token of a link with which the person sets a password. Only the e-mail address
         is required; without names, lists show the e-mail address.
 
         '
@@ -1664,20 +1664,20 @@ paths:
               - purchasing
       responses:
         '201':
-          description: The user and the first password, shown only this once.
+          description: The user and the invitation, shown only this once.
           content:
             application/json:
               schema:
                 type: object
                 required:
                 - user
-                - first_password
+                - invitation
                 - takes_effect_within_seconds
                 properties:
                   user:
                     $ref: '#/components/schemas/User'
-                  first_password:
-                    $ref: '#/components/schemas/FirstPassword'
+                  invitation:
+                    $ref: '#/components/schemas/Invitation'
                   takes_effect_within_seconds:
                     $ref: '#/components/schemas/Effect'
         '400':
@@ -1687,6 +1687,67 @@ paths:
         '403':
           $ref: '#/components/responses/Problem'
         '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/registry/invitations:read:
+    post:
+      operationId: readInvitation
+      description: Whose link this is. Needs no sign-in; the token is the right.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: {type: string}
+      responses:
+        '200':
+          description: The invited person.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email]
+                properties:
+                  email: {type: string}
+                  first_name: {type: [string, 'null']}
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
+  /v1/registry/invitations:accept:
+    post:
+      operationId: acceptInvitation
+      description: The person sets the own password (12 to 128 characters) and signs in with it. The link then ends.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: {type: string}
+                password: {type: string, minLength: 12, maxLength: 128}
+      responses:
+        '204':
+          description: Password set.
+        '404':
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
@@ -1815,19 +1876,19 @@ paths:
     - $ref: '#/components/parameters/UserId'
     post:
       operationId: resetAccessUserPassword
-      description: Set a new temporary password and end the person's sessions.
+      description: End the old password and the person's sessions; return a new link with which the person sets a password.
       responses:
         '200':
-          description: The new first password, shown only this once.
+          description: The new invitation, shown only this once.
           content:
             application/json:
               schema:
                 type: object
                 required:
-                - first_password
+                - invitation
                 properties:
-                  first_password:
-                    $ref: '#/components/schemas/FirstPassword'
+                  invitation:
+                    $ref: '#/components/schemas/Invitation'
         '400':
           $ref: '#/components/responses/Problem'
         '401':
@@ -2889,7 +2950,7 @@ components:
             status:
               type: integer
             body:
-              description: The owner's response body. For add_user only the first confirmation includes first_password.
+              description: The owner's response body. For add_user only the first confirmation includes invitation.
             incomplete:
               type: array
               description: What a confirmed registration did not take over (commercial, tags, document); the record
@@ -3726,10 +3787,20 @@ components:
       type: integer
       minimum: 1
       description: Seconds until a change applies to every owner, for the page to say so.
-    FirstPassword:
-      type: string
-      minLength: 12
-      description: Temporary; the identity provider asks for a new password at the first sign-in.
+    Invitation:
+      type: object
+      description: The link is <workspace origin>/invitation#<token>. It works once, for seven days, until a newer one
+        replaces it.
+      required:
+      - token
+      - expires_at
+      properties:
+        token:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        expires_at:
+          type: string
+          format: date-time
     PermissionId:
       type: string
       pattern: ^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$

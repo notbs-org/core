@@ -497,7 +497,7 @@ impl Mail {
         }
     }
 
-    async fn company(&self, scope: Scope) -> Reply<Vec<Arc<Mailbox>>> {
+    pub(crate) async fn company(&self, scope: Scope) -> Reply<Vec<Arc<Mailbox>>> {
         let company = self.configured(scope.tenant, scope.organization).await?;
         if company.is_empty() {
             return Err(conflict("No mailbox is configured for this company"));

@@ -743,6 +743,30 @@ paths:
         '413': { description: The attachments exceed the configured size limit }
         '422': { description: 'Invalid recipients, subject, text or attachments' }
         default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/mail/invitation:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: sendInvitation
+      description: Requires registry.users.manage. Mails the link with which a person sets a password, from the company's mailbox. The mail is not stored, because its link still works. The token comes from Registry (addAccessUser or resetAccessUserPassword).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to, token]
+              properties:
+                to: { type: string, format: email }
+                token: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '204': { description: The mail server took the mail }
+        '409': { description: No mailbox is configured or switched on }
+        '422': { description: Invalid recipient or token }
+        '502': { description: The mail server refused the mail or did not answer }
+        default: { $ref: '#/components/responses/Failure' }
   /v1/documents/mail/work:
     parameters:
       - $ref: '#/components/parameters/Tenant'

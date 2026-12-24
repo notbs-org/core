@@ -15,6 +15,7 @@ use uuid::Uuid;
 const ROLES: &str = "access_roles_v1";
 const MEMBERS: &str = "access_members_v1";
 const CLIENTS: &str = "access_clients_v1";
+const INVITATIONS: &str = "access_invitations_v1";
 
 #[derive(Debug)]
 pub(crate) struct Unavailable;
@@ -24,6 +25,19 @@ pub(crate) struct Store {
     roles: Collection<RoleRecord>,
     members: Collection<MemberRecord>,
     clients: Collection<ClientRecord>,
+    invitations: Collection<InvitationRecord>,
+}
+
+/// The one open link with which a person sets the own password; a new link replaces it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InvitationRecord {
+    #[serde(rename = "_id")]
+    pub(crate) subject: String,
+    /// SHA-256 of the token: the token itself is in the link only.
+    pub(crate) token_hash: String,
+    /// Unix seconds.
+    pub(crate) expires_at: i64,
 }
 
 /// An API access of one company: a Keycloak client whose service account is the subject.
@@ -151,6 +165,7 @@ impl Store {
             roles: database.collection_with_options(ROLES, options()),
             members: database.collection_with_options(MEMBERS, options()),
             clients: database.collection_with_options(CLIENTS, options()),
+            invitations: database.collection_with_options(INVITATIONS, options()),
         }
     }
 
@@ -258,6 +273,44 @@ impl Store {
             self.members
                 .replace_one(member_filter(scope, member.subject), &record)
                 .upsert(true),
+        )
+        .await
+        .map_err(unavailable)?;
+        Ok(())
+    }
+
+    pub(crate) async fn put_invitation(
+        &self,
+        invitation: &InvitationRecord,
+    ) -> Result<(), Unavailable> {
+        bounded(
+            self.invitations
+                .replace_one(doc! { "_id": &invitation.subject }, invitation)
+                .upsert(true),
+        )
+        .await
+        .map_err(unavailable)?;
+        Ok(())
+    }
+
+    pub(crate) async fn invitation(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<InvitationRecord>, Unavailable> {
+        bounded(self.invitations.find_one(doc! { "tokenHash": token_hash }))
+            .await
+            .map_err(unavailable)
+    }
+
+    /// Take the link back unless a newer one replaced it.
+    pub(crate) async fn end_invitation(
+        &self,
+        invitation: &InvitationRecord,
+    ) -> Result<(), Unavailable> {
+        bounded(
+            self.invitations.delete_one(
+                doc! { "_id": &invitation.subject, "tokenHash": &invitation.token_hash },
+            ),
         )
         .await
         .map_err(unavailable)?;

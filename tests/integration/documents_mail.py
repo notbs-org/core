@@ -42,7 +42,8 @@ SCOPE_A = (doc.TENANT, doc.COMPANY_A)
 SCOPE_B = (doc.TENANT, doc.COMPANY_B)
 NO_MAILBOX = (doc.OTHER_TENANT, doc.COMPANY_A)
 MAIL_PERMISSIONS = ["documents.mail.read", "documents.mail.send", "documents.mailbox.manage",
-                    "documents.mail.configure", "documents.mail.process"]
+                    "documents.mail.configure", "documents.mail.process",
+                    "registry.users.manage"]
 
 
 @contextmanager
@@ -286,6 +287,16 @@ def exercise_outbound(call, md, ports):
     assert failed["state"] == "failed" and failed["error"] == "The server rejected the user name or password"
     retried = call.ok(200, "POST", "/v1/documents/mail/outbound", failing, scope=SCOPE_B)
     assert retried["state"] == "failed" and retried["attempts"] == 2, retried
+
+    # An invitation is mailed with its link and not kept among the sent mail.
+    invitation = {"to": ADDRESS, "token": "ab" * 32}
+    call.ok(204, "POST", "/v1/documents/mail/invitation", invitation)
+    eventually(lambda: any(f"/invitation#{invitation['token']}" in message_from_bytes(raw, policy=policy.default)
+                           .get_content() for raw in inbox(ports)[1]
+                           if "Dein Zugang" in str(message_from_bytes(raw, policy=policy.default)["Subject"])),
+               "the invitation in the mailbox")
+    call.fails(422, "POST", "/v1/documents/mail/invitation", {**invitation, "token": "short"})
+    assert "Dein Zugang" not in str(call.ok(200, "GET", "/v1/documents/mail"))
 
     # Mail to the company's own account arrives in the inbox: the sent bytes are the stored ones.
     own = {**request, "command_id": uuid4().hex, "to": [ADDRESS], "about": None}
@@ -633,7 +644,8 @@ def main():
         with article_pim.master_data(uris["master_data"], directory, log="master-data.log") as md_port:
             key = Path(directory) / "mail.key"
             key.write_bytes(os.urandom(32))
-            extra = {"NABS_DOCUMENTS_MAIL_FILE": str(mail_file(directory, ports)),
+            extra = {"NABS_DOCUMENTS_PUBLIC_URL": "https://nabs.example.test",
+                     "NABS_DOCUMENTS_MAIL_FILE": str(mail_file(directory, ports)),
                      "NABS_DOCUMENTS_MAIL_KEY_FILE": str(key),
                      "DOCUMENTS_MAIL_POLL_SECONDS": "1",
                      "NABS_DOCUMENTS_PROCUREMENT_INTAKE": f"127.0.0.1:{quotations['sales-quotation']['port']}",

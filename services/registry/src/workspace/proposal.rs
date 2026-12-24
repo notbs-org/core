@@ -805,7 +805,7 @@ impl Proposals {
                     incomplete,
                 );
                 if registry && let Some(data) = delivered.body.as_object_mut() {
-                    data.remove("first_password");
+                    data.remove("invitation");
                 }
                 entry.settled = Some(OffsetDateTime::now_utc());
                 entry.state = Phase::Answered {

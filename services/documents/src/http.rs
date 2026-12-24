@@ -270,6 +270,10 @@ pub(crate) fn router(app: App) -> Router {
             post(crate::mail_api::send).route_layer(guard("documents.mail.send")),
         )
         .route(
+            "/v1/documents/mail/invitation",
+            post(crate::invitation::send).route_layer(guard("registry.users.manage")),
+        )
+        .route(
             "/v1/documents/mail/work",
             get(crate::mail_work::list).route_layer(guard("documents.mail.process")),
         )

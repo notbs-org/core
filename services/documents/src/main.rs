@@ -4,6 +4,7 @@ mod content;
 mod documents;
 mod downloads;
 mod http;
+mod invitation;
 mod mail;
 mod mail_analysis;
 mod mail_api;
