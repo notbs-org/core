@@ -771,18 +771,8 @@ fn plain(text: &str) -> Option<String> {
     .then(|| text.to_owned())
 }
 
-/// `2 NM-1000`, `2x "Motor 24V"`, `2 pieces of machine`.
-fn wanted(text: &str) -> Option<Wanted> {
-    let text = text.trim();
-    let (count, rest) = text.split_once(char::is_whitespace)?;
-    let (count, mut rest) = match count.strip_suffix(['x', 'X', '×']) {
-        Some(count) => (count, rest.trim_start()),
-        None => (count, rest.trim_start()),
-    };
-    let quantity: u32 = count.parse().ok()?;
-    if !(1..=MAX_QUANTITY).contains(&quantity) || quantity.to_string() != count {
-        return None;
-    }
+/// The article without a word for pieces before it: "Stück NM-1000", "× NM-1000".
+pub(super) fn without_pieces(mut item: &str) -> &str {
     for filler in [
         "x ",
         "× ",
@@ -796,11 +786,25 @@ fn wanted(text: &str) -> Option<Wanted> {
         "stk ",
         "of ",
     ] {
-        if let Some(after) = rest.strip_prefix(filler) {
-            rest = after.trim_start();
+        if let Some(start) = item.get(..filler.len())
+            && start.to_lowercase() == filler
+        {
+            item = item[filler.len()..].trim_start();
         }
     }
-    plain(rest).map(|item| Wanted {
+    item
+}
+
+/// `2 NM-1000`, `2x "Motor 24V"`, `2 pieces of machine`.
+fn wanted(text: &str) -> Option<Wanted> {
+    let text = text.trim();
+    let (count, rest) = text.split_once(char::is_whitespace)?;
+    let count = count.strip_suffix(['x', 'X', '×']).unwrap_or(count);
+    let quantity: u32 = count.parse().ok()?;
+    if !(1..=MAX_QUANTITY).contains(&quantity) || quantity.to_string() != count {
+        return None;
+    }
+    plain(without_pieces(rest.trim_start())).map(|item| Wanted {
         quantity,
         item: Item::Text(item),
     })
@@ -856,12 +860,15 @@ fn quotation(original: &str, lower: &str) -> Option<Recognized> {
             })
             .min()?;
         (&rest[..at.0], &rest[at.0 + at.1..])
-    } else {
-        let (index, length) = CUSTOMER_AFTER
-            .iter()
-            .filter_map(|marker| rest_lower.rfind(marker).map(|index| (index, marker.len())))
-            .max()?;
+    } else if let Some((index, length)) = CUSTOMER_AFTER
+        .iter()
+        .filter_map(|marker| rest_lower.rfind(marker).map(|index| (index, marker.len())))
+        .max()
+    {
         (&rest[index + length..], &rest[..index])
+    } else {
+        // "Angebot für Müller GmbH: 2× NM-1000"
+        rest.split_once(": ")?
     };
     Some(Recognized {
         command: Command::Quotation {
@@ -2832,6 +2839,22 @@ mod tests {
                     lines: vec![line(2, "NM-1000"), line(1, "SPR-2001")],
                 },
                 Language::English,
+            ),
+            (
+                "Angebot für Müller GmbH: 2 Stück NM-1000, 1 Stk SPR-2001",
+                Command::Quotation {
+                    customer: Party::Name("Müller GmbH".into()),
+                    lines: vec![line(2, "NM-1000"), line(1, "SPR-2001")],
+                },
+                Language::German,
+            ),
+            (
+                "Bestelle 5 Stück NM-1000 bei Example Sensors",
+                Command::StockPurchase {
+                    supplier: "Example Sensors".into(),
+                    lines: vec![line(5, "NM-1000")],
+                },
+                Language::German,
             ),
             (
                 "Fehlteile für Auftrag 42 bestellen",
