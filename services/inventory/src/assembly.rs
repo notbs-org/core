@@ -368,6 +368,7 @@ struct OrderLine {
     product_revision: Option<String>,
 }
 
+/// The Sales order line an assembly order builds for, also when the order dropped it since.
 async fn order_line(
     session: &mut ClientSession,
     db: &Database,
@@ -384,7 +385,7 @@ async fn order_line(
         .find_one(doc! {"_id": key, "sourceEventId": {"$exists": true}})
         .session(&mut *session)
         .await?
-        .filter(|row| !row.contains_key("cancellation") && !row.contains_key("assemblyOrderId"))
+        .filter(|row| !row.contains_key("assemblyOrderId"))
         .ok_or_else(|| reject(Rejected::NotFound))?;
     let stock = row
         .get_document("stock")
@@ -488,6 +489,9 @@ async fn reserve_once(
         return Ok((record, false));
     }
     let line = order_line(session, db, scope, reserve.sales_order_id, reserve.line_id).await?;
+    if line.row.contains_key("cancellation") {
+        return Err(reject(Rejected::NotFound));
+    }
     if reserve
         .components
         .iter()
@@ -696,7 +700,8 @@ fn duplicate(error: &Error) -> bool {
 }
 
 /// Book the finished units into the stock of the Sales order line and reserve them for it;
-/// what the line no longer needs goes to the next waiting orders, as after a goods receipt.
+/// what the line no longer needs goes to the next waiting orders, as after a goods receipt. A
+/// line removed from its order needs nothing: people finish what they build, it goes to stock.
 async fn book_finished(
     session: &mut ClientSession,
     db: &Database,
@@ -1327,6 +1332,93 @@ mod tests {
         }))
         .map_err(|error| error.to_string())?
         .validate()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable MongoDB replica set"]
+    async fn mongo_what_a_removed_line_was_building_is_finished_into_stock() {
+        use crate::consumer::{FactLine, Intent, OrderFact};
+        let client = mongodb::Client::with_uri_str(
+            std::env::var("INVENTORY_RECEIPT_TEST_MONGO_URI").unwrap(),
+        )
+        .await
+        .unwrap();
+        let db = client.default_database().unwrap();
+        let scope = Scope {
+            actor: Uuid::new_v4(),
+            tenant: Uuid::new_v4(),
+            organization: Uuid::new_v4(),
+        };
+        let warehouse = preview::Warehouse {
+            tenant: scope.tenant,
+            organization: scope.organization,
+            id: Uuid::new_v4(),
+        };
+        let balances = db.collection::<Document>("balances");
+        let (part, machine) = (
+            warehouse.stock_key("PRT-1", None),
+            warehouse.stock_key("MCH-1", None),
+        );
+        balances
+            .insert_one(doc! {
+                "_id": &part, "available": 2, "expected": 0, "onHand": 2, "schemaVersion": 1,
+            })
+            .await
+            .unwrap();
+        // The line the assembly order builds for, and one that stays on the order.
+        let (built, kept) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut fact = OrderFact {
+            message_id: Uuid::new_v4(),
+            correlation_id: Uuid::new_v4(),
+            order_id: Uuid::from_u128(1),
+            customer_id: None,
+            revision: 2,
+            intent: Intent::Confirmed,
+            lines: [(built, "MCH-1"), (kept, "MCH-2")]
+                .map(|(line_id, sku)| FactLine {
+                    line_id,
+                    sku: sku.into(),
+                    product_revision: None,
+                    article_version: None,
+                    requested: 2,
+                })
+                .into(),
+            whole_order: true,
+            delivery_date: None,
+        };
+        sales_order::apply(&db, warehouse, &fact).await.unwrap();
+        let wanted = reserve(json!([{"sku": "PRT-1", "quantity": {"value": "2", "unit": "EA"}}]));
+        let (id, wanted) = (Uuid::from_u128(12), wanted.unwrap());
+        stock_admission::transaction(&db, (&db, scope, id, &wanted), |session, ctx| {
+            reserve_once(session, ctx.0, (ctx.1, ctx.2, ctx.3)).boxed()
+        })
+        .await
+        .unwrap();
+        fact.message_id = Uuid::new_v4();
+        fact.revision = 3;
+        fact.intent = Intent::Changed;
+        fact.lines.remove(0);
+        sales_order::apply(&db, warehouse, &fact).await.unwrap();
+
+        let complete = Complete {
+            command_id: Uuid::new_v4(),
+            quantity: 2,
+            serial_numbers: Vec::new(),
+        };
+        let (record, _) =
+            stock_admission::transaction(&db, (&db, scope, id, &complete), |session, ctx| {
+                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false)).boxed()
+            })
+            .await
+            .unwrap();
+        assert_eq!(record.state(), "completed");
+        let stock = |key: Document| balances.find_one(doc! {"_id": key});
+        let machines = stock(machine).await.unwrap().unwrap();
+        assert_eq!(
+            (machines.get_i32("onHand"), machines.get_i32("available")),
+            (Ok(2), Ok(2))
+        );
+        assert_eq!(stock(part).await.unwrap().unwrap().get_i32("onHand"), Ok(0));
     }
 
     #[tokio::test]

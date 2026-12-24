@@ -1045,7 +1045,7 @@ paths:
       description: >
         Requires inventory.reservation.read and manufacturing.assembly-order.complete. In one transaction: books the
         components for the finished pieces out, books the finished article in and reserves it for the Sales order line,
-        ready to ship. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
+        ready to ship; pieces of a line removed from its order go to stock. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
         next free {SKU}-NNNNNN numbers. Too few reserved components is 409 with what is missing; nothing is booked then.
         The same command_id, quantity, serial numbers and actor replays with 200.
       parameters:
