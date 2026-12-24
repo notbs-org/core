@@ -2089,7 +2089,7 @@ components:
           $ref: '#/components/schemas/Money'
           properties:
             amount: { not: { const: '0.00' } }
-        payment_date: { type: string, format: date, description: No later than today in UTC. }
+        payment_date: { type: string, format: date, description: No later than today in UTC and at most five years back. }
         reference: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
         second_payment: { type: boolean, default: false, description: 'Confirms that a second payment with the same amount, date and reference came in.' }
     BankStatement:

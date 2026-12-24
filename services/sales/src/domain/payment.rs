@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
+const YEARS_BACK: i32 = 5;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordPayment {
@@ -25,7 +27,9 @@ impl RecordPayment {
         !self.command_id.is_nil()
             && self.amount.currency() == Currency::EUR
             && self.amount.minor_units() > 0
-            && parse_date(&self.payment_date).is_some_and(|date| date.year() > 0 && date <= today)
+            // An older date is a year typed wrongly.
+            && parse_date(&self.payment_date)
+                .is_some_and(|date| date <= today && date.year() >= today.year() - YEARS_BACK)
             && (1..=140).contains(&self.reference.chars().count())
             && self.reference.trim() == self.reference
             && !self.reference.chars().any(char::is_control)
@@ -126,6 +130,9 @@ fn overdue_only_after_due_date_until_settled() {
     let due = parse_date(&invoice.due_date).unwrap();
     let later = due.next_day().unwrap();
     assert!(input.valid(due));
+    let recorded = std::mem::replace(&mut input.payment_date, "1900-01-01".to_owned());
+    assert!(!input.valid(due));
+    input.payment_date = recorded;
     assert_eq!(invoice.item(invoice.total, due).status, Status::Open);
     let left = input.apply(invoice.total).unwrap();
     let mut second = input.clone();
