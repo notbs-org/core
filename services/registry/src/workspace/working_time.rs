@@ -1,0 +1,943 @@
+//! Working time on orders, assembly orders, service cases or anything else: "I am working on
+//! this now", until the person says something else. One piece of work runs at a time; starting
+//! the next one ends it. It is there to know what an order cost, not to clock people in and
+//! out: everybody corrects their own entries at any time, and names are shown only to people
+//! with the right to see them.
+use super::{Workspace, owner::Owner, owner::Owners};
+use crate::{functions, store::bounded};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::TryStreamExt;
+use mongodb::{
+    Collection, Database, IndexModel,
+    bson::{Document, doc},
+    error::{ErrorKind, WriteFailure},
+    options::{CollectionOptions, ReadConcern, WriteConcern},
+};
+use nabs_identity::Scope;
+use nabs_owner_http::problem::Problem;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+pub(super) const RECORD: &str = "registry.working-time.record";
+const READ_ALL: &str = "registry.working-time.read";
+/// Work that ran longer was forgotten: its duration stays open until the person says it.
+const FORGOTTEN_MINUTES: i64 = 12 * 60;
+const MOST_MINUTES: i32 = 24 * 60;
+const MOST_DAYS: i64 = 366;
+const MOST_ENTRIES: i64 = 2000;
+const MAX_TEXT: usize = 200;
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SubjectKind {
+    SalesOrder,
+    AssemblyOrder,
+    ServiceCase,
+    Other,
+}
+
+impl SubjectKind {
+    const fn read(self) -> &'static str {
+        match self {
+            Self::SalesOrder => "sales.order.read",
+            Self::AssemblyOrder => "manufacturing.assembly-order.read",
+            Self::ServiceCase => "inventory.instance.read",
+            Self::Other => RECORD,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct Record {
+    pub(super) id: String,
+    pub(super) number: String,
+}
+
+/// What somebody works on, as its owner named it when the work was recorded.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct Subject {
+    pub(super) kind: SubjectKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) number: Option<String>,
+    pub(super) label: String,
+    /// The Sales order an assembly order builds for: its hours belong to that order too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) order: Option<Record>,
+}
+
+/// What a person names: a record by its ID, or anything else in their own words.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Named {
+    kind: SubjectKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct Running {
+    pub(super) id: String,
+    person_name: Option<String>,
+    pub(super) subject: Subject,
+    pub(super) day: String,
+    pub(super) started_at: String,
+    note: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct Entry {
+    #[serde(rename = "_id")]
+    pub(super) id: String,
+    tenant: String,
+    organization: String,
+    person: String,
+    person_name: Option<String>,
+    pub(super) subject: Subject,
+    pub(super) day: String,
+    /// `None`: it ran longer than a working day and nobody said for how long yet.
+    pub(super) minutes: Option<i32>,
+    /// From when to when it ran; gone once the person states the duration.
+    started_at: Option<String>,
+    ended_at: Option<String>,
+    note: Option<String>,
+    recorded_at: String,
+}
+
+fn parsed(at: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(at, &Rfc3339).ok()
+}
+
+fn stamp(at: OffsetDateTime) -> Result<String, StatusCode> {
+    at.replace_nanosecond(0)
+        .unwrap_or(at)
+        .format(&Rfc3339)
+        .map_err(|_| UNAVAILABLE)
+}
+
+/// The nearest whole minutes from `start` to `end`, never less than none.
+fn elapsed(start: &str, end: OffsetDateTime) -> i64 {
+    parsed(start).map_or(0, |start| ((end - start).whole_seconds().max(0) + 30) / 60)
+}
+
+impl Running {
+    pub(super) fn minutes(&self, now: OffsetDateTime) -> i64 {
+        elapsed(&self.started_at, now)
+    }
+
+    /// The entry this work leaves when it ends; `None` for a start that was a slip.
+    fn ended(self, scope: Scope, end: OffsetDateTime) -> Result<Option<Entry>, StatusCode> {
+        let minutes = self.minutes(end);
+        if minutes == 0 {
+            return Ok(None);
+        }
+        let known = i32::try_from(minutes)
+            .ok()
+            .filter(|_| minutes < FORGOTTEN_MINUTES);
+        Ok(Some(Entry {
+            id: self.id,
+            tenant: scope.tenant.to_string(),
+            organization: scope.organization.to_string(),
+            person: scope.actor.to_string(),
+            person_name: self.person_name,
+            subject: self.subject,
+            day: self.day,
+            minutes: known,
+            ended_at: known.map(|_| stamp(end)).transpose()?,
+            started_at: Some(self.started_at),
+            note: self.note,
+            recorded_at: stamp(end)?,
+        }))
+    }
+
+    fn view(&self, now: OffsetDateTime) -> Value {
+        json!({
+            "id": self.id, "subject": self.subject, "day": self.day,
+            "started_at": self.started_at, "minutes": self.minutes(now), "note": self.note,
+        })
+    }
+}
+
+impl Entry {
+    fn view(&self, named: bool) -> Value {
+        let mut view = json!({
+            "id": self.id, "subject": self.subject, "day": self.day, "minutes": self.minutes,
+            "started_at": self.started_at, "ended_at": self.ended_at, "note": self.note,
+        });
+        if named {
+            view["person"] = json!({"id": self.person, "name": self.person_name});
+        }
+        view
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Current {
+    #[serde(rename = "_id")]
+    key: Document,
+    #[serde(flatten)]
+    running: Running,
+}
+
+#[derive(Clone)]
+pub(super) struct Store {
+    running: Collection<Current>,
+    entries: Collection<Entry>,
+    functions: functions::Store,
+}
+
+fn person(scope: Scope) -> Document {
+    doc! {
+        "tenant": scope.tenant.to_string(),
+        "organization": scope.organization.to_string(),
+        "person": scope.actor.to_string(),
+    }
+}
+
+fn unavailable(_: mongodb::error::Error) -> StatusCode {
+    tracing::warn!(event = "working_time_store_unavailable");
+    UNAVAILABLE
+}
+
+fn taken(error: &mongodb::error::Error) -> bool {
+    matches!(error.kind.as_ref(),
+        ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000)
+}
+
+impl Store {
+    pub(super) fn new(database: &Database) -> Self {
+        let options = || {
+            CollectionOptions::builder()
+                .read_concern(ReadConcern::majority())
+                .write_concern(WriteConcern::majority())
+                .build()
+        };
+        Self {
+            running: database.collection_with_options("workspace_working_now_v1", options()),
+            entries: database.collection_with_options("workspace_working_time_v1", options()),
+            functions: functions::Store::new(database),
+        }
+    }
+
+    pub(super) async fn indexes(&self) -> mongodb::error::Result<()> {
+        let index = |keys| IndexModel::builder().keys(keys).build();
+        self.entries
+            .create_indexes([
+                index(doc! {"tenant": 1, "organization": 1, "person": 1, "day": -1}),
+                index(doc! {"tenant": 1, "organization": 1, "day": -1}),
+                index(doc! {"tenant": 1, "organization": 1, "subject.id": 1}),
+                index(doc! {"tenant": 1, "organization": 1, "subject.order.id": 1}),
+            ])
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn used(&self, scope: Scope) -> Result<bool, StatusCode> {
+        Ok(self.functions.of(scope).await?.working_time)
+    }
+
+    pub(super) async fn running(&self, scope: Scope) -> Result<Option<Running>, StatusCode> {
+        Ok(bounded(self.running.find_one(doc! {"_id": person(scope)}))
+            .await
+            .map_err(unavailable)?
+            .map(|current| current.running))
+    }
+
+    /// Writes an entry once: the same work ending twice leaves one entry.
+    async fn put(&self, entry: &Entry) -> Result<(), StatusCode> {
+        match bounded(self.entries.insert_one(entry)).await {
+            Ok(_) => Ok(()),
+            Err(error) if taken(&error) => Ok(()),
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+
+    /// Puts `next` in the place of what runs now, which ends at `end`. The finished entry is
+    /// written first, so that a crash in between loses no time.
+    async fn switch(
+        &self,
+        scope: Scope,
+        next: Option<Running>,
+        end: OffsetDateTime,
+    ) -> Result<Option<Entry>, StatusCode> {
+        for _ in 0..3 {
+            let current = self.running(scope).await?;
+            let key = person(scope);
+            let next = next.clone().map(|running| Current {
+                key: key.clone(),
+                running,
+            });
+            let Some(current) = current else {
+                let Some(next) = next else { return Ok(None) };
+                match bounded(self.running.insert_one(&next)).await {
+                    Ok(_) => return Ok(None),
+                    Err(error) if taken(&error) => continue,
+                    Err(error) => return Err(unavailable(error)),
+                }
+            };
+            let known = doc! {"_id": key, "id": &current.id, "started_at": &current.started_at};
+            let entry = current.ended(scope, end)?;
+            if let Some(entry) = &entry {
+                self.put(entry).await?;
+            }
+            let changed = match next {
+                Some(next) => {
+                    bounded(self.running.replace_one(known, &next))
+                        .await
+                        .map_err(unavailable)?
+                        .matched_count
+                }
+                None => {
+                    bounded(self.running.delete_one(known))
+                        .await
+                        .map_err(unavailable)?
+                        .deleted_count
+                }
+            };
+            if changed == 1 {
+                return Ok(entry);
+            }
+        }
+        Err(StatusCode::CONFLICT)
+    }
+
+    async fn find(&self, filter: Document) -> Result<Vec<Entry>, StatusCode> {
+        let found = bounded(
+            self.entries
+                .find(filter)
+                .sort(doc! {"day": -1, "recorded_at": -1, "_id": 1})
+                .limit(MOST_ENTRIES + 1),
+        )
+        .await
+        .map_err(unavailable)?;
+        bounded(found.try_collect()).await.map_err(unavailable)
+    }
+
+    pub(super) async fn on_record(&self, scope: Scope, id: &str) -> Result<Vec<Entry>, StatusCode> {
+        let mut filter = on(id);
+        filter.insert("tenant", scope.tenant.to_string());
+        filter.insert("organization", scope.organization.to_string());
+        self.find(filter).await
+    }
+
+    /// The person's own entries of the last days, the newest first.
+    pub(super) async fn own(
+        &self,
+        scope: Scope,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<Entry>, StatusCode> {
+        let mut filter = person(scope);
+        filter.insert("day", doc! {"$gte": from, "$lte": to});
+        self.find(filter).await
+    }
+}
+
+/// Work on a record, or on an assembly order for it.
+fn on(id: &str) -> Document {
+    doc! {"$or": [{"subject.id": id}, {"subject.order.id": id}]}
+}
+
+fn problem(status: StatusCode, title: &str, detail: &str) -> Response {
+    Problem::new(status)
+        .with_type("https://notbs.org/problems/working-time", title)
+        .with_detail(detail)
+        .into_response()
+}
+
+/// A plain status, or a refusal the person can act on.
+enum Refused {
+    Status(StatusCode),
+    Said(StatusCode, &'static str, &'static str),
+}
+
+impl From<StatusCode> for Refused {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::Said(status, title, detail) => problem(status, title, detail),
+        }
+    }
+}
+
+const INVALID: Refused = Refused::Said(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Invalid working time",
+    "Name a day up to today and between 1 minute and 24 hours; notes have at most 200 characters.",
+);
+
+type Reply<T = Json<Value>> = Result<T, Refused>;
+
+struct Caller {
+    store: Store,
+    scope: Scope,
+    name: Option<String>,
+    now: OffsetDateTime,
+}
+
+/// The person, once the company uses working time and they may record theirs.
+async fn caller(workspace: &Workspace, headers: &HeaderMap) -> Reply<Caller> {
+    let named = workspace
+        .auth
+        .authorize_named(headers, RECORD)
+        .map_err(crate::denial_status)?;
+    let store = workspace.owners.time().ok_or(UNAVAILABLE)?.clone();
+    if !store.used(named.scope).await? {
+        return Err(Refused::Said(
+            StatusCode::CONFLICT,
+            "Working time is switched off",
+            "This company does not record working time. An administrator can switch it on.",
+        ));
+    }
+    Ok(Caller {
+        store,
+        scope: named.scope,
+        name: named.actor_name,
+        now: OffsetDateTime::now_utc(),
+    })
+}
+
+fn said(text: Option<String>) -> Reply<Option<String>> {
+    let Some(text) = text.map(|text| text.trim().to_owned()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > MAX_TEXT || text.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    Ok(Some(text).filter(|text| !text.is_empty()))
+}
+
+pub(super) fn date(day: &str) -> Option<Date> {
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    Date::parse(day, format)
+        .ok()
+        .filter(|date| date.to_string() == day)
+}
+
+/// The day of the person's work. Somebody east of us may already live in tomorrow.
+fn worked_on(day: Option<String>, now: OffsetDateTime) -> Reply<String> {
+    let Some(day) = day else {
+        return Ok(now.date().to_string());
+    };
+    let tomorrow = now.date().next_day().ok_or(UNAVAILABLE)?;
+    match date(&day) {
+        Some(date) if date <= tomorrow => Ok(day),
+        _ => Err(INVALID),
+    }
+}
+
+/// The record as its owner names it, read with the person's own rights.
+pub(super) async fn resolve(
+    owners: &Owners,
+    named: Named,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> Result<Option<Subject>, StatusCode> {
+    let (owner, path) = match (named.kind, named.id) {
+        (SubjectKind::SalesOrder, Some(id)) => (Owner::Sales, format!("/v1/sales/orders/{id}")),
+        (SubjectKind::AssemblyOrder, Some(id)) => (
+            Owner::Manufacturing,
+            format!("/v1/manufacturing/assembly-orders/{id}"),
+        ),
+        (SubjectKind::ServiceCase, Some(id)) => (
+            Owner::Inventory,
+            format!("/v1/inventory/service-cases/{id}"),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(found) = owners.get(owner, &path, scope, bearer).await? else {
+        return Ok(None);
+    };
+    Ok(recorded(named.kind, &found))
+}
+
+/// What of an owner's record is kept with the working time.
+pub(super) fn recorded(kind: SubjectKind, found: &Value) -> Option<Subject> {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let short = |value: &Value| -> String {
+        value
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(MAX_TEXT)
+            .collect()
+    };
+    let (number, label, order) = match kind {
+        SubjectKind::SalesOrder => (
+            text(&found["order_number"])?,
+            short(&found["customer"]["name"]),
+            None,
+        ),
+        SubjectKind::AssemblyOrder => (
+            text(&found["assembly_order_number"])?,
+            short(&found["article_name"]),
+            text(&found["sales_order_id"])
+                .zip(text(&found["sales_order_number"]))
+                .map(|(id, number)| Record { id, number }),
+        ),
+        SubjectKind::ServiceCase => (text(&found["number"])?, short(&found["problem"]), None),
+        SubjectKind::Other => return None,
+    };
+    Some(Subject {
+        kind,
+        id: Some(text(&found["id"])?),
+        number: Some(number),
+        label,
+        order,
+    })
+}
+
+async fn subject(
+    workspace: &Workspace,
+    headers: &HeaderMap,
+    caller: &Caller,
+    named: Named,
+) -> Reply<Subject> {
+    if named.kind == SubjectKind::Other {
+        let label = said(named.label)?.filter(|_| named.id.is_none());
+        return Ok(Subject {
+            kind: SubjectKind::Other,
+            id: None,
+            number: None,
+            label: label.ok_or(INVALID)?,
+            order: None,
+        });
+    }
+    let bearer = super::tasks::bearer(headers)?;
+    resolve(&workspace.owners, named, caller.scope, &bearer)
+        .await?
+        .ok_or(Refused::Said(
+            StatusCode::NOT_FOUND,
+            "Unknown record",
+            "There is no such order, assembly order or service case.",
+        ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Range {
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    /// `all` or a person's ID; without it one's own.
+    #[serde(default)]
+    person: Option<String>,
+}
+
+fn total(entries: &[Entry]) -> i64 {
+    entries
+        .iter()
+        .filter_map(|entry| entry.minutes)
+        .map(i64::from)
+        .sum()
+}
+
+/// `GET /v1/workspace/working-time`: what runs now and the entries of some days.
+async fn list(
+    State(workspace): State<Arc<Workspace>>,
+    Query(range): Query<Range>,
+    headers: HeaderMap,
+) -> Reply {
+    let caller = caller(&workspace, &headers).await?;
+    let today = caller.now.date();
+    let to = match range.to {
+        Some(day) => date(&day).ok_or(INVALID)?,
+        None => today.next_day().ok_or(UNAVAILABLE)?,
+    };
+    let from = match range.from {
+        Some(day) => date(&day).ok_or(INVALID)?,
+        None => today - time::Duration::days(6),
+    };
+    if from > to || (to - from).whole_days() > MOST_DAYS {
+        return Err(INVALID);
+    }
+    let own = person(caller.scope);
+    let mut filter = own.clone();
+    let others = range.person.is_some();
+    if let Some(wanted) = range.person {
+        workspace
+            .auth
+            .authorize(&headers, READ_ALL)
+            .map_err(crate::denial_status)?;
+        if wanted == "all" {
+            filter.remove("person");
+        } else {
+            let id = Uuid::try_parse(&wanted).map_err(|_| INVALID)?;
+            filter.insert("person", id.to_string());
+        }
+    }
+    filter.insert(
+        "day",
+        doc! {"$gte": from.to_string(), "$lte": to.to_string()},
+    );
+    let mut entries = caller.store.find(filter).await?;
+    let truncated = entries.len() > MOST_ENTRIES as usize;
+    entries.truncate(MOST_ENTRIES as usize);
+    let running = caller.store.running(caller.scope).await?;
+    Ok(Json(json!({
+        "running": running.map(|running| running.view(caller.now)),
+        "items": entries.iter().map(|entry| entry.view(others)).collect::<Vec<_>>(),
+        "minutes": total(&entries),
+        "truncated": truncated,
+    })))
+}
+
+/// What a command leaves: what runs now and the entry it ended, added or changed.
+async fn left(caller: &Caller, entry: Option<&Entry>) -> Reply {
+    let running = caller.store.running(caller.scope).await?;
+    Ok(Json(json!({
+        "running": running.map(|running| running.view(caller.now)),
+        "entry": entry.map(|entry| entry.view(false)),
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    id: Uuid,
+    subject: Named,
+    /// Already working on it for so long.
+    #[serde(default)]
+    minutes: Option<i32>,
+    #[serde(default)]
+    day: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `POST /v1/workspace/working-time:start`: working on this from now on. What ran before ends.
+async fn start(State(workspace): State<Arc<Workspace>>, request: Request) -> Reply {
+    let headers = request.headers().clone();
+    let caller = caller(&workspace, &headers).await?;
+    let start: Start = crate::request_json(request).await?;
+    let before = start.minutes.unwrap_or(0);
+    if !(0..MOST_MINUTES).contains(&before) || start.id.is_nil() {
+        return Err(INVALID);
+    }
+    let day = worked_on(start.day, caller.now)?;
+    let note = said(start.note)?;
+    let subject = subject(&workspace, &headers, &caller, start.subject).await?;
+    if let Some(running) = caller.store.running(caller.scope).await?
+        && (running.id == start.id.to_string() || running.subject == subject && before == 0)
+    {
+        return left(&caller, None).await;
+    }
+    let begun = caller.now - time::Duration::minutes(before.into());
+    let next = Running {
+        id: start.id.to_string(),
+        person_name: caller.name.clone(),
+        subject,
+        day,
+        started_at: stamp(begun)?,
+        note,
+    };
+    let entry = caller.store.switch(caller.scope, Some(next), begun).await?;
+    left(&caller, entry.as_ref()).await
+}
+
+/// `POST /v1/workspace/working-time:stop`: a break or the end of the day.
+async fn stop(State(workspace): State<Arc<Workspace>>, headers: HeaderMap) -> Reply {
+    let caller = caller(&workspace, &headers).await?;
+    let entry = caller.store.switch(caller.scope, None, caller.now).await?;
+    left(&caller, entry.as_ref()).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    id: Uuid,
+    subject: Named,
+    minutes: i32,
+    #[serde(default)]
+    day: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `POST /v1/workspace/working-time`: "three hours on it yesterday".
+async fn add(
+    State(workspace): State<Arc<Workspace>>,
+    request: Request,
+) -> Reply<(StatusCode, Json<Value>)> {
+    let headers = request.headers().clone();
+    let caller = caller(&workspace, &headers).await?;
+    let add: Add = crate::request_json(request).await?;
+    if !(1..=MOST_MINUTES).contains(&add.minutes) || add.id.is_nil() {
+        return Err(INVALID);
+    }
+    let entry = Entry {
+        id: add.id.to_string(),
+        tenant: caller.scope.tenant.to_string(),
+        organization: caller.scope.organization.to_string(),
+        person: caller.scope.actor.to_string(),
+        person_name: caller.name.clone(),
+        subject: subject(&workspace, &headers, &caller, add.subject).await?,
+        day: worked_on(add.day, caller.now)?,
+        minutes: Some(add.minutes),
+        started_at: None,
+        ended_at: None,
+        note: said(add.note)?,
+        recorded_at: stamp(caller.now)?,
+    };
+    caller.store.put(&entry).await?;
+    Ok((StatusCode::CREATED, left(&caller, Some(&entry)).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Correction {
+    #[serde(default)]
+    subject: Option<Named>,
+    /// How long it really was; 0 removes the entry.
+    #[serde(default)]
+    minutes: Option<i32>,
+    #[serde(default)]
+    day: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `POST /v1/workspace/working-time/{id}/correct`: the person's own entry, also the one running
+/// now: its minutes then say how long it has been going on so far.
+async fn correct(
+    State(workspace): State<Arc<Workspace>>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Reply {
+    let headers = request.headers().clone();
+    let caller = caller(&workspace, &headers).await?;
+    let change: Correction = crate::request_json(request).await?;
+    if change
+        .minutes
+        .is_some_and(|minutes| !(0..=MOST_MINUTES).contains(&minutes))
+    {
+        return Err(INVALID);
+    }
+    let day = match change.day {
+        Some(day) => Some(worked_on(Some(day), caller.now)?),
+        None => None,
+    };
+    let noted = change.note.is_some();
+    let note = said(change.note)?;
+    let subject = match change.subject {
+        Some(named) => Some(subject(&workspace, &headers, &caller, named).await?),
+        None => None,
+    };
+    let id = id.to_string();
+    let store = &caller.store;
+    if let Some(mut running) = store
+        .running(caller.scope)
+        .await?
+        .filter(|running| running.id == id)
+    {
+        let known = doc! {
+            "_id": person(caller.scope), "id": &running.id, "started_at": &running.started_at,
+        };
+        if change.minutes == Some(0) {
+            bounded(store.running.delete_one(known))
+                .await
+                .map_err(unavailable)?;
+            return left(&caller, None).await;
+        }
+        if let Some(minutes) = change.minutes {
+            running.started_at = stamp(caller.now - time::Duration::minutes(minutes.into()))?;
+        }
+        running.subject = subject.unwrap_or(running.subject);
+        running.day = day.unwrap_or(running.day);
+        if noted {
+            running.note = note;
+        }
+        let key = person(caller.scope);
+        let replaced = bounded(store.running.replace_one(known, &Current { key, running }))
+            .await
+            .map_err(unavailable)?;
+        if replaced.matched_count == 0 {
+            return Err(StatusCode::CONFLICT.into());
+        }
+        return left(&caller, None).await;
+    }
+    let mut own = person(caller.scope);
+    own.insert("_id", id);
+    let Some(mut entry) = bounded(store.entries.find_one(own.clone()))
+        .await
+        .map_err(unavailable)?
+    else {
+        return Err(StatusCode::NOT_FOUND.into());
+    };
+    if change.minutes == Some(0) {
+        bounded(store.entries.delete_one(own))
+            .await
+            .map_err(unavailable)?;
+        return left(&caller, None).await;
+    }
+    if let Some(minutes) = change.minutes {
+        entry.minutes = Some(minutes);
+        entry.started_at = None;
+        entry.ended_at = None;
+    }
+    entry.subject = subject.unwrap_or(entry.subject);
+    entry.day = day.unwrap_or(entry.day);
+    if noted {
+        entry.note = note;
+    }
+    bounded(store.entries.replace_one(own, &entry))
+        .await
+        .map_err(unavailable)?;
+    left(&caller, Some(&entry)).await
+}
+
+/// `GET /v1/workspace/working-time/records/{kind}/{id}`: the hours of a record. An order also
+/// has those of its assembly orders. Who may read the record sees the sum; names need the
+/// right to see everybody's working time.
+async fn on_record(
+    State(workspace): State<Arc<Workspace>>,
+    Path((kind, id)): Path<(SubjectKind, Uuid)>,
+    headers: HeaderMap,
+) -> Reply {
+    let caller = caller(&workspace, &headers).await?;
+    let authorized = |permission| workspace.auth.authorize(&headers, permission);
+    authorized(kind.read()).map_err(crate::denial_status)?;
+    if kind == SubjectKind::Other {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    let id = id.to_string();
+    let entries = caller.store.on_record(caller.scope, &id).await?;
+    let mut current = on(&id);
+    current.insert("_id.tenant", caller.scope.tenant.to_string());
+    current.insert("_id.organization", caller.scope.organization.to_string());
+    let running: Vec<Current> = bounded(
+        bounded(caller.store.running.find(current).limit(MOST_ENTRIES))
+            .await
+            .map_err(unavailable)?
+            .try_collect(),
+    )
+    .await
+    .map_err(unavailable)?;
+    let own = caller.scope.actor.to_string();
+    let mut view = json!({
+        "minutes": total(&entries),
+        "own_minutes": entries.iter().filter(|entry| entry.person == own)
+            .filter_map(|entry| entry.minutes).map(i64::from).sum::<i64>(),
+        "running": running.len(),
+    });
+    if authorized(READ_ALL).is_ok() {
+        let mut people: BTreeMap<&str, (Option<&str>, i64)> = BTreeMap::new();
+        for entry in &entries {
+            let sum = people.entry(&entry.person).or_default();
+            sum.0 = sum.0.or(entry.person_name.as_deref());
+            sum.1 += i64::from(entry.minutes.unwrap_or(0));
+        }
+        view["people"] = people
+            .into_iter()
+            .map(|(id, (name, minutes))| json!({"id": id, "name": name, "minutes": minutes}))
+            .collect();
+    }
+    Ok(Json(view))
+}
+
+pub(super) fn routes() -> Router<Arc<Workspace>> {
+    Router::new()
+        .route("/v1/workspace/working-time", get(list).post(add))
+        .route("/v1/workspace/working-time:start", post(start))
+        .route("/v1/workspace/working-time:stop", post(stop))
+        .route("/v1/workspace/working-time/{id}/correct", post(correct))
+        .route(
+            "/v1/workspace/working-time/records/{kind}/{id}",
+            get(on_record),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope() -> Scope {
+        Scope {
+            tenant: Uuid::from_u128(1),
+            organization: Uuid::from_u128(2),
+            actor: Uuid::from_u128(3),
+        }
+    }
+
+    fn running() -> Running {
+        Running {
+            id: Uuid::from_u128(4).to_string(),
+            person_name: Some("Lars Lager".into()),
+            subject: Subject {
+                kind: SubjectKind::Other,
+                id: None,
+                number: None,
+                label: "Werkstatt".into(),
+                order: None,
+            },
+            day: "2026-12-24".into(),
+            started_at: "2026-12-24T08:00:00Z".into(),
+            note: None,
+        }
+    }
+
+    fn after(seconds: i64) -> Option<Entry> {
+        let end = parsed("2026-12-24T08:00:00Z").unwrap() + time::Duration::seconds(seconds);
+        running().ended(scope(), end).unwrap()
+    }
+
+    #[test]
+    fn work_ends_with_whole_minutes_and_a_slip_leaves_nothing() {
+        assert_eq!(after(-60), None);
+        assert_eq!(after(20), None);
+        assert_eq!(after(84 * 60 + 10).unwrap().minutes, Some(84));
+        assert_eq!(
+            after(3600).unwrap().ended_at.as_deref(),
+            Some("2026-12-24T09:00:00Z")
+        );
+    }
+
+    #[test]
+    fn forgotten_work_waits_for_its_duration() {
+        let entry = after(15 * 3600).unwrap();
+        assert_eq!((entry.minutes, entry.ended_at), (None, None));
+        assert_eq!(after(12 * 3600 - 60).unwrap().minutes, Some(719));
+    }
+
+    #[test]
+    fn a_day_is_a_real_one_up_to_tomorrow() {
+        let now = parsed("2026-12-24T23:30:00Z").unwrap();
+        let on = |day: &str| worked_on(Some(day.into()), now).ok();
+        assert_eq!(on("2026-12-25").as_deref(), Some("2026-12-25"));
+        assert_eq!(on("2026-12-26"), None);
+        assert_eq!(on("2026-02-30"), None);
+        assert_eq!(on("24.12.2026"), None);
+    }
+
+    #[test]
+    fn the_hours_of_an_assembly_order_belong_to_its_sales_order() {
+        let found = json!({
+            "id": "a", "assembly_order_number": "AO-00000007", "article_name": "Packstation",
+            "sales_order_id": "s", "sales_order_number": "SO-00000012",
+        });
+        let subject = recorded(SubjectKind::AssemblyOrder, &found).unwrap();
+        assert_eq!(subject.order.unwrap().number, "SO-00000012");
+        assert_eq!(subject.label, "Packstation");
+        assert_eq!(recorded(SubjectKind::SalesOrder, &json!({"id": "s"})), None);
+    }
+}

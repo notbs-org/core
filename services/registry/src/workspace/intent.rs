@@ -89,6 +89,8 @@ pub(super) enum Catalog {
     CompanyProfile,
     /// Prepare a service case for a delivered product.
     ServiceCase,
+    /// The person's own working time.
+    WorkingTime,
     ConfirmationReview,
     SupplierConfirmation,
     AmendPurchase,
@@ -187,6 +189,7 @@ impl Catalog {
                 "master-data.partner.read",
                 "master-data.article.read",
             ],
+            Self::WorkingTime => &[super::working_time::RECORD],
             Self::ConfirmationReview => &["documents.mail.read", "procurement.purchase-order.read"],
             Self::SupplierConfirmation => &[
                 "procurement.purchase-order.confirmation.write",
@@ -280,7 +283,8 @@ impl Catalog {
             | Self::PartnerRegistration
             | Self::RecordTagging
             | Self::CompanyProfile
-            | Self::ServiceCase => None,
+            | Self::ServiceCase
+            | Self::WorkingTime => None,
         }
     }
 }

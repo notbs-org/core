@@ -8,6 +8,7 @@ use crate::{
     workspace::{Grants, Workspace, owner::Delivered},
 };
 use axum::{
+    Router,
     body::{Body, to_bytes},
     http::{HeaderValue, Method, Request, StatusCode, header},
 };
@@ -31,6 +32,17 @@ pub(in crate::workspace) async fn request(
     change: Option<&Prepared>,
 ) -> Result<Delivered, StatusCode> {
     let router = workspace.access.clone().ok_or(UNAVAILABLE)?;
+    ask(router, scope, bearer, path, change).await
+}
+
+/// The same for any of Registry's own routes.
+pub(in crate::workspace) async fn ask(
+    router: Router,
+    scope: Scope,
+    bearer: &HeaderValue,
+    path: &str,
+    change: Option<&Prepared>,
+) -> Result<Delivered, StatusCode> {
     let mut request = Request::builder()
         .uri(path)
         .header(header::AUTHORIZATION, bearer)

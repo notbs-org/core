@@ -13,6 +13,7 @@ use super::{
     stock,
     tagging::{self, Subject},
     tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
+    working_time,
 };
 use crate::workspace::{
     intent::{self, Catalog},
@@ -73,6 +74,8 @@ pub(in crate::workspace) enum Kind {
     CompanyProfile,
     /// Open a service case for a delivered product.
     ServiceCase,
+    /// Start, stop, add or correct the person's own working time.
+    WorkingTime,
 }
 
 impl Kind {
@@ -85,7 +88,7 @@ impl Kind {
     }
 
     /// The commands a model may propose.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::SalesQuotation,
         Self::SalesOrderFromQuotation,
         Self::PurchaseOrderDrafts,
@@ -95,6 +98,7 @@ impl Kind {
         Self::InvoiceMail,
         Self::PurchaseOrderMail,
         Self::ServiceCase,
+        Self::WorkingTime,
     ];
 
     pub(super) const fn catalog(self) -> Catalog {
@@ -122,6 +126,7 @@ impl Kind {
             Self::RecordTagging => Catalog::RecordTagging,
             Self::CompanyProfile => Catalog::CompanyProfile,
             Self::ServiceCase => Catalog::ServiceCase,
+            Self::WorkingTime => Catalog::WorkingTime,
         }
     }
 
@@ -147,7 +152,7 @@ impl Kind {
             | Self::RecordTagging
             | Self::CompanyProfile => Owner::MasterData,
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
-            Self::AddUser | Self::SetUserRoles => Owner::Registry,
+            Self::AddUser | Self::SetUserRoles | Self::WorkingTime => Owner::Registry,
             Self::AssemblyOrder | Self::AssemblyCompletion => Owner::Manufacturing,
         }
     }
@@ -181,6 +186,7 @@ impl Kind {
             }
             Self::PurchaseOrderMail => &[Owner::Procurement, Owner::MasterData, Owner::Documents],
             Self::AddUser | Self::SetUserRoles => &[],
+            Self::WorkingTime => return owners.time().is_some(),
             Self::SupplierConfirmation => &[Owner::Procurement, Owner::Documents],
             Self::AssemblyOrder => &[Owner::Sales, Owner::Inventory, Owner::Manufacturing],
             Self::AssemblyCompletion => &[Owner::Inventory, Owner::Manufacturing],
@@ -199,6 +205,7 @@ impl Kind {
             Self::InvoiceMail => "propose_invoice_mail",
             Self::PurchaseOrderMail => "propose_purchase_order_mail",
             Self::ServiceCase => "propose_service_case",
+            Self::WorkingTime => "propose_working_time",
             Self::AddUser
             | Self::SetUserRoles
             | Self::SupplierConfirmation
@@ -239,6 +246,7 @@ impl Kind {
                 r#"propose_purchase_order_mail {"purchase_order_number": text}: send an issued purchase order with its PDF to the supplier's contact mail address (PO-00000007, or just 7)."#
             }
             Self::ServiceCase => service_case::DESCRIPTION,
+            Self::WorkingTime => working_time::DESCRIPTION,
             Self::QuotationMail => {
                 r#"propose_quotation_mail {"quotation_number": text}: send an issued quotation with its PDF to the customer's contact mail address (SQ-00000012, or just 12)."#
             }
@@ -309,6 +317,7 @@ impl Kind {
             ),
             Self::RecordTagging => ("tag records", "Datensätze taggen"),
             Self::ServiceCase => ("open service cases", "Servicefälle anlegen"),
+            Self::WorkingTime => ("record working time", "Arbeitszeiten erfassen"),
             Self::CompanyProfile => (
                 "edit the company profile",
                 "Änderungen am Firmenprofil machen",
@@ -434,6 +443,7 @@ pub(super) enum Command {
     CompanyAddress(Address),
     /// "Servicefall PK-2026-0007: Förderband bleibt stehen".
     ServiceCase(Reported),
+    WorkingTime(working_time::Said),
     /// "Use this logo", with the picture the person attached.
     CompanyLogo(Option<Attached>),
 }
@@ -463,6 +473,7 @@ impl Command {
             Self::Like(_) | Self::Inquiry(_) => Kind::SalesQuotation,
             Self::Tagging { .. } => Kind::RecordTagging,
             Self::ServiceCase(_) => Kind::ServiceCase,
+            Self::WorkingTime(_) => Kind::WorkingTime,
             Self::CompanyAddress(_) | Self::CompanyLogo(_) => Kind::CompanyProfile,
         }
     }
@@ -1061,6 +1072,7 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
                 .or_else(|| tagging::recognize(&original, &lower))
                 .or_else(|| company::recognize(&original, &lower))
                 .or_else(|| service_case::recognize(&original, &lower))
+                .or_else(|| working_time::recognize(&original, &lower))
                 .map(|(command, language)| Recognized { command, language })
         })
         .or_else(|| quotation(&original, &lower))
@@ -1228,6 +1240,7 @@ pub(super) fn validate(
             Command::PurchaseOrderMail(number_of("purchase_order_number", purchase_order_number)?)
         }
         Kind::ServiceCase => Command::ServiceCase(service_case::validate(arguments)?),
+        Kind::WorkingTime => Command::WorkingTime(working_time::validate(arguments)?),
         Kind::AddUser
         | Kind::SetUserRoles
         | Kind::SupplierConfirmation
@@ -1329,6 +1342,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::Tagging { role, subject, tag } => tagging::prepare(run, role, subject, tag).await,
         Command::CompanyAddress(address) => company::prepare(run, address).await,
         Command::ServiceCase(reported) => service_case::prepare(run, reported).await,
+        Command::WorkingTime(said) => working_time::prepare(run, said).await,
         Command::CompanyLogo(attached) => company::prepare_logo(run, attached).await,
     }
 }

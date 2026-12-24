@@ -15,6 +15,7 @@ mod quote;
 mod retrieval;
 mod tasks;
 mod usage;
+mod working_time;
 
 use axum::{
     Json, Router,
@@ -367,6 +368,7 @@ impl Grants {
             Catalog::RecordTagging,
             Catalog::CompanyProfile,
             Catalog::ServiceCase,
+            Catalog::WorkingTime,
             Catalog::ConfirmationReview,
             Catalog::SupplierConfirmation,
             Catalog::AmendPurchase,
@@ -1048,6 +1050,13 @@ impl Notices {
         self.0.proposals.restore().await
     }
 
+    pub(crate) async fn index_working_time(&self) -> mongodb::error::Result<()> {
+        match self.0.owners.time() {
+            Some(time) => time.indexes().await,
+            None => Ok(()),
+        }
+    }
+
     pub(crate) async fn derive(
         &self,
         headers: &axum::http::HeaderMap,
@@ -1087,7 +1096,12 @@ fn router(
         config.manufacturing,
         config.documents,
     )
-    .ok_or_else(|| io::Error::other("Workspace owner sockets must be literal loopback"))?;
+    .ok_or_else(|| io::Error::other("Workspace owner sockets must be literal loopback"))?
+    .with_time(
+        runtime
+            .as_ref()
+            .map(|(_, database)| working_time::Store::new(database)),
+    );
     let model = config
         .model
         .map(|config| match &runtime {
@@ -1160,6 +1174,7 @@ fn goal_routes(state: Arc<Workspace>) -> Router {
             post(proposal::confirm),
         )
         .route("/v1/admin/workspace-model-health", get(health))
+        .merge(working_time::routes())
         .layer(DefaultBodyLimit::max(2048))
         .merge(
             Router::new()
