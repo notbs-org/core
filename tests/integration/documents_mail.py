@@ -554,6 +554,17 @@ def exercise_mailboxes(call, ports):
     call.fails(409, "POST", "/v1/documents/mail/outbound", {
         "command_id": uuid4().hex, "to": ["kunde@example.test"], "subject": "Hallo", "text": "x"},
         scope=NO_MAILBOX)
+    # A quotation does not leave from purchasing, and no purpose has two mailboxes.
+    call.ok(200, "POST", f"{path}/{created['id']}/enable", scope=NO_MAILBOX)
+    call.fails(409, "POST", "/v1/documents/mail/outbound", {
+        "command_id": uuid4().hex, "to": ["kunde@example.test"], "subject": "Hallo", "text": "x",
+        "purpose": "sales"}, scope=NO_MAILBOX)
+    call.fails(409, "POST", path, box, scope=NO_MAILBOX)  # the first would have none left
+    second = call.ok(201, "POST", path, {**box, "purposes": ["purchasing"]}, scope=NO_MAILBOX)
+    listed = {item["id"]: item["purposes"] for item in call.ok(200, "GET", path, scope=NO_MAILBOX)["items"]}
+    assert listed == {created["id"]: ["invoices_in"], second["id"]: ["purchasing"]}, listed
+    call.ok(204, "DELETE", f"{path}/{second['id']}", scope=NO_MAILBOX)
+    call.ok(200, "POST", f"{path}/{created['id']}/disable", scope=NO_MAILBOX)
     # The system account only sends, and it sends the invitations; company mail never uses it.
     system = {"purposes": ["system"], "smtp": {**box["smtp"], "from": "noreply@example.test"}}
     call.fails(422, "POST", path, {**system, "purposes": ["system", "sales"]}, scope=NO_MAILBOX)

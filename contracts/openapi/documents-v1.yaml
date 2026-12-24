@@ -730,7 +730,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: sendMail
-      description: Requires documents.mail.send and read authorization for every attached document; a printable record is read from its owner with the caller's credentials. Sends a plain-text mail and stores the sent `.eml` with its Message-ID and the records it is about (`references`). The from-mailbox is the one the answered mail came in on for a reply, else the first enabled mailbox with the purpose (given, or from the kind of `about`; quotation and order to sales, purchase order to purchasing, invoice and reminder to invoices_out), else general. Idempotent per command_id; a repeated command returns the stored mail with 200 and sends again only after a failed attempt. A different mail under the same command_id returns 409. A send interrupted for more than five minutes is shown as failed, because it may have been delivered; a person decides about the retry.
+      description: Requires documents.mail.send and read authorization for every attached document; a printable record is read from its owner with the caller's credentials. Sends a plain-text mail and stores the sent `.eml` with its Message-ID and the records it is about (`references`). The from-mailbox is the one the answered mail came in on for a reply, else the first enabled mailbox with the purpose (given, or from the kind of `about`; quotation and order to sales, purchase order to purchasing, invoice and reminder to invoices_out), else general; without either the mail is refused with 409. Idempotent per command_id; a repeated command returns the stored mail with 200 and sends again only after a failed attempt. A different mail under the same command_id returns 409. A send interrupted for more than five minutes is shown as failed, because it may have been delivered; a person decides about the retry.
       requestBody:
         required: true
         content:
@@ -1046,11 +1046,11 @@ components:
         last_success_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
         last_error: { oneOf: [{ type: string }, { type: 'null' }] }
         mailboxes: { type: array, description: 'Every mailbox of the company with its own poll result; the fields above repeat the `default` (or first) one', items: { $ref: '#/components/schemas/MailboxStatus' } }
-        fallback_purposes: { type: array, description: 'Purposes no enabled mailbox carries; their mail goes through the general mailbox', items: { $ref: '#/components/schemas/MailPurpose' } }
+        fallback_purposes: { type: array, description: 'Purposes no enabled mailbox carries; their mail goes through the general mailbox, and without one it is refused', items: { $ref: '#/components/schemas/MailPurpose' } }
     MailPurpose:
       type: string
       enum: [sales, purchasing, invoices_in, invoices_out, service, general, assistant, system]
-      description: 'What a mailbox is for. invoices_in are supplier invoices, invoices_out our invoices and payment reminders. assistant is the assistant''s own account (see /v1/documents/assistant/requests); a mailbox with it carries no other purpose and is never used for company mail. system sends mail from the installation itself, such as invitations: it has no imap and carries no other purpose; without one, general sends.'
+      description: 'What a mailbox is for. Each purpose has one mailbox: saving a mailbox takes its purposes from the others. invoices_in are supplier invoices, invoices_out our invoices and payment reminders. assistant is the assistant''s own account (see /v1/documents/assistant/requests); a mailbox with it carries no other purpose and is never used for company mail. system sends mail from the installation itself, such as invitations: it has no imap and carries no other purpose; without one, general sends.'
     MailboxStatus:
       type: object
       required: [id, name, purposes, enabled, imap, smtp, last_poll_at, last_success_at, last_error, trash_failures]

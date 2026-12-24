@@ -2788,9 +2788,9 @@ paths:
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
         and `unit` (default EA; a standard or registered unit, a standard one also by its German or English name), where the purchase price is quoted in another way also `purchase_currency`,
         `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together, optionally
-        `supplier_article_number` (kept while the supplier stays the same), and `minimum_stock` in whole pieces. A missing
+        `supplier_article_number` (kept while the supplier stays the same), `minimum_stock` in whole pieces and `vat_percent` (19, 7 or 0; also headed `USt.`, `MwSt.` or `VAT`; none means 19). A missing
         column or an empty cell keeps the stored value, so re-importing an export with gaps
-        changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number` or `minimum_stock` clears that value, and the dry
+        changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number`, `minimum_stock` or `vat_percent` clears that value, and the dry
         run names it as `<field>: cleared`. An Article without commercial facts needs a `kind`
         before prices or a supplier. Decimals may use a decimal comma. A row with a `purchase_price` from a
         caller without master-data.purchase-price.read is an error row that says so; without the column the
@@ -2799,7 +2799,7 @@ paths:
 
         Partners are matched by code and Articles by SKU (both upper-cased), so the same file
         imported again creates nothing. At most 2000 rows and 1 MiB; CSV may be UTF-8 or
-        Windows-1252 and separated by comma, semicolon or tab; of an XLSX workbook the first sheet
+        Windows-1252 and separated by comma, semicolon or tab; of an XLSX workbook the first sheet with these columns
         is read.
       requestBody:
         required: true
@@ -3437,6 +3437,8 @@ components:
               - 'supplier_article_number: cleared'
               - minimum_stock
               - 'minimum_stock: cleared'
+              - vat_percent
+              - 'vat_percent: cleared'
         errors:
           type: array
           items: { type: string }

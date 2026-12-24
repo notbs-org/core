@@ -2177,8 +2177,13 @@ fn from_mailbox(
                 )
             });
     }
-    mail::choose(company, purpose)
-        .ok_or_else(|| conflict("Every mailbox of this company is switched off"))
+    mail::choose(company, purpose).ok_or_else(|| {
+        conflict(if company.iter().any(|mailbox| mailbox.enabled) {
+            "No enabled mailbox has this purpose or is the general one"
+        } else {
+            "Every mailbox of this company is switched off"
+        })
+    })
 }
 
 /// The records a sent mail is about: `about` with its number from the subject, the named

@@ -18,6 +18,7 @@ pub(crate) const ARTICLE_LABELS: &[(&str, Label)] = &[
     ("supplier_code", SUPPLIER),
     ("lead_time_days", LEAD_TIME),
     ("minimum_stock", MINIMUM_STOCK),
+    ("vat_percent", VAT),
     ("supplier_article_number", SUPPLIER_NUMBER),
     ("purchase_currency", PURCHASE_CURRENCY),
     ("purchase_price_per", PURCHASE_PER),
@@ -34,6 +35,7 @@ const PRICE_PER: Label = label("Price per", "Preis je");
 const SUPPLIER: Label = label("Supplier no.", "Lieferantennummer");
 const LEAD_TIME: Label = label("Lead time in days", "Lieferzeit in Tagen");
 const MINIMUM_STOCK: Label = label("Minimum stock", "Mindestbestand");
+const VAT: Label = label("VAT %", "USt. %");
 const SUPPLIER_NUMBER: Label = label("Supplier's article no.", "Artikelnummer des Lieferanten");
 const PURCHASE_CURRENCY: Label = label("Purchase currency", "Einkaufswährung");
 const PURCHASE_PER: Label = label("Purchase price per", "Einkaufspreis je");
@@ -273,6 +275,15 @@ const ARTICLES: &[Column] = &[
             Show::Number("/commercial/minimum_stock/value"),
         ),
         MINIMUM_STOCK,
+    ),
+    named(
+        sparse(column(
+            "price",
+            "",
+            "",
+            Show::Number("/commercial/vat_percent"),
+        )),
+        VAT,
     ),
     column(
         "standard",

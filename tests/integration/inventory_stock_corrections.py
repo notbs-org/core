@@ -154,27 +154,29 @@ def prove_stock_import(port, correct, mongo, db, stock):
     upload(port, b"{}", 415, "application/json")
     assert upload(port, b"sku;name\nCORR-1;x\n", 422)["detail"] == "The header row must name the columns sku and quantity"
     csv = ("SKU;Revision;Quantity;Reason;Note\nCORR-1;A;9;;on the shelf\nCORR-NEW;A;10;Two broken;\n"
-           "CORR-OPEN;A;5;;\nbad sku;;1;;\nCORR-OPEN;A;3;;\n").encode()
+           "CORR-OPEN;A;5;;\nbad sku;;1;;\nCORR-TWICE;A;20;;GENERAL\nCORR-TWICE;A;5;;A-01\n").encode()
     before = mongo(db + "print(dbi.stock_corrections.countDocuments({}))")
     checked = upload(port, csv, 201)
     assert checked["status"] == "checked" and checked["ignored_columns"] == ["Note"], checked
-    assert checked["check"]["counts"] == {"new": 1, "changed": 1, "unchanged": 1, "error": 2}, checked
+    assert checked["check"]["counts"] == {"new": 1, "changed": 1, "unchanged": 1, "error": 3}, checked
     rows = {row["row"]: row for row in checked["check"]["rows"]}
     assert (rows[3]["expected"], rows[3]["counted"], rows[3]["reason"]) == (12, 10, "Two broken")
     assert (rows[4]["status"], rows[4]["reason"]) == ("new", "Opening stock")
-    assert rows[6]["errors"] == ["Repeats CORR-OPEN of row 4"]
+    # Two shelves of one article: neither count is taken for the whole stock.
+    assert rows[6]["errors"] == ["Repeats CORR-TWICE of row 7"]
+    assert rows[7]["errors"] == ["Repeats CORR-TWICE of row 6"]
     assert checked["check"]["withdrawals"] == [], checked
     assert mongo(db + "print(dbi.stock_corrections.countDocuments({}))") == before, "A check booked stock"
     path = f"/stock-imports/{checked['id']}"
     errors = request(port, path + "?only=errors", 200)[1]
-    assert [row["row"] for row in errors["check"]["rows"]] == [5, 6]
+    assert [row["row"] for row in errors["check"]["rows"]] == [5, 6, 7]
     assert errors["check"]["counts"] == checked["check"]["counts"]
     request(port, path, 403, subject="synthetic-reader")
     request(port, f"/stock-imports/{uuid4()}", 404)
 
     applied = request(port, path + "/apply", 200, method="POST", body={})[1]
     assert applied["status"] == "applied"
-    assert applied["result"]["counts"] == {"booked": 2, "unchanged": 1, "error": 2}, applied
+    assert applied["result"]["counts"] == {"booked": 2, "unchanged": 1, "error": 3}, applied
     assert request(port, path + "/apply", 200, method="POST", body={})[1] == applied
     opening = dict(stock, catalogSku="CORR-OPEN")
     assert mongo(db + f'print(dbi.balances.findOne({{_id:{json.dumps(opening)}}}).onHand)') == "5"

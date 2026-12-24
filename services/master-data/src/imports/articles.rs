@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use mongodb::bson::doc;
-use nabs_values::{Currency, Quantity, STANDARD_UNITS, UnitPrice};
+use nabs_values::{Currency, Decimal, Quantity, STANDARD_UNITS, UnitPrice};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -32,6 +32,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     "supplier_code",
     "lead_time_days",
     "minimum_stock",
+    "vat_percent",
     "supplier_article_number",
     "purchase_currency",
     "purchase_price_per",
@@ -72,6 +73,7 @@ struct Patch {
     preferred_supplier: Cell<PreferredSupplier>,
     supplier_article_number: Cell<String>,
     minimum_stock: Cell<Quantity>,
+    vat_percent: Cell<Decimal>,
 }
 
 impl Patch {
@@ -84,10 +86,12 @@ impl Patch {
                 matches!(self.preferred_supplier, Cell::Set(_)),
                 matches!(self.supplier_article_number, Cell::Set(_)),
                 matches!(self.minimum_stock, Cell::Set(_)),
+                matches!(self.vat_percent, Cell::Set(_)),
             ];
             if sets.contains(&true) {
                 return Err(
-                    "Set the kind to import prices, a supplier or a minimum stock".to_owned(),
+                    "Set the kind to import prices, a supplier, a minimum stock or a VAT rate"
+                        .to_owned(),
                 );
             }
             return Ok(None);
@@ -131,7 +135,9 @@ impl Patch {
                 .minimum_stock
                 .over(stored.and_then(|stored| stored.minimum_stock.as_ref())),
             serial_numbered: stored.is_some_and(|stored| stored.serial_numbered),
-            vat_percent: stored.and_then(|stored| stored.vat_percent),
+            vat_percent: self
+                .vat_percent
+                .over(stored.and_then(|stored| stored.vat_percent.as_ref())),
         };
         facts.validate().map_err(str::to_owned)?;
         Ok(Some(facts))
@@ -326,6 +332,20 @@ fn wanted(
             }
         },
     };
+    let vat_percent = match row.get("vat_percent") {
+        None => Cell::Keep,
+        Some(CLEAR) => Cell::Clear,
+        Some(text) => match decimal(text.trim_end_matches('%'))
+            .and_then(|percent| percent.parse::<Decimal>().ok())
+            .filter(article_commercial::valid_vat_percent)
+        {
+            Some(percent) => Cell::Set(percent),
+            None => {
+                errors.push("vat_percent: 19, 7 or 0, or - for the standard rate".to_owned());
+                Cell::Keep
+            }
+        },
+    };
     let commercial = Patch {
         kind,
         sales_price,
@@ -333,6 +353,7 @@ fn wanted(
         preferred_supplier,
         supplier_article_number,
         minimum_stock,
+        vat_percent,
     };
     if errors.is_empty() {
         Ok(Wanted {
@@ -408,6 +429,11 @@ fn changes(
         "minimum_stock",
         minimum != facts.minimum_stock.as_ref(),
         facts.minimum_stock.is_none(),
+    );
+    field(
+        "vat_percent",
+        current.and_then(|current| current.vat_percent.as_ref()) != facts.vat_percent.as_ref(),
+        facts.vat_percent.is_none(),
     );
     changes
 }
@@ -642,6 +668,28 @@ mod tests {
     }
 
     #[test]
+    fn a_vat_column_sets_keeps_or_clears_the_rate() {
+        let book = |vat| {
+            [
+                ("sku", "B-1"),
+                ("name", "Buch"),
+                ("kind", "goods"),
+                ("vat_percent", vat),
+            ]
+        };
+        let stored = facts_of(&book("7%"), None).unwrap().unwrap();
+        assert_eq!(stored.vat_percent, "7".parse().ok());
+        let kept = facts_of(&[("sku", "B-1"), ("name", "Buch")], Some(&stored));
+        assert_eq!(kept.unwrap().unwrap().vat_percent, stored.vat_percent);
+        let cleared = facts_of(&book("-"), Some(&stored));
+        assert_eq!(cleared.unwrap().unwrap().vat_percent, None);
+        for wrong in ["16", "7.5", "voll"] {
+            let errors = wanted_of(&book(wrong)).unwrap_err();
+            assert!(errors[0].starts_with("vat_percent:"), "{errors:?}");
+        }
+    }
+
+    #[test]
     fn a_minimum_stock_column_sets_keeps_or_clears_it() {
         let stored = facts_of(
             &[
@@ -814,7 +862,10 @@ mod tests {
                 ],
                 None
             ),
-            Err("Set the kind to import prices, a supplier or a minimum stock".to_owned())
+            Err(
+                "Set the kind to import prices, a supplier, a minimum stock or a VAT rate"
+                    .to_owned()
+            )
         );
         let errors = wanted_of(&[
             ("sku", "P-1"),

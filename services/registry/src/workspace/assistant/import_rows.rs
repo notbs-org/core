@@ -20,6 +20,7 @@ fn column(name: &str) -> &str {
         "purchase_price" => "Einkaufspreis",
         "lead_time_days" => "Lieferzeit",
         "minimum_stock" => "Mindestbestand",
+        "vat_percent" => "Umsatzsteuer",
         other => other,
     }
 }
@@ -62,6 +63,7 @@ pub(super) fn german(error: &str) -> String {
             "sales_price" | "purchase_price" => {
                 "eine Zahl und die Währung in der Spalte currency; schreib 1250 oder 1250,00, „1.250“ ist nicht eindeutig"
             }
+            "vat_percent" => "19, 7 oder 0 Prozent",
             "payment_days" | "lead_time_days" => "ganze Tage von 0 bis 365",
             "roles" => return "Rolle: customer, supplier oder both".to_owned(),
             "kind" => {
@@ -100,6 +102,8 @@ pub(super) fn german(error: &str) -> String {
         "Artikelnummer fehlt"
     } else if error == "The product revision is not valid" {
         "Materialrevision ist ungültig"
+    } else if error == "A service has no stock" {
+        "eine Dienstleistung hat keinen Bestand"
     } else if error == "The quantity is missing" {
         "Menge fehlt"
     } else if error.starts_with("The reason is longer than") {
