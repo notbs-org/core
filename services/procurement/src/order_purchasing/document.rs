@@ -74,7 +74,8 @@ impl Printable<'_> {
     }
 }
 
-fn letter(order: &Printable) -> Letter {
+/// The country prints only on a letter abroad.
+fn letter(order: &Printable, sender: Option<&Letterhead>) -> Letter {
     let language = order.language();
     let say = |english: &str, german: &str| language.say(english, german).to_owned();
     let mut facts = vec![
@@ -98,6 +99,7 @@ fn letter(order: &Printable) -> Letter {
     let lines = order
         .supplier_address
         .map(|address| {
+            let abroad = sender.is_none_or(|sender| sender.address.country != address.country);
             address
                 .contact
                 .iter()
@@ -111,8 +113,8 @@ fn letter(order: &Printable) -> Letter {
                 .chain([
                     address.street.clone(),
                     format!("{} {}", address.postal_code, address.city),
-                    address.country.clone(),
                 ])
+                .chain(abroad.then(|| address.country.clone()))
                 .collect()
         })
         .unwrap_or_default();
@@ -338,7 +340,7 @@ fn closing(pages: &mut Document, order: &Printable, letterhead: Option<&Letterhe
 /// Renders a purchase order as PDF bytes.
 pub(crate) fn print(order: &Printable, letterhead: Option<&Letterhead>) -> Vec<u8> {
     let language = order.language();
-    let mut pages = Document::new(letter(order), letterhead);
+    let mut pages = Document::new(letter(order, letterhead), letterhead);
     table_head(&mut pages, language);
     for (index, line) in order.lines.iter().enumerate() {
         row(&mut pages, language, index + 1, line);
