@@ -214,6 +214,9 @@ def where_used_checks(call):
     parts = expect(call, 200, "POST", "/v1/assistant/tools/bom_components", {"sku": "MACHINE-A", "level": "materials"})
     assert {r["sku"]: r["quantity"]["value"] for r in parts["rows"]} == {
         m["sku"]: m["quantity"] for m in exploded["materials"]}, parts
+    assert expect(call, 200, "POST", "/v1/assistant/tools/bom_components",
+                  {"sku": "MACHINE-A", "revision": "a", "level": "materials"})["rows"] == parts["rows"]
+    expect(call, 404, "POST", "/v1/assistant/tools/bom_components", {"sku": "SCREW-M8"})
     expect(call, 422, "POST", "/v1/assistant/tools/bom_where_used", {"sku": "SCREW-M8", "level": "x"})
     expect(call, 404, "POST", "/v1/assistant/tools/bom_explode_everything", {})
     # An assembly revision: direct use is a path of length one, indirect use is longer.

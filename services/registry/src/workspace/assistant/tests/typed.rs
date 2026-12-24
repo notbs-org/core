@@ -58,6 +58,12 @@ fn specs() -> Vec<Value> {
             articles(),
         ),
         spec(
+            "bom_components",
+            "articles",
+            vec![param("sku", "text", true), param("revision", "text", false)],
+            articles(),
+        ),
+        spec(
             "article_search",
             "articles",
             vec![
@@ -334,6 +340,17 @@ async fn owners() -> Mock {
         };
         let arguments: Value = serde_json::from_str(&seen.body).unwrap();
         let rows = match tool {
+            "bom_components" => match (
+                arguments["sku"].as_str().unwrap(),
+                arguments["revision"].as_str(),
+            ) {
+                ("NM-1000", Some("B")) => vec![
+                    article("NM-MOTOR-48", "Motor 48 V", "85.00"),
+                    article("NM-FRAME", "Frame", "40.00"),
+                ],
+                ("NM-1000", _) => return Reply::json(409, &json!({"status": 409})),
+                _ => return Reply::json(404, &json!({"status": 404})),
+            },
             "bin_usage" => vec![
                 json!({"used": each("12"), "capacity": each("10")}),
                 json!({"used": each("5"), "capacity": each("10")}),
@@ -393,6 +410,29 @@ async fn ask(gateway: &Gateway, text: &str, session: Option<&str>) -> Value {
     let (status, body) = gateway.send(TENANT, &goal).await;
     assert_eq!(status, 200, "{body}");
     body
+}
+
+#[tokio::test]
+async fn a_bill_of_materials_question_is_answered_without_one_and_with_several() {
+    let owner = owners().await;
+    let gateway = Gateway::start_with_config(&PERMISSIONS, config(&owner), None).await;
+    for (question, answer) in [
+        (
+            "Stückliste von NM-MOTOR-48",
+            "Für NM-MOTOR-48 gibt es keine freigegebene Stückliste.",
+        ),
+        (
+            "What is NM-1000 made of?",
+            "Several released revisions of NM-1000 apply. Name one in the question, for example NM-1000/A.",
+        ),
+        (
+            "Stückliste NM-1000/B",
+            "NM-1000/B besteht aus NM-MOTOR-48 Motor 48 V, NM-FRAME Frame.",
+        ),
+    ] {
+        let body = ask(&gateway, question, None).await;
+        assert_eq!(body["answer"], answer, "{body}");
+    }
 }
 
 const TODAY: &str = "/v1/workspace/attention-today";
