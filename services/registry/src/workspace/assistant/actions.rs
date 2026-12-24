@@ -547,7 +547,7 @@ pub(super) fn quotation_number(text: &str) -> Option<String> {
     number(text, "SQ-")
 }
 
-fn purchase_order_number(text: &str) -> Option<String> {
+pub(super) fn purchase_order_number(text: &str) -> Option<String> {
     number(text, "PO-")
 }
 

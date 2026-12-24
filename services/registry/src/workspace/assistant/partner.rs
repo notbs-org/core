@@ -29,10 +29,10 @@ pub(super) fn spec() -> Spec {
             Param::new(
                 "partner",
                 ParamType::Text,
-                "The customer's or supplier's code, e.g. K-10002",
+                "The customer's or supplier's code, e.g. K-10002, or name",
             )
             .required()
-            .maximum(32),
+            .maximum(120),
         ],
         columns: vec![
             Column::new("fact", "Fact", ColumnType::Text),
@@ -59,7 +59,7 @@ fn row(value: Value) -> Map<String, Value> {
     }
 }
 
-/// The partner file of the partner with exactly this code, as rows.
+/// The partner file of the partner with exactly this code, or the only one with this name, as rows.
 pub(super) async fn run(
     spec: &Spec,
     arguments: Map<String, Value>,
@@ -82,9 +82,8 @@ pub(super) async fn run(
         )
         .await?
         .unwrap_or_default();
-    let found = page
-        .get("items")
-        .and_then(Value::as_array)
+    let items = page.get("items").and_then(Value::as_array);
+    let found = items
         .into_iter()
         .flatten()
         .find(|item| {
@@ -92,6 +91,7 @@ pub(super) async fn run(
                 .and_then(Value::as_str)
                 .is_some_and(|known| known.eq_ignore_ascii_case(&code))
         })
+        .or_else(|| items.filter(|items| items.len() == 1)?.first())
         .and_then(|item| item.get("id")?.as_str()?.parse().ok());
     let Some(partner_id) = found else {
         return Ok(Table::new(spec, arguments, Vec::new(), 0));

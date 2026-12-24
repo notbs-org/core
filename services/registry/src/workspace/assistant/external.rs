@@ -22,7 +22,7 @@ const MAX_DATA_BYTES: usize = 32 * 1024;
 /// colleagues (`active_users`), the installation's AI budget (`ai_spend`), whole tables as files
 /// (`table_export`) and everything about
 /// internal calculations, so that hours, costs, markup and margin stay in the house.
-const OFFERED: [&str; 36] = [
+const OFFERED: [&str; 37] = [
     // Articles, prices, stock and production
     "article_by_sku",
     "article_get",
@@ -50,6 +50,7 @@ const OFFERED: [&str; 36] = [
     "orders_at_risk",
     "order_purchase_orders",
     "overdue_orders",
+    "purchase_order_by_number",
     "sales_order_by_number",
     "sales_order_stage",
     // Invoices, open items and revenue
@@ -239,7 +240,7 @@ mod tests {
         let tools = readable(&[], &EVERYTHING, &owners());
         let described: Vec<Description> = tools.iter().map(Readable::describe).collect();
         let names: Vec<&str> = described.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 13);
         for tool in &described {
             assert_eq!(tool.effect, Effect::Read);
             assert!(!tool.permissions.is_empty() && !tool.purpose.is_empty());
@@ -345,7 +346,7 @@ mod tests {
                     ParamType::Id => json!(id),
                     ParamType::Integer => json!(5),
                     ParamType::Choice => json!(parameter.choices[0]),
-                    _ if parameter.name == "order_number" => json!("42"),
+                    _ if parameter.name.ends_with("order_number") => json!("42"),
                     _ => json!("servo"),
                 };
                 arguments.insert(parameter.name.clone(), value);
