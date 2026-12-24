@@ -234,12 +234,7 @@ async fn named_order(
     let Some(number) = invoice
         .order_reference
         .as_deref()
-        .map(|reference| reference.trim().to_ascii_uppercase())
-        .filter(|number| {
-            number.strip_prefix("PO-").is_some_and(|digits| {
-                (8..=19).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
-            })
-        })
+        .and_then(supplier_invoices::order_number)
     else {
         return Ok(None);
     };
