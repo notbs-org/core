@@ -251,7 +251,8 @@ pub(crate) fn valid_folder(folder: &str) -> bool {
 }
 
 /// The mailbox for something sent with `purpose`: the first enabled mailbox with that purpose,
-/// else the first with `general`, else the first enabled one.
+/// else the first with `general`. Without either nothing is sent: a quotation must not leave from
+/// purchasing, where nobody expects the customer's answer. Mail without a purpose takes any.
 pub(crate) fn choose(mailboxes: &[Arc<Mailbox>], purpose: Option<Purpose>) -> Option<Arc<Mailbox>> {
     let enabled = || {
         mailboxes
@@ -265,7 +266,7 @@ pub(crate) fn choose(mailboxes: &[Arc<Mailbox>], purpose: Option<Purpose>) -> Op
                 .find(|mailbox| mailbox.enabled && mailbox.has(purpose))
         })
         .or_else(|| enabled().find(|mailbox| mailbox.has(Purpose::General)))
-        .or_else(|| enabled().next())
+        .or_else(|| enabled().next().filter(|_| purpose.is_none()))
         .cloned()
 }
 
@@ -998,8 +999,9 @@ mod tests {
             chosen(Some(Purpose::Purchasing)).as_deref(),
             Some("einkauf")
         );
-        // No enabled sales or general mailbox: the first enabled one.
-        assert_eq!(chosen(Some(Purpose::Sales)).as_deref(), Some("einkauf"));
+        // No enabled sales or general mailbox: purchasing does not send for sales.
+        assert_eq!(chosen(Some(Purpose::Sales)), None);
+        assert_eq!(chosen(None).as_deref(), Some("einkauf"));
         assert_eq!(
             fallback_purposes(&company),
             [
@@ -1009,8 +1011,8 @@ mod tests {
                 Purpose::General
             ]
         );
-        // Without a system account the company's mailbox sends; with one, only system mail does.
-        assert_eq!(chosen(Some(Purpose::System)).as_deref(), Some("einkauf"));
+        // Without a system account the general mailbox sends, and here it is switched off.
+        assert_eq!(chosen(Some(Purpose::System)), None);
         let smtp = r#""smtp":{"host":"smtp.example.test","port":465,"tls":"tls","user":"noreply","password":"synthetic-secret","from":"noreply@example.test"}"#;
         let system = file.replace(
             r#""mailboxes":["#,
@@ -1020,7 +1022,7 @@ mod tests {
         let with_system = boxes.0.values().next().expect("company");
         let chosen = |purpose| choose(with_system, purpose).map(|mailbox| mailbox.id.clone());
         assert_eq!(chosen(Some(Purpose::System)).as_deref(), Some("system"));
-        assert_eq!(chosen(Some(Purpose::Sales)).as_deref(), Some("einkauf"));
+        assert_eq!(chosen(Some(Purpose::Sales)), None);
         assert_eq!(chosen(None).as_deref(), Some("einkauf"));
 
         for bad in [

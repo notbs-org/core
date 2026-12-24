@@ -1366,13 +1366,13 @@ paths:
       description: >
         Requires inventory.stock-correction.write and an actor in the verified organization.
         Upload opening stock or counted stock as one CSV (UTF-8 or Windows-1252, comma, semicolon
-        or tab separated) or XLSX file (first sheet), at most 1 MiB and 1000 rows, and get its
+        or tab separated) or XLSX file (the first sheet with these columns), at most 1 MiB and 1000 rows, and get its
         check. The header row names `sku` and `quantity` (or `counted`) and optionally
         `product_revision` (or `revision`) and `reason`, in any order and case; other columns are
         ignored and listed. Every row is previewed like previewStockCorrection: `new` (the first
-        stock of the article), `changed`, `unchanged` or `error` (with the reasons; a repeated
-        article is an error, and so is the first stock of a number Master Data does not know,
-        unless the row names a product revision). No stock changes before the import is applied.
+        stock of the article), `changed`, `unchanged` or `error` (with the reasons; every row of a
+        repeated article is an error, and so is the first stock of a service or of a number Master
+        Data does not know, unless the row names a product revision). No stock changes before the import is applied.
         A row without a reason books "Opening stock" or "Stock count".
       requestBody:
         required: true

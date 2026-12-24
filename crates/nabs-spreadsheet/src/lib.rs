@@ -1,7 +1,7 @@
 //! Reads the cells of an uploaded spreadsheet: CSV (UTF-8 or Windows-1252, comma, semicolon or
-//! tab separated) or the first sheet of an XLSX workbook. Everything becomes trimmed text; a
+//! tab separated) or a sheet of an XLSX workbook, by default the first. Everything becomes trimmed text; a
 //! number cell is written the way Rust prints it, which keeps every digit the file holds.
-use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
+use calamine::{Data, Range, Reader, Xlsx, open_workbook_from_rs};
 use std::io::{Cursor, Read};
 
 pub const CSV: &str = "text/csv";
@@ -26,18 +26,38 @@ pub enum Unreadable {
 }
 
 pub fn read(media_type: &str, bytes: &[u8]) -> Result<Table, Unreadable> {
+    read_fitting(media_type, bytes, |_| true)
+}
+
+/// Like [`read`], but of a workbook with several sheets the first one whose header `fits`; when
+/// none does, the first one, so that the caller can say what is missing.
+pub fn read_fitting(
+    media_type: &str,
+    bytes: &[u8],
+    fits: impl Fn(&[String]) -> bool,
+) -> Result<Table, Unreadable> {
     let essence = media_type
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let rows = match essence.as_str() {
-        CSV => csv_rows(bytes)?,
-        XLSX => xlsx_rows(bytes)?,
-        _ => return Err(Unreadable::MediaType),
-    };
-    table(rows)
+    match essence.as_str() {
+        CSV => table(csv_rows(bytes)?),
+        XLSX => {
+            let mut sheets = xlsx_sheets(bytes)?.into_iter().map(|sheet| table(sheet?));
+            let first = sheets
+                .next()
+                .ok_or(Unreadable::Content("The XLSX file has no sheet"))?;
+            let fitting =
+                |table: &Result<Table, _>| table.as_ref().is_ok_and(|table| fits(&table.header));
+            if fitting(&first) {
+                return first;
+            }
+            sheets.find(fitting).unwrap_or(first)
+        }
+        _ => Err(Unreadable::MediaType),
+    }
 }
 
 fn table(rows: Vec<(u32, Vec<String>)>) -> Result<Table, Unreadable> {
@@ -118,7 +138,10 @@ fn unquoted(cell: &str) -> String {
     .to_owned()
 }
 
-fn xlsx_rows(bytes: &[u8]) -> Result<Vec<(u32, Vec<String>)>, Unreadable> {
+type Rows = Vec<(u32, Vec<String>)>;
+
+/// The rows of every sheet, in the order of the workbook.
+fn xlsx_sheets(bytes: &[u8]) -> Result<Vec<Result<Rows, Unreadable>>, Unreadable> {
     const UNREADABLE: Unreadable = Unreadable::Content("The XLSX file cannot be read");
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| UNREADABLE)?;
     let mut unpacked = 0_u64;
@@ -136,10 +159,17 @@ fn xlsx_rows(bytes: &[u8]) -> Result<Vec<(u32, Vec<String>)>, Unreadable> {
     }
     let mut workbook: Xlsx<_> =
         open_workbook_from_rs(Cursor::new(bytes)).map_err(|_| UNREADABLE)?;
-    let range = workbook
-        .worksheet_range_at(0)
-        .ok_or(Unreadable::Content("The XLSX file has no sheet"))?
-        .map_err(|_| UNREADABLE)?;
+    let names = workbook.sheet_names();
+    Ok(names
+        .iter()
+        .map(|name| {
+            let range = workbook.worksheet_range(name).map_err(|_| UNREADABLE)?;
+            sheet_rows(&range)
+        })
+        .collect())
+}
+
+fn sheet_rows(range: &Range<Data>) -> Result<Rows, Unreadable> {
     let (first_row, first_column) = range.start().unwrap_or_default();
     let mut rows = Vec::new();
     for (index, cells) in range.rows().enumerate() {

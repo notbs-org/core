@@ -11,7 +11,7 @@ use crate::{
     order_receipt::http::valid_revision,
     preview::{Warehouse, Warehouses},
     query::{Inventory, authorize},
-    shipment::articles,
+    shipment::articles::{self, Known},
     stock_correction::{self, Command, MAX_COUNTED, Outcome, Rejected, Request},
     values::count_or_zero,
 };
@@ -300,28 +300,39 @@ struct Row {
     cells: BTreeMap<&'static str, String>,
 }
 
+/// The column a heading means, by its name or as German spreadsheets call it.
+fn column(heading: &str) -> Option<&'static str> {
+    let heading = heading.trim().to_lowercase().replace([' ', '-'], "_");
+    let name = match heading.as_str() {
+        "artikelnummer" | "artikelnr." | "artikelnr" => "sku",
+        "counted" | "menge" | "bestand" | "anzahl" => "quantity",
+        "revision" | "materialrevision" => "product_revision",
+        "grund" => "reason",
+        other => other,
+    };
+    COLUMNS.into_iter().find(|known| *known == name)
+}
+
+fn names_columns(header: &[String]) -> bool {
+    ["sku", "quantity"]
+        .iter()
+        .all(|name| header.iter().any(|heading| column(heading) == Some(name)))
+}
+
 /// The rows of a file, or why it cannot be imported at all.
 fn rows_of(table: table::Table) -> Result<(Vec<String>, Vec<Row>), &'static str> {
     let mut known: BTreeMap<usize, &'static str> = BTreeMap::new();
     let mut ignored = Vec::new();
-    for (index, column) in table.header.iter().enumerate() {
-        let normalized = column.trim().to_lowercase().replace([' ', '-'], "_");
-        let name = match normalized.as_str() {
-            "counted" => "quantity",
-            "revision" => "product_revision",
-            other => other,
-        };
-        match COLUMNS.iter().find(|known| **known == name) {
-            Some(column) if !known.values().any(|seen| seen == column) => {
+    for (index, heading) in table.header.iter().enumerate() {
+        match column(heading) {
+            Some(column) if !known.values().any(|seen| *seen == column) => {
                 known.insert(index, column);
             }
-            _ if !column.is_empty() => ignored.push(column.clone()),
+            _ if !heading.is_empty() => ignored.push(heading.clone()),
             _ => {}
         }
     }
-    if !known.values().any(|column| *column == "sku")
-        || !known.values().any(|column| *column == "quantity")
-    {
+    if !names_columns(&table.header) {
         return Err("The header row must name the columns sku and quantity");
     }
     if table.rows.is_empty() {
@@ -395,13 +406,23 @@ fn request(row: &Row) -> Result<(Request, bool), Vec<String>> {
     }
 }
 
+/// What a row counts: the article and its product revision.
+fn article(row: &Row) -> (Option<&String>, Option<&String>) {
+    (row.cells.get("sku"), row.cells.get("product_revision"))
+}
+
 /// Previews every row as a correction.
 async fn check_rows(
     db: &Database,
     warehouse: Warehouse,
     rows: &[Row],
 ) -> mongodb::error::Result<Vec<Report>> {
-    let mut first: BTreeMap<(String, Option<String>), u32> = BTreeMap::new();
+    // Two rows of one article may be two shelves: nobody can say which count is the stock, so
+    // neither row is booked.
+    let mut same: BTreeMap<_, Vec<u32>> = BTreeMap::new();
+    for row in rows {
+        same.entry(article(row)).or_default().push(row.row);
+    }
     let mut reports = Vec::with_capacity(rows.len());
     for row in rows {
         let key = row.cells.get("sku").cloned().unwrap_or_default();
@@ -412,16 +433,17 @@ async fn check_rows(
                 continue;
             }
         };
-        let article = (request.sku.clone(), request.product_revision.clone());
-        if let Some(earlier) = first.get(&article) {
+        let other = same
+            .get(&article(row))
+            .and_then(|same| same.iter().find(|other| **other != row.row));
+        if let Some(other) = other {
             reports.push(Report::error(
                 row.row,
                 &key,
-                vec![format!("Repeats {key} of row {earlier}")],
+                vec![format!("Repeats {key} of row {other}")],
             ));
             continue;
         }
-        first.insert(article, row.row);
         let outcome = match stock_correction::preview(
             db,
             warehouse,
@@ -484,12 +506,14 @@ async fn check_rows(
 
 /// A first stock needs an article: a mistyped number would put stock where nobody finds it.
 /// Rows of a Manufacturing product revision stay, Master Data may not know their number.
-fn refuse_unknown(reports: &mut [Report], known: &BTreeMap<String, bool>) {
+fn refuse_unknown(reports: &mut [Report], known: &BTreeMap<String, Known>) {
     for report in reports.iter_mut().filter(|report| opens(report)) {
-        if !known.contains_key(&report.key) {
-            let error = format!("No article has the number {}", report.key);
-            *report = Report::error(report.row, &report.key, vec![error]);
-        }
+        let error = match known.get(&report.key) {
+            None => format!("No article has the number {}", report.key),
+            Some(article) if article.service => "A service has no stock".to_owned(),
+            Some(_) => continue,
+        };
+        *report = Report::error(report.row, &report.key, vec![error]);
     }
 }
 
@@ -582,7 +606,7 @@ async fn check(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let table = match table::read(media_type, &body) {
+    let table = match table::read_fitting(media_type, &body, names_columns) {
         Ok(table) => table,
         Err(Unreadable::MediaType) => {
             return Ok(problem(
@@ -727,6 +751,8 @@ mod tests {
         );
         assert_eq!(request(&rows[1]).unwrap().0.counted, 0);
         assert!(parse("sku;name\nNM-1;x\n").is_err());
+        let (_, rows) = parse("Artikelnummer;Menge;Lagerort\nNM-1;3;R1\n").unwrap();
+        assert_eq!(request(&rows[0]).unwrap().0.counted, 3);
         assert!(parse("sku;quantity\n").is_err());
     }
 
@@ -755,13 +781,28 @@ mod tests {
             row("NM-11", Status::New, None),
             row("NM-12", Status::Changed, None),
             row("NM-13", Status::New, Some("A")),
+            row("S-1", Status::New, None),
         ];
-        refuse_unknown(&mut reports, &BTreeMap::from([("NM-1".into(), false)]));
+        let known = |service| Known {
+            service,
+            ..Known::default()
+        };
+        refuse_unknown(
+            &mut reports,
+            &BTreeMap::from([("NM-1".into(), known(false)), ("S-1".into(), known(true))]),
+        );
         assert_eq!(
             reports.each_ref().map(|report| report.status),
-            [Status::New, Status::Error, Status::Changed, Status::New]
+            [
+                Status::New,
+                Status::Error,
+                Status::Changed,
+                Status::New,
+                Status::Error,
+            ]
         );
         assert_eq!(reports[1].errors, ["No article has the number NM-11"]);
+        assert_eq!(reports[4].errors, ["A service has no stock"]);
     }
 
     #[test]

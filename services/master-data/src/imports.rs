@@ -102,6 +102,19 @@ impl Kind {
                     .find(|(_, label)| [label.en, label.de].iter().any(|l| name(l) == heading))
                     .map(|(column, _)| *column)
             })
+            .or_else(|| {
+                let vat = [
+                    "ust.",
+                    "ust",
+                    "mwst.",
+                    "mwst",
+                    "mehrwertsteuer",
+                    "steuersatz",
+                    "vat",
+                ];
+                (self == Self::Articles && vat.contains(&heading.trim_end_matches(['%', '_'])))
+                    .then_some("vat_percent")
+            })
     }
 
     /// `sku` makes an Article file, `code` a partner file.
@@ -363,7 +376,7 @@ async fn check(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    let table = match table::read(media_type, &body) {
+    let table = match table::read_fitting(media_type, &body, |header| Kind::of(header).is_some()) {
         Ok(table) => table,
         Err(Unreadable::MediaType) => {
             return problem(

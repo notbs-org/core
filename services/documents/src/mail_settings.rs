@@ -701,6 +701,23 @@ async fn save(
     };
     check_fields(&mailbox).map_err(invalid)?;
 
+    // Each purpose has one mailbox: the one saved last takes it over.
+    let mut others = panel
+        .company(tenant, organization)
+        .await
+        .map_err(db_error)?;
+    others.retain(|other| {
+        other.id != id && other.purposes.iter().any(|purpose| mailbox.has(*purpose))
+    });
+    if others
+        .iter()
+        .any(|other| other.purposes.iter().all(|purpose| mailbox.has(*purpose)))
+    {
+        return Err(conflict(
+            "Another mailbox would be left without a purpose; give it another one or delete it first",
+        ));
+    }
+
     let (imap, smtp) = mail::check(&mailbox).await;
     if imap.as_ref().is_some_and(Result::is_err) || smtp.is_err() {
         return Err(not_saved(imap.map(Check::from), smtp.into()));
@@ -758,6 +775,21 @@ async fn save(
         .upsert(true)
         .await
         .map_err(db_error)?;
+    let taken: Vec<_> = mailbox
+        .purposes
+        .iter()
+        .filter_map(|purpose| mongodb::bson::to_bson(purpose).ok())
+        .collect();
+    for other in others {
+        panel
+            .mailboxes
+            .update_one(
+                doc! { "_id": &other.key },
+                doc! { "$pull": { "purposes": { "$in": &taken } } },
+            )
+            .await
+            .map_err(db_error)?;
+    }
     app.mail.forget_status(tenant, organization, id).await;
     tracing::info!("Mailbox settings saved");
     Ok(stored)

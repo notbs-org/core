@@ -35,6 +35,16 @@ struct Article {
 struct Commercial {
     #[serde(default)]
     serial_numbered: bool,
+    #[serde(default)]
+    kind: String,
+}
+
+/// What Inventory needs to know about an article.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Known {
+    pub(crate) serial_numbered: bool,
+    /// Work by the hour or at a flat rate: nothing to put on a shelf.
+    pub(crate) service: bool,
 }
 
 /// The SKUs among `skus` whose units ship with serial numbers.
@@ -44,12 +54,13 @@ pub(crate) async fn serial_numbered(
     skus: BTreeSet<String>,
 ) -> Result<BTreeSet<String>, StatusCode> {
     let mut found = known(headers, scope, skus).await?;
-    found.retain(|_, numbered| *numbered);
+    found.retain(|_, article| article.serial_numbered);
     Ok(found.into_keys().collect())
 }
 
-/// Refuses a first stock for a number no article has: nobody would find it. A Manufacturing
-/// product, named with its revision, may be unknown to Master Data.
+/// Refuses a first stock for a number no article has, since nobody would find it, and for a
+/// service, which has no stock. A Manufacturing product, named with its revision, may be unknown
+/// to Master Data.
 pub(crate) async fn stockable(
     headers: &HeaderMap,
     scope: Scope,
@@ -60,18 +71,18 @@ pub(crate) async fn stockable(
         return Ok(());
     }
     let known = known(headers, scope, BTreeSet::from([sku.to_owned()])).await?;
-    if known.is_empty() {
+    if known.values().all(|article| article.service) {
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(())
 }
 
-/// The SKUs among `skus` Master Data knows, and whether their units ship with serial numbers.
+/// The articles among `skus` that Master Data knows.
 pub(crate) async fn known(
     headers: &HeaderMap,
     scope: Scope,
     skus: BTreeSet<String>,
-) -> Result<BTreeMap<String, bool>, StatusCode> {
+) -> Result<BTreeMap<String, Known>, StatusCode> {
     if skus.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -96,7 +107,7 @@ pub(crate) async fn known(
                 .send(bearer, scope, request, MAX_RESPONSE_BYTES, &[200])
                 .await;
             match check_no_store_json_response::<Article>(reply, MAX_RESPONSE_BYTES, &[200]) {
-                Ok(article) => numbered(article, scope, &sku).map(|yes| Some((sku, yes))),
+                Ok(article) => checked(article, scope, &sku).map(|known| Some((sku, known))),
                 Err(JsonResponseError::Status(404)) => Ok(None),
                 Err(JsonResponseError::Status(401)) => Err(StatusCode::UNAUTHORIZED),
                 Err(JsonResponseError::Status(403)) => Err(StatusCode::FORBIDDEN),
@@ -152,7 +163,7 @@ pub(crate) async fn names(
         .await
 }
 
-fn numbered(article: Article, scope: OwnerScope, sku: &str) -> Result<bool, StatusCode> {
+fn checked(article: Article, scope: OwnerScope, sku: &str) -> Result<Known, StatusCode> {
     if (article.tenant_id, article.organization_id) != (scope.tenant_id, scope.organization_id)
         || article.sku != sku
     {
@@ -160,5 +171,9 @@ fn numbered(article: Article, scope: OwnerScope, sku: &str) -> Result<bool, Stat
     }
     Ok(article
         .commercial
-        .is_some_and(|commercial| commercial.serial_numbered))
+        .map(|commercial| Known {
+            serial_numbered: commercial.serial_numbered,
+            service: commercial.kind == "service",
+        })
+        .unwrap_or_default())
 }
