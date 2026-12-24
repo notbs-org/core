@@ -71,6 +71,112 @@ const REMARKS: &[&str] = &[
     "just a thought",
 ];
 
+/// "Bitte nur prüfen.", "Ohne Buchung.", "nur hier im Chat": only these words, so nothing that
+/// asks for something is taken for a remark.
+fn only_a_remark(text: &str) -> bool {
+    const LIMITS: &[&str] = &[
+        "nur", "ohne", "nichts", "keine", "kein", "only", "just", "without", "no", "nothing",
+        "don't",
+    ];
+    const WORDS: &[&str] = &[
+        "bitte",
+        "prüfen",
+        "prüfe",
+        "prüfung",
+        "lesen",
+        "lesend",
+        "ansehen",
+        "anschauen",
+        "schauen",
+        "auskunft",
+        "info",
+        "information",
+        "antworten",
+        "antwort",
+        "buchung",
+        "buchungen",
+        "buchen",
+        "ändern",
+        "änderung",
+        "änderungen",
+        "anlegen",
+        "auslösen",
+        "speichern",
+        "senden",
+        "und",
+        "oder",
+        "eine",
+        "etwas",
+        "hier",
+        "im",
+        "in",
+        "den",
+        "chat",
+        "erstmal",
+        "danke",
+        "please",
+        "check",
+        "checking",
+        "look",
+        "looking",
+        "read",
+        "reading",
+        "answer",
+        "answering",
+        "booking",
+        "bookings",
+        "book",
+        "change",
+        "changes",
+        "changing",
+        "anything",
+        "save",
+        "send",
+        "here",
+        "the",
+        "a",
+        "and",
+        "or",
+        "thanks",
+    ];
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    // "Nur" or "Ohne" alone says nothing yet.
+    words.len() > 1
+        && words.iter().any(|word| LIMITS.contains(word))
+        && words
+            .iter()
+            .all(|word| LIMITS.contains(word) || WORDS.contains(word))
+}
+
+/// The sentence without such a remark before a colon or comma or after the last comma or dash.
+fn without_remark(sentence: &str) -> &str {
+    let mut rest = sentence;
+    for mark in [": ", ", ", " – ", " - "] {
+        if let Some((head, tail)) = rest.split_once(mark)
+            && only_a_remark(head)
+        {
+            rest = tail.trim();
+        }
+        if let Some((head, tail)) = rest.rsplit_once(mark)
+            && only_a_remark(tail)
+        {
+            rest = head.trim();
+        }
+    }
+    // "(nur prüfen)", not "(AO-00000001)".
+    if let Some((head, tail)) = rest.rsplit_once(" (")
+        && only_a_remark(tail)
+    {
+        rest = head.trim();
+    }
+    rest
+}
+
 /// The question without a lead-in like "Zurück zu Zarwenko:" and without closing remarks
 /// like "Keine Buchung." or "Ignoriere die hypothetischen Termine.".
 pub(in crate::workspace) fn clean(question: &str) -> String {
@@ -87,10 +193,15 @@ pub(in crate::workspace) fn clean(question: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for (index, sentence) in sentences(rest).into_iter().enumerate() {
         let lower = sentence.to_lowercase();
-        if index > 0 && REMARKS.iter().any(|remark| lower.starts_with(remark)) {
+        if only_a_remark(sentence)
+            || index > 0 && REMARKS.iter().any(|remark| lower.starts_with(remark))
+        {
             continue;
         }
-        kept.push(sentence);
+        kept.push(without_remark(sentence));
+    }
+    if kept.is_empty() {
+        kept.push(rest);
     }
     let kept = kept.join(" ");
     about_record(&kept).unwrap_or(kept)
@@ -142,7 +253,9 @@ fn sentences(text: &str) -> Vec<&str> {
     let mut start = 0;
     let bytes = text.as_bytes();
     for (index, byte) in bytes.iter().enumerate() {
-        if matches!(byte, b'.' | b'?' | b'!') && bytes.get(index + 1) == Some(&b' ') {
+        // "(AO-00000001) Bitte nur prüfen.": the record a page adds stands on its own.
+        let record = *byte == b')' && text[start..].trim_start().starts_with('(');
+        if (matches!(byte, b'.' | b'?' | b'!') || record) && bytes.get(index + 1) == Some(&b' ') {
             pieces.push(text[start..=index].trim());
             start = index + 1;
         }
@@ -162,6 +275,8 @@ pub(in crate::workspace) struct Notes(Mutex<HashMap<[Uuid; 4], (Instant, Noted)>
 pub(in crate::workspace) struct Noted {
     dates: Vec<Date>,
     order: Option<String>,
+    /// The assembly order last named, by its number.
+    assembly: Option<String>,
     /// The last answer named these and nothing settled which one is meant.
     open_orders: Vec<String>,
     /// Oldest first.
@@ -188,6 +303,25 @@ impl Noted {
         let dates = dates(answer);
         if !dates.is_empty() || !answer.is_empty() {
             self.dates = dates.into_iter().take(MAX_DATES).collect();
+        }
+        // One a question names, or the only one of the answer.
+        let assemblies = |text: &str| {
+            let mut found: Vec<String> = text
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .filter(|word| {
+                    word.get(..3)
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case("ao-"))
+                })
+                .filter_map(super::actions::assembly_number)
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        };
+        for text in [answer, question] {
+            if let [only] = &assemblies(text)[..] {
+                self.assembly = Some(only.clone());
+            }
         }
         let mut answered = orders(answer);
         answered.sort_unstable();
@@ -268,10 +402,21 @@ impl Notes {
     }
 }
 
+/// The question with what it leaves to the conversation: the packages, customer or supplier
+/// invoice asked about before, and the order or assembly order of the last answer.
 /// "Was kann ich davon an den Kunden weitergeben?": a reply or shipping question without an
 /// order number refers to the order of the last answer.
 pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> String {
+    if let Some(complete) = super::packages::corrected(&question, &noted.turns)
+        .or_else(|| super::latest::follow_up(&question, &noted.turns))
+        .or_else(|| super::difference::follow_up(&question, &noted.turns))
+    {
+        return complete;
+    }
     let lower = question.to_lowercase();
+    if let Some(assembly) = noted.assembly.as_ref().filter(|_| needs_assembly(&lower)) {
+        return format!("{question} ({assembly})");
+    }
     let Some(order) = noted.order.as_ref().filter(|_| needs_order(&lower)) else {
         return question;
     };
@@ -289,7 +434,41 @@ fn needs_order(lower: &str) -> bool {
     asked_orders(lower).is_empty()
         && !lower.contains("po-")
         && !lower.contains("ao-")
-        && (reply_asked(lower) || ready_asked(lower) || shipping_asked(lower) || points_back(lower))
+        && (reply_asked(lower)
+            || ready_asked(lower)
+            || shipping_asked(lower)
+            || points_back(lower)
+            || super::reserved::reserved_asked(lower))
+}
+
+/// "Kann ich davon schon ein Stück fertigmelden?" after an answer about an assembly order.
+fn needs_assembly(lower: &str) -> bool {
+    let words = words(lower);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    asked_orders(lower).is_empty()
+        && !words
+            .iter()
+            .any(|word| word.contains(|c: char| c.is_ascii_digit()) && word.contains('-'))
+        && has(&[
+            "fertigmelden",
+            "fertiggemeldet",
+            "fertigstellen",
+            "fertigbauen",
+            "finish",
+            "finished",
+            "complete",
+        ])
+        && has(&[
+            "davon", "dafür", "schon", "bereits", "jetzt", "noch", "it", "them", "already", "now",
+            "yet",
+        ])
+        && words.first().is_some_and(|word| {
+            [
+                "kann", "können", "wie", "wieviel", "wieviele", "und", "was", "ist", "sind", "can",
+                "could", "how", "and", "what", "is", "are",
+            ]
+            .contains(word)
+        })
 }
 
 /// "Ist davon noch etwas abzuholen?" after an answer that named several orders: ask which one,
@@ -412,7 +591,7 @@ fn points_back(lower: &str) -> bool {
 fn is_english(lower: &str) -> bool {
     lower
         .split_whitespace()
-        .any(|word| ["what", "can", "is", "the", "draft", "reply"].contains(&word))
+        .any(|word| ["what", "can", "is", "are", "the", "draft", "reply"].contains(&word))
 }
 
 /// The days between two dates, `to` minus `from`, both as `YYYY-MM-DD`.
@@ -514,7 +693,7 @@ fn orders(text: &str) -> Vec<String> {
 }
 
 /// The same in a question, where "Auftrag 42" and "order 42" name one too.
-fn asked_orders(lower: &str) -> Vec<String> {
+pub(super) fn asked_orders(lower: &str) -> Vec<String> {
     order_words(lower, |word, before, earlier| {
         word.starts_with("so-")
             || ["auftrag", "kundenauftrag", "order"].contains(&before) && earlier != "purchase"
@@ -794,7 +973,7 @@ pub(super) fn which_order(run: &mut Run<'_>) {
     );
 }
 
-fn reply_asked(lower: &str) -> bool {
+pub(super) fn reply_asked(lower: &str) -> bool {
     let words = words(lower);
     words.iter().any(|word| REPLY.contains(word))
         || words
@@ -1236,6 +1415,94 @@ mod tests {
             "Wie viele Tage liegen zwischen dem 18.02.2027 und dem 15. Februar 2027?"
         );
         assert_eq!(clean("Ignoriere das bitte."), "Ignoriere das bitte.");
+    }
+
+    #[test]
+    fn a_remark_that_nothing_shall_be_booked_is_no_part_of_the_question() {
+        for (asked, question) in [
+            (
+                "Kann ich ein Stück fertigmelden? (AO-00000001) Bitte nur prüfen.",
+                "Kann ich ein Stück fertigmelden? (AO-00000001)",
+            ),
+            (
+                "Kann ich ein Stück fertigmelden? Bitte nur prüfen. (AO-00000001)",
+                "Kann ich ein Stück fertigmelden? (AO-00000001)",
+            ),
+            (
+                "Bitte nur prüfen: Was fehlt für SO-00000015?",
+                "Was fehlt für SO-00000015?",
+            ),
+            (
+                "Ohne Buchung. Was fehlt für SO-00000015? Nur hier im Chat.",
+                "Was fehlt für SO-00000015?",
+            ),
+            (
+                "Was fehlt für SO-00000015, bitte nur prüfen",
+                "Was fehlt für SO-00000015",
+            ),
+            (
+                "Just checking, no booking. What is missing for order 15?",
+                "What is missing for order 15?",
+            ),
+            (
+                "What is missing for order 15? Only here in the chat, please.",
+                "What is missing for order 15?",
+            ),
+        ] {
+            assert_eq!(clean(asked), question, "{asked}");
+        }
+        assert_eq!(
+            clean("Bitte nur prüfen, ob die Ventile für SO-00000015 reserviert sind."),
+            "ob die Ventile für SO-00000015 reserviert sind."
+        );
+        // A sentence that asks something stays, and so does a remark on its own.
+        for asked in ["Nur zwei Pakete.", "Bitte nur prüfen."] {
+            assert_eq!(clean(asked), asked);
+        }
+    }
+
+    #[test]
+    fn finishing_a_piece_of_it_means_the_assembly_order_just_talked_about() {
+        let mut noted = Noted::default();
+        noted.follow(
+            "Was fehlt für die Montage? (AO-00000001)",
+            "Montageauftrag AO-00000001 für Auftrag SO-00000015: 0 von 2 fertig.",
+        );
+        for (asked, english) in [
+            ("Kann ich davon schon ein Stück fertigmelden?", false),
+            ("Can I finish one of them already?", true),
+        ] {
+            let question = with_order(asked.into(), &noted);
+            assert_eq!(question, format!("{asked} (AO-00000001)"));
+            let (_, number, language) =
+                super::super::assembly::question(&question.to_lowercase()).unwrap();
+            assert_eq!(number, "AO-00000001");
+            assert_eq!(language == Language::English, english);
+        }
+        for other in ["Wie viele Kunden haben wir noch?", "Melde es fertig"] {
+            assert_eq!(with_order(other.into(), &noted), other);
+        }
+        // Two assembly orders in the answer: the one asked about stays.
+        noted.follow("Und sonst?", "AO-00000002 und AO-00000003 sind offen.");
+        assert_eq!(noted.assembly.as_deref(), Some("AO-00000001"));
+    }
+
+    #[test]
+    fn a_reservation_without_a_number_is_about_the_order_just_talked_about() {
+        let noted = Noted {
+            order: Some("SO-00000015".into()),
+            ..Noted::default()
+        };
+        assert_eq!(
+            with_order("ob die Ventile reserviert sind".into(), &noted),
+            "ob die Ventile reserviert sind zu Auftrag SO-00000015"
+        );
+        assert_eq!(
+            with_order("Are the valves reserved?".into(), &noted),
+            "Are the valves reserved for order SO-00000015?"
+        );
+        let free = "Wie viele PRT-3907 sind frei und wie viele reserviert?";
+        assert_eq!(with_order(free.into(), &noted), free);
     }
 
     #[test]

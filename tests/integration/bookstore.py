@@ -377,7 +377,13 @@ def main():
     def revenue():
         status, _, table = floor(SALES, "/v1/assistant/tools/monthly_revenue", {})
         assert status == 200, (status, table)
-        return Decimal(table["rows"][0]["net"]["amount"])
+        net = Decimal(table["rows"][0]["net"]["amount"])
+        # The same revenue by customer.
+        status, _, ranked = floor(SALES, "/v1/assistant/tools/top_customers_by_revenue",
+                                  {"period": "this_month"})
+        assert status == 200, (status, ranked)
+        assert sum(Decimal(row["revenue"]["amount"]) for row in ranked["rows"]) == net, ranked
+        return net
     status, _, table = floor(SALES, "/v1/assistant/tools/invoice_payments", {"invoice_number": invoice["invoice_number"]})
     assert status == 200 and [row.get("paid") for row in table["rows"]] == [None], (status, table)
     before, path = revenue(), f"/v1/sales/invoices/{issue['command_id']}"

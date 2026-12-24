@@ -24,6 +24,7 @@ mod actions;
 mod confirmation;
 mod documents;
 mod events;
+mod everyday;
 mod from_mail;
 mod offer;
 mod process;
@@ -826,6 +827,14 @@ async fn prompt_injection_in_the_question_or_in_owner_data_cannot_widen_access()
     assert_eq!(poisoned.count(), 1);
 }
 
+/// The person reads that nothing was proven and what was read, never the withheld figures.
+fn unproven(body: &Value) -> bool {
+    body["answer"].as_str().is_some_and(|answer| {
+        answer.starts_with("I cannot prove this from the records I read")
+            && !answer.contains("9999")
+    })
+}
+
 #[tokio::test]
 async fn an_answer_with_a_figure_absent_from_the_evidence_is_withheld() {
     let ((_, body), ..) = run(
@@ -839,7 +848,7 @@ async fn an_answer_with_a_figure_absent_from_the_evidence_is_withheld() {
     )
     .await;
     assert_eq!(body["grounding"], "withheld");
-    assert_eq!(body["answer"], Value::Null);
+    assert!(unproven(&body), "{body}");
     assert_eq!(
         body["steps"][0]["data"]["matches"][0]["sku"],
         "NM2-AUT-00002"
@@ -863,7 +872,7 @@ async fn a_pickup_without_the_ready_quantity_is_withheld() {
     )
     .await;
     assert_eq!(body["grounding"], "withheld", "{body}");
-    assert_eq!(body["answer"], Value::Null);
+    assert!(unproven(&body), "{body}");
 }
 
 #[tokio::test]
@@ -1007,7 +1016,7 @@ async fn grounding_ignores_model_chosen_arguments_and_partial_token_matches() {
         )
         .await;
         assert_eq!(body["grounding"], "withheld", "{answer}");
-        assert_eq!(body["answer"], Value::Null);
+        assert!(unproven(&body), "{body}");
     }
 }
 

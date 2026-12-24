@@ -620,6 +620,36 @@ pub(super) fn singular(words: &str) -> &str {
         .unwrap_or(words)
 }
 
+/// The ways an article name may write the words: as they are, without a plural ending and, for
+/// "bücher", with the vowel of "buch".
+pub(super) fn forms(words: &str) -> Vec<String> {
+    let each = |change: fn(&str) -> String| {
+        let changed: Vec<String> = words.split(' ').map(change).collect();
+        changed.join(" ")
+    };
+    let mut forms = vec![words.to_owned()];
+    for form in [
+        each(|word| singular(word).to_owned()),
+        each(|word| {
+            let plain = word.replace('ä', "a").replace('ö', "o").replace('ü', "u");
+            if plain == word {
+                return word.to_owned();
+            }
+            let stem = ["ern", "er", "en", "n", "e"]
+                .iter()
+                .find_map(|ending| plain.strip_suffix(ending));
+            stem.filter(|stem| stem.chars().count() >= 3)
+                .unwrap_or(&plain)
+                .to_owned()
+        }),
+    ] {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
 /// A word in the place of a name that asks for more than a name.
 fn unclear(word: &str) -> bool {
     word.contains("--")

@@ -95,6 +95,34 @@ pub(crate) struct Check {
     pub deviations: Vec<Deviation>,
 }
 
+impl Check {
+    /// What the lines cost beyond the ordered price, as "NM-SENSOR: 25 × 3.59 = 89.75".
+    pub(crate) fn price_differences(&self, invoice: &Invoice) -> Vec<String> {
+        let difference = |matched: &LineMatch| {
+            let line = invoice.lines.iter().find(|line| line.id == matched.line)?;
+            // Kept with two decimals ("11.90"); a decimal has no trailing zeros.
+            let (whole, fraction) = matched.ordered_price.as_deref()?.split_once('.')?;
+            let price = format!("{whole}.{}", fraction.trim_end_matches('0'));
+            let ordered: Decimal = price.trim_end_matches('.').parse().ok()?;
+            if Some(line.price_basis) != Decimal::new(1, 0).ok() {
+                return None;
+            }
+            let each = line.unit_price.checked_sub(&ordered).ok()?;
+            if each == Decimal::ZERO {
+                return None;
+            }
+            Some(format!(
+                "{}: {} × {} = {}",
+                matched.sku.as_deref().unwrap_or(&line.name),
+                line.quantity,
+                price_text(&each, &line.price_basis),
+                money_text(line_cents(&line.quantity, &each, &line.price_basis)?)
+            ))
+        };
+        self.lines.iter().filter_map(difference).collect()
+    }
+}
+
 // --- exact arithmetic --------------------------------------------------------
 
 fn big(value: &Decimal) -> BigInt {
@@ -741,6 +769,13 @@ mod tests {
         assert_eq!(
             check.deviations[0].message,
             "Price for NM-SENSOR 12.40 instead of 11.90 as ordered"
+        );
+        assert_eq!(
+            check.price_differences(&invoice(&[
+                ("NM-SENSOR", "8", "12.40"),
+                ("NM-OTHER", "1", "1")
+            ])),
+            ["NM-SENSOR: 8 × 0.50 = 4.00"]
         );
         assert_eq!(
             check.deviations[2].message,
