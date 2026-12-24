@@ -624,6 +624,28 @@ fn stock_by_place(lower: &str) -> Option<(String, Language)> {
     Some((sku, language))
 }
 
+/// "Wo liegt PRT-3907?", "Is PRT-3907 in stock?", "Bestand PRT-3907": the stock of the article
+/// with this number, not of articles that look like it.
+fn stock_of_sku(lower: &str) -> Option<(String, Language)> {
+    const SHORT: &[(&str, Language)] = &[
+        ("bestand ", Language::German),
+        ("lagerbestand ", Language::German),
+        ("stock ", Language::English),
+        ("where is ", Language::English),
+    ];
+    let (what, language) = match stock::on_hand_question(lower) {
+        Some((what, language)) => (what?, language),
+        None => SHORT
+            .iter()
+            .find_map(|(prefix, language)| Some((lower.strip_prefix(prefix)?, *language)))?,
+    };
+    let word = bare(what);
+    if word.contains(' ') {
+        return None;
+    }
+    Some((one_sku(&[word])?.1, language))
+}
+
 fn price_and_stock(lower: &str) -> Option<(String, Option<u32>, Language)> {
     const PRICE: &[&str] = &[
         "kostet",
@@ -823,7 +845,7 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
-    if let Some((sku, language)) = stock_by_place(&lower) {
+    if let Some((sku, language)) = stock_by_place(&lower).or_else(|| stock_of_sku(&lower)) {
         return Some(Recognized {
             question: Question::ArticleStock(Article::Sku(sku)),
             language,
@@ -2251,6 +2273,27 @@ mod tests {
             Some(Question::PurchaseOrderDate("PO-00000030".into()))
         );
         for text in ["42", "purchase order 42", "Bestellung 42", "INV-00000004"] {
+            assert_eq!(question(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_question_about_one_article_number_is_about_that_article() {
+        for text in [
+            "Wo liegt PRT-3017?",
+            "Haben wir PRT-3017 auf Lager?",
+            "Bestand PRT-3017",
+            "Where is prt-3017?",
+            "Is PRT-3017 in stock?",
+            "How many PRT-3017 do we have in stock?",
+        ] {
+            assert_eq!(
+                question(text),
+                Some(Question::ArticleStock(Article::Sku("PRT-3017".into()))),
+                "{text}"
+            );
+        }
+        for text in ["Wo liegen Motoren?", "Where is SO-00000042?", "Bestand"] {
             assert_eq!(question(text), None, "{text}");
         }
     }
