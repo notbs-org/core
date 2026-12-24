@@ -286,7 +286,7 @@ def main():
 
     def unconfigured():
         try:
-            return query(service, SERVICES)[0] == 503
+            return query(service, SERVICES)[0] == 404
         except URLError:
             return False
 
@@ -294,7 +294,7 @@ def main():
     check_access(service, database)
     check_runtime_access(runtime, logs)
     assert query(runtime, RUNTIME)[1]["state"] == "unsupported"
-    assert query(service, SERVICES)[0] == query(database, DATABASES)[0] == 503
+    assert query(service, SERVICES)[0] == query(database, DATABASES)[0] == 404
 
     password = token_hex(24)
     uri = f"mongodb://diagnostics_catalog_proof:{password}@mongo:27017/admin?replicaSet=nabs"

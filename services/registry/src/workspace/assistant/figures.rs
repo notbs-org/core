@@ -105,6 +105,7 @@ pub(super) fn unsupported(
         .flat_map(|(_, forms)| forms)
         .collect();
     let mut stale = strayed(answer, question, earlier, steps);
+    stale.extend(misdated(answer));
     // An empty list is no settled account: "0,00 €" needs an amount that was read as nothing.
     if owes_nothing(answer) && !known.settled && !earlier.iter().any(|t| owes_nothing(&t.answer)) {
         stale.push("0,00".to_owned());
@@ -184,6 +185,78 @@ fn strayed(answer: &str, question: &str, earlier: &[Turn], steps: &[Step]) -> Ve
         .map(|name| name.to_uppercase())
         .collect();
     found.sort_unstable();
+    found
+}
+
+/// "Zwei Tage nach dem zugesagten Termin 15.02.2027" beside the 20.02.2027: numbers of days
+/// before or after a date that lead to none of the other dates in the sentence.
+fn misdated(answer: &str) -> Vec<String> {
+    const COUNTS: &[&[&str]] = &[
+        &["ein", "einen", "one"],
+        &["zwei", "two"],
+        &["drei", "three"],
+        &["vier", "four"],
+        &["fünf", "five"],
+        &["sechs", "six"],
+        &["sieben", "seven"],
+        &["acht", "eight"],
+        &["neun", "nine"],
+        &["zehn", "ten"],
+    ];
+    /// Between the number of days and its date stand an article and what the date is.
+    const NEAR: usize = 5;
+    let mut found = Vec::new();
+    for sentence in answer
+        .split(['\n', '!', '?', ';'])
+        .flat_map(|line| line.split(". "))
+    {
+        let words: Vec<&str> = sentence.split_whitespace().collect();
+        let dates: Vec<Option<Date>> = words
+            .iter()
+            .map(
+                |word| match date(word.trim_matches(|c: char| !c.is_ascii_digit())) {
+                    Some(Figure::Date(date)) => Some(date),
+                    _ => None,
+                },
+            )
+            .collect();
+        for (index, pair) in words.windows(3).enumerate() {
+            let count = pair[0]
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            let Some(days) = count.parse::<i64>().ok().or_else(|| {
+                (1..)
+                    .zip(COUNTS)
+                    .find_map(|(days, names)| names.contains(&count.as_str()).then_some(days))
+            }) else {
+                continue;
+            };
+            let side = match (
+                pair[1].to_lowercase().as_str(),
+                pair[2].to_lowercase().as_str(),
+            ) {
+                ("tag" | "tage" | "day" | "days", "nach" | "after") => 1,
+                ("tag" | "tage" | "day" | "days", "vor" | "before") => -1,
+                _ => continue,
+            };
+            let Some((at, from)) = (index + 3..words.len().min(index + 3 + NEAR))
+                .find_map(|at| Some((at, dates[at]?)))
+            else {
+                continue;
+            };
+            let mut others = dates
+                .iter()
+                .enumerate()
+                .filter(|(other, date)| *other != at && **date != Some(from))
+                .filter_map(|(_, date)| *date)
+                .peekable();
+            if others.peek().is_some()
+                && !others.any(|other| (other - from).whole_days() == side * days)
+            {
+                found.push(format!("{} {}", pair[0], pair[1]));
+            }
+        }
+    }
     found
 }
 
@@ -391,6 +464,30 @@ mod tests {
             check("Es sind 4.711 Stück.", "Und was bleibt übrig?", &[turn]),
             ["4.711"]
         );
+    }
+
+    #[test]
+    fn days_before_or_after_a_date_lead_to_the_other_date() {
+        for (answer, wrong) in [
+            (
+                "Frühestens am 20.02.2027, zwei Tage nach dem zugesagten Liefertermin 15.02.2027.",
+                &["zwei Tage"][..],
+            ),
+            (
+                "Frühestens am 20.02.2027, fünf Tage nach dem zugesagten Liefertermin 15.02.2027.",
+                &[],
+            ),
+            ("On 2027-02-13, 3 days before 2027-02-15.", &["3 days"]),
+            ("On 2027-02-13, 2 days before 2027-02-15.", &[]),
+            // The other date is not in the sentence, or the days are something else.
+            ("Das sind zwei Tage nach dem 15.02.2027.", &[]),
+            (
+                "Zwei Tage Montage nach dem 18.02.2027, zugesagt war der 15.02.2027.",
+                &[],
+            ),
+        ] {
+            assert_eq!(misdated(answer), wrong, "{answer}");
+        }
     }
 
     #[test]

@@ -438,9 +438,15 @@ fn on(id: &str) -> Document {
     doc! {"$or": [{"subject.id": id}, {"subject.order.id": id}]}
 }
 
+/// A page translates a refusal by its type, "…/working-time-something-else-is-running".
 fn problem(status: StatusCode, title: &str, detail: &str) -> Response {
+    let code = title.to_lowercase().replace(' ', "-");
+    let code = code.trim_start_matches("working-time-");
     Problem::new(status)
-        .with_type("https://notbs.org/problems/working-time", title)
+        .with_type(
+            format!("https://notbs.org/problems/working-time-{code}"),
+            title,
+        )
         .with_detail(detail)
         .into_response()
 }

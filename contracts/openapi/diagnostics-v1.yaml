@@ -89,7 +89,8 @@ paths:
         '400': { description: Query or scope headers are not supported }
         '401': { description: No verified access token }
         '403': { description: Missing platform grant }
-        '503': { description: 'Catalog not configured, clock unavailable, or concurrent probe limit reached' }
+        '404': { description: This installation has no service catalog }
+        '503': { description: 'Clock unavailable, or concurrent probe limit reached' }
   /v1/admin/databases:
     get:
       operationId: observeMongoDatabases
@@ -111,7 +112,8 @@ paths:
         '400': { description: Query or scope headers are not supported }
         '401': { description: No verified access token }
         '403': { description: Missing platform grant }
-        '503': { description: 'MongoDB diagnostics not configured, clock unavailable, or concurrent probe limit reached' }
+        '404': { description: This installation has no MongoDB diagnostics }
+        '503': { description: 'Clock unavailable, or concurrent probe limit reached' }
   /v1/admin/nats:
     get:
       operationId: observeNatsDiagnostics
