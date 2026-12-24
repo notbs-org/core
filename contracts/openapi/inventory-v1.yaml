@@ -1279,8 +1279,9 @@ paths:
         '400': { description: Invalid scope or query }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing reservation read grant }
+        '404': { description: 'The first stock of a number Master Data does not know, without product_revision' }
         '409': { description: 'No warehouse, unknown or ambiguous stock version, or reserved pieces held by warehouse work would have to be taken back' }
-        '503': { description: Inventory storage unavailable or stored rows inconsistent }
+        '503': { description: 'Inventory storage or Master Data unavailable, or stored rows inconsistent' }
   /v1/inventory/stock-corrections:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
@@ -1352,9 +1353,10 @@ paths:
         '400': { description: 'Invalid scope or body' }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing correction grant or no actor }
+        '404': { description: 'The first stock of a number Master Data does not know, without product_revision' }
         '409': { description: 'The stock is no longer as expected, command_id was used for another correction, or reserved pieces held by warehouse work would have to be taken back' }
         '422': { description: The count equals the expected stock }
-        '503': { description: 'Inventory storage unavailable, busy or stored rows inconsistent' }
+        '503': { description: 'Inventory storage or Master Data unavailable, busy or stored rows inconsistent' }
   /v1/inventory/stock-imports:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
@@ -1369,8 +1371,9 @@ paths:
         `product_revision` (or `revision`) and `reason`, in any order and case; other columns are
         ignored and listed. Every row is previewed like previewStockCorrection: `new` (the first
         stock of the article), `changed`, `unchanged` or `error` (with the reasons; a repeated
-        article is an error). No stock changes before the import is applied. A row without a
-        reason books "Opening stock" or "Stock count".
+        article is an error, and so is the first stock of a number Master Data does not know,
+        unless the row names a product revision). No stock changes before the import is applied.
+        A row without a reason books "Opening stock" or "Stock count".
       requestBody:
         required: true
         content:
@@ -1384,12 +1387,12 @@ paths:
               schema: { $ref: '#/components/schemas/StockImport' }
         '400': { description: Invalid scope }
         '401': { description: Missing or invalid bearer token }
-        '403': { description: Missing correction grant or no actor }
+        '403': { description: 'Missing correction grant or no actor, or articles may not be read' }
         '409': { description: Every warehouse of the company is closed }
         '413': { description: The file is larger than 1 MiB }
         '415': { description: Neither CSV nor XLSX }
         '422': { description: 'The file cannot be read, has no rows, too many rows or not the sku and quantity columns' }
-        '503': { description: Inventory storage unavailable or stored rows inconsistent }
+        '503': { description: 'Inventory storage or Master Data unavailable, or stored rows inconsistent' }
   /v1/inventory/stock-imports/{import_id}:
     get:
       operationId: getStockImport
