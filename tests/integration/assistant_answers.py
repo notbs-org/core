@@ -448,7 +448,17 @@ def verify_working_time(port, writes):
     by_number = {"id": str(uuid.uuid4()), "minutes": 30, "subject": {"kind": "sales_order", "number": "SO-00000042"}}
     left = proposal_call(port, "POST", TIME, (201,), body=by_number)
     assert left["entry"]["subject"]["id"] == ORDER_ID, left
+    # Sent again it stays one entry; with other minutes it is refused.
+    proposal_call(port, "POST", TIME, (201,), body=by_number)
+    proposal_call(port, "POST", TIME, (409,), body={**by_number, "minutes": 17})
     proposal_call(port, "POST", f"{TIME}/{by_number['id']}/correct", (200,), body={"minutes": 0})
+    # An old "break" does not end what was begun since.
+    said("Ich arbeite jetzt an der Werkstatt")
+    old = ask(port, "Pause")["proposal"]
+    said("Ich arbeite jetzt an SO-42")
+    proposal_call(port, "POST", old["confirm"], (409,))
+    _, left = said("Feierabend")
+    assert left["running"] is None, left
     # Only one's own entries can be corrected; 0 minutes remove one.
     entry = f"{TIME}/{others['items'][0]['id']}/correct"
     proposal_call(port, "POST", entry, (404,), body={"minutes": 5}, subject="synthetic-reader")

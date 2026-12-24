@@ -8,7 +8,7 @@ use crate::{functions, store::bounded};
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -267,6 +267,34 @@ impl Store {
         }
     }
 
+    /// Writes what a person adds. Sent again after a lost answer it is still one entry.
+    async fn add(&self, entry: &Entry) -> Reply<()> {
+        self.put(entry).await?;
+        let filter = doc! {"_id": &entry.id};
+        let kept = bounded(self.entries.find_one(filter))
+            .await
+            .map_err(unavailable)?;
+        let said = |entry: &Entry| {
+            (
+                entry.tenant.clone(),
+                entry.organization.clone(),
+                entry.person.clone(),
+                entry.subject.clone(),
+                entry.day.clone(),
+                entry.minutes,
+                entry.note.clone(),
+            )
+        };
+        if kept.is_some_and(|kept| said(&kept) == said(entry)) {
+            return Ok(());
+        }
+        Err(Refused::Said(
+            StatusCode::CONFLICT,
+            "Already recorded",
+            "This time is recorded with other details. Correct the entry instead.",
+        ))
+    }
+
     /// Puts `next` in the place of what runs now, which ends at `end`. The finished entry is
     /// written first, so that a crash in between loses no time.
     async fn switch(
@@ -274,6 +302,7 @@ impl Store {
         scope: Scope,
         next: Option<Running>,
         end: OffsetDateTime,
+        only: Option<&str>,
     ) -> Result<Option<Entry>, StatusCode> {
         for _ in 0..3 {
             let current = self.running(scope).await?;
@@ -290,6 +319,9 @@ impl Store {
                     Err(error) => return Err(unavailable(error)),
                 }
             };
+            if only.is_some_and(|only| only != current.id) {
+                return Err(StatusCode::CONFLICT);
+            }
             let known = doc! {"_id": key, "id": &current.id, "started_at": &current.started_at};
             let entry = current.ended(scope, end)?;
             if let Some(entry) = &entry {
@@ -442,7 +474,8 @@ fn worked_on(day: Option<String>, now: OffsetDateTime) -> Reply<String> {
     };
     let tomorrow = now.date().next_day().ok_or(UNAVAILABLE)?;
     match date(&day) {
-        Some(date) if date <= tomorrow => Ok(day),
+        // An older one is a year typed wrongly.
+        Some(date) if date <= tomorrow && date.year() >= now.year() - 5 => Ok(day),
         _ => Err(INVALID),
     }
 }
@@ -702,14 +735,43 @@ async fn start(State(workspace): State<Arc<Workspace>>, request: Request) -> Rep
         started_at: stamp(begun)?,
         note,
     };
-    let entry = caller.store.switch(caller.scope, Some(next), begun).await?;
+    let entry = caller
+        .store
+        .switch(caller.scope, Some(next), begun, None)
+        .await?;
     left(&caller, entry.as_ref()).await
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    /// Ends only this work, not something begun since.
+    #[serde(default)]
+    id: Option<Uuid>,
+}
+
 /// `POST /v1/workspace/working-time:stop`: a break or the end of the day.
-async fn stop(State(workspace): State<Arc<Workspace>>, headers: HeaderMap) -> Reply {
+async fn stop(State(workspace): State<Arc<Workspace>>, request: Request) -> Reply {
+    let headers = request.headers().clone();
     let caller = caller(&workspace, &headers).await?;
-    let entry = caller.store.switch(caller.scope, None, caller.now).await?;
+    let stop: Stop = if headers.contains_key(header::CONTENT_TYPE) {
+        crate::request_json(request).await?
+    } else {
+        Stop::default()
+    };
+    let only = stop.id.map(|id| id.to_string());
+    let entry = caller
+        .store
+        .switch(caller.scope, None, caller.now, only.as_deref())
+        .await
+        .map_err(|status| match status {
+            StatusCode::CONFLICT => Refused::Said(
+                status,
+                "Something else is running",
+                "Other work was begun in the meantime. Nothing was stopped.",
+            ),
+            status => status.into(),
+        })?;
     left(&caller, entry.as_ref()).await
 }
 
@@ -750,7 +812,7 @@ async fn add(
         note: said(add.note)?,
         recorded_at: stamp(caller.now)?,
     };
-    caller.store.put(&entry).await?;
+    caller.store.add(&entry).await?;
     Ok((StatusCode::CREATED, left(&caller, Some(&entry)).await?))
 }
 
@@ -976,6 +1038,7 @@ mod tests {
         let on = |day: &str| worked_on(Some(day.into()), now).ok();
         assert_eq!(on("2026-12-25").as_deref(), Some("2026-12-25"));
         assert_eq!(on("2026-12-26"), None);
+        assert_eq!(on("1900-01-01"), None);
         assert_eq!(on("2026-02-30"), None);
         assert_eq!(on("24.12.2026"), None);
     }

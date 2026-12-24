@@ -6,6 +6,7 @@
 use super::{parse_date, payment::RecordPayment};
 use nabs_values::{Currency, Money};
 use roxmltree::{Document, Node, ParsingOptions};
+use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
@@ -22,6 +23,27 @@ pub(crate) struct Incoming {
     pub payer: Option<String>,
     /// Every invoice number the payer's text may mean; not each of them needs to exist.
     pub numbers: BTreeSet<String>,
+    /// The numbers with the lines of the text apart, and joined.
+    pub readings: [BTreeSet<String>; 2],
+    pub doubt: Option<Doubt>,
+}
+
+/// Why a person looks at an entry before it is recorded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Doubt {
+    /// The file has the same entry before, with the same reference of the bank.
+    Repeated,
+    /// The parts of a collective entry do not add up to it.
+    Total,
+    /// The text speaks of money that goes back.
+    Reversal,
+    /// The booking date is in the future or too long ago to record it.
+    Date,
+    /// Somebody else paid, and not what is open.
+    Payer,
+    /// The text also names an invoice that does not exist.
+    Number,
 }
 
 /// Why a file is not read as a bank statement.
@@ -83,7 +105,9 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                 .and_then(|date| date.get(..10).map(str::to_owned))
                 .filter(|date| parse_date(date).is_some())
                 .ok_or(Unreadable::Entry)?;
-            for (amount, details) in parts(entry) {
+            let mut here = Vec::new();
+            let (parts, adds_up) = parts(entry);
+            for (amount, details) in parts {
                 if incoming.len() == MAX_PAYMENTS {
                     return Err(Unreadable::TooMany);
                 }
@@ -99,7 +123,8 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                     .unwrap_or_default();
                 let payer = payer(details);
                 let texts = texts(details);
-                let reference = [texts.join(" ")]
+                let written = texts.iter().find(|texts| !texts.is_empty());
+                let reference = [written.map(|texts| texts.join(" ")).unwrap_or_default()]
                     .into_iter()
                     .chain(payer.clone())
                     .find(|text| !text.is_empty())
@@ -114,9 +139,25 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                     &reference,
                 ]
                 .join("\n");
-                // Two equal payments on one day are two payments.
-                let count = seen.entry(key.clone()).or_default();
-                *count += 1;
+                // Equal parts of one entry are several payments. An entry listed twice may be one.
+                let earlier = seen.get(&key).copied().unwrap_or_default();
+                here.push(key.clone());
+                let count = earlier + here.iter().filter(|other| **other == key).count();
+                let readings = [" ", ""].map(|between| {
+                    texts
+                        .iter()
+                        .flat_map(|texts| invoice_numbers(&texts.join(between)))
+                        .collect::<BTreeSet<_>>()
+                });
+                let doubt = if earlier > 0 {
+                    Some(Doubt::Repeated)
+                } else if !adds_up {
+                    Some(Doubt::Total)
+                } else if goes_back(&reference) {
+                    Some(Doubt::Reversal)
+                } else {
+                    None
+                };
                 incoming.push(Incoming {
                     payment: RecordPayment {
                         command_id: Uuid::new_v5(
@@ -130,11 +171,13 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                     },
                     payer,
                     // Banks break long texts anywhere, also within a number.
-                    numbers: [texts.join(" "), texts.concat()]
-                        .iter()
-                        .flat_map(|text| invoice_numbers(text))
-                        .collect(),
+                    numbers: readings.iter().flatten().cloned().collect(),
+                    readings,
+                    doubt,
                 });
+            }
+            for key in here {
+                *seen.entry(key).or_default() += 1;
             }
         }
     }
@@ -168,14 +211,17 @@ fn came_in(entry: Node<'_, '_>) -> bool {
     is("CdtDbtInd", "CRDT") && is("Sts", "BOOK") && !is("RvslInd", "true") && !is("RvslInd", "1")
 }
 
+type Part<'a, 'i> = (Option<Node<'a, 'i>>, Node<'a, 'i>);
+
 /// A collective entry is one payment per transaction when each names its amount in the currency
-/// of the account; every other entry is one payment.
-fn parts<'a, 'i>(entry: Node<'a, 'i>) -> Vec<(Option<Node<'a, 'i>>, Node<'a, 'i>)> {
+/// of the account; every other entry is one payment. So is one whose transactions do not add up
+/// to it, which the second value tells.
+fn parts<'a, 'i>(entry: Node<'a, 'i>) -> (Vec<Part<'a, 'i>>, bool) {
     let transactions: Vec<_> = children(entry, "NtryDtls")
         .flat_map(|details| children(details, "TxDtls"))
         .collect();
     if let [transaction] = transactions[..] {
-        return vec![(child(entry, "Amt"), transaction)];
+        return (vec![(child(entry, "Amt"), transaction)], true);
     }
     let amounts: Vec<_> = transactions
         .iter()
@@ -190,9 +236,14 @@ fn parts<'a, 'i>(entry: Node<'a, 'i>) -> Vec<(Option<Node<'a, 'i>>, Node<'a, 'i>
             .iter()
             .any(|amount| amount.is_none() || currency(*amount) != currency(whole))
     {
-        return vec![(whole, entry)];
+        return (vec![(whole, entry)], true);
     }
-    amounts.into_iter().zip(transactions).collect()
+    let cents = |amount| money(amount).map(|money| money.minor_units());
+    let total = amounts.iter().map(|amount| cents(*amount)).sum();
+    if matches!((cents(whole), total), (Ok(whole), Ok::<i128, _>(total)) if whole != total) {
+        return (vec![(whole, entry)], false);
+    }
+    (amounts.into_iter().zip(transactions).collect(), true)
 }
 
 fn money(amount: Option<Node<'_, '_>>) -> Result<Money, Unreadable> {
@@ -218,29 +269,39 @@ fn payer(details: Node<'_, '_>) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// What the payer wrote: the free text, else the structured references.
-fn texts(details: Node<'_, '_>) -> Vec<String> {
-    let Some(remittance) = child(details, "RmtInf") else {
-        return Vec::new();
-    };
-    let written = |name: &str| -> Vec<String> {
-        remittance
-            .descendants()
+/// What the payer wrote: the free text, then the structured references.
+fn texts(details: Node<'_, '_>) -> [Vec<String>; 3] {
+    ["Ustrd", "Nb", "Ref"].map(|name| {
+        child(details, "RmtInf")
+            .into_iter()
+            .flat_map(|remittance| remittance.descendants())
             .filter(|node| node.tag_name().name() == name)
             .map(all_text)
             .filter(|text| !text.is_empty())
             .collect()
-    };
-    ["Ustrd", "Nb", "Ref"]
-        .into_iter()
-        .map(written)
-        .find(|texts| !texts.is_empty())
-        .unwrap_or_default()
+    })
 }
 
-/// `INV-00000006`, also as people type it: `inv 6`, `INV00000006`.
+fn goes_back(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["storn", "rückerstatt", "rueckerstatt", "refund", "reversal"]
+        .iter()
+        .any(|word| text.contains(word))
+}
+
+/// `INV-00000006`, also as people type it: `inv 6`, `INV00000006`, and the second one of
+/// `INV-00000006 und 00000007`.
 fn invoice_numbers(text: &str) -> Vec<String> {
     let text = text.to_ascii_uppercase();
+    let further = text
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| {
+            text.contains("INV")
+                && word.len() == 8
+                && word.starts_with("00")
+                && word.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .map(|number| format!("INV-{number}"));
     text.split("INV")
         .skip(1)
         .filter_map(|rest| {
@@ -251,6 +312,7 @@ fn invoice_numbers(text: &str) -> Vec<String> {
             let number: u64 = rest[..end].parse().ok()?;
             Some(format!("INV-{number:08}"))
         })
+        .chain(further)
         .collect()
 }
 
@@ -373,7 +435,9 @@ mod tests {
         let twice = ids(&doubled);
         assert_eq!(twice[0], all[0]);
         assert_ne!(twice[1], all[0]);
-        // Both can be recorded: the bank confirms the second one.
+        // Both can be recorded, the second one after a look at it.
+        let doubts: Vec<_> = payments(&doubled).iter().map(|entry| entry.doubt).collect();
+        assert_eq!(doubts[..3], [None, Some(Doubt::Repeated), None]);
         let second: Vec<bool> = payments(&doubled)
             .iter()
             .map(|entry| entry.payment.second_payment)
@@ -407,6 +471,33 @@ mod tests {
             .map(|entry| entry.payment.amount.amount())
             .collect();
         assert_eq!(amounts, ["9.69", "24.90", "1200.50"]);
+    }
+
+    #[test]
+    fn parts_that_do_not_add_up_stay_one_payment() {
+        let part = r#"<Amt Ccy="EUR">19.90</Amt>"#;
+        let changed = EXAMPLE.replace(part, r#"<Amt Ccy="EUR">29.90</Amt>"#);
+        let entry = &payments(&changed)[2];
+        assert_eq!(entry.payment.amount.amount(), "24.90");
+        assert_eq!(entry.doubt, Some(Doubt::Total));
+        assert!(entry.numbers.is_empty());
+    }
+
+    #[test]
+    fn reads_every_number_and_that_money_goes_back() {
+        let of = |text: &str| payments(&EXAMPLE.replace("Danke", text)).remove(3);
+        let numbers = |text: &str| Vec::from_iter(of(text).numbers);
+        assert_eq!(
+            numbers("Rechnungen INV-00000004 und 00000003"),
+            ["INV-00000003", "INV-00000004"]
+        );
+        assert!(numbers("Kunde 00000003").is_empty());
+        assert_eq!(of("Storno INV-00000004").doubt, Some(Doubt::Reversal));
+        let both =
+            "<Ustrd>siehe Anlage</Ustrd><Strd><RfrdDocInf><Nb>INV-4</Nb></RfrdDocInf></Strd>";
+        let entry = payments(&EXAMPLE.replace("<Ustrd>Danke</Ustrd>", both)).remove(3);
+        assert_eq!(entry.payment.reference, "siehe Anlage");
+        assert_eq!(Vec::from_iter(entry.numbers), ["INV-00000004"]);
     }
 
     #[test]
