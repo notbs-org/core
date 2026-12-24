@@ -730,17 +730,20 @@ async fn a_counted_stock_is_booked_as_one_correction_after_confirmation() {
         None,
     )
     .await;
-    let (_, body) = gateway
-        .send(TENANT, &goal("Wir haben nur noch 3 von Machine NM"))
-        .await;
-    assert!(body.get("proposal").is_none(), "{body}");
-    assert!(
-        body["answer"]
-            .as_str()
-            .unwrap()
-            .contains("inventory.stock-correction.write"),
-        "{body}"
-    );
+    for text in [
+        "Wir haben nur noch 3 von Machine NM",
+        "Bestand von NM-1000 auf 3 setzen",
+    ] {
+        let (_, body) = gateway.send(TENANT, &goal(text)).await;
+        assert!(body.get("proposal").is_none(), "{body}");
+        assert!(
+            body["answer"]
+                .as_str()
+                .unwrap()
+                .contains("inventory.stock-correction.write"),
+            "{body}"
+        );
+    }
     assert_eq!(writes(&owner).len(), 1);
 }
 

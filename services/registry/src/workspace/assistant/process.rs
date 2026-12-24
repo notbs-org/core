@@ -809,7 +809,9 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
-    let (rest, language) = after(&original, &lower, ARTICLE_STOCK)?;
+    // "Bestand von X auf 3 setzen" is a command.
+    let (rest, language) =
+        after(&original, &lower, ARTICLE_STOCK).filter(|(rest, _)| !rest.ends_with(" setzen"))?;
     let rest = strip_suffix(rest, " auf lager")
         .or_else(|| strip_suffix(rest, " in stock"))
         .unwrap_or(rest);
