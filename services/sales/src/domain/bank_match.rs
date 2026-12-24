@@ -5,6 +5,7 @@ use super::{
     parse_date,
     payment::{Item, RecordPayment, Status},
 };
+use nabs_values::Money;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use time::Date;
@@ -109,6 +110,7 @@ pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known], today: Date) -> 
         .copied()
         .filter(|item| !named.contains(item.invoice_number.as_str()))
         .collect();
+    let mut left: HashMap<Uuid, Money> = HashMap::new();
     incoming
         .into_iter()
         .map(|entry| {
@@ -117,7 +119,18 @@ pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known], today: Date) -> 
                 (State::Recorded | State::ProbablyRecorded, _) => None,
                 (State::Clear, [item]) => entry
                     .doubt
-                    .or_else(|| doubt(&entry, item, &by_number, today)),
+                    .or_else(|| doubt(&entry, item, &by_number, today))
+                    .or_else(|| {
+                        let open = left.entry(item.invoice_id).or_insert(item.remaining);
+                        match entry.payment.apply(*open) {
+                            Some(rest) => {
+                                *open = rest;
+                                None
+                            }
+                            None => Some(Doubt::Together),
+                        }
+                    }),
+                _ if !entry.payment.valid(today) => Some(Doubt::Date),
                 _ => entry.doubt,
             };
             if state == State::Clear && doubt.is_some() {
@@ -276,7 +289,6 @@ fn words(name: &str) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nabs_values::Money;
 
     fn today() -> Date {
         parse_date("2027-01-31").unwrap()
@@ -405,6 +417,16 @@ mod tests {
         let mut twice = paid_in(1, "80.00", "Quirquarn", &[1]);
         twice.doubt = Some(Doubt::Repeated);
         assert_eq!(of(twice), doubted(Doubt::Repeated));
+        // Each fits alone, not both.
+        let both = [1, 2].map(|id| paid_in(id, "300.00", "Quirquarn", &[1]));
+        let doubts: Vec<_> = matched(both.into(), &known, today())
+            .into_iter()
+            .map(|entry| entry.doubt)
+            .collect();
+        assert_eq!(doubts, [None, Some(Doubt::Together)]);
+        let mut unnamed = paid_in(1, "500.00", "Quirquarn", &[]);
+        unnamed.payment.payment_date = "2027-02-01".to_owned();
+        assert_eq!(of(unnamed), (State::Unnamed, Some(Doubt::Date)));
     }
 
     #[test]

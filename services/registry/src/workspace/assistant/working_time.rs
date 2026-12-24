@@ -836,7 +836,28 @@ async fn start(run: &mut Run<'_>, mine: &Mine, said: Said) -> Result<(), StatusC
             format!("Ab jetzt arbeitest du an {name}."),
         ),
     }
-    ended(run, mine, said.minutes.unwrap_or(0).into());
+    let since = said.minutes.unwrap_or(0).into();
+    match mine.running.as_ref() {
+        Some(running) if since > 0 && running.subject != subject => {
+            let so_far = running.minutes(mine.now);
+            if so_far > 0 && so_far <= since {
+                let was = called(&running.subject);
+                run.say(
+                    format!(
+                        "The {} on {was} are not recorded, because this began earlier.",
+                        long(so_far, Language::English)
+                    ),
+                    format!(
+                        "Die {} an {was} werden nicht erfasst, weil das hier früher begann.",
+                        long(so_far, Language::German)
+                    ),
+                );
+            } else {
+                ended(run, mine, since);
+            }
+        }
+        _ => ended(run, mine, since),
+    }
     propose(
         run,
         format!("{PATH}:start"),
@@ -1038,7 +1059,9 @@ async fn show(run: &mut Run<'_>, mine: &Mine, action: Action) -> Result<(), Stat
     } else {
         (0, "Today", "Heute")
     };
-    let entries = mine.entries(run, days).await?;
+    let mut entries = mine.entries(run, days).await?;
+    // Recorded by somebody east of us, or typed wrongly: not of today.
+    entries.retain(|entry| entry.day <= today.to_string());
     let mut sums: Vec<(String, i64)> = Vec::new();
     for entry in &entries {
         let (name, minutes) = (called(&entry.subject), entry.minutes.unwrap_or(0).into());

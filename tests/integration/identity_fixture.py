@@ -92,6 +92,7 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
     "manufacturing.settings.write", "manufacturing.plan.read",
     "sales.calculation.read", "sales.calculation.write",
     "sales.tag.assign", "procurement.tag.assign", "manufacturing.tag.assign", "documents.tag.assign",
+    "registry.functions.manage", "registry.working-time.record",
 ]
 # The bookstore (tools/seed/bookstore.py, tests/integration/bookstore.py): its own tenant, loaded by
 # the demo seed principal, and its two people: the sales floor and the back room.
