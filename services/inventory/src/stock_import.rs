@@ -3,7 +3,7 @@
 //! Uploading a file (`POST /v1/inventory/stock-imports`, CSV or XLSX with the columns `sku`,
 //! `quantity`, optionally `product_revision` and `reason`) only checks it: every row is
 //! previewed as a stock correction (see `stock_correction`) and kept with its result, and no
-//! stock changes. Applying the import books every row that differs as one correction, guarded
+//! stock changes. A first stock is only accepted for an article Master Data knows. Applying the import books every row that differs as one correction, guarded
 //! by the stock the check saw: a row whose stock moved since the check is reported and not
 //! booked. Bad rows do not block good ones. Each row carries its correction ID from the check,
 //! so applying again, or after an interruption, books nothing twice.
@@ -11,6 +11,7 @@ use crate::{
     order_receipt::http::valid_revision,
     preview::{Warehouse, Warehouses},
     query::{Inventory, authorize},
+    shipment::articles,
     stock_correction::{self, Command, MAX_COUNTED, Outcome, Rejected, Request},
     values::count_or_zero,
 };
@@ -481,6 +482,21 @@ async fn check_rows(
     Ok(reports)
 }
 
+/// A first stock needs an article: a mistyped number would put stock where nobody finds it.
+/// Rows of a Manufacturing product revision stay, Master Data may not know their number.
+fn refuse_unknown(reports: &mut [Report], known: &BTreeMap<String, bool>) {
+    for report in reports.iter_mut().filter(|report| opens(report)) {
+        if !known.contains_key(&report.key) {
+            let error = format!("No article has the number {}", report.key);
+            *report = Report::error(report.row, &report.key, vec![error]);
+        }
+    }
+}
+
+fn opens(report: &Report) -> bool {
+    report.status == Status::New && report.product_revision.is_none()
+}
+
 /// Books every row the check found different, each as its own guarded correction.
 async fn book_rows(
     db: &Database,
@@ -583,7 +599,10 @@ async fn check(
         Err(detail) => return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, detail)),
     };
     let warehouse = warehouse(&state, warehouses, scope).await?;
-    let check = bounded(check_rows(&state.db, warehouse, &rows)).await?;
+    let mut check = bounded(check_rows(&state.db, warehouse, &rows)).await?;
+    let new = check.iter().filter(|report| opens(report));
+    let known = articles::known(&headers, scope, new.map(|row| row.key.clone()).collect()).await?;
+    refuse_unknown(&mut check, &known);
     let import = Import {
         key: ImportKey {
             tenant_id: scope.tenant,
@@ -722,6 +741,27 @@ mod tests {
             ]
         );
         assert_eq!(request(&rows[1]).unwrap_err(), ["The quantity is missing"]);
+    }
+
+    #[test]
+    fn a_first_stock_needs_a_known_article() {
+        let row = |key: &str, status, revision: Option<&str>| Report {
+            status,
+            product_revision: revision.map(str::to_owned),
+            ..Report::error(2, key, Vec::new())
+        };
+        let mut reports = [
+            row("NM-1", Status::New, None),
+            row("NM-11", Status::New, None),
+            row("NM-12", Status::Changed, None),
+            row("NM-13", Status::New, Some("A")),
+        ];
+        refuse_unknown(&mut reports, &BTreeMap::from([("NM-1".into(), false)]));
+        assert_eq!(
+            reports.each_ref().map(|report| report.status),
+            [Status::New, Status::Error, Status::Changed, Status::New]
+        );
+        assert_eq!(reports[1].errors, ["No article has the number NM-11"]);
     }
 
     #[test]

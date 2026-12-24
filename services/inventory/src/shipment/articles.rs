@@ -43,8 +43,37 @@ pub(crate) async fn serial_numbered(
     scope: Scope,
     skus: BTreeSet<String>,
 ) -> Result<BTreeSet<String>, StatusCode> {
+    let mut found = known(headers, scope, skus).await?;
+    found.retain(|_, numbered| *numbered);
+    Ok(found.into_keys().collect())
+}
+
+/// Refuses a first stock for a number no article has: nobody would find it. A Manufacturing
+/// product, named with its revision, may be unknown to Master Data.
+pub(crate) async fn stockable(
+    headers: &HeaderMap,
+    scope: Scope,
+    sku: &str,
+    revision: Option<&str>,
+) -> Result<(), StatusCode> {
+    if revision.is_some() {
+        return Ok(());
+    }
+    let known = known(headers, scope, BTreeSet::from([sku.to_owned()])).await?;
+    if known.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
+/// The SKUs among `skus` Master Data knows, and whether their units ship with serial numbers.
+pub(crate) async fn known(
+    headers: &HeaderMap,
+    scope: Scope,
+    skus: BTreeSet<String>,
+) -> Result<BTreeMap<String, bool>, StatusCode> {
     if skus.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     }
     let bearer = headers
         .get(header::AUTHORIZATION)
@@ -67,7 +96,7 @@ pub(crate) async fn serial_numbered(
                 .send(bearer, scope, request, MAX_RESPONSE_BYTES, &[200])
                 .await;
             match check_no_store_json_response::<Article>(reply, MAX_RESPONSE_BYTES, &[200]) {
-                Ok(article) => numbered(article, scope, &sku).map(|yes| yes.then_some(sku)),
+                Ok(article) => numbered(article, scope, &sku).map(|yes| Some((sku, yes))),
                 Err(JsonResponseError::Status(404)) => Ok(None),
                 Err(JsonResponseError::Status(401)) => Err(StatusCode::UNAUTHORIZED),
                 Err(JsonResponseError::Status(403)) => Err(StatusCode::FORBIDDEN),

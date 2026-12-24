@@ -5,6 +5,7 @@ use crate::{
     order_receipt::{http::valid_revision, pieces},
     preview::{Warehouse, Warehouses},
     query::{Inventory, authorize},
+    shipment::articles,
     values::{count_or_zero, count_unit},
 };
 use axum::{
@@ -203,6 +204,9 @@ async fn preview(
         &state.db, warehouse, &query.sku, revision, version_id, counted,
     ))
     .await?;
+    if outcome.expected == 0 && counted > 0 {
+        articles::stockable(&headers, scope, &query.sku, revision).await?;
+    }
     outcome_view(&query.sku, revision, version.as_ref(), &outcome)
         .map(Json)
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
@@ -258,11 +262,17 @@ async fn correct(
         return Err(StatusCode::FORBIDDEN);
     }
     let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let request = body.request()?;
+    // Only a count that finds no stock yet can put pieces under a new number.
+    if request.counted > 0 && request.expected.is_none_or(|expected| expected == 0) {
+        let revision = request.product_revision.as_deref();
+        articles::stockable(&headers, scope, &request.sku, revision).await?;
+    }
     let command = Command {
         warehouse: bounded(warehouses.ensure(&state.db, scope.tenant, scope.organization)).await?,
         actor: scope.actor,
         correction_id: command_id(&body.command_id)?,
-        request: body.request()?,
+        request,
     };
     let (correction, created) = bounded(super::correct(&state.db, &command)).await?;
     let view = correction_view(&correction).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
