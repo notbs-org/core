@@ -54,6 +54,11 @@ fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
                 200,
                 json!({"items": [{"name": "Nennleistung", "constraint": {"type": "text"}}]}),
             ),
+            ("GET", path) if path.starts_with("/v1/partners?role=customer") => (
+                200,
+                json!({"items": [{"code": "K-10001"}, {"code": "K-10009"}, {"code": "KL-30004"}],
+                       "next_after": null}),
+            ),
             ("POST", "/v1/partners:search") => (
                 200,
                 json!({"matches": [{"id": SUPPLIER_ID, "code": "L-10001",
@@ -223,6 +228,24 @@ async fn a_mailed_picture_is_filed_at_the_article_made_with_it() {
             format!("/v1/documents/{PICTURE_ID}/links"),
             json!({"expected_revision": 1, "reference": {"kind": "article", "id": NEW_ID}})
         ))
+    );
+}
+
+#[tokio::test]
+async fn a_new_customer_continues_the_most_used_numbering() {
+    let owner = serve(owners()).await;
+    let gateway = Gateway::start_with_config(
+        &["master-data.partner.read", "master-data.partner.register"],
+        config(&owner),
+        None,
+    )
+    .await;
+    let goal = json!({"text": "Lege Kunde Muster GmbH an", "mode": "assistant_v1",
+                      "allow_model": false});
+    let (_, body) = gateway.send(TENANT, &goal).await;
+    assert_eq!(
+        body["proposal"]["request"]["body"]["code"], "K-10010",
+        "{body}"
     );
 }
 

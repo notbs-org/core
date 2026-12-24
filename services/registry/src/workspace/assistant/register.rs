@@ -18,6 +18,7 @@ use super::{
 use crate::workspace::{intent, owner::Owner};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const MAX_NAME_CHARS: usize = 120;
 const MAX_CODE: usize = 32;
@@ -1139,7 +1140,8 @@ fn say_tags(run: &mut Run<'_>, tags: &[String]) {
 /// The next code in the company's numbering for this role (`K-10007` after `K-10006`), or one
 /// from the name when there is no numbering yet.
 async fn next_code(run: &mut Run<'_>, role: Role, name: &str) -> Result<String, StatusCode> {
-    let mut best: Option<(String, u64, usize)> = None;
+    // Per prefix: how many codes use it, the highest number and its width.
+    let mut numberings: BTreeMap<String, (usize, u64, usize)> = BTreeMap::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_PARTNER_PAGES {
         let mut path = format!("/v1/partners?role={}&limit=50", role.as_str());
@@ -1167,11 +1169,10 @@ async fn next_code(run: &mut Run<'_>, role: Role, name: &str) -> Result<String, 
             let Ok(number) = digits.parse::<u64>() else {
                 continue;
             };
-            if best
-                .as_ref()
-                .is_none_or(|(_, highest, _)| number > *highest)
-            {
-                best = Some((prefix.to_owned(), number, digits.len()));
+            let (used, highest, width) = numberings.entry(prefix.to_owned()).or_default();
+            *used += 1;
+            if number >= *highest {
+                (*highest, *width) = (number, digits.len());
             }
         }
         match text(&page["next_after"]) {
@@ -1179,7 +1180,9 @@ async fn next_code(run: &mut Run<'_>, role: Role, name: &str) -> Result<String, 
             None => break,
         }
     }
-    if let Some((prefix, number, width)) = best
+    if let Some((prefix, (_, number, width))) = numberings
+        .into_iter()
+        .max_by_key(|(_, (used, highest, _))| (*used, *highest))
         && let Some(next) = number.checked_add(1)
     {
         let code = format!("{prefix}{next:0width$}");
