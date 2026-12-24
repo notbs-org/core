@@ -3675,6 +3675,7 @@ dependencies = [
  "nabs-values",
  "pdf-writer",
  "png",
+ "roxmltree",
  "serde",
  "serde_json",
  "time",

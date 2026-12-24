@@ -271,6 +271,11 @@ impl Refusal {
         ))
     }
 
+    /// The file is no bank statement Sales can read exactly.
+    pub(crate) fn bank_statement(detail: &str) -> Self {
+        Self::invalid(BANK_STATEMENT, "Bank statement not readable", detail)
+    }
+
     /// A cost line names an article or a bill of materials nobody knows.
     pub(crate) fn unknown_source(sku: &str, revision: Option<&str>) -> Self {
         let detail = match revision {
@@ -311,6 +316,7 @@ const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
 const LINE_UNIT: &str = "sales-line-unit";
 const LINE_PRICE_BASIS: &str = "sales-line-price-basis";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
+const BANK_STATEMENT: &str = "sales-bank-statement-unreadable";
 const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
 const CALCULATION_SOURCE_UNKNOWN: &str = "sales-calculation-source-unknown";
@@ -477,6 +483,7 @@ mod tests {
             LINE_UNIT,
             LINE_ARTICLE_UNKNOWN,
             LINE_PRICE_BASIS,
+            BANK_STATEMENT,
             CALCULATION_GROSS,
             CALCULATION_SOURCE_UNKNOWN,
             CALCULATION_SOURCE_FORBIDDEN,
