@@ -255,6 +255,22 @@ impl Refusal {
         ))
     }
 
+    /// The same transfer was recorded already, perhaps by a colleague a moment ago.
+    pub(crate) fn payment_repeated() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-payment-repeated"),
+                    "Payment already recorded",
+                )
+                .with_detail(
+                    "The invoice already has a payment with this amount, date and reference. \
+                     Record it again only if a second payment came in.",
+                )
+                .into_response(),
+        ))
+    }
+
     /// A cost line names an article or a bill of materials nobody knows.
     pub(crate) fn unknown_source(sku: &str, revision: Option<&str>) -> Self {
         let detail = match revision {

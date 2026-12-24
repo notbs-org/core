@@ -400,6 +400,10 @@ def main():
     # Once money came in, cancelling is refused.
     path = f"/v1/sales/invoices/{correct['command_id']}"
     assert floor(SALES, f"{path}/payments", payment)[0] == 200
+    again = payment | {"command_id": str(uuid4())}
+    status, _, problem = floor(SALES, f"{path}/payments", again)
+    assert status == 409 and problem["type"].endswith("/sales-payment-repeated"), "one transfer booked twice"
+    assert floor(SALES, f"{path}/payments", again | {"second_payment": True})[0] == 200
     status, _, problem = floor(SALES, f"{path}/cancellation", {**cancel, "command_id": str(uuid4())})
     assert status == 409 and problem["type"].endswith("sales-invoice-paid"), (status, problem)
     print(f"Bookstore passed: {book_sku} (ISBN {isbn}) and {pen_sku} reordered on {issued['purchase_order_number']}"
