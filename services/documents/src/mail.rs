@@ -7,7 +7,13 @@
 //! company, from Administration. Passwords are never logged or returned. Server replies can
 //! echo account details, so every failure is reduced to a fixed sentence in plain words.
 use async_imap::error::Error as ImapError;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine, alphabet,
+    engine::{
+        GeneralPurpose,
+        general_purpose::{NO_PAD, STANDARD},
+    },
+};
 use futures_util::TryStreamExt;
 use lettre::{
     Address, AsyncTransport, Tokio1Executor,
@@ -460,6 +466,33 @@ async fn tls<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|_| MailError::Secure)
 }
 
+/// A folder name as IMAP writes it (RFC 3501, modified UTF-7): `Gelöschte Elemente` is
+/// `Gel&APY-schte Elemente`. A name in ASCII stays as entered, so one already written that way
+/// keeps working.
+fn folder_name(name: &str) -> String {
+    const UTF7: GeneralPurpose = GeneralPurpose::new(&alphabet::IMAP_MUTF7, NO_PAD);
+    if name.is_ascii() {
+        return name.to_owned();
+    }
+    let mut out = String::new();
+    let mut rest = name;
+    while !rest.is_empty() {
+        let plain = rest.find(|c: char| !c.is_ascii()).unwrap_or(rest.len());
+        out.push_str(&rest[..plain].replace('&', "&-"));
+        rest = &rest[plain..];
+        let coded = rest.find(|c: char| c.is_ascii()).unwrap_or(rest.len());
+        if coded > 0 {
+            let units: Vec<u8> = rest[..coded]
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect();
+            out.push_str(&format!("&{}-", UTF7.encode(units)));
+        }
+        rest = &rest[coded..];
+    }
+    out
+}
+
 fn imap_error(error: &ImapError) -> MailError {
     match error {
         ImapError::Io(error) if error.kind() == io::ErrorKind::InvalidData => MailError::Secure,
@@ -512,7 +545,7 @@ impl Inbox {
                     other => imap_error(&other),
                 })?;
         session
-            .select(&imap.folder)
+            .select(folder_name(&imap.folder))
             .await
             .map_err(|error| match error {
                 ImapError::No(_) | ImapError::Bad(_) => MailError::Folder,
@@ -615,6 +648,7 @@ impl Inbox {
             return Ok(false);
         }
         let session = &mut self.0;
+        let trash = &folder_name(trash);
         // With the angle brackets, so a longer Message-ID containing this one never matches.
         let query = format!("HEADER Message-ID \"<{message_id}>\"");
         let found = timeout(COMMAND_TIMEOUT, session.uid_search(&query))
@@ -906,6 +940,19 @@ mod tests {
         let printed = format!("{:?}", all[0]);
         assert!(!printed.contains("synthetic-secret") && printed.contains("<redacted>"));
         assert!(Mailboxes::parse("  \n").expect("empty").all().is_empty());
+    }
+
+    #[test]
+    fn writes_folder_names_as_the_mail_server_expects_them() {
+        for (name, written) in [
+            ("INBOX", "INBOX"),
+            ("Gelöschte Elemente", "Gel&APY-schte Elemente"),
+            ("Gel&APY-schte Elemente", "Gel&APY-schte Elemente"),
+            ("Aufträge & Übriges", "Auftr&AOQ-ge &- &ANw-briges"),
+            ("mail/台北/日本語", "mail/&U,BTFw-/&ZeVnLIqe-"),
+        ] {
+            assert_eq!(folder_name(name), written);
+        }
     }
 
     #[test]
