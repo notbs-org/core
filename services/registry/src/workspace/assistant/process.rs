@@ -697,6 +697,49 @@ fn late_suppliers(lower: &str) -> Option<Language> {
     })
 }
 
+/// "SO-00000042", "Status Auftrag 42", "Was ist mit PO-00000030?": how the one record named
+/// stands, when the question says nothing more.
+fn named_record(lower: &str) -> Option<Recognized> {
+    const ORDER: &[&str] = &["auftrag", "kundenauftrag", "order"];
+    const AROUND: &[&str] = &[
+        "auftrag",
+        "kundenauftrag",
+        "bestellung",
+        "status",
+        "stand",
+        "zeig",
+        "zeige",
+        "mir",
+        "bitte",
+        "was",
+        "ist",
+        "mit",
+        "sales",
+        "order",
+        "show",
+        "me",
+        "please",
+        "what",
+        "about",
+    ];
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let (word, before) = words.split_last()?;
+    if !before.iter().all(|word| AROUND.contains(word)) {
+        return None;
+    }
+    let question = if let Some(number) = purchase_order_number(word) {
+        Question::PurchaseOrderDate(number)
+    } else if word.starts_with("so-") || before.last().is_some_and(|word| ORDER.contains(word)) {
+        Question::OrderMissing(order_number(word)?)
+    } else {
+        return None;
+    };
+    Some(Recognized {
+        question,
+        language: Language::guess(lower),
+    })
+}
+
 /// Recognize the exact question shapes. Everything else stays with the existing routing.
 pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     let trimmed = text.trim().trim_end_matches(['?', '.', '!']).trim_end();
@@ -725,6 +768,9 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             question: Question::Reserved(part, number),
             language,
         });
+    }
+    if let Some(recognized) = named_record(&lower) {
+        return Some(recognized);
     }
     if let Some((number, day, language)) = delivery::on_day(&lower) {
         return Some(Recognized {
@@ -852,6 +898,14 @@ pub(super) fn one_period(mut sentence: String) -> String {
         sentence.pop();
     }
     sentence
+}
+
+/// `1 day` or `5 days`, in English and German.
+pub(super) fn days(count: u64) -> (String, String) {
+    match count {
+        1 => ("1 day".to_owned(), "1 Tag".to_owned()),
+        _ => (format!("{count} days"), format!("{count} Tage")),
+    }
 }
 
 pub(super) fn de_date(text: &str) -> String {
@@ -2119,6 +2173,30 @@ mod tests {
     }
 
     #[test]
+    fn a_record_number_alone_asks_how_it_stands() {
+        for text in [
+            "SO-00000042",
+            "Status Auftrag 42",
+            "Zeig mir Auftrag SO-00000042",
+            "Was ist mit SO-00000042?",
+            "order 42",
+        ] {
+            assert_eq!(
+                question(text),
+                Some(Question::OrderMissing("SO-00000042".into())),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            question("PO-00000030"),
+            Some(Question::PurchaseOrderDate("PO-00000030".into()))
+        );
+        for text in ["42", "purchase order 42", "Bestellung 42", "INV-00000004"] {
+            assert_eq!(question(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn numbers_followed_by_words_and_combined_questions_are_recognized() {
         for text in [
             "Wann kommt PO-00000030 laut Lieferantenbestätigung?",
@@ -2220,5 +2298,11 @@ mod tests {
         assert_eq!(sum([&json!(3)]), None);
         let (three, half) = (quantity(&three).unwrap(), quantity(&half).unwrap());
         assert_eq!(minus(&three, &half).unwrap().to_string(), "2.5 EA");
+    }
+
+    #[test]
+    fn one_day_is_not_one_days() {
+        assert_eq!(days(1), ("1 day".to_owned(), "1 Tag".to_owned()));
+        assert_eq!(days(0), ("0 days".to_owned(), "0 Tage".to_owned()));
     }
 }

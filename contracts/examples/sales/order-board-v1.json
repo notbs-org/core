@@ -17,7 +17,7 @@
       "stage": "procurement",
       "severity": "blocked",
       "reasons": [
-        { "severity": "blocked", "key": "sales-order.reason.missing-parts", "params": { "parts": "1" }, "text": "1 parts are neither in stock nor ordered" },
+        { "severity": "blocked", "key": "sales-order.reason.missing-parts", "params": { "parts": "1" }, "text": "1 part is neither in stock nor ordered" },
         {
           "severity": "at_risk", "key": "sales-order.reason.supply-after-due",
           "params": { "purchase_order": "PO-00000007", "supply_date": "2027-01-10", "due_date": "2027-01-05" },

@@ -133,7 +133,7 @@ fn stage() -> Value {
         "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
         "title": "Synthetic Customer", "stage": "procurement", "severity": "blocked",
         "reasons": [{"severity": "blocked", "key": "sales-order.reason.missing-parts",
-                     "params": {"parts": "1"}, "text": "1 parts are neither in stock nor ordered"}],
+                     "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"}],
         "file": format!("/v1/sales/orders/{ORDER_ID}/file"),
         "next_step": {"key": "sales-order.next.order-part",
                       "params": {"sku": "NM-2000", "missing": "4", "more_parts": "0"},
@@ -226,7 +226,7 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
         assert_eq!(
             body["answer"],
             "Order SO-00000042 is confirmed and partly shipped. \
-             The order file shows SO-00000042 blocked: 1 parts are neither in stock nor ordered. \
+             The order file shows SO-00000042 blocked: 1 part is neither in stock nor ordered. \
              Next step: Order 4 x NM-2000: nobody reserved or ordered it yet; create the purchase \
              order from the purchase proposal. Still waiting for stock: \
              NM-1000 A: 1 pcs of 2 waiting, 1 pcs on order; \

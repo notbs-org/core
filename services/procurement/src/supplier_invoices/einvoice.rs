@@ -347,6 +347,39 @@ impl Reader<'_> {
             Some(value) => number(&value).ok_or(Refusal::Invalid(field)),
         }
     }
+
+    /// The net price of a line and the quantity it is for, 1 when the file states none. A price
+    /// with more than six decimals is kept exact for a larger quantity: 0.061232374 per kWh is
+    /// 61.232374 per 1000.
+    fn price(
+        &mut self,
+        price: Option<Node<'_, '_>>,
+        basis: Option<Node<'_, '_>>,
+    ) -> Result<(Decimal, Decimal), Refusal> {
+        const BASIS: Refusal = Refusal::Invalid("price basis");
+        let basis = match optional_amount(basis, "price basis")?.filter(Decimal::is_positive) {
+            Some(basis) => basis,
+            None => Decimal::new(1, 0).map_err(|_| BASIS)?,
+        };
+        let stated = text(price).unwrap_or_default();
+        let Some((whole, fraction)) = stated
+            .trim_end_matches('0')
+            .split_once('.')
+            .filter(|(_, fraction)| fraction.is_ascii() && fraction.len() > 6)
+        else {
+            return Ok((self.amount(price, "line net price")?, basis));
+        };
+        let (moved, rest) = fraction.split_at(fraction.len() - 6);
+        let price =
+            number(&format!("{whole}{moved}.{rest}")).ok_or(Refusal::Invalid("line net price"))?;
+        let basis = u32::try_from(moved.len())
+            .ok()
+            .and_then(|digits| 10i128.checked_pow(digits))
+            .and_then(|factor| basis.units().checked_mul(factor))
+            .and_then(|units| Decimal::new(units, basis.scale()).ok())
+            .ok_or(BASIS)?;
+        Ok((price, basis))
+    }
 }
 
 fn optional_amount(
@@ -538,6 +571,10 @@ fn cii(root: Node<'_, '_>, missing: &mut Vec<&'static str>) -> Result<Option<Inv
         let product = child(item, "SpecifiedTradeProduct");
         let line_agreement = child(item, "SpecifiedLineTradeAgreement");
         let price = line_agreement.and_then(|a| child(a, "NetPriceProductTradePrice"));
+        let (unit_price, price_basis) = read.price(
+            price.and_then(|p| child(p, "ChargeAmount")),
+            price.and_then(|p| child(p, "BasisQuantity")),
+        )?;
         let quantity = at(item, &["SpecifiedLineTradeDelivery", "BilledQuantity"]);
         let tax = at(
             item,
@@ -561,16 +598,8 @@ fn cii(root: Node<'_, '_>, missing: &mut Vec<&'static str>) -> Result<Option<Inv
                 .filter(|unit| !unit.is_empty() && unit.len() <= 8)
                 .unwrap_or("C62")
                 .to_owned(),
-            unit_price: read.amount(
-                price.and_then(|p| child(p, "ChargeAmount")),
-                "line net price",
-            )?,
-            price_basis: optional_amount(
-                price.and_then(|p| child(p, "BasisQuantity")),
-                "price basis",
-            )?
-            .filter(Decimal::is_positive)
-            .unwrap_or(Decimal::new(1, 0).map_err(|_| Refusal::Invalid("price basis"))?),
+            unit_price,
+            price_basis,
             adjustment: adjustment(
                 child(item, "SpecifiedLineTradeSettlement"),
                 "SpecifiedTradeAllowanceCharge",
@@ -714,6 +743,10 @@ fn ubl(
         }
         let article = child(item, "Item");
         let price = child(item, "Price");
+        let (unit_price, price_basis) = read.price(
+            price.and_then(|p| child(p, "PriceAmount")),
+            price.and_then(|p| child(p, "BaseQuantity")),
+        )?;
         let quantity = child(item, quantity_name);
         let tax = article.and_then(|a| child(a, "ClassifiedTaxCategory"));
         lines.push(Line {
@@ -729,16 +762,8 @@ fn ubl(
                 .filter(|unit| !unit.is_empty() && unit.len() <= 8)
                 .unwrap_or("C62")
                 .to_owned(),
-            unit_price: read.amount(
-                price.and_then(|p| child(p, "PriceAmount")),
-                "line net price",
-            )?,
-            price_basis: optional_amount(
-                price.and_then(|p| child(p, "BaseQuantity")),
-                "price basis",
-            )?
-            .filter(Decimal::is_positive)
-            .unwrap_or(Decimal::new(1, 0).map_err(|_| Refusal::Invalid("price basis"))?),
+            unit_price,
+            price_basis,
             adjustment: adjustment(Some(item), "AllowanceCharge")?,
             net: read.amount(child(item, "LineExtensionAmount"), "line net amount")?,
             vat_category: text(tax.and_then(|t| child(t, "ID"))),
@@ -926,6 +951,21 @@ pub(crate) mod tests {
              </ram:SpecifiedTradeAllowanceCharge>";
         let file = cii.replace(summary, &format!("{discount}{summary}"));
         assert_eq!(read(file).unwrap().to_string(), "-15");
+    }
+
+    #[test]
+    fn keeps_a_price_with_many_decimals_exact() {
+        let price = |amount| {
+            let file = UBL.replace(
+                ">11.90</cbc:PriceAmount>",
+                &format!(">{amount}</cbc:PriceAmount>"),
+            );
+            let line = parse(file.as_bytes()).unwrap().lines.remove(0);
+            (line.unit_price.to_string(), line.price_basis.to_string())
+        };
+        let of = |price: &str, basis: &str| (price.to_owned(), basis.to_owned());
+        assert_eq!(price("0.061232374"), of("61.232374", "1000"));
+        assert_eq!(price("0.0612320000"), of("0.061232", "1"));
     }
 
     #[test]

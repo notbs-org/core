@@ -8,7 +8,7 @@
 use super::{
     Answer, Grounding, Step, Usage, amount, difference, export, invoices, latest, packages,
     partner,
-    process::{Language, de_date, one_period},
+    process::{Language, days, de_date, one_period},
     records, stage, stock,
     tools::{self, Outcome, compact},
     typed::{self, Offered},
@@ -27,7 +27,10 @@ pub(in crate::workspace) enum Question {
         sku: String,
         revision: Option<String>,
     },
-    Components(String),
+    Components {
+        sku: String,
+        revision: Option<String>,
+    },
     Prices(String),
     Cheapest,
     InStock,
@@ -173,43 +176,6 @@ const SHAPES: &[Shape] = &[
     ),
     ("where is ", " used", Question::WhereUsed, Language::English),
     (
-        "woraus besteht ",
-        "",
-        Question::Components,
-        Language::German,
-    ),
-    ("was enthält ", "", Question::Components, Language::German),
-    (
-        "stückliste von ",
-        "",
-        Question::Components,
-        Language::German,
-    ),
-    (
-        "stückliste für ",
-        "",
-        Question::Components,
-        Language::German,
-    ),
-    (
-        "what is ",
-        " made of",
-        Question::Components,
-        Language::English,
-    ),
-    (
-        "what does ",
-        " consist of",
-        Question::Components,
-        Language::English,
-    ),
-    (
-        "bill of materials of ",
-        "",
-        Question::Components,
-        Language::English,
-    ),
-    (
         "was kostet ",
         " bei welchem lieferanten",
         Question::Prices,
@@ -240,6 +206,19 @@ const PLAUSIBILITY_SHAPES: &[(&str, &str, Language)] = &[
     ("is the bom ", " plausible", Language::English),
     ("check the bill of materials ", "", Language::English),
     ("check the bom ", "", Language::English),
+];
+
+/// What an article consists of, `SKU` or `SKU/REVISION` in the middle.
+const COMPONENT_SHAPES: &[(&str, &str, Language)] = &[
+    ("woraus besteht ", "", Language::German),
+    ("was enthält ", "", Language::German),
+    ("stückliste von ", "", Language::German),
+    ("stückliste für ", "", Language::German),
+    ("stückliste ", "", Language::German),
+    ("what is ", " made of", Language::English),
+    ("what does ", " consist of", Language::English),
+    ("bill of materials of ", "", Language::English),
+    ("bill of materials ", "", Language::English),
 ];
 
 /// `NM-PACKER` or `NM-PACKER/B`.
@@ -1319,6 +1298,20 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     {
         return Some(lookup);
     }
+    if let Some(lookup) = COMPONENT_SHAPES
+        .iter()
+        .find_map(|(prefix, suffix, language)| {
+            let (sku, revision) = revision_pin(text.strip_prefix(prefix)?.strip_suffix(suffix)?)?;
+            // "Stückliste anlegen" names no article; an article number has a digit.
+            let bare = matches!(*prefix, "stückliste " | "bill of materials ");
+            if bare && !sku.bytes().any(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            found(Question::Components { sku, revision }, *language)
+        })
+    {
+        return Some(lookup);
+    }
     if let Some(lookup) = ARRIVAL_SHAPES
         .iter()
         .find_map(|(prefix, suffix, language)| {
@@ -1480,16 +1473,17 @@ pub(in crate::workspace) async fn answer(
                     format!("Keine freigegebene Stückliste enthält {sku}."),
                 )
             } else {
+                let count = articles(&table).len();
+                let (contain, enthalten) = if count == 1 {
+                    ("article contains", "enthält")
+                } else {
+                    ("articles contain", "enthalten")
+                };
                 pick(
                     english,
+                    format!("{count} {contain} {sku}: {}.", list(&table, english)),
                     format!(
-                        "{} articles contain {sku}: {}.",
-                        table.rows.len(),
-                        list(&table, english)
-                    ),
-                    format!(
-                        "{} Artikel enthalten {sku}: {}.",
-                        table.rows.len(),
+                        "{count} Artikel {enthalten} {sku}: {}.",
                         list(&table, english)
                     ),
                 )
@@ -1497,28 +1491,31 @@ pub(in crate::workspace) async fn answer(
             (text, table)
         }
         Question::Plausibility { sku, revision } => {
-            let mut arguments = json!({"sku": sku});
-            if let Some(revision) = &revision {
-                arguments["revision"] = json!(revision);
-            }
-            let Some(table) = run.call("bom_plausibility", arguments).await? else {
+            let Some((refusal, table)) = run
+                .bill_of_materials("bom_plausibility", &sku, revision.as_deref(), english)
+                .await?
+            else {
                 return Ok(Err(Clarification::Unsupported));
             };
-            let subject = match &revision {
-                Some(revision) => format!("{sku}/{revision}"),
-                None => sku,
-            };
-            (plausibility_text(&table, &subject, english), table)
+            let subject = subject(&sku, revision.as_deref());
+            let text = refusal.unwrap_or_else(|| plausibility_text(&table, &subject, english));
+            (text, table)
         }
-        Question::Components(sku) => {
-            let Some(table) = run.call("bom_components", json!({"sku": sku})).await? else {
+        Question::Components { sku, revision } => {
+            let Some((refusal, table)) = run
+                .bill_of_materials("bom_components", &sku, revision.as_deref(), english)
+                .await?
+            else {
                 return Ok(Err(Clarification::Unsupported));
             };
-            let text = pick(
-                english,
-                format!("{sku} consists of {}.", list(&table, english)),
-                format!("{sku} besteht aus {}.", list(&table, english)),
-            );
+            let subject = subject(&sku, revision.as_deref());
+            let text = refusal.unwrap_or_else(|| {
+                pick(
+                    english,
+                    format!("{subject} consists of {}.", list(&table, english)),
+                    format!("{subject} besteht aus {}.", list(&table, english)),
+                )
+            });
             (text, table)
         }
         Question::Prices(sku) => {
@@ -2106,6 +2103,16 @@ fn text_of(row: &Map<String, Value>, key: &str) -> String {
     }
 }
 
+fn days_overdue(row: &Map<String, Value>, english: bool) -> String {
+    match row.get("days_overdue").and_then(Value::as_u64) {
+        Some(count) => {
+            let (en, de) = days(count);
+            pick(english, en, de)
+        }
+        None => "?".to_owned(),
+    }
+}
+
 /// The count and the most overdue orders.
 fn overdue_orders_text(table: &Table, english: bool) -> String {
     bounded_summary(
@@ -2121,12 +2128,13 @@ fn overdue_orders_text(table: &Table, english: bool) -> String {
                 (_, true) => "not shipped",
                 (_, false) => "nicht geliefert",
             };
-            let (date, days) = (text_of(row, "delivery_date"), text_of(row, "days_overdue"));
+            let date = text_of(row, "delivery_date");
+            let late = days_overdue(row, english);
             let details = pick(
                 english,
-                format!("due {date}, {days} days late, {shipping}"),
+                format!("due {date}, {late} late, {shipping}"),
                 format!(
-                    "Liefertermin {}, {days} Tage überfällig, {shipping}",
+                    "Liefertermin {}, {late} überfällig, {shipping}",
                     de_date(&date)
                 ),
             );
@@ -2255,13 +2263,13 @@ fn overdue_items_text(table: &Table, english: bool) -> String {
                 let due = text_of(row, "due_date");
                 let state = match (row.get("status").and_then(Value::as_str), english) {
                     (Some("overdue"), true) => {
-                        format!("due {due}, {} days overdue", text_of(row, "days_overdue"))
+                        format!("due {due}, {} overdue", days_overdue(row, english))
                     }
                     (Some("overdue"), false) => {
                         format!(
-                            "fällig am {}, {} Tage überfällig",
+                            "fällig am {}, {} überfällig",
                             de_date(&due),
-                            text_of(row, "days_overdue")
+                            days_overdue(row, english)
                         )
                     }
                     (_, true) => format!("due {due}"),
@@ -2420,6 +2428,57 @@ impl Run<'_> {
         let table = typed::run(self.owners, tool, &arguments, self.scope, self.bearer).await?;
         self.steps.push(step(self.steps.len() + 1, tool, &table));
         Ok(Some(table))
+    }
+
+    /// What a tool says about the released bill of materials of an article; a text and no rows
+    /// when there is none, or several apply and the question named no revision.
+    async fn bill_of_materials(
+        &mut self,
+        name: &str,
+        sku: &str,
+        revision: Option<&str>,
+        english: bool,
+    ) -> Result<Option<(Option<String>, Table)>, StatusCode> {
+        let Some(tool) = typed::find(self.offered, name) else {
+            return Ok(None);
+        };
+        let mut arguments = json!({"sku": sku});
+        if let Some(revision) = revision {
+            arguments["revision"] = json!(revision);
+        }
+        let found =
+            typed::find_and_run(self.owners, tool, &arguments, self.scope, self.bearer).await;
+        let subject = subject(sku, revision);
+        let (refusal, table) = match found {
+            Ok(Some(table)) => (None, Some(table)),
+            Ok(None) => (
+                Some(pick(
+                    english,
+                    format!("There is no released bill of materials for {subject}."),
+                    format!("Für {subject} gibt es keine freigegebene Stückliste."),
+                )),
+                None,
+            ),
+            Err(StatusCode::CONFLICT) => (
+                Some(pick(
+                    english,
+                    format!(
+                        "Several released revisions of {sku} apply. Name one in the question, for example {sku}/A."
+                    ),
+                    format!(
+                        "Von {sku} gelten mehrere freigegebene Revisionen. Nenne eine in der Frage, zum Beispiel {sku}/A."
+                    ),
+                )),
+                None,
+            ),
+            Err(status) => return Err(status),
+        };
+        let table = table.unwrap_or_else(|| {
+            let arguments = tool.spec.arguments(&arguments).unwrap_or_default();
+            Table::new(&tool.spec, arguments, Vec::new(), 0)
+        });
+        self.steps.push(step(self.steps.len() + 1, tool, &table));
+        Ok(Some((refusal, table)))
     }
 
     /// What is in stock, with the names Master Data has for it.
@@ -2632,11 +2691,30 @@ fn label(row: &Map<String, Value>) -> String {
     }
 }
 
-/// The first rows by label, and how many more there are.
+fn subject(sku: &str, revision: Option<&str>) -> String {
+    match revision {
+        Some(revision) => format!("{sku}/{revision}"),
+        None => sku.to_owned(),
+    }
+}
+
+/// The rows by label, an article with several revisions once.
+fn articles(table: &Table) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for item in table.rows.iter().map(label) {
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    items
+}
+
+/// The first articles, and how many more there are.
 fn list(table: &Table, english: bool) -> String {
     const SHOWN: usize = 10;
-    let mut items: Vec<String> = table.rows.iter().take(SHOWN).map(label).collect();
-    let more = table.rows.len().saturating_sub(SHOWN);
+    let mut items = articles(table);
+    let more = items.len().saturating_sub(SHOWN);
+    items.truncate(SHOWN);
     if more > 0 {
         items.push(pick(
             english,
@@ -2773,17 +2851,17 @@ fn prices(row: &Map<String, Value>, sees_purchase_prices: bool, english: bool) -
         ),
     };
     let number = row.get("supplier_article_number").and_then(Value::as_str);
-    let days = row.get("lead_time_days").and_then(Value::as_u64);
-    match (number, days) {
-        (Some(number), Some(days)) => text.push_str(&pick(
+    let lead_time = row.get("lead_time_days").and_then(Value::as_u64).map(days);
+    match (number, lead_time) {
+        (Some(number), Some((days, tage))) => text.push_str(&pick(
             english,
-            format!(" (supplier article number {number}, lead time {days} days)"),
-            format!(" (Lieferantenartikelnummer {number}, Lieferzeit {days} Tage)"),
+            format!(" (supplier article number {number}, lead time {days})"),
+            format!(" (Lieferantenartikelnummer {number}, Lieferzeit {tage})"),
         )),
-        (None, Some(days)) => text.push_str(&pick(
+        (None, Some((days, tage))) => text.push_str(&pick(
             english,
-            format!(" (lead time {days} days)"),
-            format!(" (Lieferzeit {days} Tage)"),
+            format!(" (lead time {days})"),
+            format!(" (Lieferzeit {tage})"),
         )),
         _ => {}
     }
@@ -2886,7 +2964,24 @@ mod tests {
         );
         assert_eq!(
             asked("What is NM-1000 made of?"),
-            Some((Question::Components("NM-1000".into()), English))
+            Some((
+                Question::Components {
+                    sku: "NM-1000".into(),
+                    revision: None
+                },
+                English
+            ))
+        );
+        assert_eq!(asked("Stückliste anlegen"), None);
+        assert_eq!(
+            asked("Stückliste nm-1000/b"),
+            Some((
+                Question::Components {
+                    sku: "NM-1000".into(),
+                    revision: Some("B".into())
+                },
+                German
+            ))
         );
         assert_eq!(
             asked("Which one is the cheapest"),

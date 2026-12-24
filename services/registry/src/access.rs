@@ -794,6 +794,30 @@ impl Access {
         Ok(())
     }
 
+    /// What people read on the sign-in page, for example the company's name. It belongs to the
+    /// installation, because nobody has chosen a company there yet.
+    async fn sign_in_text(&self) -> Result<Value, Refusal> {
+        let text = self.keycloak.sign_in_text().await;
+        Ok(json!({ "text": text.map_err(keycloak_failure)? }))
+    }
+
+    async fn set_sign_in_text(&self, scope: Scope, text: &str) -> Result<Value, Refusal> {
+        let text = model::sign_in_text(text).ok_or_else(|| {
+            problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid text",
+                "The text on the sign-in page has at most 200 characters.",
+            )
+        })?;
+        let _change = self.changes.lock().await;
+        self.keycloak
+            .set_sign_in_text(&text)
+            .await
+            .map_err(keycloak_failure)?;
+        audit("sign_in_text_changed", scope, scope.actor);
+        Ok(json!({ "text": text }))
+    }
+
     // --- API accesses for other systems -------------------------------------------------
 
     pub(crate) async fn api_accesses(&self, scope: Scope) -> Result<Vec<ApiAccessView>, Refusal> {
@@ -1155,6 +1179,12 @@ impl UserView {
             }),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInText {
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -1521,6 +1551,22 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
                 result(async {
                     let scope = authorized(&access, &headers)?;
                     Ok(Json(access.rotate_api_access(scope, &subject(&id)?.to_string()).await?).into_response())
+                }.await)
+            }),
+        )
+        .route(
+            "/v1/registry/sign-in-text",
+            get(|State(access): State<Shared>, headers: HeaderMap| async move {
+                result(async {
+                    authorized(&access, &headers)?;
+                    Ok(Json(access.sign_in_text().await?).into_response())
+                }.await)
+            })
+            .put(|State(access): State<Shared>, request: Request| async move {
+                result(async {
+                    let scope = authorized(&access, request.headers())?;
+                    let wanted = body::<SignInText>(request).await?;
+                    Ok(Json(access.set_sign_in_text(scope, &wanted.text).await?).into_response())
                 }.await)
             }),
         )

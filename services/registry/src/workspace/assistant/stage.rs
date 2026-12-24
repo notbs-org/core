@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn reasons_and_steps_read_in_german_with_their_numbers() {
-        let missing = json!({"key": "sales-order.reason.missing-parts", "params": {"parts": "1"}, "text": "1 parts are neither in stock nor ordered"});
+        let missing = json!({"key": "sales-order.reason.missing-parts", "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"});
         assert_eq!(
             reason(&missing).unwrap().1,
             "1 Teil ist weder am Lager noch bestellt"

@@ -64,7 +64,7 @@ fn board() -> Vec<Open> {
             "severity": severity,
             "severity_since": since,
             "reasons": [{"severity": severity, "key": "sales-order.reason.missing-parts",
-                         "params": {"parts": "1"}, "text": "1 parts are neither in stock nor ordered"}],
+                         "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"}],
             "file": "/v1/sales/orders/x/file"
         })
     };

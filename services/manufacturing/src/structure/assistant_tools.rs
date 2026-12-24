@@ -23,6 +23,14 @@ fn sku_param() -> Param {
     Param::new("sku", ParamType::Text, "The SKU of the article").required()
 }
 
+fn revision_param() -> Param {
+    Param::new(
+        "revision",
+        ParamType::Text,
+        "The revision, for example B; without it the released revision that applies today",
+    )
+}
+
 fn where_used_spec() -> Spec {
     Spec {
         name: "bom_where_used".into(),
@@ -61,6 +69,7 @@ fn components_spec() -> Spec {
         kind: "article".into(),
         parameters: vec![
             sku_param(),
+            revision_param(),
             Param::new(
                 "level",
                 ParamType::Choice,
@@ -89,14 +98,7 @@ fn plausibility_spec() -> Spec {
             .into(),
         permission: PLAN_READ.into(),
         kind: "article".into(),
-        parameters: vec![
-            sku_param(),
-            Param::new(
-                "revision",
-                ParamType::Text,
-                "The revision, for example B; without it the released revision that applies today",
-            ),
-        ],
+        parameters: vec![sku_param(), revision_param()],
         columns: vec![
             Column::new("severity", "Severity", ColumnType::Text),
             Column::new("finding", "Finding", ColumnType::Text),
@@ -175,9 +177,16 @@ async fn run(
     if !crate::bom::valid_sku(&sku) {
         return invalid("Invalid SKU");
     }
+    let revision = text("revision").map(|revision| revision.to_ascii_uppercase());
+    if revision
+        .as_deref()
+        .is_some_and(|revision| !crate::bom::valid_revision(revision))
+    {
+        return invalid("Invalid revision");
+    }
     let rows = if spec.name == "bom_plausibility" {
-        let revision = match text("revision") {
-            Some(revision) => revision.to_ascii_uppercase(),
+        let revision = match revision {
+            Some(revision) => revision,
             None => {
                 let Ok(scope) = super::require(&app, &headers, PLAN_READ) else {
                     return Api::from(StatusCode::FORBIDDEN).into_response();
@@ -189,9 +198,6 @@ async fn run(
                 }
             }
         };
-        if !crate::bom::valid_revision(&revision) {
-            return invalid("Invalid revision");
-        }
         match plausibility::check(State(app), Path((sku, revision)), headers, Bytes::new()).await {
             Ok(Json(report)) => findings(&value(&report)),
             Err(error) => return error.into_response(),
@@ -211,7 +217,9 @@ async fn run(
         } else {
             "tree"
         };
-        let Ok(uri) = format!("/?sku={sku}&view={view}").parse::<Uri>() else {
+        let today = super::today();
+        let pin = revision.map_or_else(String::new, |revision| format!("&revision={revision}"));
+        let Ok(uri) = format!("/?sku={sku}&view={view}&as_of={today}{pin}").parse::<Uri>() else {
             return invalid("Invalid SKU");
         };
         match explosion::explode_revision(State(app), headers, uri).await {

@@ -174,6 +174,14 @@ pub(crate) fn person_name(name: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
+/// The text on the sign-in page: up to 200 characters in lines; empty takes it away.
+pub(crate) fn sign_in_text(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let text = text.trim();
+    (text.chars().count() <= 200 && !text.chars().any(|c| c.is_control() && c != '\n'))
+        .then(|| text.to_owned())
+}
+
 /// A plausible e-mail address, lower-cased; Keycloak and the mailbox do the rest.
 pub(crate) fn email(email: &str) -> Option<String> {
     let email = email.trim().to_lowercase();
@@ -364,5 +372,12 @@ mod tests {
         assert_eq!(role_name(&"x".repeat(61)), None);
         assert_eq!(person_name("Max\n"), Some("Max".into()));
         assert_eq!(person_name("Ma\u{7}x"), None);
+        assert_eq!(
+            sign_in_text(" Musterwerk\r\nWerk Nord "),
+            Some("Musterwerk\nWerk Nord".into())
+        );
+        assert_eq!(sign_in_text(" "), Some(String::new()));
+        assert_eq!(sign_in_text(&"x".repeat(201)), None);
+        assert_eq!(sign_in_text("a\tb"), None);
     }
 }
