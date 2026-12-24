@@ -539,9 +539,14 @@ impl Recognized {
 }
 
 /// A business number as people say it: `SQ-00000012`, `SQ-12`, `12` or `#12`.
+/// `P0-12` is `PO-12` misread.
 pub(super) fn number(text: &str, prefix: &str) -> Option<String> {
     let text = text.trim().trim_start_matches('#').to_ascii_uppercase();
-    let digits = text.strip_prefix(prefix).unwrap_or(&text);
+    let misread = prefix.replace('O', "0");
+    let digits = text
+        .strip_prefix(prefix)
+        .or_else(|| text.strip_prefix(&misread))
+        .unwrap_or(&text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -2770,6 +2775,20 @@ mod tests {
             quantity,
             item: Item::Text(item.to_owned()),
         }
+    }
+
+    #[test]
+    fn a_zero_read_for_the_letter_still_names_the_record() {
+        let order = Some("PO-00000030".to_owned());
+        for text in ["PO-30", "P0-00000030", "p0-30"] {
+            assert_eq!(purchase_order_number(text), order, "{text}");
+        }
+        assert_eq!(
+            super::super::process::purchase_order_number("P0-00000030?"),
+            order
+        );
+        assert_eq!(number("S0-7", "SO-").as_deref(), Some("SO-00000007"));
+        assert_eq!(number("SO-7", "PO-"), None);
     }
 
     #[test]

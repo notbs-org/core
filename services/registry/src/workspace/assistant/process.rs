@@ -328,7 +328,8 @@ pub(super) fn bare(word: &str) -> &str {
 
 /// `PO-00000030`, as Procurement numbers purchase orders.
 pub(super) fn purchase_order_number(word: &str) -> Option<String> {
-    let number = bare(word).to_ascii_uppercase();
+    // A zero for the letter is a misread print.
+    let number = bare(word).to_ascii_uppercase().replace("P0-", "PO-");
     number
         .strip_prefix("PO-")
         .is_some_and(|digits| {
