@@ -228,6 +228,31 @@ fn same_supplier(seller: &str, supplier: &str) -> bool {
         && (seller.contains(&supplier) || supplier.contains(&seller))
 }
 
+/// The one purchase order number in a reference as suppliers write it: `PO-00000042`,
+/// `Your order PO 00000042 of Dec 1`. Two different numbers name no order.
+pub(crate) fn order_number(reference: &str) -> Option<String> {
+    let text = reference.to_ascii_uppercase();
+    let mut found = None;
+    for (at, code) in text.match_indices("PO") {
+        if text[..at].ends_with(char::is_alphanumeric) {
+            continue;
+        }
+        let digits: String = text[at + code.len()..]
+            .trim_start_matches([' ', '-'])
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if (8..=19).contains(&digits.len()) {
+            let number = format!("PO-{digits}");
+            if found.as_ref().is_some_and(|known| *known != number) {
+                return None;
+            }
+            found = Some(number);
+        }
+    }
+    found
+}
+
 /// The key that makes two invoices the same: the seller's VAT ID, else their name, and the
 /// invoice number, both without case, spaces or punctuation.
 pub(crate) fn duplicate_key(invoice: &Invoice) -> String {
@@ -809,6 +834,32 @@ mod tests {
             codes(&check),
             ["vat_total", "gross_total", "no_order_reference"]
         );
+    }
+
+    #[test]
+    fn the_order_number_is_read_from_the_suppliers_reference() {
+        for reference in [
+            "PO-00000042",
+            " po-00000042",
+            "PO 00000042",
+            "Ihre Bestellung PO-00000042 vom 01.12.2026",
+            "PO-00000042 / PO-00000042",
+        ] {
+            assert_eq!(
+                order_number(reference).as_deref(),
+                Some("PO-00000042"),
+                "{reference}"
+            );
+        }
+        for reference in [
+            "",
+            "4500012345",
+            "PO-42",
+            "DEPO-00000042",
+            "PO-00000042, PO-00000043",
+        ] {
+            assert_eq!(order_number(reference), None, "{reference}");
+        }
     }
 
     #[test]
