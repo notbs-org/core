@@ -213,8 +213,9 @@ fn embedded_xml(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
         let name = [b"UF".as_slice(), b"F".as_slice()]
             .iter()
             .find_map(|key| spec.get(key).ok())
-            .and_then(|name| name.as_str().ok())
-            .map(|name| String::from_utf8_lossy(name).to_ascii_lowercase())
+            // The name is often UTF-16.
+            .and_then(|name| lopdf::decode_text_string(name).ok())
+            .map(|name| name.to_ascii_lowercase())
             .unwrap_or_default();
         let Some(stream) = [b"UF".as_slice(), b"F".as_slice()]
             .iter()
@@ -979,10 +980,14 @@ pub(crate) mod tests {
             dictionary! {"Type" => "EmbeddedFile"},
             xml.clone().into_bytes(),
         ));
+        let utf16: Vec<u8> = "\u{feff}factur-x.xml"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
         let spec = pdf.add_object(dictionary! {
             "Type" => "Filespec",
             "F" => Object::string_literal("factur-x.xml"),
-            "UF" => Object::string_literal("factur-x.xml"),
+            "UF" => Object::string_literal(utf16),
             "EF" => dictionary! {"F" => file},
         });
         let catalog = pdf.add_object(dictionary! {"Type" => "Catalog", "AF" => vec![spec.into()]});
