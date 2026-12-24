@@ -18,7 +18,7 @@ use crate::{
     partners::Supplier,
     wire::canonical_id,
 };
-use einvoice::{DocumentKind, Invoice};
+use einvoice::{DocumentKind, Invoice, Line};
 use nabs_values::Decimal;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -283,12 +283,23 @@ impl Deviations {
     }
 }
 
+/// The line's own discount or charge as text after its price; empty without one.
+fn adjustment_text(line: &Line) -> String {
+    match line.adjustment.as_ref().and_then(cents) {
+        None | Some(0) => String::new(),
+        Some(cents) if cents < 0 => format!(" less {}", money_text(-cents)),
+        Some(cents) => format!(" plus {}", money_text(cents)),
+    }
+}
+
 /// The invoice's own arithmetic: lines, totals and VAT.
 fn check_arithmetic(invoice: &Invoice, out: &mut Deviations) {
     let totals = &invoice.totals;
     let mut line_sum = Some(0i128);
     for line in &invoice.lines {
-        let computed = line_cents(&line.quantity, &line.unit_price, &line.price_basis);
+        let computed = line_cents(&line.quantity, &line.unit_price, &line.price_basis)
+            .zip(cents(&line.adjustment.unwrap_or(Decimal::ZERO)))
+            .map(|(amount, adjustment)| amount + adjustment);
         let stated = cents(&line.net);
         line_sum = line_sum.zip(stated).map(|(sum, net)| sum + net);
         if !close(computed, stated) {
@@ -296,10 +307,11 @@ fn check_arithmetic(invoice: &Invoice, out: &mut Deviations) {
                 "line_amount",
                 Some(&line.id),
                 format!(
-                    "Line {}: {} × {} is {}, but the line says {}",
+                    "Line {}: {} × {}{} is {}, but the line says {}",
                     line.id,
                     line.quantity,
                     price_text(&line.unit_price, &line.price_basis),
+                    adjustment_text(line),
                     computed.map_or_else(|| "?".into(), money_text),
                     money_text(stated.unwrap_or_default()),
                 ),
@@ -580,25 +592,31 @@ pub(crate) fn check(
                 format!("{label}: invoiced in unit {}, ordered in pieces", line.unit),
             );
         }
-        if !same_price(
-            &line.unit_price,
-            &line.price_basis,
-            &price.amount,
-            &price.per.value,
-        ) {
+        let as_ordered = line_cents(&line.quantity, &price.amount, &price.per.value);
+        // A discount on the line is part of the price agreed with the supplier.
+        let same = if adjustment_text(line).is_empty() {
+            same_price(
+                &line.unit_price,
+                &line.price_basis,
+                &price.amount,
+                &price.per.value,
+            )
+        } else {
+            close(cents(&line.net), as_ordered)
+        };
+        if !same {
             out.add(
                 "price",
                 Some(&line.id),
                 format!(
-                    "Price for {label} {} instead of {} as ordered",
+                    "Price for {label} {}{} instead of {} as ordered",
                     price_text(&line.unit_price, &line.price_basis),
+                    adjustment_text(line),
                     price_text(&price.amount, &price.per.value)
                 ),
             );
         }
-        expected = expected
-            .zip(line_cents(&line.quantity, &price.amount, &price.per.value))
-            .map(|(sum, net)| sum + net);
+        expected = expected.zip(as_ordered).map(|(sum, net)| sum + net);
         let total = this_invoice.entry(ordered.line_id).or_insert(Decimal::ZERO);
         *total = total.checked_add(&line.quantity).unwrap_or(*total);
         lines.push(LineMatch {
@@ -805,6 +823,27 @@ mod tests {
         assert_eq!(
             check.deviations[2].message,
             "NM-SENSOR: 8 invoiced here, but only 6 received"
+        );
+    }
+
+    #[test]
+    fn a_discount_on_the_line_is_part_of_its_price() {
+        let mut invoice = invoice(&[("NM-SENSOR", "10", "8.50")]);
+        invoice.lines[0].unit_price = "10".parse().unwrap();
+        invoice.lines[0].adjustment = Some("-15".parse().unwrap());
+        let check = |price| {
+            check(
+                &invoice,
+                Some(&order(&[("NM-SENSOR", 10, 10, price)])),
+                &HashMap::new(),
+            )
+        };
+        assert_eq!(check("8.5").deviations, vec![]);
+        let dearer = check("8");
+        assert_eq!(codes(&dearer), ["price"]);
+        assert_eq!(
+            dearer.deviations[0].message,
+            "Price for NM-SENSOR 10.00 less 15.00 instead of 8.00 as ordered"
         );
     }
 
