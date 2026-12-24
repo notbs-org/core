@@ -6,7 +6,7 @@
 //! day asked and names what holds the order up: a late purchase order, or an assembly order
 //! waiting for its last part. Asking reserves and orders nothing.
 use super::{
-    actions::{Kind, Prepared, Shape, order_entry, quotation_number},
+    actions::{Kind, Prepared, Shape, order_entry, quotation_number, without_pieces},
     process::{Article, Language, Run, chosen, de_date, de_day, part, quantity, text},
     tools::{Outcome, Tool},
 };
@@ -94,28 +94,13 @@ pub(super) fn question<'a>(original: &'a str, lower: &str) -> Option<(Asked<'a>,
             return Some((Asked::Quotation(quotation_number(number)?), language));
         }
     }
-    let (count, mut item) = rest.split_once(char::is_whitespace)?;
+    let (count, item) = rest.split_once(char::is_whitespace)?;
     let count = count.strip_suffix(['x', 'X', '×']).unwrap_or(count);
     let quantity: u32 = count.parse().ok()?;
     if !(1..=MAX_QUANTITY).contains(&quantity) || quantity.to_string() != count {
         return None;
     }
-    for filler in [
-        "x ",
-        "× ",
-        "pcs ",
-        "pieces of ",
-        "pieces ",
-        "piece ",
-        "ea ",
-        "stück ",
-        "stk ",
-    ] {
-        let lower_item = item.to_lowercase();
-        if lower_item.starts_with(filler) && lower_item.len() == item.len() {
-            item = item[filler.len()..].trim_start();
-        }
-    }
+    let item = without_pieces(item.trim_start());
     (!item.is_empty()).then_some((Asked::Article(quantity, item), language))
 }
 
