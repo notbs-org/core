@@ -364,6 +364,10 @@ pub(crate) async fn list(
         let matches = search::lanes(term.trim())
             .into_iter()
             .map(|lane| doc! {search::KEY_FIELD: lane})
+            .chain(
+                search::scanned(term.trim())
+                    .map(|(field, pattern)| doc! {field: {"$regex": pattern, "$options": "i"}}),
+            )
             .collect::<Vec<_>>();
         filter.insert("$and", vec![doc! {"$or": matches}]);
     }

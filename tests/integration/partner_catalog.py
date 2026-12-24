@@ -165,6 +165,8 @@ def verify_catalog():
     for query, wanted in ((address, [edited["id"]]), (address[1:], []), (address[:-1], [])):
         found = call("/v1/partners:search", body={"query": query, "role": "supplier"})
         assert [match["id"] for match in found["matches"]] == wanted, (query, found)
+        # No role searches customers and suppliers alike.
+        assert call("/v1/partners:search", body={"query": query}) == found
 
     old_name_page = call(old_name)
     compose = [os.environ["COMPOSE_BIN"]] if "COMPOSE_BIN" in os.environ else ["docker", "compose"]
