@@ -13,7 +13,7 @@ use nabs_values::{Quantity, UnitPrice};
 use serde::Deserialize;
 use serde_json::json;
 use std::{collections::HashMap, env, io, sync::Arc};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use uuid::Uuid;
 
 const INVENTORY_SETTING: &str = "NABS_PROCUREMENT_INVENTORY_AUTHORITY";
@@ -631,10 +631,11 @@ struct ArticleSummary {
 }
 
 /// The SKUs of the articles that have a minimum stock, in SKU order, and whether that is all
-/// of them.
+/// of them. It stops early at `until`.
 pub(crate) async fn stocked_articles(
     bearer: &HeaderValue,
     scope: Scope,
+    until: Instant,
 ) -> Result<(Vec<String>, bool), StatusCode> {
     let mut skus = Vec::new();
     let mut after: Option<String> = None;
@@ -659,7 +660,9 @@ pub(crate) async fn stocked_articles(
         }
         skus.extend(page.items.into_iter().map(|item| item.sku));
         match page.next_after {
-            Some(next) if skus.len() < MAX_STOCKED_ARTICLES => after = Some(next),
+            Some(next) if skus.len() < MAX_STOCKED_ARTICLES && Instant::now() < until => {
+                after = Some(next)
+            }
             Some(_) => {
                 skus.truncate(MAX_STOCKED_ARTICLES);
                 return Ok((skus, false));

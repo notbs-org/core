@@ -425,7 +425,23 @@ pub(super) fn when_delivered(lower: &str) -> bool {
         "arrive",
         "shipped",
     ];
+    // A purchase order, an assembly order or an invoice has a date of its own.
+    const OTHER: &[&str] = &[
+        "purchase",
+        "assembly",
+        "bestellung",
+        "montageauftrag",
+        "fertigungsauftrag",
+        "rechnung",
+        "invoice",
+    ];
     WHEN.iter().any(|when| lower.starts_with(when))
+        && !lower.split_whitespace().map(bare).any(|word| {
+            OTHER.contains(&word)
+                || ["po-", "ao-", "inv-", "sq-"]
+                    .iter()
+                    .any(|code| word.starts_with(code))
+        })
         && lower
             .split_whitespace()
             .any(|word| DELIVERY.contains(&bare(word)))
@@ -640,7 +656,8 @@ fn stock_of_sku(lower: &str) -> Option<(String, Language)> {
             .find_map(|(prefix, language)| Some((lower.strip_prefix(prefix)?, *language)))?,
     };
     let word = bare(what);
-    if word.contains(' ') {
+    // "M8" is a size many articles have in their name, not a number.
+    if word.contains(' ') || word.chars().count() < 5 {
         return None;
     }
     Some((one_sku(&[word])?.1, language))
@@ -2160,6 +2177,18 @@ mod tests {
             );
             assert_eq!(found.language, language, "{text}");
         }
+        // Another record named beside the order is what is asked about.
+        for text in [
+            "Wann kommt PO-28 für Auftrag 28?",
+            "Wann kommt die Bestellung für Auftrag 28?",
+            "When will the invoice for order 28 arrive?",
+        ] {
+            assert_ne!(
+                question(text),
+                Some(Question::OrderStatusAndDate("SO-00000028".into())),
+                "{text}"
+            );
+        }
         // What was shipped stays a question to the delivery notes.
         for text in [
             "Was SO-00000028 delivered?",
@@ -2293,7 +2322,12 @@ mod tests {
                 "{text}"
             );
         }
-        for text in ["Wo liegen Motoren?", "Where is SO-00000042?", "Bestand"] {
+        for text in [
+            "Wo liegen Motoren?",
+            "Wo liegt M8?",
+            "Where is SO-00000042?",
+            "Bestand",
+        ] {
             assert_eq!(question(text), None, "{text}");
         }
     }

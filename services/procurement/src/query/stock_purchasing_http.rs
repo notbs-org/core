@@ -140,17 +140,21 @@ async fn current_reorder(
     scope: Scope,
     deadline: Instant,
 ) -> Result<(ReorderView, HashMap<String, OnOrder>), StatusCode> {
-    let (skus, all) = owners::stocked_articles(bearer, scope).await?;
+    // A slow installation proposes what it could check in time and says that there is more.
+    let started = Instant::now();
+    let time = deadline.saturating_duration_since(started);
+    let (skus, all) = owners::stocked_articles(bearer, scope, started + time / 4).await?;
     before(deadline)?;
     let broken = |_: Inconsistent| StatusCode::SERVICE_UNAVAILABLE;
     let (mut facts, mut on_order) = (HashMap::new(), HashMap::new());
     let (mut levels, mut below) = (Vec::new(), Vec::new());
-    let mut complete = all;
+    let (mut complete, mut checked) = (all, false);
     for batch in skus.chunks(REORDER_BATCH) {
-        if below.len() == REORDER_BATCH {
+        if below.len() == REORDER_BATCH || checked && Instant::now() >= started + time / 2 {
             complete = false;
             break;
         }
+        checked = true;
         let read = check_stock(api, bearer, scope, deadline, batch).await?;
         for level in read.levels {
             if level.reorder().map_err(broken)?.is_none() {
