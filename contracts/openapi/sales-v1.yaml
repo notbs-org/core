@@ -361,7 +361,7 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such invoice}
-        '409': {description: 'Payment exceeds balance, invoice cancelled, command ID reused or balance changed concurrently'}
+        '409': {description: 'Problem: sales-payment-repeated (the invoice already has a payment with this amount, date and reference; send second_payment to record another one) or sales-payment-exceeds-balance (also for a cancelled invoice, a reused command ID or a balance that changed concurrently)'}
         '413': {description: Command body over 16 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: Invalid reference or amount or payment date in the future}
@@ -2059,6 +2059,7 @@ components:
             amount: { not: { const: '0.00' } }
         payment_date: { type: string, format: date, description: No later than today in UTC. }
         reference: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
+        second_payment: { type: boolean, default: false, description: 'Confirms that a second payment with the same amount, date and reference came in.' }
     Payment:
       type: object
       required: [payment, recorded_by, recorded_at, remaining]

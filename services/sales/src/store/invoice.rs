@@ -48,9 +48,11 @@ pub(crate) struct SavedPayment {
 }
 
 pub(crate) enum PaymentResult {
-    Saved(Payment),
+    Saved(Box<Payment>),
     Missing,
     Conflict,
+    /// The invoice already has this payment, recorded with another command.
+    Repeated,
 }
 
 pub(crate) enum CancelResult {
@@ -114,7 +116,9 @@ impl SavedInvoice {
         self.payments
             .into_iter()
             .find(|p| p.entry.recorded_by == scope.actor && p.entry.payment == *input)
-            .map_or(PaymentResult::Conflict, |p| PaymentResult::Saved(p.entry))
+            .map_or(PaymentResult::Conflict, |p| {
+                PaymentResult::Saved(Box::new(p.entry))
+            })
     }
 
     pub fn replay(self, scope: Scope, order: Uuid, input: &Issue) -> ResultOfIssue {
@@ -568,6 +572,9 @@ impl Store {
         {
             return Ok(saved.replay_payment(scope, &input));
         }
+        if (saved.payments.iter()).any(|p| input.repeats(&p.entry.payment)) {
+            return Ok(PaymentResult::Repeated);
+        }
         let now = OffsetDateTime::now_utc();
         let Some(remaining) = input.apply(saved.item(now.date()).remaining) else {
             return Ok(PaymentResult::Conflict);
@@ -593,7 +600,9 @@ impl Store {
         guard.insert("cancellation", doc! {"$exists":false});
         let update = doc! {"$push":{"payments":mongodb::bson::to_document(&payment).map_err(Error::custom)?}};
         match self.invoices().update_one(guard, update).await {
-            Ok(result) if result.modified_count == 1 => Ok(PaymentResult::Saved(payment.entry)),
+            Ok(result) if result.modified_count == 1 => {
+                Ok(PaymentResult::Saved(Box::new(payment.entry)))
+            }
             Err(error) if !duplicate_key(&error) => Err(error),
             _ => Ok(self
                 .invoice(scope, id)

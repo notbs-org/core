@@ -290,7 +290,7 @@ async fn record(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     body: Result<Json<RecordPayment>, JsonRejection>,
-) -> Result<Json<Payment>, StatusCode> {
+) -> Result<Json<Payment>, Refusal> {
     let NamedScope {
         scope: caller,
         actor_name,
@@ -298,7 +298,7 @@ async fn record(
     scope(&app.auth, &headers, VIEW)?;
     let Json(input) = body.map_err(command_rejection)?;
     if !input.valid(OffsetDateTime::now_utc().date()) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     match app
         .orders
@@ -306,9 +306,10 @@ async fn record(
         .await
         .map_err(storage)?
     {
-        PaymentResult::Saved(payment) => Ok(Json(payment)),
-        PaymentResult::Conflict => Err(StatusCode::CONFLICT),
-        PaymentResult::Missing => Err(StatusCode::NOT_FOUND),
+        PaymentResult::Saved(payment) => Ok(Json(*payment)),
+        PaymentResult::Repeated => Err(Refusal::payment_repeated()),
+        PaymentResult::Conflict => Err(StatusCode::CONFLICT.into()),
+        PaymentResult::Missing => Err(StatusCode::NOT_FOUND.into()),
     }
 }
 

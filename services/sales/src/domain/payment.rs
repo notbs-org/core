@@ -15,6 +15,9 @@ pub(crate) struct RecordPayment {
     pub amount: Money,
     pub payment_date: String,
     pub reference: String,
+    /// The person confirmed that a second, equal payment came in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub second_payment: bool,
 }
 
 impl RecordPayment {
@@ -26,6 +29,14 @@ impl RecordPayment {
             && (1..=140).contains(&self.reference.chars().count())
             && self.reference.trim() == self.reference
             && !self.reference.chars().any(char::is_control)
+    }
+
+    /// Two people booking one bank transfer enter the same amount, date and reference.
+    pub fn repeats(&self, recorded: &Self) -> bool {
+        !self.second_payment
+            && self.amount == recorded.amount
+            && self.payment_date == recorded.payment_date
+            && self.reference.eq_ignore_ascii_case(&recorded.reference)
     }
 
     pub fn apply(&self, balance: Money) -> Option<Money> {
@@ -117,6 +128,11 @@ fn overdue_only_after_due_date_until_settled() {
     assert!(input.valid(due));
     assert_eq!(invoice.item(invoice.total, due).status, Status::Open);
     let left = input.apply(invoice.total).unwrap();
+    let mut second = input.clone();
+    second.command_id = Uuid::new_v4();
+    assert!(second.repeats(&input));
+    second.second_payment = true;
+    assert!(!second.repeats(&input));
     assert_eq!(invoice.item(left, due).status, Status::PartlyPaid);
     assert_eq!(invoice.item(left, later).status, Status::Overdue);
     assert!(input.apply(left).is_none());
