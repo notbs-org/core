@@ -9,7 +9,7 @@ use super::{
 };
 use crate::partners::Supplier;
 use nabs_letter::{
-    BOLD, Document, LEFT, Language, Letter, Letterhead, REGULAR, RIGHT, Recipient, fit,
+    BOLD, Document, LEFT, Language, Letter, Letterhead, REGULAR, RIGHT, Recipient, width, win_ansi,
 };
 use nabs_values::{Money, Quantity, UnitPrice};
 
@@ -18,6 +18,8 @@ const POSITION: f32 = LEFT;
 const ARTICLE: f32 = 96.0;
 const QUANTITY: f32 = 380.0;
 const UNIT_PRICE: f32 = 460.0;
+/// The distance between the lines of a wrapped text.
+const LEADING: f32 = 11.0;
 
 fn money(language: Language, value: &Money) -> String {
     format!("{} {}", language.amount(&value.amount()), value.currency())
@@ -140,6 +142,31 @@ fn delivery_date(order: &PurchaseOrder) -> &str {
         })
 }
 
+/// Text in the table font, wrapped at spaces into lines no wider than `max` points; a word wider
+/// than a whole line is broken where it reaches the edge, so nothing is cut.
+fn wrap(text: &str, max: f32) -> Vec<Vec<u8>> {
+    let wide = |line: &[u8]| width(line, REGULAR, 9.0) > max;
+    let (mut lines, mut line) = (Vec::new(), Vec::new());
+    for word in win_ansi(text).split(|&byte| byte == b' ') {
+        if !line.is_empty() {
+            if wide(&[&line, word].join(&b' ')) {
+                lines.push(std::mem::take(&mut line));
+            } else {
+                line.push(b' ');
+            }
+        }
+        for &byte in word {
+            line.push(byte);
+            if line.len() > 1 && wide(&line) {
+                line.pop();
+                lines.push(std::mem::replace(&mut line, vec![byte]));
+            }
+        }
+    }
+    lines.push(line);
+    lines
+}
+
 fn table_head(pages: &mut Document, language: Language) {
     let say = |english, german| language.say(english, german);
     let y = pages.y;
@@ -210,21 +237,24 @@ fn row(pages: &mut Document, language: Language, position: usize, line: &PrintLi
         ));
     }
     let references = &references;
-    let height = ROW + 10.0 * references.len().saturating_sub(1) as f32;
+    let name = wrap(&line.name, QUANTITY - ARTICLE - 60.0);
+    let grown = LEADING * (name.len() - 1) as f32;
+    let height = ROW + grown + 10.0 * references.len().saturating_sub(1) as f32;
     if pages.reserve(height) {
         table_head(pages, language);
     }
     let y = pages.y;
     pages.left(REGULAR, 9.0, POSITION, y, &position.to_string());
-    let name = fit(&line.name, REGULAR, 9.0, QUANTITY - ARTICLE - 60.0);
-    pages.text(REGULAR, 9.0, ARTICLE, y, &name);
+    for (index, bytes) in name.iter().enumerate() {
+        pages.text(REGULAR, 9.0, ARTICLE, y - LEADING * index as f32, bytes);
+    }
     pages.grey(true);
     for (index, reference) in references.iter().enumerate() {
         pages.left(
             REGULAR,
             7.5,
             ARTICLE,
-            y - 10.0 * (index + 1) as f32,
+            y - grown - 10.0 * (index + 1) as f32,
             reference,
         );
     }
@@ -299,8 +329,7 @@ fn closing(pages: &mut Document, order: &Printable, letterhead: Option<&Letterhe
         )
         .to_owned(),
     );
-    for text in &texts {
-        let bytes = fit(text, REGULAR, 9.0, RIGHT - LEFT);
+    for bytes in texts.iter().flat_map(|text| wrap(text, RIGHT - LEFT)) {
         pages.text(REGULAR, 9.0, LEFT, y, &bytes);
         y -= 13.0;
     }
@@ -394,6 +423,18 @@ mod tests {
             assert_eq!(quantity(Language::German, text), german);
             assert_eq!(quantity(Language::English, text), text);
         }
+    }
+
+    #[test]
+    fn a_long_text_continues_on_the_next_line() {
+        let text = "Three-phase servo motor with holding brake and absolute encoder, flange 100 mm";
+        let lines = wrap(text, 200.0);
+        assert!(lines.len() > 1);
+        assert_eq!(lines.join(&b' '), text.as_bytes());
+        assert!(lines.iter().all(|line| width(line, REGULAR, 9.0) <= 200.0));
+        let word = "W".repeat(60);
+        assert_eq!(wrap(&word, 200.0).concat(), word.as_bytes());
+        assert_eq!(wrap("Plate", 200.0), [b"Plate"]);
     }
 
     #[test]
