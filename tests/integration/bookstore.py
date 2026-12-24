@@ -324,7 +324,9 @@ def main():
     expect(book_sku, 3, 2, 1, {"VR-ROMANE": 3})
     expect(pen_sku, 5, 1, 4, {"VR-KASSE": 5})
     # Only one copy is free: the book is below its minimum of three again, the pen too.
-    assert reorder_rows({book_sku, pen_sku})[0] == {book_sku: 2, pen_sku: 1}
+    # Procurement hears of the received pieces by message; until then it still counts them as on order.
+    eventually(lambda: reorder_rows({book_sku, pen_sku})[0] == {book_sku: 2, pen_sku: 1},
+               "the reorder proposal after the reservation")
 
     # 6. Hand over at the counter: from the shelf the copies lie on. The back room holds none.
     ship = f"/v1/inventory/sales-orders/{order_id}/shipments"
