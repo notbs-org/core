@@ -1131,6 +1131,9 @@ struct CompleteBody {
     quantity: WireQuantity,
     #[serde(default)]
     serial_numbers: Vec<String>,
+    /// Finished although components are missing; they are fitted later.
+    #[serde(default)]
+    parts_later: bool,
 }
 
 #[derive(Deserialize)]
@@ -1212,6 +1215,7 @@ async fn complete(
                 "command_id": command_id,
                 "quantity": Pieces(quantity),
                 "serial_numbers": serial_numbers,
+                "parts_later": body.parts_later,
             })),
         )
         .await?;

@@ -1045,8 +1045,10 @@ paths:
       description: >
         Requires inventory.reservation.read and manufacturing.assembly-order.complete. In one transaction: books the
         components for the finished pieces out, books the finished article in and reserves it for the Sales order line,
-        ready to ship. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
+        ready to ship; pieces of a line removed from its order go to stock. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
         next free {SKU}-NNNNNN numbers. Too few reserved components is 409 with what is missing; nothing is booked then.
+        With parts_later the pieces are finished anyway: what is reserved is booked out, the rest stays needed as late
+        and is booked by fitLateParts once it is there.
         The same command_id, quantity, serial numbers and actor replays with 200.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
@@ -1066,6 +1068,23 @@ paths:
         '413': { description: Body too large }
         '415': { description: Expected application/json }
         '422': { description: Invalid quantity or serial numbers }
+        '503': { description: Inventory storage unavailable }
+  /v1/inventory/assembly-orders/{assembly_order_id}/late-parts:
+    post:
+      operationId: fitLateParts
+      description: >
+        Requires inventory.reservation.read and manufacturing.assembly-order.complete. Books out the reserved parts of
+        pieces that were finished without them (late). Without a body; a repeated call books nothing twice.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: assembly_order_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      responses:
+        '200': { description: The assembly order's stock after the booking, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '400': { description: Invalid scope or reference }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '404': { description: No such assembly order in the authorized scope }
         '503': { description: Inventory storage unavailable }
   /v1/inventory/sales-orders/{order_id}/stock-coverage:
     get:
@@ -2260,6 +2279,7 @@ components:
         command_id: { $ref: '#/components/schemas/CanonicalId' }
         quantity: { $ref: '#/components/schemas/AssemblyQuantity' }
         serial_numbers: { type: array, maxItems: 1000, items: { type: string, minLength: 1, maxLength: 64 } }
+        parts_later: { type: boolean, default: false, description: Finish although components are missing; they are fitted later. }
     AssemblyStock:
       type: object
       additionalProperties: false
@@ -2281,7 +2301,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [line_id, sku, product_revision, per_unit, needed, reserved, outstanding, consumed]
+            required: [line_id, sku, product_revision, per_unit, needed, reserved, outstanding, consumed, late]
             properties:
               line_id: { $ref: '#/components/schemas/CanonicalId', description: The component's line in the order's stock coverage. }
               sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
@@ -2291,6 +2311,7 @@ components:
               reserved: { $ref: '#/components/schemas/AssemblyPieces' }
               outstanding: { $ref: '#/components/schemas/AssemblyPieces', description: Not in stock yet; purchasing brings it. }
               consumed: { $ref: '#/components/schemas/AssemblyPieces' }
+              late: { $ref: '#/components/schemas/AssemblyPieces', description: Of needed, for pieces finished without the part. }
         completions:
           type: array
           items:

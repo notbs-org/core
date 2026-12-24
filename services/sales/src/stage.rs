@@ -88,6 +88,9 @@ pub(crate) fn router() -> Router<Sales> {
 pub(crate) struct Supply {
     /// Parts whose need is reserved in full, of all parts; `None` without availability.
     parts: Option<(u32, u32)>,
+    /// Everything the order's own lines still need is reserved: only parts to be fitted later
+    /// may be missing.
+    shippable: bool,
     /// Parts nobody reserved or ordered.
     missing: u32,
     /// Those parts: SKU and missing pieces, in the order of the Sales lines.
@@ -490,10 +493,10 @@ fn stage_of(
         ShipmentStatus::PartlyShipped | ShipmentStatus::NotShipped => {
             // Services need no parts: they only wait to be done.
             let goods = shipped.as_ref().is_some_and(goods_open);
-            card.stage = match supply.and_then(|supply| supply.parts) {
-                _ if !goods => SHIPMENT,
-                Some((ready, total)) if ready == total => SHIPMENT,
-                _ => PROCUREMENT_STAGE,
+            card.stage = if !goods || supply.is_some_and(|supply| supply.shippable) {
+                SHIPMENT
+            } else {
+                PROCUREMENT_STAGE
             }
             .to_owned();
         }
@@ -527,13 +530,18 @@ fn stage_of(
         }
         if supply.missing > 0 {
             let missing = supply.missing.to_string();
+            let health = if supply.shippable {
+                Health::AtRisk
+            } else {
+                Health::Blocked
+            };
             card.reason(reason(
-                Health::Blocked,
+                health,
                 "sales-order.reason.missing-parts",
                 format!("{missing} parts are neither in stock nor ordered"),
                 &[("parts", &missing)],
             ));
-            starts.push((Health::Blocked, confirmed.clone()));
+            starts.push((health, confirmed.clone()));
         }
         // A late part of an assembly: one reason naming the assembly order and the part.
         let mut held = Vec::new();
@@ -912,6 +920,7 @@ async fn supply(
         Vec::new()
     };
     let mut parts = (0, 0);
+    let mut shippable = true;
     let mut missing = 0;
     let mut missing_parts = Vec::new();
     for part in &availability.parts {
@@ -923,6 +932,8 @@ async fn supply(
         parts.1 += 1;
         if reserved >= needed {
             parts.0 += 1;
+        } else if lines.contains(&part.sku) {
+            shippable = false;
         }
         if short > 0 {
             missing += 1;
@@ -955,6 +966,7 @@ async fn supply(
         .collect();
     Some(Supply {
         parts: Some(parts),
+        shippable,
         missing,
         missing_parts,
         first_missing,
@@ -1367,6 +1379,7 @@ mod tests {
         let order = confirmed("2027-01-05");
         let supply = Supply {
             parts: Some((8, 12)),
+            shippable: false,
             missing: 1,
             missing_parts: vec![("BRG-6204".into(), 4)],
             first_missing: Source::Buy,
@@ -1392,6 +1405,7 @@ mod tests {
 
         let on_time = Supply {
             parts: Some((12, 12)),
+            shippable: true,
             missing: 0,
             missing_parts: Vec::new(),
             first_missing: Source::Buy,
@@ -1422,6 +1436,7 @@ mod tests {
         let order = confirmed("2027-01-05");
         let mut supply = Supply {
             parts: Some((8, 12)),
+            shippable: false,
             missing: 1,
             missing_parts: vec![("BRG-6204".into(), 4)],
             first_missing: Source::Buy,
@@ -1481,6 +1496,7 @@ mod tests {
         assert_eq!(next(&draft).0, "sales-order.next.confirm");
         let ready = Supply {
             parts: Some((2, 2)),
+            shippable: true,
             ..Supply::default()
         };
         let card = derive(&confirmed("2027-01-05"), &[], Some(&ready), today()).unwrap();
@@ -1519,11 +1535,26 @@ mod tests {
 
         let ready = Supply {
             parts: Some((1, 1)),
+            shippable: true,
             ..Supply::default()
         };
         let card = derive(&order, &[], Some(&ready), today()).unwrap();
         assert_eq!((card.stage.as_str(), card.severity), (SHIPMENT, Health::Ok));
         assert_eq!(next(&card).0, "sales-order.next.ship");
+        // A machine finished before its last part ships; the part is still to be ordered.
+        let late_part = Supply {
+            parts: Some((1, 2)),
+            shippable: true,
+            missing: 1,
+            missing_parts: vec![("SPR-2005".into(), 1)],
+            ..Supply::default()
+        };
+        let card = derive(&order, &[], Some(&late_part), today()).unwrap();
+        assert_eq!(
+            (card.stage.as_str(), card.severity),
+            (SHIPMENT, Health::AtRisk)
+        );
+        assert_eq!(next(&card).0, "sales-order.next.order-part");
         // Nobody claims that the parts are there when that cannot be read.
         let unknown = derive(&order, &[], None, today()).unwrap();
         assert_eq!(

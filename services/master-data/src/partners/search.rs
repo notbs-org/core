@@ -31,7 +31,7 @@ const MAX_RESULTS: u8 = 20;
 #[serde(deny_unknown_fields)]
 struct Request {
     query: String,
-    role: Role,
+    role: Option<Role>,
     #[serde(default = "default_limit")]
     limit: u8,
 }
@@ -148,7 +148,7 @@ pub(super) async fn prepare(database: &Database) -> mongodb::error::Result<()> {
 }
 
 /// The field and pattern of a query that no key covers: the end of a code or a mail address.
-fn scanned(query: &str) -> Option<(&'static str, String)> {
+pub(super) fn scanned(query: &str) -> Option<(&'static str, String)> {
     if (2..=31).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_digit()) {
         return Some(("code", format!("-{query}$")));
     }
@@ -174,9 +174,11 @@ async fn lookup(
     let mut filter = doc! {
         "tenant_id": scope.tenant.to_string(),
         "organization_id": scope.organization.to_string(),
-        "roles": request.role.as_str(),
         "merged_into": { "$exists": false },
     };
+    if let Some(role) = request.role {
+        filter.insert("roles", role.as_str());
+    }
     let limit = usize::from(request.limit);
     let mut matches = Vec::with_capacity(limit);
     let mut seen = BTreeSet::new();

@@ -19,6 +19,7 @@ def main():
         'warehouse::one_stock_tests::a_popular_article_serves_the_earliest_delivery_date_first',
         'warehouse::one_stock_tests::a_large_shop_sees_every_article_on_its_shelves',
         'assembly::tests::mongo_automatic_serial_numbers_skip_the_ones_in_use',
+        'assembly::tests::mongo_a_machine_is_finished_without_its_line_and_before_its_last_part',
         'warehouse::store::tests::a_company_has_its_first_warehouse_without_creating_one',
         'order_receipt::version_tests::stock_from_before_versions_is_received_allocated_and_shipped_as_the_first_release',
     )

@@ -2423,8 +2423,8 @@ paths:
       operationId: searchPartners
       description: >
         Read-only search across the verified tenant and organization. Requires
-        `master-data.partner.read`; the requested customer or supplier role filters
-        stored partner records, including records with both roles.
+        `master-data.partner.read`; a requested customer or supplier role filters
+        stored partner records, including records with both roles; without one both are searched.
         Case-insensitive whole business code matches rank first, followed by normalized
         whole name, code prefix, and name token/prefix matches. Name matching uses Unicode
         lowercase, ß as ss and NFC; name tokens are alphanumeric runs. All query tokens
@@ -2443,7 +2443,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [query, role]
+              required: [query]
               properties:
                 query:
                   type: string
@@ -2454,7 +2454,7 @@ paths:
                 limit: { type: integer, minimum: 1, maximum: 20, default: 10 }
       responses:
         '200':
-          description: Ranked scoped partner summaries. Empty matches with truncated false mean no match in the selected role and scope.
+          description: Ranked scoped partner summaries. Empty matches with truncated false mean no match in the scope and any selected role.
           content:
             application/json:
               schema:

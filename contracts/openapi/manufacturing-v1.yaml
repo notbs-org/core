@@ -869,7 +869,8 @@ paths:
         Inventory books the components out, books the finished article in and reserves it for the Sales order line,
         ready to ship. A serial-numbered article gets one serial number per piece: the given ones, otherwise the next
         numbers Inventory proposes. Not enough reserved components is 409 inventory_refused with missing, each
-        component SKU with the pieces still to reserve; more than is open is 409 with pieces_left. The same command_id, quantity, serial numbers and actor replays with 200 and books
+        component SKU with the pieces still to reserve; with parts_later the pieces are finished anyway and the missing
+        parts are fitted later (Inventory's fitLateParts). More than is open is 409 with pieces_left. The same command_id, quantity, serial numbers and actor replays with 200 and books
         nothing twice.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -1277,6 +1278,7 @@ components:
           type: array
           maxItems: 1000
           items: { type: string, minLength: 1, maxLength: 64 }
+        parts_later: { type: boolean, default: false, description: Finish although components are missing; they are fitted later. }
     AssemblyOrder:
       type: object
       additionalProperties: false
