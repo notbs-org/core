@@ -12,6 +12,7 @@ import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -443,6 +444,11 @@ def verify_working_time(port, writes):
     proposal_call(port, "GET", f"{TIME}?person=all", (403,))
     others = proposal_call(port, "GET", f"{TIME}?person=all", (200,), subject="synthetic-reader")
     assert [item["person"]["id"] for item in others["items"]] == [identity.ACTOR] * 2, others
+    # A record can be named by its number, too.
+    by_number = {"id": str(uuid.uuid4()), "minutes": 30, "subject": {"kind": "sales_order", "number": "SO-00000042"}}
+    left = proposal_call(port, "POST", TIME, (201,), body=by_number)
+    assert left["entry"]["subject"]["id"] == ORDER_ID, left
+    proposal_call(port, "POST", f"{TIME}/{by_number['id']}/correct", (200,), body={"minutes": 0})
     # Only one's own entries can be corrected; 0 minutes remove one.
     entry = f"{TIME}/{others['items'][0]['id']}/correct"
     proposal_call(port, "POST", entry, (404,), body={"minutes": 5}, subject="synthetic-reader")

@@ -77,13 +77,15 @@ pub(super) struct Subject {
     pub(super) order: Option<Record>,
 }
 
-/// What a person names: a record by its ID, or anything else in their own words.
+/// What a person names: a record by its ID or number, or anything else in their own words.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Named {
     kind: SubjectKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
 }
@@ -448,10 +450,13 @@ fn worked_on(day: Option<String>, now: OffsetDateTime) -> Reply<String> {
 /// The record as its owner names it, read with the person's own rights.
 pub(super) async fn resolve(
     owners: &Owners,
-    named: Named,
+    mut named: Named,
     scope: Scope,
     bearer: &HeaderValue,
 ) -> Result<Option<Subject>, StatusCode> {
+    if let (None, Some(number)) = (named.id, &named.number) {
+        named.id = numbered(owners, named.kind, number, scope, bearer).await?;
+    }
     let (owner, path) = match (named.kind, named.id) {
         (SubjectKind::SalesOrder, Some(id)) => (Owner::Sales, format!("/v1/sales/orders/{id}")),
         (SubjectKind::AssemblyOrder, Some(id)) => (
@@ -468,6 +473,52 @@ pub(super) async fn resolve(
         return Ok(None);
     };
     Ok(recorded(named.kind, &found))
+}
+
+/// The ID behind a record's number; its owner decides whether the person may see it.
+async fn numbered(
+    owners: &Owners,
+    kind: SubjectKind,
+    number: &str,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> Result<Option<Uuid>, StatusCode> {
+    if number.is_empty()
+        || !number
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Ok(None);
+    }
+    let (owner, path, key) = match kind {
+        SubjectKind::SalesOrder => (
+            Owner::Sales,
+            "/v1/sales/order-directory/combined?order_number=",
+            "/items/0/order/id",
+        ),
+        SubjectKind::AssemblyOrder => (
+            Owner::Manufacturing,
+            "/v1/manufacturing/assembly-orders?number=",
+            "/items/0/id",
+        ),
+        SubjectKind::ServiceCase => (
+            Owner::Inventory,
+            "/v1/inventory/service-cases?number=",
+            "/items/0/id",
+        ),
+        SubjectKind::Other => return Ok(None),
+    };
+    let page = match owners
+        .get(owner, &format!("{path}{number}"), scope, bearer)
+        .await
+    {
+        Err(StatusCode::FORBIDDEN) => None,
+        page => page?,
+    };
+    Ok(page
+        .as_ref()
+        .and_then(|page| page.pointer(key)?.as_str())
+        .and_then(|id| Uuid::try_parse(id).ok()))
 }
 
 /// What of an owner's record is kept with the working time.
@@ -513,7 +564,7 @@ async fn subject(
     named: Named,
 ) -> Reply<Subject> {
     if named.kind == SubjectKind::Other {
-        let label = said(named.label)?.filter(|_| named.id.is_none());
+        let label = said(named.label)?.filter(|_| named.id.is_none() && named.number.is_none());
         return Ok(Subject {
             kind: SubjectKind::Other,
             id: None,

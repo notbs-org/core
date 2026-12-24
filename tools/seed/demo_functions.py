@@ -39,6 +39,7 @@ TEXTS = {
                    ("PRT-3909", "Aderendhülse 1,5 mm² mit Kragen", "0.02", "0.05")),
         "opening": "Anfangsbestand",
         "drafted": "Etikettierstation ES 20",
+        "worked": ("Vormontage", "Verdrahtung", "Inbetriebnahme im Haus"),
         "material": "Material für {package}",
         "calculations": {
             "offered": ("Teilezuführung für eine Presse",
@@ -78,6 +79,7 @@ TEXTS = {
                    ("PRT-3909", "Wire ferrule 1.5 mm² with collar", "0.02", "0.05")),
         "opening": "Opening stock",
         "drafted": "Labelling station LS 20",
+        "worked": ("Pre-assembly", "Wiring", "Start-up in the workshop"),
         "material": "Material for {package}",
         "calculations": {
             "offered": ("Part feeder for a press", [("Feeder", "5200", 40, 16), ("Controls", "2900", 36, 20)]),
@@ -118,6 +120,9 @@ TEXTS = {
         },
     },
 }
+# Hours on orders of the machine builder: order, days ago, minutes.
+WORKED = (("partly-shipped", 6, 210), ("partly-shipped", 5, 465), ("received", 5, 45), ("partly-shipped", 4, 180),
+          ("received", 3, 390), ("waiting", 2, 90), ("received", 1, 315), ("at-risk", 1, 75))
 # Material markup and reserve in percent, so every calculation has its own margin.
 MARKUPS = {"offered": ("18", "5"), "accepted": ("30", "5"), "declined": ("8", "0"), "expired": ("12", "3"),
            "in_work": ("25", "10")}
@@ -378,6 +383,25 @@ class Functions:
             self.history.upload(f"inbox-{index}", title, name, pdf(lines[0], lines[1:]), [])
             self.count("documents_in_inbox")
 
+    # -- optional functions ----------------------------------------------------------------------
+    def company_functions(self):
+        """Payments from the bank statement for both; the machine builder also records working time
+        and has some hours on its orders."""
+        registry, path = self.history.registry, "/v1/registry/functions"
+        used = registry.call("GET", path)[1]
+        if used["revision"] == 0:
+            registry.call("PUT", path, {"expected_revision": 0, "working_time": not self.shop,
+                                        "bank_statement": True})
+            self.count("functions_switched_on")
+        if self.shop:
+            return
+        for index, (order, days_ago, minutes) in enumerate(WORKED):
+            registry.call("POST", "/v1/workspace/working-time", {
+                "id": self.uuid("working-time", str(index)), "day": self.history.day(-days_ago), "minutes": minutes,
+                "note": self.text["worked"][index % len(self.text["worked"])],
+                "subject": {"kind": "sales_order", "id": self.history.uuid("order", order)}})
+            self.count("working_times")
+
     def run(self):
         offer = f"/v1/sales/quotations/{self.uuid('quotation', 'offer')}"
         if self.sales.call("GET", offer, expect=(200, 404))[0] == 200:
@@ -388,6 +412,8 @@ class Functions:
             steps.append(self.inbox)
         if self.history.manufacturing is not None and not self.shop:
             steps.append(self.drafted_machine)
+        if self.history.registry is not None:
+            steps.append(self.company_functions)
         # Each is an extra: an owner that refuses one leaves the others standing.
         for step in steps:
             try:

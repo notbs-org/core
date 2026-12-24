@@ -98,10 +98,12 @@ New capabilities start as a published contract (API first); the UI and the assis
    manufacturing is needed or shown, and no bookstore-specific code is added to the services.
 3. **Goal 4: Service and maintenance of delivered machines** (stages 10, 13) — **started**: every
    delivered product has its file by serial number, with its history and service cases from the report
-   to the finished work. Next: hours and spare parts on a case, maintenance reminders, billing with the
+   to the finished work, with the hours spent on it. Next: spare parts on a case, maintenance reminders, billing with the
    existing invoices.
 4. **Goal 5: Actual costs per order** (stage 09): planned against actual cost and margin per order.
-   The calculation of a quotation supplies the plan; recording time on an order comes first
+   The calculation of a quotation supplies the plan. Working time is recorded on orders, assembly
+   orders and service cases ("I am working on this now", until the person says something else) where
+   the company switches it on; its cost against the plan comes next
    ([#730](https://github.com/notbs-org/core/issues/730)).
 5. **Goal 6: Connections in both directions** (stage 14): a connection is a small program of its own
    beside the system, with its own API access and only the rights it is given; no plugin code in the

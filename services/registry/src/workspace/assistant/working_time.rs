@@ -6,9 +6,8 @@ use super::{
     process::{Language, Run, de_date},
     tools::{InvalidArguments, order_number},
 };
-use crate::workspace::{
-    owner::Owner,
-    working_time::{Entry, Named, Running, Store, Subject, SubjectKind, date, resolve},
+use crate::workspace::working_time::{
+    Entry, Named, Running, Store, Subject, SubjectKind, date, resolve,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -657,44 +656,9 @@ async fn found(run: &mut Run<'_>, about: &About) -> Result<Option<(Subject, Valu
         }
         About::Record(kind, number) => (*kind, number),
     };
-    let (owner, path, key) = match kind {
-        SubjectKind::SalesOrder => (
-            Owner::Sales,
-            "/v1/sales/order-directory/combined?order_number=",
-            "/order/id",
-        ),
-        SubjectKind::AssemblyOrder => (
-            Owner::Manufacturing,
-            "/v1/manufacturing/assembly-orders?number=",
-            "/id",
-        ),
-        SubjectKind::ServiceCase => (
-            Owner::Inventory,
-            "/v1/inventory/service-cases?number=",
-            "/id",
-        ),
-        SubjectKind::Other => return Ok(None),
-    };
-    let page = match run
-        .owners
-        .get(owner, &format!("{path}{number}"), run.scope, run.bearer)
-        .await
-    {
-        Err(StatusCode::FORBIDDEN) => None,
-        page => page?,
-    };
-    let row = page.as_ref().map(|page| &page["items"][0]);
-    let id = row
-        .and_then(|row| row.pointer(key)?.as_str())
-        .and_then(|id| Uuid::try_parse(id).ok());
-    let subject = match id {
-        Some(id) => {
-            let named: Named =
-                serde_json::from_value(json!({"kind": kind, "id": id})).map_err(|_| UNAVAILABLE)?;
-            resolve(run.owners, named, run.scope, run.bearer).await?
-        }
-        None => None,
-    };
+    let named: Named =
+        serde_json::from_value(json!({"kind": kind, "number": number})).map_err(|_| UNAVAILABLE)?;
+    let subject = resolve(run.owners, named, run.scope, run.bearer).await?;
     let Some(subject) = subject else {
         run.say(
             format!("There is no {number} that you may see."),

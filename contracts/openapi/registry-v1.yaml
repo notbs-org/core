@@ -3343,13 +3343,17 @@ components:
       type: object
       additionalProperties: false
       required: [kind]
-      description: A record by its id, or `other` with a label in one's own words.
+      description: A record by its id or number, or `other` with a label in one's own words.
       properties:
         kind:
           enum: [sales_order, assembly_order, service_case, other]
         id:
           type: string
           format: uuid
+        number:
+          type: string
+          maxLength: 32
+          description: The record's number, when its id is not known.
         label:
           type: string
           minLength: 1

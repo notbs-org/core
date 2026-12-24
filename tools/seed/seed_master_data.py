@@ -47,7 +47,7 @@ CURRENCY = "EUR"
 
 # The services past Sales and Inventory this seed can fill; the platform runner passes their URLs
 # only to a seed that names them here.
-HISTORY_SERVICES = ("procurement", "documents", "manufacturing")
+HISTORY_SERVICES = ("procurement", "documents", "manufacturing", "registry")
 HISTORY_PROFILES = ("machine-builder", "machine-builder-de")
 # The demo installation: the German company first (the installation's own company, the one a person
 # sees after signing in), the English one second. The platform's runner loads each into its company.
@@ -556,6 +556,7 @@ def main(argv=None):
     parser.add_argument("--procurement-url", help="with Inventory and Sales: also load months of business")
     parser.add_argument("--documents-url", help="with the history: also file a few PDFs in Documents")
     parser.add_argument("--manufacturing-url", help="with the history: also author bills of materials")
+    parser.add_argument("--registry-url", help="with the history: switch on optional functions, record some hours")
     parser.add_argument("--into-empty-company", action="store_true",
                         help="refuse a company with data of its own; report a complete earlier run")
     parser.add_argument("--dry-run", action="store_true", help="generate and check the data without calling the API")
@@ -583,7 +584,7 @@ def main(argv=None):
             clients = {name: Client(url, args.tenant, args.organization, token) for name, url in (
                 ("master", args.base_url), ("inventory", args.inventory_url), ("sales", args.sales_url),
                 ("procurement", args.procurement_url), ("documents", args.documents_url),
-                ("manufacturing", args.manufacturing_url)) if url}
+                ("manufacturing", args.manufacturing_url), ("registry", args.registry_url)) if url}
             history = None
             if history_roles is not None:
                 history = demo_history.History(clients, data, {}, profile=args.profile,
