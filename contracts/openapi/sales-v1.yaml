@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.26.0
+  version: 4.27.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -374,7 +374,7 @@ paths:
       operationId: readBankStatement
       description: >-
         Read the booked incoming payments of a CAMT.053 bank statement and find the invoice each
-        one names. Nothing is stored or recorded: to confirm a payment, send its payment to
+        one names or may be for. Nothing is stored or recorded: to confirm a payment, send its payment to
         /v1/sales/invoices/{id}/payments. The command ID follows from the bank's entry, so the same
         entry in a later statement is shown as recorded and never recorded twice. Requires
         sales.payment.record and sales.invoice.read.
@@ -394,7 +394,7 @@ paths:
         '403': {description: Missing permission in this scope}
         '413': {description: File over 4 MiB}
         '415': {description: Unsupported media type}
-        '422': {description: 'Problem sales-bank-statement-unreadable: not a CAMT.053 file, or a payment is not in EUR or not exact'}
+        '422': {description: 'Problem sales-bank-statement-unreadable: not a CAMT.053 file, more than 1000 payments, or one that is not in EUR or not exact'}
         '503': {description: Storage unavailable}
   /v1/sales/orders/{id}/invoices:
     parameters:
@@ -2101,16 +2101,37 @@ components:
           maxItems: 1000
           items:
             type: object
-            required: [payment, recorded]
+            required: [payment, state, invoices]
             properties:
-              payment: { $ref: '#/components/schemas/RecordPayment' }
-              payer: { type: string, description: The name the bank states. }
-              invoice:
-                $ref: '#/components/schemas/InvoiceItem'
+              payment:
+                $ref: '#/components/schemas/RecordPayment'
                 description: >-
-                  The invoice the payment is recorded on, else the only invoice its text names.
-                  Missing when the text names none or several.
-              recorded: { type: boolean, description: The payment is already recorded on the invoice. }
+                  The command that records it. second_payment is true when the statement lists several
+                  payments with this amount, date and reference.
+              payer: { type: string, description: The name the bank states. }
+              state:
+                type: string
+                enum: [recorded, probably_recorded, clear, exceeds, several, unnamed]
+                description: >-
+                  recorded: this entry is recorded on the invoice. probably_recorded: the invoice has
+                  another payment with this amount within 7 days, for example typed in by hand; send
+                  second_payment to record this one as well. clear: the text names exactly this invoice
+                  and at least the amount is open on it. exceeds: less is open on the invoice the text
+                  names. several: the text names several invoices. unnamed: it names none.
+              invoices:
+                type: array
+                description: The invoices the state is about; empty when the text names none.
+                items: { $ref: '#/components/schemas/InvoiceItem' }
+              proposal:
+                type: object
+                description: >-
+                  Only when the text names no invoice: the one open invoice that fits best. A person
+                  decides whether it is the right one. Missing when none or several fit equally well.
+                required: [invoice, amount_matches, customer_matches]
+                properties:
+                  invoice: { $ref: '#/components/schemas/InvoiceItem' }
+                  amount_matches: { type: boolean, description: Exactly this amount is open on the invoice. }
+                  customer_matches: { type: boolean, description: The payer's name fits the customer. }
     Payment:
       type: object
       required: [payment, recorded_by, recorded_at, remaining]

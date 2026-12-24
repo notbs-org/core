@@ -88,6 +88,10 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                     return Err(Unreadable::TooMany);
                 }
                 let amount = money(amount)?;
+                // Some banks list the closing of an account as an entry of 0.00.
+                if amount.minor_units() == 0 {
+                    continue;
+                }
                 let bank_reference = child(details, "Refs")
                     .and_then(|refs| child(refs, "AcctSvcrRef"))
                     .or_else(|| child(entry, "AcctSvcrRef"))
@@ -122,6 +126,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                         amount,
                         payment_date: date.clone(),
                         reference,
+                        second_payment: false,
                     },
                     payer,
                     // Banks break long texts anywhere, also within a number.
@@ -133,17 +138,38 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
             }
         }
     }
+    // The bank itself says that equal payments came in more than once.
+    let equal = |payment: &RecordPayment| {
+        let RecordPayment {
+            amount,
+            payment_date,
+            reference,
+            ..
+        } = payment;
+        format!(
+            "{}\n{payment_date}\n{}",
+            amount.amount(),
+            reference.to_ascii_lowercase()
+        )
+    };
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for entry in &incoming {
+        *times.entry(equal(&entry.payment)).or_default() += 1;
+    }
+    for entry in &mut incoming {
+        entry.payment.second_payment = times[&equal(&entry.payment)] > 1;
+    }
     Ok(incoming)
 }
 
 /// Booked money to the account that does not merely take back a debit.
 fn came_in(entry: Node<'_, '_>) -> bool {
     let is = |name, value: &str| child(entry, name).is_some_and(|node| all_text(node) == value);
-    is("CdtDbtInd", "CRDT") && is("Sts", "BOOK") && !is("RvslInd", "true")
+    is("CdtDbtInd", "CRDT") && is("Sts", "BOOK") && !is("RvslInd", "true") && !is("RvslInd", "1")
 }
 
-/// A collective entry is one payment per transaction when each names its amount; every other
-/// entry is one payment.
+/// A collective entry is one payment per transaction when each names its amount in the currency
+/// of the account; every other entry is one payment.
 fn parts<'a, 'i>(entry: Node<'a, 'i>) -> Vec<(Option<Node<'a, 'i>>, Node<'a, 'i>)> {
     let transactions: Vec<_> = children(entry, "NtryDtls")
         .flat_map(|details| children(details, "TxDtls"))
@@ -157,8 +183,14 @@ fn parts<'a, 'i>(entry: Node<'a, 'i>) -> Vec<(Option<Node<'a, 'i>>, Node<'a, 'i>
             child(*transaction, "Amt").or_else(|| at(*transaction, &["AmtDtls", "TxAmt", "Amt"]))
         })
         .collect();
-    if transactions.is_empty() || amounts.iter().any(Option::is_none) {
-        return vec![(child(entry, "Amt"), entry)];
+    let whole = child(entry, "Amt");
+    let currency = |amount: Option<Node<'a, 'i>>| amount.and_then(|node| node.attribute("Ccy"));
+    if transactions.is_empty()
+        || amounts
+            .iter()
+            .any(|amount| amount.is_none() || currency(*amount) != currency(whole))
+    {
+        return vec![(whole, entry)];
     }
     amounts.into_iter().zip(transactions).collect()
 }
@@ -173,7 +205,7 @@ fn money(amount: Option<Node<'_, '_>>) -> Result<Money, Unreadable> {
     let fraction = fraction.trim_end_matches('0');
     Money::parse(&format!("{whole}.{fraction:0<2}"), "EUR")
         .ok()
-        .filter(|money| money.minor_units() > 0)
+        .filter(|money| money.minor_units() >= 0)
         .ok_or(Unreadable::Entry)
 }
 
@@ -337,9 +369,16 @@ mod tests {
         let later = format!("{}{}", &EXAMPLE[..start], &EXAMPLE[second..]);
         assert_eq!(ids(&later), all[1..]);
         let entry = &EXAMPLE[start..second];
-        let twice = ids(&EXAMPLE.replace(entry, &entry.repeat(2)));
+        let doubled = EXAMPLE.replace(entry, &entry.repeat(2));
+        let twice = ids(&doubled);
         assert_eq!(twice[0], all[0]);
         assert_ne!(twice[1], all[0]);
+        // Both can be recorded: the bank confirms the second one.
+        let second: Vec<bool> = payments(&doubled)
+            .iter()
+            .map(|entry| entry.payment.second_payment)
+            .collect();
+        assert_eq!(second[..3], [true, true, false]);
         let elsewhere = read(EXAMPLE.as_bytes(), Uuid::from_u128(2)).unwrap();
         assert_ne!(elsewhere[0].payment.command_id, all[0]);
     }
@@ -353,6 +392,21 @@ mod tests {
                 .iter()
                 .all(|entry| entry.payment.valid(today))
         );
+    }
+
+    #[test]
+    fn an_entry_of_nothing_and_a_foreign_part_do_not_stop_the_file() {
+        let whole = r#"<Amt Ccy="EUR">250</Amt>"#;
+        let part = r#"<Amt Ccy="EUR">19.90</Amt>"#;
+        assert!(EXAMPLE.contains(whole) && EXAMPLE.contains(part));
+        let changed = EXAMPLE
+            .replace(whole, r#"<Amt Ccy="EUR">0.00</Amt>"#)
+            .replace(part, r#"<Amt Ccy="CHF">19.90</Amt>"#);
+        let amounts: Vec<_> = payments(&changed)
+            .iter()
+            .map(|entry| entry.payment.amount.amount())
+            .collect();
+        assert_eq!(amounts, ["9.69", "24.90", "1200.50"]);
     }
 
     #[test]

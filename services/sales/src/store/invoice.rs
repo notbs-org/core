@@ -5,7 +5,10 @@ use super::{
 mod outbox;
 use crate::domain::{
     Status,
+    bank_match::DAYS_APART,
+    bank_statement::Incoming,
     invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
+    parse_date,
     payment::{Item, Payment, RecordPayment, Status as Balance},
 };
 use futures_util::TryStreamExt;
@@ -19,8 +22,11 @@ use nabs_identity::Scope;
 use nabs_values::{Currency, Decimal, Money};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use time::{Date, OffsetDateTime};
+use time::{Date, Duration, OffsetDateTime};
 use uuid::Uuid;
+
+/// Invoices looked at beside those a bank statement names.
+const STATEMENT_INVOICES: usize = 2000;
 
 /// What one customer was invoiced in a period.
 pub(crate) struct Revenue {
@@ -938,29 +944,50 @@ impl Store {
         .await
     }
 
-    /// The invoices with one of these numbers or one of these recorded payments.
-    pub(crate) async fn invoices_paid_by(
+    /// The invoices a bank statement can be about: those it names or is recorded on, those with
+    /// an equal payment recorded in its period, and those with a balance. Some come twice.
+    pub(crate) async fn invoices_for_statement(
         &self,
         scope: Scope,
-        numbers: impl Iterator<Item = &String>,
-        commands: impl Iterator<Item = Uuid>,
+        today: Date,
+        incoming: &[Incoming],
     ) -> Result<Vec<SavedInvoice>, Error> {
-        let numbers: Vec<&String> = numbers.collect();
-        let commands: Vec<String> = commands.map(|id| id.to_string()).collect();
-        let limit = numbers.len() + commands.len();
-        if limit == 0 {
+        let payments = || incoming.iter().map(|entry| &entry.payment);
+        let dates = || payments().filter_map(|payment| parse_date(&payment.payment_date));
+        let (Some(first), Some(last)) = (dates().min(), dates().max()) else {
             return Ok(Vec::new());
-        }
-        let mut query = scoped(scope);
-        query.insert(
+        };
+        let numbers: Vec<&String> = incoming.iter().flat_map(|entry| &entry.numbers).collect();
+        let commands: Vec<String> = payments().map(|p| p.command_id.to_string()).collect();
+        let amounts: Vec<String> = payments().map(|p| p.amount.amount()).collect();
+        let near = Duration::days(DAYS_APART);
+        let from = first.saturating_sub(near).to_string();
+        let until = last.saturating_add(near).to_string();
+        let limit = numbers.len() + commands.len();
+        let mut about = scoped(scope);
+        about.insert(
             "$or",
             vec![
                 doc! {"invoice.invoice_number":{"$in":numbers}},
                 doc! {"payments.entry.payment.command_id":{"$in":commands}},
             ],
         );
-        self.saved_invoices(query, doc! {"invoice.id":1}, limit)
-            .await
+        let mut paid = scoped(scope);
+        paid.insert(
+            "payments",
+            doc! {"$elemMatch":{
+                "entry.payment.amount.amount":{"$in":amounts},
+                "entry.payment.payment_date":{"$gte":from,"$lte":until},
+            }},
+        );
+        let by_id = doc! {"invoice.id":1};
+        let mut found = self.saved_invoices(about, by_id.clone(), limit).await?;
+        found.extend(self.saved_invoices(paid, by_id, STATEMENT_INVOICES).await?);
+        found.extend(
+            self.open_invoices(scope, today, false, None, STATEMENT_INVOICES)
+                .await?,
+        );
+        Ok(found)
     }
 
     async fn saved_invoices(

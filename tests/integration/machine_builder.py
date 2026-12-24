@@ -651,11 +651,19 @@ def main():
     assert status == 200 and table["rows"] == [] and "sums" not in table, table
     # The bank statement names the second invoice; its payment is confirmed once.
     entry = bank_statement(rest["invoice_number"], rest["total"]["amount"])
-    assert not entry["recorded"] and entry["invoice"]["remaining"] == entry["payment"]["amount"], entry
-    status, _, receipt = sales(f"/v1/sales/invoices/{entry['invoice']['invoice_id']}/payments", entry["payment"])
+    [named] = entry["invoices"]
+    assert entry["state"] == "clear" and named["remaining"] == entry["payment"]["amount"], entry
+    # A text without a number gets a proposal instead: the only invoice with this amount open.
+    guessed = bank_statement("ohne Nummer", rest["total"]["amount"])
+    assert guessed["state"] == "unnamed" and guessed["invoices"] == [], guessed
+    assert guessed["proposal"]["invoice"]["invoice_id"] == named["invoice_id"], guessed
+    status, _, receipt = sales(f"/v1/sales/invoices/{named['invoice_id']}/payments", entry["payment"])
     assert status == 200 and receipt["remaining"] == eur("0.00"), (status, receipt)
     entry = bank_statement(rest["invoice_number"], rest["total"]["amount"])
-    assert entry["recorded"] and entry["invoice"]["status"] == "paid", entry
+    assert entry["state"] == "recorded" and entry["invoices"][0]["status"] == "paid", entry
+    # Another entry with this amount is probably the same payment, typed in by hand.
+    entry = bank_statement(f"{rest['invoice_number']} noch einmal", rest["total"]["amount"])
+    assert entry["state"] == "probably_recorded" and entry["payment"] != receipt["payment"], entry
     status, _, counted = sales("/v1/sales/invoices?paid=true&count_only=true")
     assert status == 200 and counted["items"] == [] and counted["count"] >= 1, counted
     assert sales("/v1/sales/invoices?paid=true&unpaid=true")[0] == 400

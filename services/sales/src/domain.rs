@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use time::{Date, Month};
 use uuid::Uuid;
 
+pub(crate) mod bank_match;
 pub(crate) mod bank_statement;
 pub(crate) mod calculation;
 pub(crate) mod calculation_document;
