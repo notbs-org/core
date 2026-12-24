@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const SCHEMA: i32 = 1;
-const WAREHOUSE_INDEX: &str = "stock_counts_warehouse_v1";
-const POSITION_INDEX: &str = "stock_counts_position_v1";
+const WAREHOUSE_INDEX: &str = "stock_counts_warehouse_newest";
+const POSITION_INDEX: &str = "stock_counts_position_newest";
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,7 +157,7 @@ pub(super) async fn provision(db: &Database) -> Result<()> {
         .create_indexes(indexes.map(|(name, position)| {
             let mut keys = scope_prefix.clone();
             keys.extend(position);
-            keys.insert("_id.countId", 1);
+            keys.extend(doc! {"observation.recorded_at": -1, "_id.countId": -1});
             IndexModel::builder()
                 .keys(keys)
                 .options(IndexOptions::builder().name(name.to_owned()).build())
@@ -189,6 +189,7 @@ pub(super) struct Page {
     next_after: Option<Uuid>,
 }
 
+/// The counts of a warehouse or of one position, newest first.
 pub(super) async fn list(
     db: &Database,
     scope: Scope,
@@ -214,12 +215,22 @@ pub(super) async fn list(
         WAREHOUSE_INDEX
     };
     if let Some(after) = after {
-        filter.insert("_id.countId", doc! {"$gt": after.to_string()});
+        let last = load(db, &count_key(&key, after), None).await?.observation;
+        filter.insert(
+            "$or",
+            vec![
+                doc! {"observation.recorded_at": {"$lt": &last.recorded_at}},
+                doc! {
+                    "observation.recorded_at": &last.recorded_at,
+                    "_id.countId": {"$lt": after.to_string()},
+                },
+            ],
+        );
     }
     let mut cursor = counts(db)
         .find(filter)
         .hint(Hint::Name(index.into()))
-        .sort(doc! {"_id.countId": 1})
+        .sort(doc! {"observation.recorded_at": -1, "_id.countId": -1})
         .limit((limit + 1) as i64)
         .await?;
     let mut rows = Vec::new();
