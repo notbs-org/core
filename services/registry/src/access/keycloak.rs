@@ -26,6 +26,8 @@ pub(crate) enum Failure {
     /// Keycloak already has an account with this user name or e-mail.
     Conflict,
     NotFound,
+    /// The realm's policy does not accept the password.
+    Password,
 }
 
 pub(crate) struct Keycloak {
@@ -247,22 +249,24 @@ impl Keycloak {
         }
     }
 
-    /// Create an enabled account; a `temporary` password must be replaced at the first sign-in.
+    /// Create an enabled account; without a password nobody can sign in with it yet.
     pub(crate) async fn create(
         &self,
         first_name: Option<&str>,
         last_name: Option<&str>,
         email: &str,
-        password: &str,
-        temporary: bool,
+        password: Option<&str>,
     ) -> Result<Uuid, Failure> {
         let mut body = json!({
             "username": email,
             "email": email,
             "emailVerified": true,
             "enabled": true,
-            "credentials": [{"type": "password", "value": password, "temporary": temporary}],
         });
+        if let Some(password) = password {
+            body["credentials"] =
+                json!([{"type": "password", "value": password, "temporary": false}]);
+        }
         for (key, name) in [("firstName", first_name), ("lastName", last_name)] {
             if let Some(name) = name {
                 body[key] = json!(name);
@@ -299,17 +303,15 @@ impl Keycloak {
         Ok(())
     }
 
-    /// Set a temporary password and end the person's sessions.
-    pub(crate) async fn reset_password(&self, id: Uuid, password: &str) -> Result<(), Failure> {
-        let body = json!({"type": "password", "value": password, "temporary": true});
-        expect_no_content(
-            self.admin(
-                Method::PUT,
-                &format!("/users/{id}/reset-password"),
-                Some(body),
-            )
-            .await?,
-        )?;
+    /// Set the password and end the person's sessions.
+    pub(crate) async fn set_password(&self, id: Uuid, password: &str) -> Result<(), Failure> {
+        let body = json!({"type": "password", "value": password, "temporary": false});
+        let path = format!("/users/{id}/reset-password");
+        let reply = self.admin(Method::PUT, &path, Some(body)).await?;
+        if reply.0 == StatusCode::BAD_REQUEST {
+            return Err(Failure::Password);
+        }
+        expect_no_content(reply)?;
         self.sign_out(id).await
     }
 

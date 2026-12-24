@@ -926,6 +926,9 @@ pub(crate) async fn background(app: &App, mailbox: &Mailbox) {
 }
 
 async fn move_deleted(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> {
+    let Some(imap) = &mailbox.imap else {
+        return Ok(());
+    };
     let mut filter = scoped(mailbox.tenant_id, mailbox.organization_id);
     filter.insert("mailbox_id", &mailbox.id);
     filter.insert("trash.state", "pending");
@@ -943,7 +946,7 @@ async fn move_deleted(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> 
     if pending.is_empty() {
         return Ok(());
     }
-    let opened = crate::mail::Inbox::open(&mailbox.imap).await;
+    let opened = crate::mail::Inbox::open(imap).await;
     let mut inbox = match opened {
         Ok(inbox) => inbox,
         Err(error) => {
@@ -955,7 +958,7 @@ async fn move_deleted(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> 
     };
     for mail in &pending {
         let outcome = inbox
-            .move_to_trash(&mail.message_id, &mailbox.imap.trash_folder)
+            .move_to_trash(&mail.message_id, &imap.trash_folder)
             .await
             .map_err(crate::mail::MailError::text);
         record_trash(app, mail, outcome).await;

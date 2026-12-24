@@ -497,7 +497,7 @@ impl Mail {
         }
     }
 
-    async fn company(&self, scope: Scope) -> Reply<Vec<Arc<Mailbox>>> {
+    pub(crate) async fn company(&self, scope: Scope) -> Reply<Vec<Arc<Mailbox>>> {
         let company = self.configured(scope.tenant, scope.organization).await?;
         if company.is_empty() {
             return Err(conflict("No mailbox is configured for this company"));
@@ -589,7 +589,7 @@ struct MailboxStatus {
     name: Option<String>,
     purposes: Vec<Purpose>,
     enabled: bool,
-    imap: Endpoint,
+    imap: Option<Endpoint>,
     smtp: Endpoint,
     last_poll_at: Option<String>,
     last_success_at: Option<String>,
@@ -598,16 +598,16 @@ struct MailboxStatus {
     trash_failures: i64,
 }
 
-fn endpoints(mailbox: &Mailbox) -> (Endpoint, Endpoint) {
+fn endpoints(mailbox: &Mailbox) -> (Option<Endpoint>, Endpoint) {
     (
-        Endpoint {
-            host: mailbox.imap.host.clone(),
-            port: mailbox.imap.port,
-            tls: mailbox.imap.tls,
-            user: mailbox.imap.user.clone(),
-            folder: Some(mailbox.imap.folder.clone()),
+        mailbox.imap.as_ref().map(|imap| Endpoint {
+            host: imap.host.clone(),
+            port: imap.port,
+            tls: imap.tls,
+            user: imap.user.clone(),
+            folder: Some(imap.folder.clone()),
             from: None,
-        },
+        }),
         Endpoint {
             host: mailbox.smtp.host.clone(),
             port: mailbox.smtp.port,
@@ -652,6 +652,7 @@ pub(crate) async fn status(State(app): State<App>, Extension(scope): Extension<S
     let primary = mailboxes
         .iter()
         .position(|mailbox| mailbox.id == mail::DEFAULT_ID)
+        .or_else(|| mailboxes.iter().position(|mailbox| mailbox.imap.is_some()))
         .unwrap_or(0);
     let view = match mailboxes.get(primary) {
         None => MailboxView {
@@ -667,8 +668,9 @@ pub(crate) async fn status(State(app): State<App>, Extension(scope): Extension<S
         Some(first) => {
             let (imap, smtp) = endpoints(&company[primary]);
             MailboxView {
-                configured: true,
-                imap: Some(imap),
+                // The system account alone is no mailbox to work with.
+                configured: imap.is_some(),
+                imap,
                 smtp: Some(smtp),
                 last_poll_at: first.last_poll_at.clone(),
                 last_success_at: first.last_success_at.clone(),
@@ -698,19 +700,17 @@ impl From<Result<(), MailError>> for Check {
 
 #[derive(Serialize)]
 struct TestView {
-    imap: Check,
+    /// Absent for the system account, which only sends.
+    imap: Option<Check>,
     smtp: Check,
 }
 
 async fn check(mailbox: &Mailbox) -> Reply {
-    let (imap, smtp) = tokio::join!(
-        mail::check_imap(&mailbox.imap),
-        mail::check_smtp(&mailbox.smtp)
-    );
+    let (imap, smtp) = mail::check(mailbox).await;
     Ok(json(
         StatusCode::OK,
         &TestView {
-            imap: imap.into(),
+            imap: imap.map(Check::from),
             smtp: smtp.into(),
         },
     ))
@@ -849,7 +849,10 @@ pub(crate) async fn poll_forever(app: App, every: Duration) {
 }
 
 async fn poll(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> {
-    let mut inbox = Inbox::open(&mailbox.imap).await.map_err(MailError::text)?;
+    let Some(imap) = &mailbox.imap else {
+        return Ok(());
+    };
+    let mut inbox = Inbox::open(imap).await.map_err(MailError::text)?;
     let result = take_unseen(app, mailbox, &mut inbox).await;
     inbox.close().await;
     result

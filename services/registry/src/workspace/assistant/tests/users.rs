@@ -31,7 +31,7 @@ async fn start(permissions: &[&str], writes: Arc<AtomicUsize>) -> super::Gateway
             assert_eq!(headers["x-nabs-organization"], ORGANIZATION.to_string());
             assert_eq!(body, json!({"first_name":"Pat","last_name":"Test","email":"pat@example.test","roles":["purchasing","warehouse"]}));
             create.fetch_add(1,Ordering::SeqCst);
-            (StatusCode::CREATED,Json(json!({"first_password":"synthetic-once","user":{"id":TENANT}})))
+            (StatusCode::CREATED,Json(json!({"invitation":{"token":"synthetic-once"},"user":{"id":TENANT}})))
         }))
         .route("/v1/admin/users/{id}/roles", axum::routing::put(move |Extension(before):Extension<ReviewedRoles>, Json(body):Json<Value>| async move {
             assert!(before.0.contains("warehouse"));
@@ -106,7 +106,10 @@ async fn accounts_need_management_rights_an_exact_match_and_confirmation() {
         let (code, answer) = confirm().await;
         assert_eq!(code, status, "{answer}");
         if status == 201 {
-            assert_eq!(answer["result"]["body"]["first_password"], "synthetic-once");
+            assert_eq!(
+                answer["result"]["body"]["invitation"]["token"],
+                "synthetic-once"
+            );
         }
         let (_, again) = confirm().await;
         assert_eq!(again["replayed"], true);

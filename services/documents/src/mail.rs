@@ -77,6 +77,17 @@ pub(crate) struct Imap {
     pub(crate) trash_folder: String,
 }
 
+impl Imap {
+    fn valid(&self) -> bool {
+        valid_host(&self.host)
+            && self.port != 0
+            && valid_text(&self.user, 256)
+            && valid_text(&self.password.0, 1024)
+            && valid_folder(&self.folder)
+            && valid_folder(&self.trash_folder)
+    }
+}
+
 pub(crate) fn trash() -> String {
     "Trash".into()
 }
@@ -111,6 +122,9 @@ pub(crate) enum Purpose {
     /// The assistant's own account: mail from listed senders becomes their requests. Never
     /// used for company mail, and a mailbox with it carries no other purpose.
     Assistant,
+    /// Mail from the installation itself, such as invitations. The account only sends: it has
+    /// no inbox and carries no other purpose. Without one, `general` sends.
+    System,
 }
 
 impl Purpose {
@@ -129,7 +143,7 @@ impl Purpose {
         match self {
             Self::Sales | Self::InvoicesOut => "sales",
             Self::Purchasing | Self::InvoicesIn => "purchasing",
-            Self::Service | Self::General | Self::Assistant => "administrator",
+            Self::Service | Self::General | Self::Assistant | Self::System => "administrator",
         }
     }
 }
@@ -161,7 +175,8 @@ pub(crate) struct Mailbox {
     pub(crate) name: Option<String>,
     pub(crate) purposes: Vec<Purpose>,
     pub(crate) enabled: bool,
-    pub(crate) imap: Imap,
+    /// Absent only for the `system` account.
+    pub(crate) imap: Option<Imap>,
     pub(crate) smtp: Smtp,
 }
 
@@ -199,7 +214,8 @@ struct FileMailbox {
     purposes: Vec<Purpose>,
     #[serde(default = "enabled")]
     enabled: bool,
-    imap: Imap,
+    #[serde(default)]
+    imap: Option<Imap>,
     smtp: Smtp,
 }
 
@@ -234,10 +250,14 @@ pub(crate) fn choose(mailboxes: &[Arc<Mailbox>], purpose: Option<Purpose>) -> Op
     let enabled = || {
         mailboxes
             .iter()
-            .filter(|mailbox| mailbox.enabled && !mailbox.has(Purpose::Assistant))
+            .filter(|mailbox| mailbox.enabled && !mailbox.apart())
     };
     purpose
-        .and_then(|purpose| enabled().find(|mailbox| mailbox.has(purpose)))
+        .and_then(|purpose| {
+            mailboxes
+                .iter()
+                .find(|mailbox| mailbox.enabled && mailbox.has(purpose))
+        })
         .or_else(|| enabled().find(|mailbox| mailbox.has(Purpose::General)))
         .or_else(|| enabled().next())
         .cloned()
@@ -257,21 +277,22 @@ pub(crate) fn fallback_purposes(mailboxes: &[Arc<Mailbox>]) -> Vec<Purpose> {
 
 impl Mailbox {
     pub(crate) fn valid(&self) -> bool {
-        valid_host(&self.imap.host)
+        self.imap.as_ref().is_none_or(Imap::valid)
+            && self.imap.is_none() == self.has(Purpose::System)
             && valid_host(&self.smtp.host)
-            && self.imap.port != 0
             && self.smtp.port != 0
-            && valid_text(&self.imap.user, 256)
             && valid_text(&self.smtp.user, 256)
-            && valid_text(&self.imap.password.0, 1024)
             && valid_text(&self.smtp.password.0, 1024)
-            && valid_folder(&self.imap.folder)
-            && valid_folder(&self.imap.trash_folder)
             && Address::from_str(&self.smtp.from).is_ok()
             && valid_mailbox_id(&self.id)
             && self.name.as_deref().is_none_or(|name| valid_text(name, 80))
             && !self.purposes.is_empty()
-            && (!self.has(Purpose::Assistant) || self.purposes.len() == 1)
+            && (!self.apart() || self.purposes.len() == 1)
+    }
+
+    /// Never used for company mail: the assistant's and the system account.
+    pub(crate) fn apart(&self) -> bool {
+        self.has(Purpose::Assistant) || self.has(Purpose::System)
     }
 
     pub(crate) fn has(&self, purpose: Purpose) -> bool {
@@ -310,7 +331,7 @@ impl Mailboxes {
                         name: None,
                         purposes: Purpose::ALL.to_vec(),
                         enabled: true,
-                        imap: single.imap,
+                        imap: Some(single.imap),
                         smtp: single.smtp,
                     }],
                 ),
@@ -713,7 +734,7 @@ fn smtp_error(error: &lettre::transport::smtp::Error) -> MailError {
 }
 
 /// Connects and authenticates without sending anything.
-pub(crate) async fn check_smtp(smtp: &Smtp) -> Result<(), MailError> {
+async fn check_smtp(smtp: &Smtp) -> Result<(), MailError> {
     let transport = transport(smtp)?;
     match timeout(COMMAND_TIMEOUT, transport.test_connection()).await {
         Err(_) => Err(MailError::Timeout),
@@ -723,9 +744,22 @@ pub(crate) async fn check_smtp(smtp: &Smtp) -> Result<(), MailError> {
     }
 }
 
-pub(crate) async fn check_imap(imap: &Imap) -> Result<(), MailError> {
+async fn check_imap(imap: &Imap) -> Result<(), MailError> {
     Inbox::open(imap).await?.close().await;
     Ok(())
+}
+
+/// Logs in to the servers the mailbox has.
+pub(crate) async fn check(
+    mailbox: &Mailbox,
+) -> (Option<Result<(), MailError>>, Result<(), MailError>) {
+    let inbox = async {
+        match &mailbox.imap {
+            Some(imap) => Some(check_imap(imap).await),
+            None => None,
+        }
+    };
+    tokio::join!(inbox, check_smtp(&mailbox.smtp))
 }
 
 pub(crate) async fn send(
@@ -868,7 +902,7 @@ mod tests {
         let boxes = Mailboxes::parse(MAILBOX).expect("valid");
         let all = boxes.all();
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].imap.folder, "INBOX");
+        assert_eq!(all[0].imap.as_ref().expect("inbox").folder, "INBOX");
         let printed = format!("{:?}", all[0]);
         assert!(!printed.contains("synthetic-secret") && printed.contains("<redacted>"));
         assert!(Mailboxes::parse("  \n").expect("empty").all().is_empty());
@@ -880,7 +914,7 @@ mod tests {
         let only = &boxes.all()[0];
         assert_eq!(only.id, DEFAULT_ID);
         assert_eq!(only.purposes, Purpose::ALL);
-        assert_eq!(only.imap.trash_folder, "Trash");
+        assert_eq!(only.imap.as_ref().expect("inbox").trash_folder, "Trash");
         let endpoint = |user: &str| {
             format!(
                 r#""imap":{{"host":"imap.example.test","port":993,"tls":"tls","user":"{user}","password":"synthetic-secret","trash_folder":"Papierkorb"}},
@@ -907,7 +941,10 @@ mod tests {
             company[0].purposes,
             [Purpose::Purchasing, Purpose::InvoicesIn]
         );
-        assert_eq!(company[0].imap.trash_folder, "Papierkorb");
+        assert_eq!(
+            company[0].imap.as_ref().expect("inbox").trash_folder,
+            "Papierkorb"
+        );
         assert!(!company[1].enabled);
         let chosen = |purpose| choose(&company, purpose).map(|mailbox| mailbox.id.clone());
         assert_eq!(
@@ -925,7 +962,24 @@ mod tests {
                 Purpose::General
             ]
         );
+        // Without a system account the company's mailbox sends; with one, only system mail does.
+        assert_eq!(chosen(Some(Purpose::System)).as_deref(), Some("einkauf"));
+        let smtp = r#""smtp":{"host":"smtp.example.test","port":465,"tls":"tls","user":"noreply","password":"synthetic-secret","from":"noreply@example.test"}"#;
+        let system = file.replace(
+            r#""mailboxes":["#,
+            &format!(r#""mailboxes":[{{"id":"system","purposes":["system"],{smtp}}},"#),
+        );
+        let boxes = Mailboxes::parse(&system).expect("system account without an inbox");
+        let with_system = boxes.0.values().next().expect("company");
+        let chosen = |purpose| choose(with_system, purpose).map(|mailbox| mailbox.id.clone());
+        assert_eq!(chosen(Some(Purpose::System)).as_deref(), Some("system"));
+        assert_eq!(chosen(Some(Purpose::Sales)).as_deref(), Some("einkauf"));
+        assert_eq!(chosen(None).as_deref(), Some("einkauf"));
+
         for bad in [
+            // Only the system account goes without an inbox, and it carries nothing else.
+            system.replace(r#"["system"]"#, r#"["sales"]"#),
+            system.replace(r#"["system"]"#, r#"["system","sales"]"#),
             file.replace(r#""id":"info""#, r#""id":"einkauf""#),
             file.replace(r#"["general"]"#, "[]"),
             file.replace(r#""id":"info""#, r#""id":"Info Box""#),

@@ -84,7 +84,9 @@ pub(crate) struct Stored {
     name: Option<String>,
     purposes: Vec<Purpose>,
     enabled: bool,
-    imap: StoredImap,
+    /// Absent only for the `system` account.
+    #[serde(default)]
+    imap: Option<StoredImap>,
     smtp: StoredSmtp,
     created_at: DateTime,
     updated_at: DateTime,
@@ -231,14 +233,17 @@ impl Panel {
             name: stored.name.clone(),
             purposes: stored.purposes.clone(),
             enabled: stored.enabled,
-            imap: Imap {
-                host: stored.imap.host.clone(),
-                port: u16::try_from(stored.imap.port).ok()?,
-                tls: stored.imap.tls,
-                user: stored.imap.user.clone(),
-                password: side("imap", &stored.imap.password)?,
-                folder: stored.imap.folder.clone(),
-                trash_folder: stored.imap.trash_folder.clone(),
+            imap: match &stored.imap {
+                None => None,
+                Some(imap) => Some(Imap {
+                    host: imap.host.clone(),
+                    port: u16::try_from(imap.port).ok()?,
+                    tls: imap.tls,
+                    user: imap.user.clone(),
+                    password: side("imap", &imap.password)?,
+                    folder: imap.folder.clone(),
+                    trash_folder: imap.trash_folder.clone(),
+                }),
             },
             smtp: Smtp {
                 host: stored.smtp.host.clone(),
@@ -292,7 +297,7 @@ struct MailboxView {
     name: Option<String>,
     purposes: Vec<Purpose>,
     enabled: bool,
-    imap: EndpointView,
+    imap: Option<EndpointView>,
     smtp: EndpointView,
     updated_at: Option<String>,
 }
@@ -304,16 +309,16 @@ impl MailboxView {
             name: mailbox.name.clone(),
             purposes: mailbox.purposes.clone(),
             enabled: mailbox.enabled,
-            imap: EndpointView {
-                host: mailbox.imap.host.clone(),
-                port: mailbox.imap.port,
-                tls: mailbox.imap.tls,
-                user: mailbox.imap.user.clone(),
-                folder: Some(mailbox.imap.folder.clone()),
-                trash_folder: Some(mailbox.imap.trash_folder.clone()),
+            imap: mailbox.imap.as_ref().map(|imap| EndpointView {
+                host: imap.host.clone(),
+                port: imap.port,
+                tls: imap.tls,
+                user: imap.user.clone(),
+                folder: Some(imap.folder.clone()),
+                trash_folder: Some(imap.trash_folder.clone()),
                 from: None,
                 password_set: true,
-            },
+            }),
             smtp: EndpointView {
                 host: mailbox.smtp.host.clone(),
                 port: mailbox.smtp.port,
@@ -334,16 +339,16 @@ impl MailboxView {
             name: stored.name.clone(),
             purposes: stored.purposes.clone(),
             enabled: stored.enabled,
-            imap: EndpointView {
-                host: stored.imap.host.clone(),
-                port: u16::try_from(stored.imap.port).unwrap_or_default(),
-                tls: stored.imap.tls,
-                user: stored.imap.user.clone(),
-                folder: Some(stored.imap.folder.clone()),
-                trash_folder: Some(stored.imap.trash_folder.clone()),
+            imap: stored.imap.as_ref().map(|imap| EndpointView {
+                host: imap.host.clone(),
+                port: u16::try_from(imap.port).unwrap_or_default(),
+                tls: imap.tls,
+                user: imap.user.clone(),
+                folder: Some(imap.folder.clone()),
+                trash_folder: Some(imap.trash_folder.clone()),
                 from: None,
-                password_set: !stored.imap.password.is_empty(),
-            },
+                password_set: !imap.password.is_empty(),
+            }),
             smtp: EndpointView {
                 host: stored.smtp.host.clone(),
                 port: u16::try_from(stored.smtp.port).unwrap_or_default(),
@@ -389,7 +394,7 @@ impl SettingsView {
         Self {
             source,
             editable,
-            imap: Some(strip(view.imap)),
+            imap: view.imap.map(strip),
             smtp: Some(view.smtp),
             updated_at: view.updated_at,
         }
@@ -514,33 +519,53 @@ struct MailboxInput {
     purposes: Vec<Purpose>,
     #[serde(default)]
     enabled: Option<bool>,
-    imap: ImapInput,
+    #[serde(default)]
+    imap: Option<ImapInput>,
     smtp: SmtpInput,
 }
 
 /// The first field that cannot work, in words for the form.
 fn check_fields(mailbox: &Mailbox) -> Result<(), &'static str> {
-    let (imap, smtp) = (&mailbox.imap, &mailbox.smtp);
-    if !valid_host(imap.host.trim()) {
-        return Err("Enter the IMAP server as a host name such as imap.example.com");
+    let smtp = &mailbox.smtp;
+    if mailbox.apart() && mailbox.purposes.len() > 1 {
+        return Err(
+            "The assistant and the system account are separate: choose no other purpose with them",
+        );
+    }
+    if mailbox.imap.is_none() != mailbox.has(Purpose::System) {
+        return Err("A mailbox needs an IMAP server; only the system account has none");
+    }
+    if let Some(imap) = &mailbox.imap {
+        if !valid_host(imap.host.trim()) {
+            return Err("Enter the IMAP server as a host name such as imap.example.com");
+        }
+        if imap.port == 0 {
+            return Err("Enter a port between 1 and 65535");
+        }
+        if !valid_text(&imap.user, 256) {
+            return Err("Enter the user name for both servers");
+        }
+        if !valid_text(imap.password.expose(), 1024) {
+            return Err("Enter a password of at most 1024 characters without line breaks");
+        }
+        if !valid_folder(&imap.folder) {
+            return Err("Enter the folder name, for example INBOX");
+        }
+        if !valid_folder(&imap.trash_folder) || imap.trash_folder == imap.folder {
+            return Err("Enter a trash folder other than the inbox folder, for example Trash");
+        }
     }
     if !valid_host(smtp.host.trim()) {
         return Err("Enter the SMTP server as a host name such as smtp.example.com");
     }
-    if imap.port == 0 || smtp.port == 0 {
+    if smtp.port == 0 {
         return Err("Enter a port between 1 and 65535");
     }
-    if !valid_text(&imap.user, 256) || !valid_text(&smtp.user, 256) {
+    if !valid_text(&smtp.user, 256) {
         return Err("Enter the user name for both servers");
     }
-    if !valid_text(imap.password.expose(), 1024) || !valid_text(smtp.password.expose(), 1024) {
+    if !valid_text(smtp.password.expose(), 1024) {
         return Err("Enter a password of at most 1024 characters without line breaks");
-    }
-    if !valid_folder(&imap.folder) {
-        return Err("Enter the folder name, for example INBOX");
-    }
-    if !valid_folder(&imap.trash_folder) || imap.trash_folder == imap.folder {
-        return Err("Enter a trash folder other than the inbox folder, for example Trash");
     }
     if Address::from_str(&smtp.from).is_err() {
         return Err("Enter the sender as an email address such as office@example.com");
@@ -555,22 +580,20 @@ fn check_fields(mailbox: &Mailbox) -> Result<(), &'static str> {
     if mailbox.purposes.is_empty() {
         return Err("Choose at least one purpose for the mailbox");
     }
-    if mailbox.has(Purpose::Assistant) && mailbox.purposes.len() > 1 {
-        return Err(
-            "The assistant mailbox is a separate account: choose only the assistant purpose",
-        );
-    }
     Ok(())
 }
 
 /// RFC 9457 problem with one check per side, so the form can show each result inline.
-fn not_saved(imap: Check, smtp: Check) -> Fail {
+fn not_saved(imap: Option<Check>, smtp: Check) -> Fail {
     let side = |name: &str, check: &Check| check.error.map(|error| format!("{name}: {error}."));
-    let detail = [side("IMAP", &imap), side("SMTP", &smtp)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let detail = [
+        imap.as_ref().and_then(|imap| side("IMAP", imap)),
+        side("SMTP", &smtp),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
     let body = serde_json::json!({
         "type": "about:blank",
         "title": "Unprocessable Entity",
@@ -627,11 +650,6 @@ async fn save(
     let opened = |side: &str, sealed: Option<&String>| {
         sealed.and_then(|sealed| open(&panel.key, &aad(tenant, organization, id, side), sealed))
     };
-    let imap_password = match input.imap.password {
-        Some(password) => password,
-        None => opened("imap", previous.map(|stored| &stored.imap.password))
-            .ok_or_else(|| invalid("Enter the IMAP password"))?,
-    };
     let smtp_password = match input.smtp.password {
         Some(password) => password,
         None => opened("smtp", previous.map(|stored| &stored.smtp.password))
@@ -641,6 +659,25 @@ async fn save(
         value
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
+    };
+    let kept = previous.and_then(|stored| stored.imap.as_ref());
+    let imap = match input.imap {
+        None => None,
+        Some(imap) => Some(Imap {
+            password: match imap.password {
+                Some(password) => password,
+                None => opened("imap", kept.map(|kept| &kept.password))
+                    .ok_or_else(|| invalid("Enter the IMAP password"))?,
+            },
+            host: imap.host.trim().to_owned(),
+            port: imap.port,
+            tls: imap.tls,
+            user: imap.user.trim().to_owned(),
+            folder: trimmed(imap.folder).unwrap_or_else(mail::inbox),
+            trash_folder: trimmed(imap.trash_folder)
+                .or_else(|| kept.map(|kept| kept.trash_folder.clone()))
+                .unwrap_or_else(mail::trash),
+        }),
     };
     let mailbox = Mailbox {
         tenant_id: tenant,
@@ -652,17 +689,7 @@ async fn save(
             .enabled
             .or(previous.map(|stored| stored.enabled))
             .unwrap_or(true),
-        imap: Imap {
-            host: input.imap.host.trim().to_owned(),
-            port: input.imap.port,
-            tls: input.imap.tls,
-            user: input.imap.user.trim().to_owned(),
-            password: imap_password,
-            folder: trimmed(input.imap.folder).unwrap_or_else(mail::inbox),
-            trash_folder: trimmed(input.imap.trash_folder)
-                .or_else(|| previous.map(|stored| stored.imap.trash_folder.clone()))
-                .unwrap_or_else(mail::trash),
-        },
+        imap,
         smtp: Smtp {
             host: input.smtp.host.trim().to_owned(),
             port: input.smtp.port,
@@ -674,12 +701,9 @@ async fn save(
     };
     check_fields(&mailbox).map_err(invalid)?;
 
-    let (imap, smtp) = tokio::join!(
-        mail::check_imap(&mailbox.imap),
-        mail::check_smtp(&mailbox.smtp)
-    );
-    if imap.is_err() || smtp.is_err() {
-        return Err(not_saved(imap.into(), smtp.into()));
+    let (imap, smtp) = mail::check(&mailbox).await;
+    if imap.as_ref().is_some_and(Result::is_err) || smtp.is_err() {
+        return Err(not_saved(imap.map(Check::from), smtp.into()));
     }
 
     let sealed = |side: &str, secret: &Secret| {
@@ -704,14 +728,17 @@ async fn save(
         name: mailbox.name.clone(),
         purposes: mailbox.purposes.clone(),
         enabled: mailbox.enabled,
-        imap: StoredImap {
-            host: mailbox.imap.host.clone(),
-            port: i32::from(mailbox.imap.port),
-            tls: mailbox.imap.tls,
-            user: mailbox.imap.user.clone(),
-            folder: mailbox.imap.folder.clone(),
-            trash_folder: mailbox.imap.trash_folder.clone(),
-            password: sealed("imap", &mailbox.imap.password)?,
+        imap: match &mailbox.imap {
+            None => None,
+            Some(imap) => Some(StoredImap {
+                host: imap.host.clone(),
+                port: i32::from(imap.port),
+                tls: imap.tls,
+                user: imap.user.clone(),
+                folder: imap.folder.clone(),
+                trash_folder: imap.trash_folder.clone(),
+                password: sealed("imap", &imap.password)?,
+            }),
         },
         smtp: StoredSmtp {
             host: mailbox.smtp.host.clone(),
@@ -755,7 +782,7 @@ pub(crate) async fn put(
             .as_ref()
             .map_or_else(|| Purpose::ALL.to_vec(), |stored| stored.purposes.clone()),
         enabled: None,
-        imap: input.imap,
+        imap: Some(input.imap),
         smtp: input.smtp,
     };
     let stored = save(&app, panel, scope, DEFAULT_ID, input, Kept { previous }).await?;
@@ -953,7 +980,7 @@ mod tests {
 
     #[test]
     fn names_the_failing_side_without_the_password() {
-        let fail = not_saved(Ok(()).into(), Err(mail::MailError::Login).into());
+        let fail = not_saved(Some(Ok(()).into()), Err(mail::MailError::Login).into());
         let response = fail.into_response();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(

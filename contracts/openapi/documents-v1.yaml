@@ -743,6 +743,30 @@ paths:
         '413': { description: The attachments exceed the configured size limit }
         '422': { description: 'Invalid recipients, subject, text or attachments' }
         default: { $ref: '#/components/responses/Failure' }
+  /v1/documents/mail/invitation:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: sendInvitation
+      description: Requires registry.users.manage. Mails the link with which a person sets a password, from the system account, else the general mailbox. The mail is not stored, because its link still works. The token comes from Registry (addAccessUser or resetAccessUserPassword).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to, token]
+              properties:
+                to: { type: string, format: email }
+                token: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '204': { description: The mail server took the mail }
+        '409': { description: No mailbox is configured or switched on }
+        '422': { description: Invalid recipient or token }
+        '502': { description: The mail server refused the mail or did not answer }
+        default: { $ref: '#/components/responses/Failure' }
   /v1/documents/mail/work:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1025,8 +1049,8 @@ components:
         fallback_purposes: { type: array, description: 'Purposes no enabled mailbox carries; their mail goes through the general mailbox', items: { $ref: '#/components/schemas/MailPurpose' } }
     MailPurpose:
       type: string
-      enum: [sales, purchasing, invoices_in, invoices_out, service, general, assistant]
-      description: 'What a mailbox is for. invoices_in are supplier invoices, invoices_out our invoices and payment reminders. assistant is the assistant''s own account (see /v1/documents/assistant/requests); a mailbox with it carries no other purpose and is never used for company mail.'
+      enum: [sales, purchasing, invoices_in, invoices_out, service, general, assistant, system]
+      description: 'What a mailbox is for. invoices_in are supplier invoices, invoices_out our invoices and payment reminders. assistant is the assistant''s own account (see /v1/documents/assistant/requests); a mailbox with it carries no other purpose and is never used for company mail. system sends mail from the installation itself, such as invitations: it has no imap and carries no other purpose; without one, general sends.'
     MailboxStatus:
       type: object
       required: [id, name, purposes, enabled, imap, smtp, last_poll_at, last_success_at, last_error, trash_failures]
@@ -1037,7 +1061,7 @@ components:
         name: { oneOf: [{ type: string }, { type: 'null' }] }
         purposes: { type: array, items: { $ref: '#/components/schemas/MailPurpose' } }
         enabled: { type: boolean }
-        imap: { $ref: '#/components/schemas/MailEndpoint' }
+        imap: { oneOf: [{ $ref: '#/components/schemas/MailEndpoint' }, { type: 'null' }] }
         smtp: { $ref: '#/components/schemas/MailEndpoint' }
         last_poll_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
         last_success_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
@@ -1051,7 +1075,7 @@ components:
         name: { oneOf: [{ type: string }, { type: 'null' }] }
         purposes: { type: array, minItems: 1, items: { $ref: '#/components/schemas/MailPurpose' } }
         enabled: { type: boolean, description: A disabled mailbox is neither polled nor used for sending }
-        imap: { $ref: '#/components/schemas/MailSettingsEndpoint' }
+        imap: { oneOf: [{ $ref: '#/components/schemas/MailSettingsEndpoint' }, { type: 'null' }] }
         smtp: { $ref: '#/components/schemas/MailSettingsEndpoint' }
         updated_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
     MailboxList:
@@ -1065,13 +1089,14 @@ components:
         fallback_purposes: { type: array, items: { $ref: '#/components/schemas/MailPurpose' } }
     MailboxInput:
       type: object
-      required: [purposes, imap, smtp]
+      required: [purposes, smtp]
       additionalProperties: false
       properties:
         name: { type: string, maxLength: 80 }
         purposes: { type: array, minItems: 1, items: { $ref: '#/components/schemas/MailPurpose' } }
         enabled: { type: boolean, default: true }
         imap:
+          description: Required except for the system account, which has none
           type: object
           required: [host, port, tls, user]
           additionalProperties: false
@@ -1211,7 +1236,7 @@ components:
       required: [imap, smtp]
       additionalProperties: false
       properties:
-        imap: { $ref: '#/components/schemas/MailCheck' }
+        imap: { oneOf: [{ $ref: '#/components/schemas/MailCheck' }, { type: 'null' }] }
         smtp: { $ref: '#/components/schemas/MailCheck' }
     MailAttachment:
       type: object

@@ -45,6 +45,8 @@ pub(crate) const MANAGE: &str = "registry.users.manage";
 /// bound includes Registry's write and leaves room for slow disks.
 pub(crate) const TAKES_EFFECT_WITHIN_SECONDS: u64 = 5;
 const PROBLEM: &str = "https://notbs.org/problems/access";
+/// How long an invitation link works.
+const INVITATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const REFRESH: Duration = Duration::from_secs(30);
 const KEYCLOAK: &str = "NABS_REGISTRY_KEYCLOAK";
 const KEYCLOAK_CLIENT: &str = "NABS_REGISTRY_KEYCLOAK_CLIENT";
@@ -414,8 +416,6 @@ impl Access {
         let _change = self.changes.lock().await;
         let (_, views, _) = self.state(scope).await?;
         let roles = Self::known_roles(&views, &request.roles)?;
-        // An operator-given password stays; a generated one is replaced at the first sign-in.
-        let kept = request.password.is_some();
         if request
             .password
             .as_ref()
@@ -427,15 +427,13 @@ impl Access {
                 "A password needs 12 to 128 characters.",
             ));
         }
-        let password = request.password.unwrap_or_else(first_password);
         let id = self
             .keycloak
             .create(
                 first_name.as_deref(),
                 last_name.as_deref(),
                 &email,
-                &password,
-                !kept,
+                request.password.as_deref(),
             )
             .await
             .map_err(|failure| match failure {
@@ -463,8 +461,8 @@ impl Access {
             "user": UserView::new(account, member.roles, None),
             "takes_effect_within_seconds": TAKES_EFFECT_WITHIN_SECONDS,
         });
-        if !kept {
-            answer["first_password"] = Value::from(password);
+        if request.password.is_none() {
+            answer["invitation"] = self.invite(id).await?;
         }
         Ok(answer)
     }
@@ -560,15 +558,76 @@ impl Access {
         Ok(())
     }
 
+    /// A new link with which the person sets a password. The old password and open sessions
+    /// end now, so that a lost password is no way in.
     pub(crate) async fn reset_password(&self, scope: Scope, id: Uuid) -> Result<Value, Refusal> {
         self.keycloak.account(id).await.map_err(keycloak_failure)?;
-        let password = first_password();
+        let unknown = format!("{}-Nabs", invitation_token());
         self.keycloak
-            .reset_password(id, &password)
+            .set_password(id, &unknown)
             .await
             .map_err(keycloak_failure)?;
+        let invitation = self.invite(id).await?;
         audit("user_password_reset", scope, id);
-        Ok(json!({ "first_password": password }))
+        Ok(json!({ "invitation": invitation }))
+    }
+
+    /// The one link for this person; it replaces an earlier one.
+    async fn invite(&self, id: Uuid) -> Result<Value, Refusal> {
+        let token = invitation_token();
+        let expires = OffsetDateTime::now_utc() + INVITATION;
+        self.store
+            .put_invitation(&store::InvitationRecord {
+                subject: id.to_string(),
+                token_hash: token_hash(&token),
+                expires_at: expires.unix_timestamp(),
+            })
+            .await
+            .map_err(|_| unavailable())?;
+        let expires = expires.replace_nanosecond(0).unwrap_or(expires);
+        Ok(json!({
+            "token": token,
+            "expires_at": expires.format(&Rfc3339).map_err(|_| unavailable())?,
+        }))
+    }
+
+    /// The open invitation with this token and its account.
+    async fn invited(&self, token: &str) -> Result<(store::InvitationRecord, Account), Refusal> {
+        let invitation = self
+            .store
+            .invitation(&token_hash(token))
+            .await
+            .map_err(|_| unavailable())?
+            .filter(|open| open.expires_at > OffsetDateTime::now_utc().unix_timestamp())
+            .ok_or_else(invitation_over)?;
+        let id = Uuid::try_parse(&invitation.subject).map_err(|_| invitation_over())?;
+        match self.keycloak.account(id).await {
+            Ok(account) if account.enabled => Ok((invitation, account)),
+            Ok(_) | Err(Failure::NotFound) => Err(invitation_over()),
+            Err(failure) => Err(keycloak_failure(failure)),
+        }
+    }
+
+    /// The person sets the own password; the link then ends.
+    async fn accept(&self, token: &str, password: &str) -> Result<(), Refusal> {
+        let (invitation, account) = self.invited(token).await?;
+        if !(12..=128).contains(&password.chars().count()) {
+            return Err(password_refused());
+        }
+        self.keycloak
+            .set_password(account.id, password)
+            .await
+            .map_err(keycloak_failure)?;
+        self.store
+            .end_invitation(&invitation)
+            .await
+            .map_err(|_| unavailable())?;
+        tracing::info!(
+            event = "user_password_set",
+            subject = %account.id,
+            "Access changed"
+        );
+        Ok(())
     }
 
     pub(crate) async fn remove_user(&self, scope: Scope, id: Uuid) -> Result<(), Refusal> {
@@ -966,22 +1025,17 @@ fn unique_name(
     Ok(())
 }
 
-/// A first password that Keycloak's policy accepts and the person must replace.
-fn first_password() -> String {
-    let random = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    // Skip the UUID version and variant digits.
-    let digits: String = random
-        .char_indices()
-        .filter(|(index, _)| !matches!(index % 32, 12 | 16))
-        .map(|(_, digit)| digit)
-        .take(24)
-        .collect();
-    digits
-        .as_bytes()
-        .chunks(6)
-        .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-        .collect::<Vec<_>>()
-        .join("-")
+/// The secret part of an invitation link: 244 random bits.
+fn invitation_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn token_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn replace(path: &FilePath, data: &[u8]) -> io::Result<()> {
@@ -1105,6 +1159,19 @@ impl UserView {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InvitationToken {
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Acceptance {
+    token: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NewUser {
     #[serde(default)]
     pub(crate) first_name: Option<String>,
@@ -1113,7 +1180,7 @@ pub(crate) struct NewUser {
     pub(crate) email: String,
     #[serde(default)]
     pub(crate) roles: Vec<String>,
-    /// Only `registry access users add --password-stdin`; the HTTP API always generates one.
+    /// Only `registry access users add --password-stdin`; otherwise the person sets it.
     #[serde(skip)]
     pub(crate) password: Option<String>,
 }
@@ -1162,6 +1229,22 @@ pub(crate) fn problem(status: StatusCode, title: &'static str, detail: &'static 
     }
 }
 
+fn invitation_over() -> Refusal {
+    problem(
+        StatusCode::NOT_FOUND,
+        "Link no longer valid",
+        "This link was used, replaced or has expired. Ask your administrator for a new one.",
+    )
+}
+
+fn password_refused() -> Refusal {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid password",
+        "A password needs 12 to 128 characters and must not be the e-mail address.",
+    )
+}
+
 fn unavailable() -> Refusal {
     problem(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1194,6 +1277,7 @@ fn keycloak_failure(failure: Failure) -> Refusal {
             "Conflict",
             "Keycloak refused the change.",
         ),
+        Failure::Password => password_refused(),
         Failure::Unavailable => unavailable(),
     }
 }
@@ -1261,6 +1345,30 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
         return Router::new();
     };
     Router::new()
+        // Without a sign-in: the token in the link is the right.
+        .route(
+            "/v1/registry/invitations:read",
+            post(|State(access): State<Shared>, request: Request| async move {
+                result(async {
+                    let wanted = body::<InvitationToken>(request).await?;
+                    let (_, account) = access.invited(&wanted.token).await?;
+                    Ok(Json(json!({
+                        "email": account.email.unwrap_or(account.username),
+                        "first_name": account.first_name,
+                    })).into_response())
+                }.await)
+            }),
+        )
+        .route(
+            "/v1/registry/invitations:accept",
+            post(|State(access): State<Shared>, request: Request| async move {
+                result(async {
+                    let wanted = body::<Acceptance>(request).await?;
+                    access.accept(&wanted.token, &wanted.password).await?;
+                    Ok(StatusCode::NO_CONTENT.into_response())
+                }.await)
+            }),
+        )
         .route(
             "/v1/admin/permissions",
             get(|State(access): State<Shared>, headers: HeaderMap| async move {
@@ -1425,11 +1533,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_passwords_are_long_random_and_differ() {
-        let one = first_password();
-        assert_eq!(one.len(), 24 + 3);
-        assert!(one.split('-').all(|group| group.len() == 6));
-        assert_ne!(one, first_password());
+    fn invitation_tokens_are_long_random_and_stored_hashed() {
+        let one = invitation_token();
+        assert_eq!(one.len(), 64);
+        assert_ne!(one, invitation_token());
+        assert_eq!(token_hash(&one).len(), 64);
+        assert_ne!(token_hash(&one), one);
     }
 
     #[test]

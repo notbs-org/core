@@ -484,10 +484,14 @@ async fn file(
 }
 
 fn link(id: &str) -> Option<String> {
+    public_url().map(|base| format!("{base}/assistant/requests/{id}"))
+}
+
+/// The address people open the Workspace at, without a trailing slash.
+pub(crate) fn public_url() -> Option<String> {
     let base = std::env::var(PUBLIC_URL).ok()?;
     let base = base.trim().trim_end_matches('/');
-    (base.starts_with("https://") || base.starts_with("http://"))
-        .then(|| format!("{base}/assistant/requests/{id}"))
+    (base.starts_with("https://") || base.starts_with("http://")).then(|| base.to_owned())
 }
 
 /// The answer to the listed address only, never to a `Reply-To`.
