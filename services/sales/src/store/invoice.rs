@@ -22,6 +22,17 @@ use std::collections::HashMap;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
+/// What one customer was invoiced in a period.
+pub(crate) struct Revenue {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    /// Net, in EUR cents.
+    pub cents: i128,
+    /// Issued less cancelled ones.
+    pub invoices: i64,
+}
+
 #[derive(Deserialize, Serialize)]
 pub(crate) struct SavedInvoice {
     tenant_id: String,
@@ -512,6 +523,20 @@ impl Store {
 
     /// Net revenue of this month: what was invoiced less what was cancelled in it.
     pub(crate) async fn monthly_revenue(&self, scope: Scope, today: Date) -> Result<Money, Error> {
+        let first = today.replace_day(1).map_err(Error::custom)?;
+        let revenue = self.revenue(scope, first, today).await?;
+        let cents = revenue.iter().map(|customer| customer.cents).sum();
+        Money::from_minor(cents, Currency::EUR).map_err(Error::custom)
+    }
+
+    /// Net revenue per customer from `from` to `until`: what was invoiced on these days less
+    /// what was cancelled on them.
+    pub(crate) async fn revenue(
+        &self,
+        scope: Scope,
+        from: Date,
+        until: Date,
+    ) -> Result<Vec<Revenue>, Error> {
         #[derive(Deserialize)]
         struct Amount {
             invoice: Net,
@@ -521,39 +546,57 @@ impl Store {
         struct Net {
             issued_at: String,
             net: Money,
+            customer: Billed,
+        }
+        #[derive(Deserialize)]
+        struct Billed {
+            id: String,
+            code: String,
+            name: String,
         }
         #[derive(Deserialize)]
         struct Cancelled {
             cancelled_at: String,
         }
-        let first = today.replace_day(1).map_err(Error::custom)?;
         let mut query = scoped(scope);
-        let (from, until) = (first.to_string(), format!("{today}~"));
+        let (from, until) = (from.to_string(), format!("{until}~"));
         query.extend(issued_or_cancelled(&from, &until));
         let mut cursor = self
             .invoices()
             .clone_with_type::<Amount>()
             .find(query)
             .projection(doc! {
-                "invoice.net":1,"invoice.issued_at":1,"cancellation.cancelled_at":1,"_id":0
+                "invoice.net":1,"invoice.issued_at":1,"invoice.customer.id":1,
+                "invoice.customer.code":1,"invoice.customer.name":1,
+                "cancellation.cancelled_at":1,"_id":0
             })
             .await?;
         // Sales currently issues in EUR only. Mixed currencies must never be added.
         let within = |at: &str| at >= from.as_str() && at < until.as_str();
-        let mut cents = 0;
+        let mut customers: HashMap<String, Revenue> = HashMap::new();
         while cursor.advance().await? {
             let Amount {
                 invoice,
                 cancellation,
             } = cursor.deserialize_current()?;
+            let Billed { id, code, name } = invoice.customer;
+            let customer = customers.entry(id.clone()).or_insert(Revenue {
+                id,
+                code,
+                name,
+                cents: 0,
+                invoices: 0,
+            });
             if within(&invoice.issued_at) {
-                cents += invoice.net.minor_units();
+                customer.cents += invoice.net.minor_units();
+                customer.invoices += 1;
             }
             if cancellation.is_some_and(|own| within(&own.cancelled_at)) {
-                cents -= invoice.net.minor_units();
+                customer.cents -= invoice.net.minor_units();
+                customer.invoices -= 1;
             }
         }
-        Money::from_minor(cents, Currency::EUR).map_err(Error::custom)
+        Ok(customers.into_values().collect())
     }
 
     pub(crate) async fn record_payment(

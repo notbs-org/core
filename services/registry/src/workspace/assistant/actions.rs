@@ -527,27 +527,23 @@ impl Recognized {
     }
 }
 
-/// A business number as people say it: `SQ-00000012`, `12` or `#12`.
-fn number(text: &str, prefix: &str) -> Option<String> {
-    let text = text.trim().trim_start_matches('#');
-    let number = if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-        let value: u64 = text.parse().ok()?;
-        format!("{prefix}{value:08}")
-    } else {
-        text.to_ascii_uppercase()
-    };
-    let digits = number.strip_prefix(prefix)?;
-    let canonical = digits.bytes().all(|b| b.is_ascii_digit())
-        && (digits.len() == 8 && digits != "00000000"
-            || (9..=19).contains(&digits.len()) && !digits.starts_with('0'));
-    canonical.then_some(number)
+/// A business number as people say it: `SQ-00000012`, `SQ-12`, `12` or `#12`.
+pub(super) fn number(text: &str, prefix: &str) -> Option<String> {
+    let text = text.trim().trim_start_matches('#').to_ascii_uppercase();
+    let digits = text.strip_prefix(prefix).unwrap_or(&text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let short = digits.len() <= 8 && digits.bytes().any(|b| b != b'0');
+    (short || (9..=19).contains(&digits.len()) && !digits.starts_with('0'))
+        .then(|| format!("{prefix}{digits:0>8}"))
 }
 
 pub(super) fn quotation_number(text: &str) -> Option<String> {
     number(text, "SQ-")
 }
 
-fn purchase_order_number(text: &str) -> Option<String> {
+pub(super) fn purchase_order_number(text: &str) -> Option<String> {
     number(text, "PO-")
 }
 

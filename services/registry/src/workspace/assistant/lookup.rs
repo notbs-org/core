@@ -6,7 +6,8 @@
 //! records as files; and two follow-ups on the conversation's last result: the cheapest, and
 //! only those in stock.
 use super::{
-    Answer, Grounding, Step, Usage, amount, export, invoices, partner,
+    Answer, Grounding, Step, Usage, amount, difference, export, invoices, latest, packages,
+    partner,
     process::{Language, de_date, one_period},
     records, stage, stock,
     tools::{self, Outcome, compact},
@@ -35,7 +36,16 @@ pub(in crate::workspace) enum Question {
     ArrivingTomorrow,
     /// Words or the SKU of an article on order.
     Arrival(String),
+    /// Whether the free stock is enough for some packages of the same contents.
+    Packages(packages::Packages),
+    /// The invoice issued last to the customer with this code.
+    LastInvoice(String),
+    /// What a supplier invoice asks for beyond the ordered prices, by its number.
+    InvoiceDifference(String),
+    /// By the net value of confirmed orders.
     TopCustomers,
+    /// By invoiced net revenue, with the period as arguments of the tool.
+    TopCustomersByRevenue(Value),
     OpenQuotations,
     OverdueOrders,
     /// Orders at risk or blocked.
@@ -1140,6 +1150,95 @@ fn orders_at_risk(text: &str) -> Option<Language> {
     )
 }
 
+/// "Top Kunden nach Umsatz", "Welche Kunden haben dieses Jahr den höchsten Umsatz?": only
+/// invoiced revenue is revenue. The period as arguments of the tool, if one is named.
+fn top_by_revenue(text: &str) -> Option<(Value, Language)> {
+    const PERIODS: &[(&str, &str)] = &[
+        ("diesen monat", "this_month"),
+        ("this month", "this_month"),
+        ("letzten monat", "last_month"),
+        ("last month", "last_month"),
+        ("dieses jahr", "this_year"),
+        ("diesem jahr", "this_year"),
+        ("this year", "this_year"),
+        ("letztes jahr", "last_year"),
+        ("letzten jahr", "last_year"),
+        ("last year", "last_year"),
+    ];
+    const CUSTOMERS: &[&str] = &["kunden", "top-kunden", "customers"];
+    const REVENUE: &[&str] = &[
+        "umsatz",
+        "umsätze",
+        "umsätzen",
+        "revenue",
+        "umsatzstärksten",
+    ];
+    const RANKING: &[&str] = &[
+        "top",
+        "top-kunden",
+        "besten",
+        "größten",
+        "höchsten",
+        "meisten",
+        "wichtigsten",
+        "umsatzstärksten",
+        "nach",
+        "by",
+        "best",
+        "highest",
+        "most",
+        "biggest",
+        "largest",
+    ];
+    const FILLERS: &[&str] = &[
+        "wer", "sind", "unsere", "unseren", "die", "der", "den", "mit", "dem", "welche", "haben",
+        "machen", "bringen", "uns", "zeige", "zeig", "mir", "bitte", "im", "in", "who", "are",
+        "our", "the", "with", "which", "have", "bring", "us", "show", "me", "please",
+    ];
+    let mut period = json!({});
+    let mut rest = text.to_owned();
+    if let Some((name, key)) = PERIODS.iter().find(|(name, _)| rest.contains(name)) {
+        period["period"] = json!(key);
+        rest = rest.replacen(name, "", 1);
+    }
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if !has(CUSTOMERS) || !has(REVENUE) || !has(RANKING) {
+        return None;
+    }
+    let known = |word: &&str| {
+        [CUSTOMERS, REVENUE, RANKING, FILLERS]
+            .iter()
+            .any(|list| list.contains(word))
+    };
+    let language = if has(&["customers"]) {
+        Language::English
+    } else {
+        Language::German
+    };
+    words.iter().all(known).then_some((period, language))
+}
+
+/// The first rows as "1. Customer 1.200,00 €".
+fn ranking(table: &Table, value: &str, english: bool) -> String {
+    let ranked = table.rows.iter().enumerate().map(|(index, row)| {
+        let customer = row.get("customer").and_then(Value::as_str).unwrap_or("?");
+        let value = money(row.get(value).unwrap_or(&Value::Null), english);
+        format!("{}. {customer} {value}", index + 1)
+    });
+    ranked.collect::<Vec<_>>().join(", ")
+}
+
+/// The days the owner says its ranking covers: "from 2026-01-01 to 2026-12-24".
+fn covered(table: &Table, english: bool) -> String {
+    let day = |key: &str| table.query.arguments.get(key).and_then(Value::as_str);
+    match (day("from"), day("until")) {
+        (Some(from), Some(until)) if english => format!("from {from} to {until}"),
+        (Some(from), Some(until)) => format!("vom {} bis {}", de_date(from), de_date(until)),
+        _ => pick(english, "this year".into(), "dieses Jahr".into()),
+    }
+}
+
 pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     let lower = question
         .split_whitespace()
@@ -1164,6 +1263,19 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
             Language::German
         };
         return found(Question::Export(asked), language);
+    }
+    if let Some((packages, language)) = packages::recognize(text) {
+        return found(Question::Packages(packages), language);
+    }
+    if let Some((customer, language)) = latest::recognize(text) {
+        return found(Question::LastInvoice(customer), language);
+    }
+    // The supplier's own spelling of the number.
+    if let Some((number, language)) = difference::recognize(question) {
+        return found(Question::InvoiceDifference(number), language);
+    }
+    if let Some((period, language)) = top_by_revenue(text) {
+        return found(Question::TopCustomersByRevenue(period), language);
     }
     if let Some(language) = open_offers(text) {
         return found(Question::OpenQuotations, language);
@@ -1598,13 +1710,47 @@ pub(in crate::workspace) async fn answer(
             (text, table)
         }
         Question::Arrival(words) => {
-            let Some(table) = run
-                .call("open_po_lines", json!({"text": words, "limit": 50}))
-                .await?
-            else {
+            // "Magnetventile" are ordered as "Magnetventil": the first form that finds a line.
+            let forms = records::forms(&words);
+            let mut table = None;
+            for form in &forms {
+                let asked = json!({"text": form, "limit": 50});
+                let Some(found) = run.call("open_po_lines", asked).await? else {
+                    return Ok(Err(Clarification::Unsupported));
+                };
+                let done = !found.rows.is_empty();
+                table = Some(found);
+                if done {
+                    break;
+                }
+            }
+            let Some(table) = table else {
                 return Ok(Err(Clarification::Unsupported));
             };
-            let text = if table.rows.is_empty() {
+            // Nothing on order: say whether there is such an article at all.
+            let mut known = None;
+            for form in forms.iter().filter(|_| table.rows.is_empty()) {
+                let asked = json!({"name_contains": form, "limit": 10});
+                known = run
+                    .call("article_search", asked)
+                    .await?
+                    .filter(|known| !known.rows.is_empty());
+                if known.is_some() {
+                    break;
+                }
+            }
+            let text = if let Some(known) = known {
+                let (count, list) = (known.total, list(&known, english));
+                pick(
+                    english,
+                    format!(
+                        "Nothing is on order for “{words}”. Articles of that name ({count}): {list}."
+                    ),
+                    format!(
+                        "Zu „{words}“ ist nichts bestellt. Artikel dieses Namens ({count}): {list}."
+                    ),
+                )
+            } else if table.rows.is_empty() {
                 pick(
                     english,
                     format!("No open purchase order line matches \"{words}\"."),
@@ -1680,33 +1826,115 @@ pub(in crate::workspace) async fn answer(
             let Some(table) = run.call("top_customers", json!({})).await? else {
                 return Ok(Err(Clarification::Unsupported));
             };
-            let items: Vec<String> = table
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(index, row)| {
-                    format!(
-                        "{}. {} {}",
-                        index + 1,
-                        row.get("customer").and_then(Value::as_str).unwrap_or("?"),
-                        money(&row["order_value"], english)
-                    )
-                })
-                .collect();
-            let text = if items.is_empty() {
+            let days = covered(&table, english);
+            let text = if table.rows.is_empty() {
                 pick(
                     english,
-                    "No order was confirmed this year.".to_owned(),
-                    "Dieses Jahr wurde kein Auftrag bestätigt.".to_owned(),
+                    format!("No order was confirmed {days}."),
+                    format!("Es wurde {days} kein Auftrag bestätigt."),
                 )
             } else {
+                let ranked = ranking(&table, "order_value", english);
                 pick(
                     english,
-                    format!("Order value this year: {}.", items.join(", ")),
-                    format!("Auftragswert dieses Jahr: {}.", items.join(", ")),
+                    format!(
+                        "By order value (net, orders confirmed {days}, not invoiced revenue): {ranked}."
+                    ),
+                    format!(
+                        "Nach Auftragswert (netto, {days} bestätigte Aufträge, nicht fakturierter Umsatz): {ranked}."
+                    ),
                 )
             };
             (text, table)
+        }
+        Question::TopCustomersByRevenue(period) => {
+            let Some(table) = run.call("top_customers_by_revenue", period).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            let days = covered(&table, english);
+            let text = if table.rows.is_empty() {
+                pick(
+                    english,
+                    format!("Nothing was invoiced {days}."),
+                    format!("Es wurde {days} nichts in Rechnung gestellt."),
+                )
+            } else {
+                let ranked = ranking(&table, "revenue", english);
+                pick(
+                    english,
+                    format!(
+                        "By invoiced revenue (net, invoices issued {days}, less cancelled ones): {ranked}."
+                    ),
+                    format!(
+                        "Nach fakturiertem Umsatz (netto, {days} ausgestellte Rechnungen abzüglich Stornos): {ranked}."
+                    ),
+                )
+            };
+            (text, table)
+        }
+        Question::Packages(asked) => {
+            let skus: Vec<&str> = asked.contents.iter().map(|(sku, _)| sku.as_str()).collect();
+            let skus = json!({"skus": skus});
+            let Some(stock) = run.call("article_stock", skus.clone()).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            // An article without stock and a number nobody has look the same in Inventory.
+            let found = stock.texts("sku");
+            let held = |(sku, _): &(String, u32)| found.iter().any(|known| known == sku);
+            let known = if !asked.contents.iter().all(held) {
+                run.call("article_search", skus).await?
+            } else {
+                None
+            };
+            let text = packages::text(&asked, &stock, known.as_ref(), english)
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            (text, stock)
+        }
+        Question::LastInvoice(code) => {
+            let customers = json!({"list": "customers", "contains": code, "limit": 5});
+            let invoices = json!({"list": "invoices", "first": "newest", "limit": 10});
+            let offers = |asked: &Value| {
+                typed::find(offered, records::TOOL)
+                    .is_some_and(|tool| export::offers(&tool.spec, "list", asked))
+            };
+            if !offers(&customers) || !offers(&invoices) {
+                return Ok(Err(Clarification::Unsupported));
+            }
+            let Some(customers) = run.call(records::TOOL, customers).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            let is_code = |row: &&Map<String, Value>| text_of(row, "code") == code;
+            let Some(name) = customers
+                .rows
+                .iter()
+                .find(is_code)
+                .map(|row| text_of(row, "name"))
+            else {
+                let text = pick(
+                    english,
+                    format!("There is no customer {code} that you may see."),
+                    format!("Es gibt keinen Kunden {code}, den du sehen darfst."),
+                );
+                return Ok(Ok(run.finish(text, customers)));
+            };
+            let mut asked = invoices;
+            asked["contains"] = json!(name);
+            asked["language"] = json!(if english { "en" } else { "de" });
+            let Some(mut invoices) = run.call(records::TOOL, asked).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            // "Muster" also occurs in "Mustermann".
+            invoices.rows.retain(|row| text_of(row, "customer") == name);
+            let open = run.call("open_invoices", json!({"customer": code})).await?;
+            let text = latest::text(&name, &invoices, open.as_ref(), english);
+            (text, invoices)
+        }
+        Question::InvoiceDifference(number) => {
+            let asked = json!({"number": number});
+            let Some(table) = run.call("supplier_invoice_by_number", asked).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (difference::text(&table, &number, english), table)
         }
         Question::Users => {
             let Some(table) = run.call("active_users", json!({})).await? else {
@@ -1754,24 +1982,7 @@ pub(in crate::workspace) async fn answer(
             (text, table)
         }
     };
-    let sources = if table.query.tool == invoices::OVERDUE {
-        tools::open_items(&table)
-    } else {
-        Vec::new()
-    };
-    Ok(Ok(Answer {
-        answer: Some(one_period(text)),
-        grounding: Grounding::Verified,
-        sources,
-        steps: run.steps,
-        missing_permissions: Vec::new(),
-        candidates: Vec::new(),
-        proposal: None,
-        prepared: None,
-        result: Some(table),
-        customer_text: None,
-        usage: Usage::default(),
-    }))
+    Ok(Ok(run.finish(text, table)))
 }
 
 /// The count and the newest few open quotations; the result table holds the rest.
@@ -2180,6 +2391,27 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    fn finish(self, text: String, table: Table) -> Answer {
+        let sources = if table.query.tool == invoices::OVERDUE {
+            tools::open_items(&table)
+        } else {
+            Vec::new()
+        };
+        Answer {
+            answer: Some(one_period(text)),
+            grounding: Grounding::Verified,
+            sources,
+            steps: self.steps,
+            missing_permissions: Vec::new(),
+            candidates: Vec::new(),
+            proposal: None,
+            prepared: None,
+            result: Some(table),
+            customer_text: None,
+            usage: Usage::default(),
+        }
+    }
+
     /// Run a tool the caller may use; `None` when no owner offers it to the caller.
     async fn call(&mut self, name: &str, arguments: Value) -> Result<Option<Table>, StatusCode> {
         let Some(tool) = typed::find(self.offered, name) else {
@@ -2790,6 +3022,27 @@ mod tests {
             Some((Question::TopCustomers, English))
         );
         assert_eq!(asked("Top-Kunden"), Some((Question::TopCustomers, German)));
+        for (text, period, language) in [
+            ("Top Kunden nach Umsatz", json!({}), German),
+            (
+                "Welche Kunden haben letztes Jahr den höchsten Umsatz?",
+                json!({"period": "last_year"}),
+                German,
+            ),
+            ("Top customers by revenue", json!({}), English),
+            (
+                "Who are our best customers by revenue this month?",
+                json!({"period": "this_month"}),
+                English,
+            ),
+        ] {
+            let ranked = Question::TopCustomersByRevenue(period);
+            assert_eq!(asked(text), Some((ranked, language)), "{text}");
+        }
+        assert_eq!(
+            asked("Welche Kunden haben nach Umsatz über 10 Bestellungen?"),
+            None
+        );
         assert_eq!(
             asked("Wie viele Benutzer haben wir?"),
             Some((Question::Users, German))

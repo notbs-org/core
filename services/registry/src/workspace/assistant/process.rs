@@ -106,6 +106,8 @@ enum Question {
     /// What a Sales order, by its business number, still needs before it can ship.
     OrderMissing(String),
     LatePurchaseOrders,
+    /// The late purchase orders by supplier, those with the most first.
+    LateBySupplier,
     ArticleStock(Article),
     /// When this many pieces of an article could be delivered.
     DeliveryDate(u32, Article),
@@ -126,6 +128,8 @@ enum Question {
     Pickup(Vec<String>),
     /// What an assembly order, by its business number, lacks or how many can be finished.
     Assembly(super::assembly::About, String),
+    /// Whether a part of a Sales order is reserved, and what the supplier promised for it.
+    Reserved(super::reserved::Part, String),
     /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
     Order(super::conversation::About, String),
 }
@@ -157,10 +161,11 @@ impl Recognized {
             Question::OrderMissing(_)
             | Question::OrderStatusAndDate(_)
             | Question::Pickup(_)
+            | Question::Reserved(..)
             | Question::Order(..) => Tool::SalesOrderByNumber,
             Question::Assembly(..) => Tool::AssemblyOrders,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
-            Question::LatePurchaseOrders => Tool::LatePurchaseOrders,
+            Question::LatePurchaseOrders | Question::LateBySupplier => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) | Question::ArticlePriceAndStock(..) => Tool::ArticleStock,
             Question::DeliveryDate(..) | Question::QuotationDeliveryDate(_) => Tool::DeliveryDate,
             Question::OrderOnDay(..) => Tool::OrderDeliveryDate,
@@ -521,7 +526,7 @@ pub(super) fn pieces(word: &str) -> Option<u32> {
 }
 
 /// The one article number among the words, and where it stands.
-fn one_sku(words: &[&str]) -> Option<(usize, String)> {
+pub(super) fn one_sku(words: &[&str]) -> Option<(usize, String)> {
     // An amount like "24,90" is no article number; an article number has a letter.
     let mut skus = words.iter().enumerate().filter(|(_, word)| {
         word.bytes().any(|b| b.is_ascii_digit())
@@ -651,6 +656,47 @@ fn price_and_stock(lower: &str) -> Option<(String, Option<u32>, Language)> {
     ))
 }
 
+/// "Bei welchem Lieferanten kann ich mit einem Anruf zwei überfällige Bestellungen klären?":
+/// which suppliers, never one the question names.
+fn late_suppliers(lower: &str) -> Option<Language> {
+    let words: Vec<&str> = lower.split_whitespace().map(bare).collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let german = words.windows(2).any(|pair| {
+        [
+            "welcher", "welchem", "welchen", "welche", "je", "pro", "nach",
+        ]
+        .contains(&pair[0])
+            && ["lieferant", "lieferanten"].contains(&pair[1])
+    });
+    let english = words.windows(2).any(|pair| {
+        ["which", "by", "per", "each"].contains(&pair[0])
+            && ["supplier", "suppliers"].contains(&pair[1])
+    });
+    if !(german || english)
+        || !has(&["bestellung", "bestellungen", "orders", "order"])
+        || !has(&[
+            "überfällig",
+            "überfällige",
+            "überfälligen",
+            "verspätet",
+            "verspätete",
+            "verspäteten",
+            "overdue",
+            "late",
+        ])
+        || words
+            .iter()
+            .any(|word| word.contains('-') && word.bytes().any(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(if german {
+        Language::German
+    } else {
+        Language::English
+    })
+}
+
 /// Recognize the exact question shapes. Everything else stays with the existing routing.
 pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     let trimmed = text.trim().trim_end_matches(['?', '.', '!']).trim_end();
@@ -666,6 +712,18 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
         return Some(Recognized {
             question: Question::LatePurchaseOrders,
             language: *language,
+        });
+    }
+    if let Some(language) = late_suppliers(&lower) {
+        return Some(Recognized {
+            question: Question::LateBySupplier,
+            language,
+        });
+    }
+    if let Some((part, number, language)) = super::reserved::question(&original, &lower) {
+        return Some(Recognized {
+            question: Question::Reserved(part, number),
+            language,
         });
     }
     if let Some((number, day, language)) = delivery::on_day(&lower) {
@@ -765,7 +823,7 @@ pub(super) fn quantity(value: &Value) -> Option<Quantity> {
     serde_json::from_value(value.clone()).ok()
 }
 
-fn minus(left: &Quantity, right: &Quantity) -> Option<Quantity> {
+pub(super) fn minus(left: &Quantity, right: &Quantity) -> Option<Quantity> {
     (left.unit == right.unit)
         .then(|| left.value.checked_sub(&right.value).ok())
         .flatten()
@@ -886,7 +944,7 @@ impl Run<'_> {
     }
 
     /// Whether the caller may use the tool; a missing grant is reported in the answer.
-    fn may(&mut self, tool: Tool) -> bool {
+    pub(super) fn may(&mut self, tool: Tool) -> bool {
         if !self.owners.serves(tool.owner()) {
             return false;
         }
@@ -1010,7 +1068,11 @@ pub(in crate::workspace) async fn answer(
         Question::OrderMissing(number) => {
             order_missing(&mut run, &number, false).await?;
         }
+        Question::Reserved(part, number) => {
+            super::reserved::answer(&mut run, &part, &number).await?;
+        }
         Question::LatePurchaseOrders => late_purchase_orders(&mut run).await?,
+        Question::LateBySupplier => late_by_supplier(&mut run).await?,
         Question::ArticleStock(article) => article_stock(&mut run, article, None).await?,
         Question::ArticlePriceAndStock(sku, count) => {
             article_stock(&mut run, Article::Sku(sku), Some(count)).await?;
@@ -1146,14 +1208,13 @@ async fn purchase_order_arrival(run: &mut Run<'_>, number: &str) -> Result<(), S
     Ok(())
 }
 
-/// What order `number` still needs. With `dated` the answer starts with what is not ordered yet
-/// and the date it can be delivered.
-pub(super) async fn order_missing(
+/// The confirmed order `number` with goods still to deliver, and its id. `None` when there is
+/// none, which is then said.
+pub(super) async fn order_to_deliver(
     run: &mut Run<'_>,
     number: &str,
-    dated: bool,
-) -> Result<(), StatusCode> {
-    let (outcome, directory) = run
+) -> Result<Option<(Uuid, Value)>, StatusCode> {
+    let (outcome, mut directory) = run
         .primary(Tool::SalesOrderByNumber, json!({"order_number": number}))
         .await?;
     match outcome {
@@ -1167,17 +1228,17 @@ pub(super) async fn order_missing(
                     "Mehrere Aufträge haben die Nummer {number}; bitte in der Auftragsliste öffnen."
                 ),
             );
-            return Ok(());
+            return Ok(None);
         }
         _ => {
             run.say(
                 format!("There is no order {number} that you may see."),
                 format!("Es gibt keinen Auftrag {number}, den du sehen darfst."),
             );
-            return Ok(());
+            return Ok(None);
         }
     }
-    let order = &directory["items"][0]["order"];
+    let order = directory["items"][0]["order"].take();
     let order_id = order["id"]
         .as_str()
         .and_then(|id| Uuid::try_parse(id).ok())
@@ -1190,24 +1251,38 @@ pub(super) async fn order_missing(
                 format!("Order {number} is cancelled; nothing is needed for it."),
                 format!("Auftrag {number} ist storniert; dafür wird nichts mehr benötigt."),
             );
-            return Ok(());
+            return Ok(None);
         }
         Some("draft") => {
             run.say(
                 format!("Order {number} is not confirmed yet; nothing is reserved or bought for it."),
                 format!("Auftrag {number} ist noch nicht bestätigt; dafür ist nichts reserviert oder bestellt."),
             );
-            return Ok(());
+            return Ok(None);
         }
         _ if fulfillment == "shipped" => {
             run.say(
                 format!("Order {number} is shipped completely; nothing is missing."),
                 format!("Auftrag {number} ist vollständig geliefert; es fehlt nichts."),
             );
-            return Ok(());
+            return Ok(None);
         }
         _ => {}
     }
+    Ok(Some((order_id, order)))
+}
+
+/// What order `number` still needs. With `dated` the answer starts with what is not ordered yet
+/// and the date it can be delivered.
+pub(super) async fn order_missing(
+    run: &mut Run<'_>,
+    number: &str,
+    dated: bool,
+) -> Result<(), StatusCode> {
+    let Some((order_id, order)) = order_to_deliver(run, number).await? else {
+        return Ok(());
+    };
+    let fulfillment = text(&order["fulfillment"]["status"]).unwrap_or("not_shipped");
     let id = json!({"order_id": order_id});
     let (stage_read, stage) = run.read(Tool::SalesOrderStage, id.clone()).await?;
     let availability = if run.may(Tool::OrderAvailability) {
@@ -1262,7 +1337,7 @@ pub(super) async fn order_missing(
     // Blocked or at risk exactly as the order board and the order file say.
     let next = stage_read == Outcome::Found && stage::say(run, number, &stage["item"]);
     match &availability {
-        None => open_lines(run, order),
+        None => open_lines(run, &order),
         Some((Outcome::Found, needs)) => {
             // An uncovered need always ends in what to do; the order file
             // (cited below the answer) holds the action.
@@ -1505,7 +1580,7 @@ fn open_lines(run: &mut Run<'_>, order: &Value) {
 }
 
 /// The one due date Procurement states: the supplier's latest confirmed date, else expected.
-fn due(order: &Value) -> Option<&str> {
+pub(super) fn due(order: &Value) -> Option<&str> {
     text(&order["due_date"])
 }
 
@@ -1564,6 +1639,103 @@ fn order_purchases(run: &mut Run<'_>, page: &Value) {
     );
 }
 
+/// Who to call about what: the late purchase orders of each supplier, the most first.
+async fn late_by_supplier(run: &mut Run<'_>) -> Result<(), StatusCode> {
+    const SHOWN: usize = 5;
+    let (_, page) = run.primary(Tool::LatePurchaseOrders, json!({})).await?;
+    let orders = page["items"].as_array().cloned().unwrap_or_default();
+    if orders.is_empty() {
+        run.say(
+            "No purchase order is late; there is nobody to call.".to_owned(),
+            "Keine Bestellung ist überfällig; es gibt niemanden anzurufen.".to_owned(),
+        );
+        return Ok(());
+    }
+    let mut suppliers: Vec<(&Value, Vec<&Value>)> = Vec::new();
+    for order in &orders {
+        let supplier = &order["supplier"];
+        match suppliers
+            .iter_mut()
+            .find(|(known, _)| known["id"] == supplier["id"])
+        {
+            Some((_, late)) => late.push(order),
+            None => suppliers.push((supplier, vec![order])),
+        }
+    }
+    // The sort is stable: the owner lists the longest overdue first.
+    suppliers.sort_by_key(|(_, late)| std::cmp::Reverse(late.len()));
+    let several = suppliers.iter().filter(|(_, late)| late.len() > 1).count();
+    match several {
+        0 => run.say(
+            "No supplier has more than one late purchase order.".to_owned(),
+            "Kein Lieferant hat mehr als eine überfällige Bestellung.".to_owned(),
+        ),
+        1 => run.say(
+            "One call settles several late purchase orders at one supplier.".to_owned(),
+            "Bei einem Lieferanten klärst du mit einem Anruf mehrere überfällige Bestellungen."
+                .to_owned(),
+        ),
+        n => run.say(
+            format!("At {n} suppliers one call settles several late purchase orders."),
+            format!(
+                "Bei {n} Lieferanten klärst du mit einem Anruf mehrere überfällige Bestellungen."
+            ),
+        ),
+    }
+    let rest = suppliers.len().saturating_sub(SHOWN);
+    for (supplier, late) in suppliers.into_iter().take(SHOWN) {
+        let name = text(&supplier["name"]).unwrap_or("?");
+        let (english, german): (Vec<_>, Vec<_>) =
+            late.iter().map(|order| late_order(order, false)).unzip();
+        run.say(
+            format!("{name} ({}): {}.", late.len(), english.join("; ")),
+            format!("{name} ({}): {}.", late.len(), german.join("; ")),
+        );
+    }
+    if rest > 0 {
+        run.say(
+            format!("{rest} more suppliers have late purchase orders."),
+            format!("{rest} weitere Lieferanten haben überfällige Bestellungen."),
+        );
+    }
+    if !page["next_cursor"].is_null() {
+        let count = orders.len();
+        run.say(
+            format!("Only the first {count} late purchase orders are counted."),
+            format!("Gezählt sind nur die ersten {count} überfälligen Bestellungen."),
+        );
+    }
+    Ok(())
+}
+
+/// "PO-00000007 from Synthetic Works, due 2026-12-01, open 1 EA NM-1000 A".
+fn late_order(order: &Value, named: bool) -> (String, String) {
+    let supplier = text(&order["supplier"]["name"]).unwrap_or("?");
+    let (from, von) = if named {
+        (format!(" from {supplier}"), format!(" von {supplier}"))
+    } else {
+        Default::default()
+    };
+    let number = text(&order["purchase_order_number"]).unwrap_or("?");
+    let due = due(order).unwrap_or("?");
+    let open: Vec<String> = order["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|line| {
+            let open = minus(&quantity(&line["quantity"])?, &quantity(&line["received"])?)?;
+            open.value
+                .is_positive()
+                .then(|| format!("{open} {}", part(line)))
+        })
+        .collect();
+    let open = open.join(", ");
+    (
+        format!("{number}{from}, due {due}, open {open}"),
+        format!("{number}{von}, fällig {}, offen {open}", de_date(due)),
+    )
+}
+
 async fn late_purchase_orders(run: &mut Run<'_>) -> Result<(), StatusCode> {
     let (_, page) = run.primary(Tool::LatePurchaseOrders, json!({})).await?;
     let orders = page["items"].as_array().cloned().unwrap_or_default();
@@ -1574,30 +1746,8 @@ async fn late_purchase_orders(run: &mut Run<'_>) -> Result<(), StatusCode> {
         );
         return Ok(());
     }
-    let mut english = Vec::new();
-    let mut german = Vec::new();
-    for order in &orders {
-        let number = text(&order["purchase_order_number"]).unwrap_or("?");
-        let supplier = text(&order["supplier"]["name"]).unwrap_or("?");
-        let due = due(order).unwrap_or("?");
-        let open: Vec<String> = order["lines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|line| {
-                let open = minus(&quantity(&line["quantity"])?, &quantity(&line["received"])?)?;
-                open.value
-                    .is_positive()
-                    .then(|| format!("{open} {}", part(line)))
-            })
-            .collect();
-        let open = open.join(", ");
-        english.push(format!("{number} from {supplier}, due {due}, open {open}"));
-        german.push(format!(
-            "{number} von {supplier}, fällig {}, offen {open}",
-            de_date(due)
-        ));
-    }
+    let (english, german): (Vec<_>, Vec<_>) =
+        orders.iter().map(|order| late_order(order, true)).unzip();
     let count = orders.len();
     run.say(
         match count {

@@ -267,6 +267,13 @@ def verify_exact(port, seen):
     assert answer["answer"] == ("From my last answer: 2026-11-25. Between 2026-11-25 and "
                                 "2026-12-01 there are 6 calendar days; 2026-12-01 is the later one."), answer
 
+    # Whether a part is reserved comes from the same records; a remark changes nothing.
+    answer = ask(port, "Is NM-1000 reserved for order 42? Just checking, no booking.")
+    assert answer["source"] == "deterministic" and answer["answer"].startswith(
+        "Only partly: "), answer
+    assert "NM-1000 A Linear module: 3 pcs needed, 1 reserved" in answer["answer"], answer
+    assert "PO-00000007 from Synthetic Works" in answer["answer"], answer
+
     answer = ask(port, "Which purchase orders are late?")
     assert answer["answer"] == ("1 purchase order is late: PO-00000007 from Synthetic Works, "
                                 "due 2026-11-25, open 1 pcs NM-1000 A."), answer

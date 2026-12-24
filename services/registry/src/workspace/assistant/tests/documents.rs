@@ -100,7 +100,7 @@ async fn a_figure_missing_from_the_passages_is_withheld() {
     let gateway = Gateway::start_with_config(&READ, config(&documents, &model, true), None).await;
     let (_, body) = gateway.ask(QUESTION).await;
     assert_eq!(body["grounding"], "withheld", "{body}");
-    assert!(body["answer"].is_null());
+    assert!(super::unproven(&body), "{body}");
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@ use crate::{
     READ, Sales,
     domain::{Draft, calculation::changes, offer_changes, similar::fitting},
     invoice::VIEW,
+    store::invoice::Revenue,
 };
 use axum::{
     Json, Router,
@@ -17,7 +18,7 @@ use nabs_assistant_tools::{
     CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Sum, Table, money, quantity,
 };
 use nabs_identity::Denial;
-use nabs_values::Money;
+use nabs_values::{Currency, Money};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, time::Duration};
 use time::{Date, Month, OffsetDateTime};
@@ -26,6 +27,7 @@ use uuid::Uuid;
 /// Confirmed orders one answer considers at most.
 const MAX_ORDERS: i64 = 5000;
 const PAYMENTS: &str = "invoice_payments";
+const BY_REVENUE: &str = "top_customers_by_revenue";
 const PERIODS: [&str; 5] = [
     "this_month",
     "last_month",
@@ -74,6 +76,35 @@ fn top_customers() -> Spec {
             Column::new("customer_code", "Customer code", ColumnType::Text),
             Column::new("order_value", "Order value", ColumnType::Money),
             Column::new("orders", "Orders", ColumnType::Number),
+            Column::new("customer_id", "Customer ID", ColumnType::Id),
+        ],
+    }
+}
+
+/// The same ranking by what was invoiced: revenue, not orders.
+fn top_customers_by_revenue() -> Spec {
+    let mut parameters = top_customers().parameters;
+    for (parameter, description) in parameters.iter_mut().skip(1).zip([
+        "Invoiced on or after this date, YYYY-MM-DD; replaces the period",
+        "Invoiced on or before this date, YYYY-MM-DD (default today)",
+    ]) {
+        parameter.description = description.into();
+    }
+    Spec {
+        name: BY_REVENUE.into(),
+        description: "The customers with the highest invoiced revenue (Umsatz) in a period: the \
+                      net total of the invoices issued in it, paid or not, less the invoices \
+                      cancelled in it. Without a period: this year. For the value of orders use \
+                      top_customers."
+            .into(),
+        permission: VIEW.into(),
+        kind: "customer".into(),
+        parameters,
+        columns: vec![
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("customer_code", "Customer code", ColumnType::Text),
+            Column::new("revenue", "Net revenue", ColumnType::Money),
+            Column::new("invoices", "Invoices", ColumnType::Number),
             Column::new("customer_id", "Customer ID", ColumnType::Id),
         ],
     }
@@ -662,12 +693,17 @@ pub(crate) fn router() -> Router<Sales> {
 }
 
 fn specs() -> impl Iterator<Item = Spec> {
-    [top_customers(), open_quotations(), overdue_orders()]
-        .into_iter()
-        .chain(invoice_tools())
-        .chain([invoice_payments()])
-        .chain([version_changes_tool(), versions_tool()])
-        .chain(calculation_tools())
+    [
+        top_customers(),
+        top_customers_by_revenue(),
+        open_quotations(),
+        overdue_orders(),
+    ]
+    .into_iter()
+    .chain(invoice_tools())
+    .chain([invoice_payments()])
+    .chain([version_changes_tool(), versions_tool()])
+    .chain(calculation_tools())
 }
 
 /// The tools the caller may run in the requested scope.
@@ -728,7 +764,8 @@ async fn run(
         let total = rows.len() as u64;
         return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }
-    if spec.name != "top_customers" {
+    let by_revenue = spec.name == BY_REVENUE;
+    if spec.name != "top_customers" && !by_revenue {
         return tokio::time::timeout(
             Duration::from_secs(5),
             sales_table(&app, scope, &spec, arguments, OffsetDateTime::now_utc()),
@@ -739,16 +776,25 @@ async fn run(
     }
     let (from, until) = period(&arguments, OffsetDateTime::now_utc().date())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let orders = tokio::time::timeout(
-        Duration::from_secs(5),
-        app.orders
-            .confirmed_between(scope, &from.to_string(), &until.to_string(), MAX_ORDERS),
-    )
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
-    let (rows, total) = rank(&orders, limit).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let ranked = async {
+        if by_revenue {
+            let revenue = app.orders.revenue(scope, from, until).await.ok()?;
+            return rank_revenue(revenue, limit);
+        }
+        let (from, until) = (from.to_string(), until.to_string());
+        let orders = app
+            .orders
+            .confirmed_between(scope, &from, &until, MAX_ORDERS)
+            .await
+            .ok()?;
+        rank(&orders, limit)
+    };
+    let (rows, total) = tokio::time::timeout(Duration::from_secs(5), ranked)
+        .await
+        .ok()
+        .flatten()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     // The answer says which dates it covers.
     arguments.insert("from".into(), from.to_string().into());
     arguments.insert("until".into(), until.to_string().into());
@@ -849,10 +895,59 @@ fn rank(orders: &[Draft], limit: usize) -> Option<(Vec<Map<String, Value>>, u64)
     Some((rows, total))
 }
 
+/// Customers with revenue, highest first, at most `limit` rows; and how many there are.
+fn rank_revenue(
+    mut customers: Vec<Revenue>,
+    limit: usize,
+) -> Option<(Vec<Map<String, Value>>, u64)> {
+    customers.retain(|customer| customer.cents != 0);
+    customers.sort_by(|left, right| {
+        let revenue = right.cents.cmp(&left.cents);
+        revenue.then_with(|| left.name.cmp(&right.name))
+    });
+    let total = customers.len() as u64;
+    let rows = customers.into_iter().take(limit).map(|customer| {
+        let revenue = Money::from_minor(customer.cents, Currency::EUR).ok()?;
+        Some(cells([
+            ("customer", Some(customer.name.into())),
+            ("customer_code", Some(customer.code.into())),
+            ("revenue", Some(amount(&revenue))),
+            ("invoices", Some(customer.invoices.into())),
+            ("customer_id", Some(customer.id.into())),
+        ]))
+    });
+    Some((rows.collect::<Option<Vec<_>>>()?, total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use time::macros::date;
+
+    #[test]
+    fn customers_rank_by_what_was_invoiced() {
+        let customer = |name: &str, cents| Revenue {
+            id: Uuid::nil().to_string(),
+            code: "K-1".into(),
+            name: name.into(),
+            cents,
+            invoices: 1,
+        };
+        let customers = vec![
+            customer("Beta", 10_050),
+            customer("Cancelled", 0),
+            customer("Alpha", 10_050),
+            customer("Gamma", 99_999),
+        ];
+        let (rows, total) = rank_revenue(customers, 2).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(rows[0]["customer"], "Gamma");
+        assert_eq!(rows[1]["customer"], "Alpha");
+        assert_eq!(
+            rows[1]["revenue"],
+            json!({"amount": "100.50", "currency": "EUR"})
+        );
+    }
 
     fn range(arguments: Value) -> Option<(String, String)> {
         let arguments = top_customers().arguments(&arguments).ok()?;

@@ -161,6 +161,11 @@ fn supplier_invoice_by_number() -> Spec {
             Column::new("purchase_order_number", "Purchase order", ColumnType::Text),
             Column::new("deviations", "Differs from the order", ColumnType::Text),
             Column::new("net_difference", "Net difference", ColumnType::Money),
+            Column::new(
+                "price_differences",
+                "Quantity × price difference",
+                ColumnType::Text,
+            ),
             Column::new("reason", "Reason given", ColumnType::Text),
             Column::new("invoice_id", "Invoice ID", ColumnType::Id),
         ],
@@ -227,6 +232,7 @@ fn invoice_facts(record: &Record, today: Date) -> Option<Map<String, Value>> {
     let discount = invoice.cash_discount.as_ref();
     let order = record.check.purchase_order.as_ref();
     let deviations = &record.check.deviations;
+    let price_differences = record.check.price_differences(invoice);
     if let Some(difference) = record
         .check
         .expected_net
@@ -246,6 +252,10 @@ fn invoice_facts(record: &Record, today: Date) -> Option<Map<String, Value>> {
                 let said: Vec<_> = deviations.iter().map(|d| d.message.as_str()).collect();
                 said.join("; ")
             }),
+        ),
+        (
+            "price_differences",
+            (!price_differences.is_empty()).then(|| price_differences.join("; ")),
         ),
         (
             "reason",
