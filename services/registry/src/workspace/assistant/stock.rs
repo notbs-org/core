@@ -276,8 +276,8 @@ fn say_proposal(run: &mut Run<'_>, proposal: &Value) -> bool {
     }
     if proposal["complete"] == json!(false) {
         run.say(
-            "Only the first 200 articles with a minimum stock were checked.".to_owned(),
-            "Nur die ersten 200 Artikel mit Mindestbestand wurden geprüft.".to_owned(),
+            "There are more articles with a minimum stock that were not checked yet.".to_owned(),
+            "Es gibt weitere Artikel mit Mindestbestand, die noch nicht geprüft wurden.".to_owned(),
         );
     }
     !orders.is_empty()

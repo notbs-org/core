@@ -217,7 +217,8 @@ pub(super) async fn services(
 ) -> Response {
     super::platform_observation(&state, &headers, &uri, PERMISSION, async |observed_at| {
         let Some(catalog) = &state.catalog else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            // Not set up here, which is no failure.
+            return StatusCode::NOT_FOUND.into_response();
         };
         let services = join_all(catalog.services.iter().map(|entry| async {
             let (readiness, version) = entry.probe.observe(&state).await;

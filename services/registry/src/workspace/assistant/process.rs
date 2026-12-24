@@ -412,6 +412,41 @@ fn purchase_order_date_named(lower: &str) -> Option<(String, Language)> {
     }
 }
 
+/// "Wann wird SO-00000028 geliefert?", "When will SO-00000028 be delivered?": the date to come,
+/// not whether it was shipped. "When can we deliver …" prepares a change of the date.
+pub(super) fn when_delivered(lower: &str) -> bool {
+    const WHEN: &[&str] = &["wann wird ", "wann werden ", "wann kommt ", "when will "];
+    const DELIVERY: &[&str] = &[
+        "geliefert",
+        "kommt",
+        "versandt",
+        "verschickt",
+        "delivered",
+        "arrive",
+        "shipped",
+    ];
+    // A purchase order, an assembly order or an invoice has a date of its own.
+    const OTHER: &[&str] = &[
+        "purchase",
+        "assembly",
+        "bestellung",
+        "montageauftrag",
+        "fertigungsauftrag",
+        "rechnung",
+        "invoice",
+    ];
+    WHEN.iter().any(|when| lower.starts_with(when))
+        && !lower.split_whitespace().map(bare).any(|word| {
+            OTHER.contains(&word)
+                || ["po-", "ao-", "inv-", "sq-"]
+                    .iter()
+                    .any(|code| word.starts_with(code))
+        })
+        && lower
+            .split_whitespace()
+            .any(|word| DELIVERY.contains(&bare(word)))
+}
+
 /// One Sales order asked about: its state or what holds it up, and whether also its date. "Wie
 /// ist der Stand von SO-00000015 und wann können wir liefern?", "Was blockiert SO-00000001 und
 /// was muss ich als Nächstes tun?"
@@ -465,7 +500,9 @@ fn order_state(lower: &str) -> Option<(String, Language, bool)> {
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
     let dated = has(DATE);
     // Without a date, only a question: "Order the missing parts for order 42" is a command.
-    if !has(STATE) || !dated && !words.first().is_some_and(|word| ASKING.contains(word)) {
+    if !has(STATE) && !when_delivered(lower)
+        || !dated && !words.first().is_some_and(|word| ASKING.contains(word))
+    {
         return None;
     }
     let german = has(&[
@@ -601,6 +638,29 @@ fn stock_by_place(lower: &str) -> Option<(String, Language)> {
         Language::English
     };
     Some((sku, language))
+}
+
+/// "Wo liegt PRT-3907?", "Is PRT-3907 in stock?", "Bestand PRT-3907": the stock of the article
+/// with this number, not of articles that look like it.
+fn stock_of_sku(lower: &str) -> Option<(String, Language)> {
+    const SHORT: &[(&str, Language)] = &[
+        ("bestand ", Language::German),
+        ("lagerbestand ", Language::German),
+        ("stock ", Language::English),
+        ("where is ", Language::English),
+    ];
+    let (what, language) = match stock::on_hand_question(lower) {
+        Some((what, language)) => (what?, language),
+        None => SHORT
+            .iter()
+            .find_map(|(prefix, language)| Some((lower.strip_prefix(prefix)?, *language)))?,
+    };
+    let word = bare(what);
+    // "M8" is a size many articles have in their name, not a number.
+    if word.contains(' ') || word.chars().count() < 5 {
+        return None;
+    }
+    Some((one_sku(&[word])?.1, language))
 }
 
 fn price_and_stock(lower: &str) -> Option<(String, Option<u32>, Language)> {
@@ -802,7 +862,7 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language,
         });
     }
-    if let Some((sku, language)) = stock_by_place(&lower) {
+    if let Some((sku, language)) = stock_by_place(&lower).or_else(|| stock_of_sku(&lower)) {
         return Some(Recognized {
             question: Question::ArticleStock(Article::Sku(sku)),
             language,
@@ -2102,6 +2162,50 @@ mod tests {
     }
 
     #[test]
+    fn when_an_order_comes_asks_for_its_date() {
+        for (text, language) in [
+            ("Wann wird SO-00000028 geliefert?", Language::German),
+            ("Wann kommt Auftrag 28?", Language::German),
+            ("When will SO-00000028 be delivered?", Language::English),
+            ("When will order 28 arrive?", Language::English),
+        ] {
+            let found = recognize(text).expect(text);
+            assert_eq!(
+                found.question,
+                Question::OrderStatusAndDate("SO-00000028".into()),
+                "{text}"
+            );
+            assert_eq!(found.language, language, "{text}");
+        }
+        // Another record named beside the order is what is asked about.
+        for text in [
+            "Wann kommt PO-28 für Auftrag 28?",
+            "Wann kommt die Bestellung für Auftrag 28?",
+            "When will the invoice for order 28 arrive?",
+        ] {
+            assert_ne!(
+                question(text),
+                Some(Question::OrderStatusAndDate("SO-00000028".into())),
+                "{text}"
+            );
+        }
+        // What was shipped stays a question to the delivery notes.
+        for text in [
+            "Was SO-00000028 delivered?",
+            "Wann wurde SO-00000028 versandt?",
+        ] {
+            assert_eq!(
+                recognize(text).expect(text).question,
+                Question::Order(
+                    crate::workspace::assistant::conversation::About::Shipped,
+                    "SO-00000028".into()
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn dates_read_as_german_dates() {
         assert_eq!(de_date("2026-12-31"), "31.12.2026");
         assert_eq!(de_date("2026-12-31T09:00:00Z"), "31.12.2026");
@@ -2198,6 +2302,32 @@ mod tests {
             Some(Question::PurchaseOrderDate("PO-00000030".into()))
         );
         for text in ["42", "purchase order 42", "Bestellung 42", "INV-00000004"] {
+            assert_eq!(question(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_question_about_one_article_number_is_about_that_article() {
+        for text in [
+            "Wo liegt PRT-3017?",
+            "Haben wir PRT-3017 auf Lager?",
+            "Bestand PRT-3017",
+            "Where is prt-3017?",
+            "Is PRT-3017 in stock?",
+            "How many PRT-3017 do we have in stock?",
+        ] {
+            assert_eq!(
+                question(text),
+                Some(Question::ArticleStock(Article::Sku("PRT-3017".into()))),
+                "{text}"
+            );
+        }
+        for text in [
+            "Wo liegen Motoren?",
+            "Wo liegt M8?",
+            "Where is SO-00000042?",
+            "Bestand",
+        ] {
             assert_eq!(question(text), None, "{text}");
         }
     }

@@ -1317,7 +1317,9 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
         .find_map(|(prefix, suffix, language)| {
             let middle = text.strip_prefix(prefix)?.strip_suffix(suffix)?;
             // A purchase or sales order number is a question about that record.
-            if middle.split(' ').any(record_number) {
+            if middle.split(' ').any(record_number)
+                || !super::conversation::asked_orders(middle).is_empty()
+            {
                 return None;
             }
             found(Question::Arrival(words(middle)?), *language)
@@ -3104,6 +3106,7 @@ mod tests {
             asked("Wann kommt PO-00000030 laut Lieferantenbestätigung?"),
             None
         );
+        assert_eq!(asked("Wann kommt Auftrag 28?"), None);
         assert_eq!(
             asked("Wann kommt NM-1000?"),
             Some((Question::Arrival("nm-1000".into()), German))

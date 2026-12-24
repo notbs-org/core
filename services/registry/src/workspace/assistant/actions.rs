@@ -2855,6 +2855,22 @@ mod tests {
     }
 
     #[test]
+    fn a_delivery_date_is_asked_with_or_without_the_word_order() {
+        for text in [
+            "When can we deliver order 42?",
+            "When can we deliver SO-00000042?",
+            "Wann können wir SO-00000042 liefern?",
+            "Liefertermin für SO-00000042 vorschlagen",
+        ] {
+            assert_eq!(
+                command(text),
+                Some(Command::DeliveryDate("SO-00000042".into())),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn the_short_goal_one_sentences_are_recognized() {
         for (text, expected, language) in [
             (

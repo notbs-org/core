@@ -410,7 +410,8 @@ pub(super) async fn databases(
 ) -> Response {
     platform_observation(&state, &headers, &uri, PERMISSION, async |observed_at| {
         let Some(observer) = &state.mongo else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            // Not set up here, which is no failure.
+            return StatusCode::NOT_FOUND.into_response();
         };
         Json(observer.report(observed_at).await).into_response()
     })
