@@ -121,7 +121,11 @@ def verify_partner_search_owner(port):
         search(query, status=422)
     for limit in (0, 21):
         search("novamotion", limit=limit, status=422)
-    for body in ({"query": "nm"}, {"query": "nm", "role": "admin"},
+    # Without a role both kinds of partner are found.
+    found = call(port, (200,), PARTNER_SEARCH, body={"query": "novamotion"})[1]["matches"]
+    assert {role for row in found for role in row["roles"]} == {"customer", "supplier"}
+
+    for body in ({"query": "nm", "role": "admin"},
                  {"query": "nm", "role": "customer", "organization_id": identity.OTHER_ORGANIZATION},
                  ["nm", "customer", 10]):
         call(port, (400,), PARTNER_SEARCH, body=body, problem=True)
