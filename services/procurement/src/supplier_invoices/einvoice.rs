@@ -62,6 +62,9 @@ pub(crate) struct Line {
     /// Net price per `price_basis` units (1 when the file states no basis).
     pub unit_price: Decimal,
     pub price_basis: Decimal,
+    /// What the line's own charges add and its discounts take off (negative); part of `net`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjustment: Option<Decimal>,
     pub net: Decimal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vat_category: Option<String>,
@@ -354,6 +357,30 @@ fn optional_amount(
         .transpose()
 }
 
+/// The charges less the discounts of a line, in either syntax; none when it states none.
+fn adjustment(line: Option<Node<'_, '_>>, name: &str) -> Result<Option<Decimal>, Refusal> {
+    const FIELD: &str = "line discount or charge";
+    let mut sum = None;
+    for item in line.into_iter().flat_map(|line| children(line, name)) {
+        let amount = child(item, "ActualAmount").or_else(|| child(item, "Amount"));
+        let Some(amount) = optional_amount(amount, FIELD)? else {
+            continue;
+        };
+        let indicator = child(item, "ChargeIndicator");
+        let charge = matches!(
+            text(indicator.and_then(|i| child(i, "Indicator")).or(indicator)).as_deref(),
+            Some("true" | "1")
+        );
+        let amount = if charge { amount } else { amount.negate() };
+        sum = Some(
+            sum.unwrap_or(Decimal::ZERO)
+                .checked_add(&amount)
+                .map_err(|_| Refusal::Invalid(FIELD))?,
+        );
+    }
+    Ok(sum)
+}
+
 fn iso_date(value: &str, field: &'static str) -> Result<String, Refusal> {
     value
         .parse::<Date>()
@@ -543,6 +570,10 @@ fn cii(root: Node<'_, '_>, missing: &mut Vec<&'static str>) -> Result<Option<Inv
             )?
             .filter(Decimal::is_positive)
             .unwrap_or(Decimal::new(1, 0).map_err(|_| Refusal::Invalid("price basis"))?),
+            adjustment: adjustment(
+                child(item, "SpecifiedLineTradeSettlement"),
+                "SpecifiedTradeAllowanceCharge",
+            )?,
             net: read.amount(
                 at(
                     item,
@@ -707,6 +738,7 @@ fn ubl(
             )?
             .filter(Decimal::is_positive)
             .unwrap_or(Decimal::new(1, 0).map_err(|_| Refusal::Invalid("price basis"))?),
+            adjustment: adjustment(Some(item), "AllowanceCharge")?,
             net: read.amount(child(item, "LineExtensionAmount"), "line net amount")?,
             vat_category: text(tax.and_then(|t| child(t, "ID"))),
             vat_percent: optional_amount(tax.and_then(|t| child(t, "Percent")), "line VAT rate")?,
@@ -869,6 +901,30 @@ pub(crate) mod tests {
         assert_eq!(ubl.lines[0].order_line.as_deref(), Some("1"));
         assert_eq!(ubl.totals.vat.to_string(), "22.61");
         assert_eq!(ubl.vat[0].percent.unwrap().to_string(), "19");
+    }
+
+    #[test]
+    fn reads_the_discounts_and_charges_of_a_line() {
+        let ubl = |charge, amount| {
+            format!(
+                "<cac:AllowanceCharge><cbc:ChargeIndicator>{charge}</cbc:ChargeIndicator>\
+                 <cbc:Amount currencyID=\"EUR\">{amount}</cbc:Amount></cac:AllowanceCharge>"
+            )
+        };
+        let file = UBL.replace(
+            "<cac:Item>",
+            &format!("{}{}<cac:Item>", ubl(false, "15.00"), ubl(true, "2.50")),
+        );
+        let read = |file: String| parse(file.as_bytes()).unwrap().lines[0].adjustment;
+        assert_eq!(read(file).unwrap().to_string(), "-12.5");
+        let cii = cii_invoice("R-1", &[("NM-SENSOR", "10", "8.50")]);
+        assert_eq!(read(cii.clone()), None);
+        let summary = "<ram:SpecifiedTradeSettlementLineMonetarySummation>";
+        let discount = "<ram:SpecifiedTradeAllowanceCharge><ram:ChargeIndicator><udt:Indicator>false\
+             </udt:Indicator></ram:ChargeIndicator><ram:ActualAmount>15</ram:ActualAmount>\
+             </ram:SpecifiedTradeAllowanceCharge>";
+        let file = cii.replace(summary, &format!("{discount}{summary}"));
+        assert_eq!(read(file).unwrap().to_string(), "-15");
     }
 
     #[test]

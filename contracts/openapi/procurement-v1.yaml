@@ -1802,6 +1802,7 @@ components:
                   unit: { type: string }
                   unit_price: { type: string }
                   price_basis: { type: string }
+                  adjustment: { type: string, description: What the line's own charges add and its discounts take off (negative); part of net }
                   net: { type: string }
                   vat_category: { type: string }
                   vat_percent: { type: string }
