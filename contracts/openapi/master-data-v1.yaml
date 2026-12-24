@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.21.0
+  version: 0.22.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
@@ -1057,33 +1057,6 @@ paths:
           content:
             application/json:
               schema: { $ref: ../schemas/article-v1.json }
-        '400': { $ref: '#/components/responses/Problem' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/Problem' }
-        '503': { $ref: '#/components/responses/Problem' }
-  /v1/articles/{id}/label:
-    parameters:
-      - $ref: '#/components/parameters/Tenant'
-      - $ref: '#/components/parameters/Organization'
-      - in: path
-        name: id
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      operationId: getArticleLabel
-      description: >-
-        Requires master-data.article.read. The article label (PDF, 62 x 29 mm): the article number
-        as text and QR code, and the name.
-      responses:
-        '200':
-          description: The label as PDF
-          headers:
-            Content-Disposition: { required: true, schema: { type: string, pattern: '^inline; filename="[A-Za-z0-9._-]+-label\.pdf"$' } }
-            Cache-Control: { required: true, schema: { type: string, const: no-store } }
-          content:
-            application/pdf:
-              schema: { type: string, contentMediaType: application/pdf }
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Registry
-  version: 1.2.0
+  version: 1.3.0
   description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
     tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
     Article observer. One contract for one service; each area is a tag.'
@@ -1044,6 +1044,41 @@ paths:
         '403':
           $ref: '#/components/responses/Problem'
         '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Working time
+  /v1/workspace/working-time:favourite:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: markWorkingTimeFavourite
+      description: >-
+        Keeps work among the person's favourites, to record it with a click, or takes it off. The same again changes nothing. To take it off, name the record by its id or other work by its label. At most 50.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkingTimeMark'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingTimeFavourites'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
           $ref: '#/components/responses/Problem'
         '503':
           $ref: '#/components/responses/Problem'
@@ -3456,8 +3491,10 @@ components:
     WorkingTimeList:
       type: object
       additionalProperties: false
-      required: [running, items, minutes, truncated]
+      required: [running, favourites, items, minutes, truncated]
       properties:
+        favourites:
+          $ref: '#/components/schemas/WorkingTimeSubjects'
         running:
           oneOf:
           - $ref: '#/components/schemas/WorkingTimeRunning'
@@ -3508,6 +3545,28 @@ components:
         note:
           type: string
           maxLength: 200
+    WorkingTimeMark:
+      type: object
+      additionalProperties: false
+      required: [subject, favourite]
+      properties:
+        subject:
+          $ref: '#/components/schemas/WorkingTimeOn'
+        favourite:
+          type: boolean
+    WorkingTimeFavourites:
+      type: object
+      additionalProperties: false
+      required: [favourites]
+      properties:
+        favourites:
+          $ref: '#/components/schemas/WorkingTimeSubjects'
+    WorkingTimeSubjects:
+      type: array
+      maxItems: 50
+      description: The person's favourites, in the order they were marked.
+      items:
+        $ref: '#/components/schemas/WorkingTimeSubject'
     WorkingTimeAddition:
       type: object
       additionalProperties: false

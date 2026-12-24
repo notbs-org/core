@@ -1,6 +1,5 @@
-//! Labels as PDF, one per page, in the size of the label roll: a parcel label (100 × 150 mm)
-//! and a small label (62 × 29 mm) for articles, shelves and serial numbers. The QR code holds
-//! the plain number, so a hand scanner types it into the central search or any other field.
+//! The parcel label as PDF in the size of the label roll, 100 × 150 mm. The QR code holds the
+//! plain delivery note number, so a hand scanner types it into the central search.
 use axum::http::{HeaderMap, HeaderValue, header};
 use nabs_letter::{BOLD, MM, REGULAR, fit, width, win_ansi};
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
@@ -16,12 +15,6 @@ pub struct Parcel {
     pub number: String,
     /// Label and value per row, for example the order number.
     pub facts: Vec<(String, String)>,
-}
-
-/// A number with a QR code and up to three lines that say what it is.
-pub struct Small {
-    pub number: String,
-    pub lines: Vec<String>,
 }
 
 const REGULAR_REF: Ref = Ref::new(3);
@@ -200,45 +193,6 @@ pub fn parcel(label: &Parcel) -> Vec<u8> {
     document(size, vec![page])
 }
 
-/// Small labels, 62 × 29 mm, one page each.
-pub fn small(labels: &[Small]) -> Vec<u8> {
-    const EDGE: f32 = 3.0 * MM;
-    let size = (62.0 * MM, 29.0 * MM);
-    let side = size.1 - 2.0 * EDGE;
-    let x = EDGE + side + 3.0 * MM;
-    let max = size.0 - EDGE - x;
-    let pages = labels
-        .iter()
-        .map(|label| {
-            let mut page = Content::new();
-            code(&mut page, &label.number, (EDGE, EDGE), side);
-            let large = shrunk(&label.number, BOLD, 13.0, 6.0, max);
-            let mut y = size.1 - EDGE - 10.0;
-            text(
-                &mut page,
-                BOLD,
-                large,
-                (x, y),
-                &fit(&label.number, BOLD, large, max),
-            );
-            y -= 3.0;
-            let mut left: usize = 5;
-            for line in &label.lines {
-                for row in wrap(line, REGULAR, 7.5, max, left.min(3)) {
-                    y -= 9.0;
-                    text(&mut page, REGULAR, 7.5, (x, y), &row);
-                    left -= 1;
-                }
-                if left == 0 {
-                    break;
-                }
-            }
-            page
-        })
-        .collect();
-    document(size, pages)
-}
-
 /// A label response: a PDF the browser opens, named after what it labels.
 pub fn response(name: &str, pdf: Vec<u8>) -> (HeaderMap, Vec<u8>) {
     let name: String = name
@@ -290,22 +244,6 @@ mod tests {
         }
         if let Ok(folder) = std::env::var("LABEL_PREVIEW") {
             std::fs::write(format!("{folder}/parcel.pdf"), pdf).unwrap();
-        }
-    }
-
-    #[test]
-    fn small_labels_print_one_page_each_and_long_text_stays_inside() {
-        let label = |number: &str, line: &str| Small {
-            number: number.into(),
-            lines: vec![line.into(), "Rack 1".into()],
-        };
-        let long = "A very long synthetic article name ".repeat(9);
-        let pdf = small(&[label("A-01-02", "Main store"), label("NM-1000", &long)]);
-        assert!(printed(&pdf, "/Count 2"));
-        assert!(printed(&pdf, "A-01-02") && printed(&pdf, "NM-1000"));
-        assert!(printed(&pdf, "...") && printed(&pdf, "Rack 1"));
-        if let Ok(folder) = std::env::var("LABEL_PREVIEW") {
-            std::fs::write(format!("{folder}/small.pdf"), pdf).unwrap();
         }
     }
 
