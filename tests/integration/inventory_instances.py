@@ -36,7 +36,7 @@ def prove_details(port, machine, cabinet, drive, drive_v1):
     note = {"command_id": str(uuid4()), "expected_revision": revision, "kind": "details", "reason": "Drive: Firmware 3.2.1",
             "performed_on": "2026-12-20", "removed": [old], "installed": [new],
             "details": [{"name": "Software", "value": "2.4"}]}
-    call(port, 400, "POST", path, {**note, "details": [{"name": "A"}, {"name": "a"}]})
+    call(port, 422, "POST", path, {**note, "details": [{"name": "A"}, {"name": "a"}]})
     call(port, 201, "POST", path, note)
     history = call(port, 200, "GET", path)
     assert history["current_components"] == [new] and history["delivered_components"] == [old], history

@@ -595,7 +595,15 @@ async fn record(
                 .ok_or(CONFLICT);
         }
         let added: Vec<_> = command.installed.iter().collect();
-        components::verify(db, &headers, scope, &added).await?;
+        let noted: Vec<_> = if command.kind == Some(Kind::Details) {
+            parts
+                .iter()
+                .flat_map(|p| std::iter::once(p).chain(&p.components))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        components::verify(db, &headers, scope, &added, &noted).await?;
         let resulting = apply(parts, &command)?;
         let resulting_details = command.details.clone().unwrap_or(details);
         let entry = Entry {

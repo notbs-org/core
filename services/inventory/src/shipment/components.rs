@@ -143,11 +143,14 @@ pub(super) fn filter(scope: Scope, id: &str) -> Document {
     doc! {"_id.tenantId":scope.tenant.to_string(), "_id.organizationId":scope.organization.to_string(), "instanceId":id}
 }
 
+/// The parts may go in; `noted` are parts that are only described and are already in the unit, so
+/// an article version withdrawn since then does not matter.
 pub(super) async fn verify(
     db: &Database,
     headers: &HeaderMap,
     scope: Scope,
     parts: &[&Component],
+    noted: &[&Component],
 ) -> Result<(), StatusCode> {
     let parts = flatten(parts)?;
     let mut wanted = BTreeMap::<_, BTreeSet<_>>::new();
@@ -186,7 +189,10 @@ pub(super) async fn verify(
             {
                 return Err(StatusCode::CONFLICT);
             }
-        } else {
+        } else if !noted
+            .iter()
+            .any(|known| known.article_id == part.article_id && known.version_id == part.version_id)
+        {
             wanted.entry(article).or_default().insert(version);
         }
     }
@@ -223,7 +229,7 @@ pub(super) async fn verify_shipment(
         .iter()
         .flat_map(|l| l.components.iter().flatten())
         .collect();
-    verify(db, headers, command.scope, &parts).await
+    verify(db, headers, command.scope, &parts, &[]).await
 }
 
 pub(crate) const TOOL: &str = "instance_components";
