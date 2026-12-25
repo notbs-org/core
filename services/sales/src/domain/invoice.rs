@@ -1,7 +1,9 @@
 //! Bill whole delivery notes and services done. Order terms and delivered quantities come only
 //! from Sales. A service has no delivery note: its line is billed whole, once it is done.
 use super::{
-    Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, einvoice, offer, vat,
+    Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, einvoice, offer,
+    tax_case::{TaxCase, home},
+    vat,
 };
 use nabs_values::{
     Currency, Decimal, FormattedText, Money, Quantity, Rounding, UnitPrice, percent_of,
@@ -36,6 +38,9 @@ pub(crate) struct Rate {
     #[serde(with = "uuid::serde::hyphenated")]
     pub line_id: Uuid,
     pub percent: Decimal,
+    /// Anything but domestic is billed at 0 %.
+    #[serde(default, skip_serializing_if = "TaxCase::is_domestic")]
+    pub tax_case: TaxCase,
 }
 
 /// The rate when neither the command nor the article names one.
@@ -44,11 +49,11 @@ pub(crate) fn standard_vat() -> Option<Decimal> {
 }
 
 impl Issue {
-    pub fn rate(&self, line_id: Uuid) -> Option<Decimal> {
+    pub fn rate(&self, line_id: Uuid) -> Option<(Decimal, TaxCase)> {
         self.vat_rates
             .iter()
             .find(|rate| rate.line_id == line_id)
-            .map(|rate| rate.percent)
+            .map(|rate| (rate.percent, rate.tax_case))
     }
 
     pub fn valid(&self) -> bool {
@@ -73,6 +78,7 @@ impl Issue {
                 !rate.line_id.is_nil()
                     && lines.insert(rate.line_id)
                     && offer::valid_percent(Some(&rate.percent))
+                    && (rate.tax_case.is_domestic() || rate.percent.is_zero())
             })
     }
 }
@@ -157,11 +163,47 @@ pub(crate) struct Preview {
     pub total: Money,
     /// Entries the electronic invoice needs and master data lacks.
     pub e_invoice_missing: Vec<&'static str>,
+    /// What to look at before the invoice is final, per line; empty when all is as usual.
+    pub hints: Vec<Hint>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Hint {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub line_id: Uuid,
+    /// The rate of the article, else the standard rate, where the line has another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usual_vat_percent: Option<Decimal>,
+    /// The tax case that fits the customer's country, where the line has another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_tax_case: Option<TaxCase>,
+}
+
+/// What is unusual about the VAT of the lines.
+fn hints(invoice: &Invoice, article_vat: &HashMap<String, Decimal>, home: &str) -> Vec<Hint> {
+    let of_line = |line: &InvoiceLine| {
+        let service = line.performed_at.is_some();
+        let fits = TaxCase::suggested(&invoice.customer, service, home).unwrap_or_default();
+        let usual = article_vat.get(&line.sku).copied().or_else(standard_vat)?;
+        let hint = Hint {
+            line_id: line.line_id,
+            usual_vat_percent: Some(usual)
+                .filter(|usual| line.tax_case.is_domestic() && *usual != line.vat_percent),
+            suggested_tax_case: Some(fits).filter(|fits| *fits != line.tax_case),
+        };
+        (hint.usual_vat_percent.is_some() || hint.suggested_tax_case.is_some()).then_some(hint)
+    };
+    invoice.lines.iter().filter_map(of_line).collect()
 }
 
 impl Preview {
-    pub(crate) fn new(invoice: Invoice, seller: Option<&Letterhead>) -> Self {
+    pub(crate) fn new(
+        invoice: Invoice,
+        seller: Option<&Letterhead>,
+        article_vat: &HashMap<String, Decimal>,
+    ) -> Self {
         Self {
+            hints: hints(&invoice, article_vat, home(seller)),
             e_invoice_missing: einvoice::missing(&invoice, seller),
             prices_include_vat: invoice.prices_include_vat,
             payment_days: invoice.payment_days,
@@ -202,6 +244,8 @@ pub(crate) struct InvoiceLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gross: Option<Money>,
     pub vat_percent: Decimal,
+    #[serde(default, skip_serializing_if = "TaxCase::is_domestic")]
+    pub tax_case: TaxCase,
     /// When the service was done; goods name their delivery notes instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performed_at: Option<String>,
@@ -213,6 +257,8 @@ pub(crate) struct InvoiceLine {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Tax {
     pub percent: Decimal,
+    #[serde(default, skip_serializing_if = "TaxCase::is_domestic")]
+    pub tax_case: TaxCase,
     pub taxable: Money,
     pub amount: Money,
 }
@@ -244,6 +290,8 @@ pub(crate) struct Billing<'a> {
     pub billed_services: &'a [String],
     /// The VAT rate of each Master Data article by SKU, for lines the command does not rate.
     pub article_vat: &'a HashMap<String, Decimal>,
+    /// The customer's VAT ID as it is now; the order may have been written without it.
+    pub customer_vat_id: Option<&'a str>,
 }
 
 impl Billing<'_> {
@@ -357,17 +405,16 @@ impl Billing<'_> {
                 let increment = priced(line, before + now)? - priced(line, before)?;
                 (increment, each(&now.to_string()).ok()?, None)
             };
-            let rate = match input.rate(line.id) {
+            let (rate, tax_case) = match input.rate(line.id) {
                 Some(rate) => {
                     rated += 1;
                     rate
                 }
-                None => line
-                    .product_revision
-                    .is_none()
-                    .then(|| self.article_vat.get(&line.sku).copied())
-                    .flatten()
-                    .or_else(standard_vat)?,
+                None => {
+                    let of_article = || self.article_vat.get(&line.sku).copied();
+                    let known = line.product_revision.is_none().then(of_article);
+                    (known.flatten().or_else(standard_vat)?, TaxCase::Domestic)
+                }
             };
             let allowance = discount(subtotal + increment)? - discount(subtotal)?;
             subtotal += increment;
@@ -384,6 +431,7 @@ impl Billing<'_> {
                 net: eur(amount)?,
                 gross: None,
                 vat_percent: rate,
+                tax_case,
                 performed_at,
                 text: line.text.clone(),
             });
@@ -402,6 +450,7 @@ impl Billing<'_> {
             for (percent, taxable, amount) in split.taxes {
                 taxes.push(Tax {
                     percent,
+                    tax_case: TaxCase::Domestic,
                     taxable: eur(taxable)?,
                     amount: eur(amount)?,
                 });
@@ -416,15 +465,36 @@ impl Billing<'_> {
                 let amount = percent_of(&taxable, &percent, Rounding::COMMERCIAL).ok()?;
                 taxes.push(Tax {
                     percent,
+                    tax_case: TaxCase::Domestic,
                     taxable,
                     amount,
+                });
+            }
+        }
+        // What is not taxed is listed by its reason instead of its rate.
+        if lines.iter().any(|line| !line.tax_case.is_domestic()) {
+            taxes.retain(|tax| !tax.percent.is_zero());
+            let mut free = BTreeMap::<TaxCase, i128>::new();
+            for line in lines.iter().filter(|line| line.vat_percent.is_zero()) {
+                *free.entry(line.tax_case).or_default() += line.net.minor_units();
+            }
+            for (tax_case, cents) in free {
+                taxes.push(Tax {
+                    percent: Decimal::ZERO,
+                    tax_case,
+                    taxable: eur(cents)?,
+                    amount: eur(0)?,
                 });
             }
         }
         let net = Money::sum(Currency::EUR, lines.iter().map(|l| &l.net)).ok()?;
         let vat = Money::sum(Currency::EUR, taxes.iter().map(|t| &t.amount)).ok()?;
         let total = net.checked_add(&vat).ok()?;
-        let customer = self.offer.customer().clone();
+        let customer = self
+            .offer
+            .customer()
+            .clone()
+            .with_vat_id(self.customer_vat_id);
         let payment_days = input.payment_days.unwrap_or(customer.profile.payment_days);
         Some(Invoice {
             id: input.command_id,
@@ -495,6 +565,7 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
         services_done: &[],
         billed_services: &[],
         article_vat: &HashMap::new(),
+        customer_vat_id: None,
     };
     let issue = |b: &Billing<'_>, i: &Issue| {
         b.issue(
@@ -558,8 +629,35 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
     input.vat_rates.push(Rate {
         line_id: Uuid::from_u128(9),
         percent: "7".parse().unwrap(),
+        tax_case: TaxCase::Domestic,
     });
     assert!(issue(&billing, &input).is_none());
+
+    // A delivery to a business in the EU is billed without VAT and says why.
+    input.vat_rates = vec![Rate {
+        line_id: id,
+        percent: Decimal::ZERO,
+        tax_case: TaxCase::EuDelivery,
+    }];
+    let without_id = issue(&billing, &input).unwrap();
+    assert!(einvoice::missing(&without_id, None).contains(&"customer_vat_id"));
+    billing.customer_vat_id = Some("ATU12345678");
+    let abroad = issue(&billing, &input).unwrap();
+    assert!(!einvoice::missing(&abroad, None).contains(&"customer_vat_id"));
+    assert_eq!((abroad.vat.minor_units(), abroad.total), (0, abroad.net));
+    assert_eq!(abroad.taxes.len(), 1);
+    assert_eq!(abroad.taxes[0].tax_case, TaxCase::EuDelivery);
+    // The customer of the example sits in Germany and the article has 7 %.
+    let home = hints(&abroad, billing.article_vat, "DE");
+    assert_eq!(home[0].suggested_tax_case, Some(TaxCase::Domestic));
+    let austria = hints(&article, billing.article_vat, "AT");
+    assert_eq!(austria, []);
+    input.vat_rates[0].percent = "70".parse().unwrap();
+    assert!(!input.valid());
+    input.vat_rates[0].tax_case = TaxCase::Domestic;
+    let odd = issue(&billing, &input).unwrap();
+    let odd = hints(&odd, billing.article_vat, "DE");
+    assert_eq!(odd[0].usual_vat_percent, Some("7".parse().unwrap()));
 }
 
 #[test]
@@ -630,6 +728,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
             services_done: done,
             billed_services: billed.1,
             article_vat: &vat,
+            customer_vat_id: None,
         }
         .issue(
             &input,
@@ -771,6 +870,7 @@ mod gross {
                     services_done: &[],
                     billed_services: &[],
                     article_vat: &article_vat,
+                    customer_vat_id: None,
                 }
                 .issue(
                     &input,

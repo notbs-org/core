@@ -338,18 +338,25 @@ async fn issue(
     } else {
         let revision = letterhead::current(&headers, caller, &app.orders).await?;
         // Lines the command leaves unrated take their article's VAT rate from Master Data.
-        let unrated = match app.orders.get(caller, order).await.map_err(storage)? {
-            Some(saved) => saved.unrated_articles(&saved.billable(&input)),
-            None => return Err(StatusCode::NOT_FOUND),
-        };
-        let article_vat = catalog::vat_rates(&headers, caller, &unrated).await?;
+        let saved = app
+            .orders
+            .get(caller, order)
+            .await
+            .map_err(storage)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let unrated = saved.unrated_articles(&saved.billable(&input));
+        let customer = saved.current().offer().customer().id();
+        let (article_vat, vat_id) = tokio::try_join!(
+            catalog::vat_rates(&headers, caller, &unrated),
+            catalog::vat_id(&headers, caller, customer),
+        )?;
         app.orders
             .issue(
                 (caller, actor_name.as_deref()),
                 order,
                 &input,
                 revision,
-                &article_vat,
+                (&article_vat, vat_id.as_deref()),
             )
             .await
             .map_err(storage)?
@@ -383,9 +390,16 @@ async fn preview(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let unrated = saved.unrated_articles(&saved.billable(&input));
-    let article_vat = catalog::vat_rates(&headers, caller, &unrated).await?;
-    match saved_invoice::preview(&saved, caller, &input, &article_vat).map_err(storage)? {
+    // The rated lines too: a hint tells where the rate is not the article's.
+    let billed = saved.billed_articles(&saved.billable(&input), |_| true);
+    let customer = saved.current().offer().customer().id();
+    let (article_vat, vat_id) = tokio::try_join!(
+        catalog::vat_rates(&headers, caller, &billed),
+        catalog::vat_id(&headers, caller, customer),
+    )?;
+    match saved_invoice::preview(&saved, caller, &input, &article_vat, vat_id.as_deref())
+        .map_err(storage)?
+    {
         ResultOfIssue::Created(invoice) => {
             let revision = letterhead::current(&headers, caller, &app.orders).await?;
             let seller = app
@@ -393,7 +407,7 @@ async fn preview(
                 .printed_letterhead(caller, revision)
                 .await
                 .map_err(storage)?;
-            Ok(Json(Preview::new(*invoice, seller.as_ref())))
+            Ok(Json(Preview::new(*invoice, seller.as_ref(), &article_vat)))
         }
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
         _ => Err(StatusCode::CONFLICT),

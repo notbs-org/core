@@ -21,6 +21,10 @@ fn column(name: &str) -> &str {
         "lead_time_days" => "Lieferzeit",
         "minimum_stock" => "Mindestbestand",
         "vat_percent" => "Umsatzsteuer",
+        "vat_id" => "USt-IdNr.",
+        "tariff_number" => "Zolltarifnummer",
+        "origin_country" => "Ursprungsland",
+        "net_weight_kg" => "Nettogewicht in kg",
         other => other,
     }
 }
@@ -64,6 +68,10 @@ pub(super) fn german(error: &str) -> String {
                 "eine Zahl und die Währung in der Spalte currency; schreib 1250 oder 1250,00, „1.250“ ist nicht eindeutig"
             }
             "vat_percent" => "19, 7 oder 0 Prozent",
+            "vat_id" => "Land und Nummer, etwa ATU12345678",
+            "tariff_number" => "6 bis 11 Ziffern",
+            "origin_country" => "zwei Buchstaben, etwa DE",
+            "net_weight_kg" => "mehr als 0 und höchstens 1000000, auf das Gramm genau",
             "payment_days" | "lead_time_days" => "ganze Tage von 0 bis 365",
             "roles" => return "Rolle: customer, supplier oder both".to_owned(),
             "kind" => {

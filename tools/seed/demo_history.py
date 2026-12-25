@@ -126,6 +126,11 @@ SLOW_MOVERS = ((620, 24), (480, 10), (395, 36))
 SALES_PRICE_CHANGES = (Decimal("1.04"), Decimal("1.035"), Decimal("0.97"), Decimal("1.05"), Decimal("1.02"))
 
 
+# Synthetic VAT IDs in the form of the country, and tariff number and weight in kg of two articles.
+VAT_IDS = {"AT": "ATU12345678", "NL": "NL123456789B01", "IT": "IT12345678901", "FR": "FR12345678901"}
+CUSTOMS = (("84799070", "0.85"), ("73181589", "0.012"))
+
+
 class HistoryError(Exception):
     pass
 
@@ -634,6 +639,7 @@ class History:
     def projects(self, roles):
         customers, services = roles["customers"], roles["services"]
         earlier, _ = self.calculated("earlier", customers[17], services)
+        self.running_project(earlier, roles)
         # An estimate for a project whose customer is not settled yet.
         self.sales.call("POST", f"/v1/sales/quotations/{earlier['id']}/calculation/copy", {
             "quotation_id": self.uuid("quotation", "estimate"),
@@ -649,6 +655,29 @@ class History:
         self.sales.call("POST", f"{path}/calculation/offer", {"expected_revision": 2,
                                                               "expected_quotation_revision": issued["revision"] + 1})
         self.count("quotation_versions_open")
+
+    def running_project(self, quotation, roles):
+        """The customer accepted the earlier project: its first parts are bought for the order, and the
+        work on it is recorded (demo_functions.py), so the order shows its costs against the calculation."""
+        path = f"/v1/sales/quotations/{quotation['id']}"
+        _, accepted = self.sales.call("POST", f"{path}/accept", {"expected_revision": quotation["revision"]})
+        self.count("quotations_open", -1)
+        _, order = self.sales.call("POST", f"{path}/conversion", {
+            "command_id": self.uuid("conversion", "project"), "expected_revision": accepted["revision"],
+            "order_id": self.uuid("order", "project"), "delivery_date": self.day(35)}, expect=(201,))
+        self.count("sales_orders")
+        self.counts["project_order"] = order["id"]
+        lines = []
+        for sku, worth in zip(roles["order_spares"][3:5], (Decimal(6200), Decimal(2900))):
+            price = Decimal(self.articles[sku]["purchase_price"]["amount"])
+            lines.append({"sku": sku, "quantity": each(max(1, int(worth / price)))})
+        # An owner that does not know which order a free purchase counts for yet refuses the field.
+        status, draft = self.procurement.call("POST", "/v1/procurement/order-purchase-orders", {
+            "command_id": self.uuid("order-purchase", "project"), "supplier_id": self.ids[roles["machine_supplier"]],
+            "for_sales_order_id": order["id"], "lines": lines}, expect=(201, 400, 422))
+        if status == 201:
+            self.count("purchase_orders")
+            self.confirm(self.issue(draft, "project"), "project", 12)
 
     def order(self, key, customer, lines, delivery_days):
         """An accepted quotation converted into its order, which is confirmed at once."""
@@ -715,7 +744,29 @@ class History:
                                                                        *(units or {}).values()]))
         return shipment_id
 
-    def invoice(self, order, key, shipment_ids, payment_days=30, percent="19"):
+    def delivery_abroad(self, code, skus):
+        """What a delivery to another EU country needs: the customer's VAT ID and the customs facts of
+        the articles. Returns how the goods are billed, or None from an owner that does not know yet."""
+        _, partner = self.master.call("GET", f"/v1/partners/{self.ids[code]}")
+        profile = partner["profile"]
+        details = {key: profile[key] for key in ("contact", "payment_days", "currency", "language") if key in profile}
+        country = profile["delivery_address"]["country"]
+        self.master.call("POST", f"/v1/partners/{self.ids[code]}/update-details", {
+            "expected_revision": partner["revision"], "name": partner["name"],
+            "profile_details": {**details, "vat_id": VAT_IDS.get(country, f"{country}123456789")}},
+            expect=(200, 204, 400, 422))
+        for sku, (tariff_number, weight) in zip(skus, CUSTOMS):
+            article = self.article(sku)
+            facts = {key: value for key, value in article["commercial"].items()
+                     if key in ("kind", "sales_price", "purchase_price", "preferred_supplier")}
+            self.master.call("POST", f"/v1/articles/{article['id']}/set-commercial", {
+                "expected_revision": article["revision"], **facts, "tariff_number": tariff_number,
+                "origin_country": "DE", "net_weight_kg": weight}, expect=(200, 400, 422))
+        status, abroad = self.sales.call("GET", f"/v1/sales/customers/{self.ids[code]}/delivery-abroad",
+                                         expect=(200, 404, 405))
+        return abroad["goods"] if status == 200 and abroad["goods"] != "domestic" else None
+
+    def invoice(self, order, key, shipment_ids, payment_days=30, percent="19", tax_case=None):
         def recorded():
             current = self.sales_order(order["id"])
             done = {s["shipment_id"] for s in (current.get("fulfillment") or {}).get("shipments", [])}
@@ -728,7 +779,8 @@ class History:
         _, invoice = self.sales.call("POST", f"/v1/sales/orders/{order['id']}/invoices", {
             "command_id": self.uuid("invoice", key), "expected_revision": current["revision"],
             "shipment_ids": shipment_ids, "payment_days": payment_days,
-            "vat_rates": [{"line_id": line, "percent": percent} for line in sorted(billed)]}, expect=(201,))
+            "vat_rates": [{"line_id": line, "percent": percent, **({"tax_case": tax_case} if tax_case else {})}
+                          for line in sorted(billed)]}, expect=(201,))
         self.count("invoices")
         return invoice
 
@@ -821,7 +873,8 @@ class History:
         # Different payment terms, so the open items fall due on different days: 7 days, and due at once.
         self.invoice(created["billed-in-part"], "billed-in-part", [first], payment_days=7)
         # Delivered to another EU country: no German VAT on the invoice.
-        self.invoice(created["invoiced"], "invoiced", [abroad], payment_days=0, percent="0")
+        self.invoice(created["invoiced"], "invoiced", [abroad], payment_days=0, percent="0",
+                     tax_case=self.delivery_abroad(roles["abroad"], (sp[2], pt[3])))
         self.count("invoices_paid")
         self.count("invoices_partly_paid")
         self.count("invoices_open", 2)

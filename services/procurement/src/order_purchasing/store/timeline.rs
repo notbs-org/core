@@ -194,8 +194,8 @@ impl Store {
     ) -> Result<Timeline, Failure> {
         let mut filter = scoped(scope);
         match kind {
-            KIND => filter.insert("_id", id.to_string()),
-            SALES_ORDER => filter.insert("salesOrderId", id.to_string()),
+            KIND => filter.extend(doc! {"_id": id.to_string()}),
+            SALES_ORDER => filter.extend(super::for_order(id)),
             _ => return Err(Failure::NotFound),
         };
         let records: Vec<Record> = self
@@ -212,7 +212,7 @@ impl Store {
         let mut timeline = if kind == KIND {
             let record = records.first().ok_or(Failure::NotFound)?;
             let mut timeline = Timeline::new(record.reference());
-            if let Some(order) = record.sales_order_id {
+            if let Some(order) = record.sales_order_id.or(record.for_sales_order_id) {
                 timeline.links.push(Link {
                     record: RecordRef::new(SALES_ORDER, order, None),
                     state: None,

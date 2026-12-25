@@ -1,4 +1,5 @@
 use crate::{
+    company_profile::valid_vat_id,
     domain::Scope,
     http::{problem, unavailable},
     store::Store,
@@ -66,6 +67,9 @@ pub(crate) struct Profile {
     /// Empty only between reading a command and [`Profile::complete`].
     #[serde(default)]
     pub(crate) language: String,
+    /// The VAT ID a tax-free delivery or a reverse charge within the EU needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vat_id: Option<String>,
 }
 
 /// Payment terms a partner gets unless agreed otherwise.
@@ -147,6 +151,7 @@ impl Profile {
                 &self.currency,
                 &self.language,
             )
+            && self.vat_id.as_deref().is_none_or(valid_vat_id)
     }
 }
 
@@ -679,6 +684,14 @@ struct ProfileDetails {
     currency: String,
     #[serde(default)]
     language: Option<String>,
+    /// Absent keeps the stored VAT ID, so a client that does not know the field cannot clear
+    /// it; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    vat_id: Option<Option<String>>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(input).map(Some)
 }
 
 enum Change {
@@ -704,7 +717,11 @@ pub(crate) async fn update_details(
                 profile.payment_days,
                 &profile.currency,
                 profile.language.as_deref().unwrap_or("de"),
-            )
+            ) || !profile
+                .vat_id
+                .iter()
+                .flatten()
+                .all(|vat_id: &String| valid_vat_id(vat_id))
         })
     {
         return problem(StatusCode::UNPROCESSABLE_ENTITY, "Invalid partner details");
@@ -789,13 +806,26 @@ impl Change {
                 fields.insert("name", details.name);
                 match (details.profile_details, &current.addresses) {
                     (Some(profile), _) if let Some(stored) = &current.details.profile => {
+                        let mut cleared = doc! {};
                         match profile.contact {
                             Some(contact) => {
                                 fields.insert("profile.contact", contact);
                             }
                             None => {
-                                update.insert("$unset", doc! { "profile.contact": "" });
+                                cleared.insert("profile.contact", "");
                             }
+                        }
+                        match profile.vat_id {
+                            Some(Some(vat_id)) => {
+                                fields.insert("profile.vat_id", vat_id);
+                            }
+                            Some(None) => {
+                                cleared.insert("profile.vat_id", "");
+                            }
+                            None => {}
+                        }
+                        if !cleared.is_empty() {
+                            update.insert("$unset", cleared);
                         }
                         fields.insert("profile.payment_days", i32::from(profile.payment_days));
                         fields.insert("profile.currency", profile.currency);
@@ -817,6 +847,7 @@ impl Change {
                             language: profile
                                 .language
                                 .unwrap_or_else(|| default_language(&addresses.billing.country)),
+                            vat_id: profile.vat_id.flatten(),
                         };
                         fields.insert("profile", bson::to_document(&profile)?);
                         update.insert("$unset", doc! { "addresses": "" });

@@ -71,6 +71,7 @@ DEMO_TENANT = "4d2a8c61-9e35-4b17-a0f8-6c1e5b7d9a24"
 DEMO_SEED_SUBJECT = "synthetic-seed-demo"
 DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
     "master-data.article-lifecycle.write", "master-data.article-version.confirm",
+    "master-data.partner.details.write",
     *(f"inventory.{grant}" for grant in (
         "stock-correction.write", "warehouse.read", "warehouse.write", "warehouse-stock.place",
         "warehouse-stock.read", "warehouse-stock.directory.read", "warehouse-stock.journal.read",

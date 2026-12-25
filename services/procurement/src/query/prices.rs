@@ -24,14 +24,19 @@ const PURCHASE_PRICE_READ: &str = "master-data.purchase-price.read";
 pub(super) const PDF: &str = "/v1/procurement/order-purchase-orders/{id}/pdf";
 pub(super) const ISSUED_PDF: &str = "/v1/procurement/order-purchase-orders/{id}/issued/pdf";
 pub(super) const PRICE_HISTORY: &str = "/v1/procurement/price-history";
+pub(super) const MATERIAL_COST: &str = "/v1/procurement/sales-orders/{order_id}/material-cost";
 const PRINTED: &str = "The printed purchase order shows purchase prices, which needs the permission master-data.purchase-price.read";
 /// Routes that say nothing without the prices, and why the answer is refused.
-const REFUSED: [(&str, &str); 3] = [
+const REFUSED: [(&str, &str); 4] = [
     (PDF, PRINTED),
     (ISSUED_PDF, PRINTED),
     (
         PRICE_HISTORY,
         "The price history shows purchase prices, which needs the permission master-data.purchase-price.read",
+    ),
+    (
+        MATERIAL_COST,
+        "The material cost shows purchase prices, which needs the permission master-data.purchase-price.read",
     ),
 ];
 /// Every field that is a price or tells one.

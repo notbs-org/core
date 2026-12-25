@@ -15,6 +15,9 @@
     "preferred_supplier": { "$ref": "article-commercial-v1.json#/properties/preferred_supplier" },
     "minimum_stock": { "oneOf": [{ "$ref": "article-commercial-v1.json#/$defs/MinimumStock" }, { "type": "null" }] },
     "serial_numbered": { "description": "Omitted keeps the stored value.", "type": "boolean" },
-    "vat_percent": { "description": "Omitted keeps the stored rate; null resets it to 19.", "oneOf": [{ "$ref": "article-commercial-v1.json#/properties/vat_percent" }, { "type": "null" }] }
+    "vat_percent": { "description": "Omitted keeps the stored rate; null resets it to 19.", "oneOf": [{ "$ref": "article-commercial-v1.json#/properties/vat_percent" }, { "type": "null" }] },
+    "tariff_number": { "description": "Omitted keeps the stored value; null clears it.", "oneOf": [{ "$ref": "article-commercial-v1.json#/properties/tariff_number" }, { "type": "null" }] },
+    "origin_country": { "description": "Omitted keeps the stored value; null clears it.", "oneOf": [{ "$ref": "article-commercial-v1.json#/properties/origin_country" }, { "type": "null" }] },
+    "net_weight_kg": { "description": "Omitted keeps the stored value; null clears it.", "oneOf": [{ "$ref": "article-commercial-v1.json#/properties/net_weight_kg" }, { "type": "null" }] }
   }
 }

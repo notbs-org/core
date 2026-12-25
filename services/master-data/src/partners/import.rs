@@ -5,6 +5,7 @@
 use super::{
     Address, Addresses, Change, Partner, Profile, ProfileDetails, RegisterPartner, Role,
     UpdateDetails, change_partner, collection, text, valid_code, valid_profile_details,
+    valid_vat_id,
 };
 use crate::{
     domain::Scope,
@@ -27,6 +28,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     "payment_days",
     "currency",
     "language",
+    "vat_id",
 ];
 const PROFILE: &[&str] = &[
     "contact",
@@ -37,6 +39,7 @@ const PROFILE: &[&str] = &[
     "payment_days",
     "currency",
     "language",
+    "vat_id",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -102,6 +105,7 @@ fn stored(partner: &Partner, column: &str) -> Option<String> {
         "payment_days" => Some(profile?.payment_days.to_string()),
         "currency" => Some(profile?.currency.clone()),
         "language" => Some(profile?.language.clone()),
+        "vat_id" => profile?.vat_id.clone(),
         _ => None,
     }
 }
@@ -134,7 +138,7 @@ fn wanted(row: &Row, current: Option<&Partner>) -> Result<Wanted, Vec<String>> {
     let missing: Vec<&str> = PROFILE
         .iter()
         .copied()
-        .filter(|column| known(column).is_none() && *column != "contact")
+        .filter(|column| known(column).is_none() && !["contact", "vat_id"].contains(column))
         .collect();
     let profile = if !changes {
         None
@@ -169,7 +173,11 @@ fn wanted(row: &Row, current: Option<&Partner>) -> Result<Wanted, Vec<String>> {
             payment_days,
             currency: cell("currency").to_uppercase(),
             language: cell("language").to_lowercase(),
+            vat_id: known("vat_id").map(|id| id.to_uppercase().replace([' ', '.', '-'], "")),
         };
+        if !profile.vat_id.as_deref().is_none_or(valid_vat_id) {
+            errors.push("vat_id: country and number, like ATU12345678".to_owned());
+        }
         if !valid_profile_details(
             profile.contact.as_deref(),
             profile.payment_days,
@@ -238,6 +246,10 @@ fn changes(current: &Partner, wanted: &Wanted) -> Vec<String> {
                 "language",
                 stored.is_some_and(|s| s.language == profile.language),
             ),
+            (
+                "vat_id",
+                stored.and_then(|s| s.vat_id.as_ref()) == profile.vat_id.as_ref(),
+            ),
         ] {
             if !same {
                 changes.push(field.to_owned());
@@ -300,9 +312,16 @@ async fn update(
         };
         send(&mut revision, Change::Addresses(addresses)).await?;
     }
-    if ["name", "contact", "payment_days", "currency", "language"]
-        .iter()
-        .any(|field| changed(field))
+    if [
+        "name",
+        "contact",
+        "payment_days",
+        "currency",
+        "language",
+        "vat_id",
+    ]
+    .iter()
+    .any(|field| changed(field))
     {
         let details = UpdateDetails {
             expected_revision: revision,
@@ -312,6 +331,7 @@ async fn update(
                 payment_days: profile.payment_days,
                 currency: profile.currency,
                 language: Some(profile.language),
+                vat_id: Some(profile.vat_id),
             }),
         };
         send(&mut revision, Change::Details(details)).await?;
@@ -541,6 +561,7 @@ mod tests {
                     payment_days: profile.payment_days,
                     currency: profile.currency.clone(),
                     language: profile.language.clone(),
+                    vat_id: None,
                 }),
             },
         )

@@ -83,6 +83,7 @@ def check(profile, summary):
     assert [d["code"] for d in deviation] == ["price"], deviation
     assert len(read(PROCUREMENT, "/v1/procurement/supplier-invoices/open-items")["items"]) == 2, "approved, unpaid"
     assert read(PROCUREMENT, "/v1/procurement/reorder-proposal")["purchase_orders"], "reorder proposal empty"
+    orders = history["orders"]
     invoices = read(SALES, "/v1/sales/invoices?limit=50")["items"]
     assert sorted(item["status"] for item in invoices) == ["open", "open", "paid", "partly_paid"], invoices
     receivable = read(SALES, "/v1/sales/invoices/open-items")
@@ -95,6 +96,17 @@ def check(profile, summary):
         "in_work", "offered", "issued", "accepted", "declined"}, calculations
     assert calculations["total"] == 8, calculations
     assert sum("customer" not in item for item in calculations["items"]) == 2, calculations
+    # Delivered to another EU country without German VAT, and the invoice says why.
+    abroad = next(item for item in invoices if item["order_id"] == orders["invoiced"])
+    invoice = read(SALES, f"/v1/sales/invoices/{abroad['invoice_id']}")
+    assert invoice["taxes"][0]["tax_case"] == "eu_delivery" and invoice["customer"]["profile"]["vat_id"], invoice
+    # Delivered or done and not billed: the shipped orders without an invoice.
+    waiting = {item["order"]["id"] for item in read(SALES, "/v1/sales/order-directory/combined?to_bill=true")["items"]}
+    assert {orders["shipped"], orders["partly-shipped"], orders["paid"]} == waiting, waiting
+    # The running project shows what it has cost so far against its calculation.
+    costs = read(SALES, f"/v1/sales/orders/{history['project_order']}/costs")
+    assert costs["planned"]["material"]["amount"] == "11000.00", costs
+    assert 0 < float(costs["so_far"]["material"]["amount"]) < 11000, costs
     for path in ("/v1/articles:duplicates", "/v1/partners:duplicates"):
         assert read(MASTER_DATA, path)["items"], path
     gaps = read(MASTER_DATA, "/v1/articles:gaps")["items"]
@@ -121,7 +133,6 @@ def check(profile, summary):
     expected = {"order-part", "issue-purchase-order", "expedite-purchase-order", "chase-purchase-order",
                 "await-goods", "ship", "invoice", "await-payment"}
     assert expected <= steps, (profile, sorted(expected - steps), board.get("incomplete"))
-    orders = history["orders"]
     states = {key: (read(SALES, f"/v1/sales/orders/{order}").get("fulfillment") or {}).get("status")
               for key, order in orders.items()}
     assert states["partly-shipped"] == "partly_shipped" and states["shipped"] == "shipped", states

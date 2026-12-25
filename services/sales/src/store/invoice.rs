@@ -290,13 +290,16 @@ fn issued_or_cancelled(from: &str, until: &str) -> Document {
     ]}
 }
 
+/// The VAT rates of the articles by SKU and the customer's VAT ID, as Master Data has them now.
+type Vat<'a> = (&'a HashMap<String, Decimal>, Option<&'a str>);
+
 /// The invoice these delivery notes and services make, without a number; nothing is written.
 fn bill(
     order: &SavedOrder,
     scope: Scope,
     (id, billable): (Uuid, &Issue),
     profile: Option<u32>,
-    article_vat: &HashMap<String, Decimal>,
+    (article_vat, customer_vat_id): Vat<'_>,
 ) -> Result<ResultOfIssue, Error> {
     let draft = order.current();
     let Some(order_number) = order.document_number() else {
@@ -321,6 +324,7 @@ fn bill(
         services_done: &order.services_done,
         billed_services: &order.billed_services,
         article_vat,
+        customer_vat_id,
     };
     let issued_at = after_timestamp(now)?;
     Ok(billing
@@ -336,9 +340,11 @@ pub(crate) fn preview(
     scope: Scope,
     input: &Issue,
     article_vat: &HashMap<String, Decimal>,
+    customer_vat_id: Option<&str>,
 ) -> Result<ResultOfIssue, Error> {
     let billable = order.billable(input);
-    bill(order, scope, (order.draft.id, &billable), None, article_vat)
+    let vat = (article_vat, customer_vat_id);
+    bill(order, scope, (order.draft.id, &billable), None, vat)
 }
 
 impl Store {
@@ -775,7 +781,7 @@ impl Store {
         order: Uuid,
         input: &Issue,
         profile: Option<u32>,
-        article_vat: &HashMap<String, Decimal>,
+        vat: Vat<'_>,
     ) -> Result<ResultOfIssue, Error> {
         let numbers = self.sequence(scope, "invoice_sequences").await?;
         let result = self
@@ -786,14 +792,14 @@ impl Store {
             .start_transaction()
             .read_concern(ReadConcern::snapshot())
             .write_concern(WriteConcern::majority())
-            .and_run((self, input, &numbers, article_vat), |session, context| {
-                let (store, input, numbers, article_vat) = *context;
+            .and_run((self, input, &numbers, vat), |session, context| {
+                let (store, input, numbers, vat) = *context;
                 Box::pin(store.issue_once(
                     session,
                     (scope, name),
                     (order, input),
                     profile,
-                    article_vat,
+                    vat,
                     numbers,
                 ))
             })
@@ -815,7 +821,7 @@ impl Store {
         (scope, name): (Scope, Option<&str>),
         (id, input): (Uuid, &Issue),
         profile: Option<u32>,
-        article_vat: &HashMap<String, Decimal>,
+        vat: Vat<'_>,
         numbers: &Collection<Sequence>,
     ) -> Result<ResultOfIssue, Error> {
         let invoices = self.invoices();
@@ -836,7 +842,7 @@ impl Store {
             return Ok(ResultOfIssue::Missing);
         };
         let billable = order.billable(input);
-        let mut invoice = match bill(&order, scope, (id, &billable), profile, article_vat)? {
+        let mut invoice = match bill(&order, scope, (id, &billable), profile, vat)? {
             ResultOfIssue::Created(invoice) => *invoice,
             refused => return Ok(refused),
         };

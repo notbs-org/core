@@ -27,6 +27,7 @@ mod warranty;
 use crate::warehouse::journal;
 use crate::{
     order_receipt::{ArticleVersion, MAX_LINES, MAX_PIECES, pieces},
+    order_usage::Taken,
     preview, sales_order, stock_admission,
 };
 use futures_util::{FutureExt, TryStreamExt};
@@ -683,6 +684,26 @@ async fn of_order(
         .await?
         .try_collect()
         .await
+}
+
+/// The pieces shipped for the order.
+pub(crate) async fn taken(
+    db: &Database,
+    scope: nabs_identity::Scope,
+    order_id: Uuid,
+) -> Result<Vec<Taken>> {
+    Ok(of_order(db, scope, order_id)
+        .await?
+        .into_iter()
+        .flat_map(|shipment| {
+            let at = shipment.shipped_at;
+            shipment.lines.into_iter().map(move |line| Taken {
+                sku: line.sku,
+                pieces: i64::from(line.quantity),
+                at,
+            })
+        })
+        .collect())
 }
 
 /// The oldest shipment with an unpublished event, of any tenant.

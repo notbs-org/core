@@ -23,6 +23,9 @@ pub(crate) const ARTICLE_LABELS: &[(&str, Label)] = &[
     ("purchase_currency", PURCHASE_CURRENCY),
     ("purchase_price_per", PURCHASE_PER),
     ("purchase_unit", PURCHASE_UNIT),
+    ("tariff_number", TARIFF_NUMBER),
+    ("origin_country", ORIGIN),
+    ("net_weight_kg", WEIGHT),
 ];
 const SKU: Label = label("Article no.", "Artikelnummer");
 const NAME: Label = label("Name", "Bezeichnung");
@@ -39,6 +42,9 @@ const VAT: Label = label("VAT %", "USt. %");
 const SUPPLIER_NUMBER: Label = label("Supplier's article no.", "Artikelnummer des Lieferanten");
 const PURCHASE_CURRENCY: Label = label("Purchase currency", "Einkaufswährung");
 const PURCHASE_PER: Label = label("Purchase price per", "Einkaufspreis je");
+const TARIFF_NUMBER: Label = label("Customs tariff no.", "Zolltarifnummer");
+const ORIGIN: Label = label("Country of origin", "Ursprungsland");
+const WEIGHT: Label = label("Net weight in kg", "Nettogewicht in kg");
 const PURCHASE_UNIT: Label = label("Purchase price unit", "Einkaufspreiseinheit");
 
 pub(crate) const KINDS: &[(&str, Label)] = &[
@@ -77,7 +83,9 @@ pub(crate) const PARTNER_LABELS: &[(&str, Label)] = &[
     ("payment_days", PAYMENT_DAYS),
     ("currency", CURRENCY),
     ("language", LANGUAGE),
+    ("vat_id", VAT_ID),
 ];
+const VAT_ID: Label = label("VAT ID", "USt-IdNr.");
 const CODE: Label = label("Partner no.", "Partnernummer");
 const ROLES: Label = label("Roles", "Rollen");
 const CONTACT: Label = label("Contact", "Ansprechpartner");
@@ -285,6 +293,33 @@ const ARTICLES: &[Column] = &[
         )),
         VAT,
     ),
+    named(
+        sparse(column(
+            "price",
+            "",
+            "",
+            Show::Text("/commercial/tariff_number"),
+        )),
+        TARIFF_NUMBER,
+    ),
+    named(
+        sparse(column(
+            "price",
+            "",
+            "",
+            Show::Text("/commercial/origin_country"),
+        )),
+        ORIGIN,
+    ),
+    named(
+        sparse(column(
+            "price",
+            "",
+            "",
+            Show::Number("/commercial/net_weight_kg"),
+        )),
+        WEIGHT,
+    ),
     column(
         "standard",
         "Standard part",
@@ -356,6 +391,10 @@ const PARTNERS: &[Column] = &[
     named(
         key("profile", "", "", Show::Text("/profile/language")),
         LANGUAGE,
+    ),
+    named(
+        sparse(column("profile", "", "", Show::Text("/profile/vat_id"))),
+        VAT_ID,
     ),
     column("tags", "Tags", "Tags", Show::Texts("/tags")),
 ];

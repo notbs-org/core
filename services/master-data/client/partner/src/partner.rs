@@ -54,6 +54,8 @@ pub struct ProfileDetails {
     pub payment_days: u16,
     pub currency: String,
     pub language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vat_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

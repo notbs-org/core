@@ -123,7 +123,8 @@ TEXTS = {
 }
 # Hours on orders of the machine builder: order, days ago, minutes.
 WORKED = (("partly-shipped", 6, 210), ("partly-shipped", 5, 465), ("received", 5, 45), ("partly-shipped", 4, 180),
-          ("received", 3, 390), ("waiting", 2, 90), ("received", 1, 315), ("at-risk", 1, 75))
+          ("received", 3, 390), ("waiting", 2, 90), ("received", 1, 315), ("at-risk", 1, 75),
+          ("project", 12, 480), ("project", 11, 450), ("project", 9, 480), ("project", 8, 420), ("project", 7, 510))
 # A person's own days: the orders and minutes of each working day, today's first.
 OWN_DAYS = ((("partly-shipped", 90),), (("received", 240), ("at-risk", 210)), (("partly-shipped", 450),),
             (("waiting", 120), ("partly-shipped", 330)), (("received", 435),), (("at-risk", 180), ("waiting", 285)))

@@ -800,6 +800,20 @@ pub(crate) fn render_invoice(
         );
         sum(&mut pages, &label, &tax.amount);
     }
+    // Why a part of the invoice has no VAT.
+    let mut free = false;
+    for (english, german) in invoice.taxes.iter().filter_map(|tax| tax.tax_case.reason()) {
+        pages.reserve(20.0);
+        pages.y -= 16.0;
+        pages.left(REGULAR, 10.0, LEFT, pages.y, say(english, german));
+        free = true;
+    }
+    if let Some(vat_id) = invoice.customer.vat_id().filter(|_| free) {
+        pages.reserve(20.0);
+        pages.y -= 14.0;
+        let label = say("Customer's VAT ID", "USt-IdNr. des Kunden");
+        pages.left(REGULAR, 10.0, LEFT, pages.y, &format!("{label}: {vat_id}"));
+    }
     pages.reserve(55.0);
     if gross {
         pages.y -= 16.0;

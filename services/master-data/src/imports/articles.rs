@@ -37,6 +37,9 @@ pub(crate) const COLUMNS: &[&str] = &[
     "purchase_currency",
     "purchase_price_per",
     "purchase_unit",
+    "tariff_number",
+    "origin_country",
+    "net_weight_kg",
 ];
 
 const PURCHASE_PRICE_REFUSED: &str =
@@ -74,6 +77,9 @@ struct Patch {
     supplier_article_number: Cell<String>,
     minimum_stock: Cell<Quantity>,
     vat_percent: Cell<Decimal>,
+    tariff_number: Cell<String>,
+    origin_country: Cell<String>,
+    net_weight_kg: Cell<Decimal>,
 }
 
 impl Patch {
@@ -86,6 +92,9 @@ impl Patch {
             matches!(self.supplier_article_number, Cell::Set(_)),
             matches!(self.minimum_stock, Cell::Set(_)),
             matches!(self.vat_percent, Cell::Set(_)),
+            matches!(self.tariff_number, Cell::Set(_)),
+            matches!(self.origin_country, Cell::Set(_)),
+            matches!(self.net_weight_kg, Cell::Set(_)),
         ];
         // A plain list with prices and no kind is a list of goods.
         let Some(kind) = self
@@ -137,6 +146,15 @@ impl Patch {
             vat_percent: self
                 .vat_percent
                 .over(stored.and_then(|stored| stored.vat_percent.as_ref())),
+            tariff_number: self
+                .tariff_number
+                .over(stored.and_then(|stored| stored.tariff_number.as_ref())),
+            origin_country: self
+                .origin_country
+                .over(stored.and_then(|stored| stored.origin_country.as_ref())),
+            net_weight_kg: self
+                .net_weight_kg
+                .over(stored.and_then(|stored| stored.net_weight_kg.as_ref())),
         };
         facts.validate().map_err(str::to_owned)?;
         Ok(Some(facts))
@@ -352,6 +370,39 @@ fn wanted(
             }
         },
     };
+    let mut customs =
+        |column: &str, rule: &str, read: fn(&str) -> Option<String>| match row.get(column) {
+            None => Cell::Keep,
+            Some(CLEAR) => Cell::Clear,
+            Some(text) => read(text).map_or_else(
+                || {
+                    errors.push(format!("{column}: {rule}, or - to clear it"));
+                    Cell::Keep
+                },
+                Cell::Set,
+            ),
+        };
+    let tariff_number = customs("tariff_number", "6 to 11 digits", |text| {
+        let digits = text.replace([' ', '.'], "");
+        article_commercial::valid_tariff_number(&digits).then_some(digits)
+    });
+    let origin_country = customs("origin_country", "two letters such as DE", |text| {
+        let country = text.to_uppercase();
+        article_commercial::valid_country(&country).then_some(country)
+    });
+    let net_weight_kg = customs(
+        "net_weight_kg",
+        "more than 0 and up to 1000000, to the gram",
+        |text| {
+            let weight = decimal(text)?.parse::<Decimal>().ok()?;
+            article_commercial::valid_weight(&weight).then(|| weight.to_string())
+        },
+    );
+    let net_weight_kg = match net_weight_kg {
+        Cell::Set(weight) => weight.parse().map_or(Cell::Keep, Cell::Set),
+        Cell::Clear => Cell::Clear,
+        Cell::Keep => Cell::Keep,
+    };
     let commercial = Patch {
         kind,
         sales_price,
@@ -360,6 +411,9 @@ fn wanted(
         supplier_article_number,
         minimum_stock,
         vat_percent,
+        tariff_number,
+        origin_country,
+        net_weight_kg,
     };
     if errors.is_empty() {
         Ok(Wanted {
@@ -440,6 +494,22 @@ fn changes(
         "vat_percent",
         current.and_then(|current| current.vat_percent.as_ref()) != facts.vat_percent.as_ref(),
         facts.vat_percent.is_none(),
+    );
+    field(
+        "tariff_number",
+        current.and_then(|current| current.tariff_number.as_ref()) != facts.tariff_number.as_ref(),
+        facts.tariff_number.is_none(),
+    );
+    field(
+        "origin_country",
+        current.and_then(|current| current.origin_country.as_ref())
+            != facts.origin_country.as_ref(),
+        facts.origin_country.is_none(),
+    );
+    field(
+        "net_weight_kg",
+        current.and_then(|current| current.net_weight_kg.as_ref()) != facts.net_weight_kg.as_ref(),
+        facts.net_weight_kg.is_none(),
     );
     changes
 }

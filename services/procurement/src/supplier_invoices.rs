@@ -753,6 +753,7 @@ mod tests {
             tags: None,
             purchase_order_number: Some("PO-00000042".into()),
             sales_order_id: None,
+            for_sales_order_id: None,
             revision: 3,
             state: OrderState::PartlyReceived,
             supplier: Supplier {

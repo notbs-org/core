@@ -7,6 +7,7 @@
 use crate::warehouse::journal;
 use crate::{
     order_receipt::{self, ArticleVersion, MAX_PIECES, pieces, stock::Pool},
+    order_usage::Taken,
     preview,
     query::{Inventory, authorize},
     sales_order,
@@ -1070,13 +1071,8 @@ pub(crate) struct Assembling {
     pub(crate) line_of: HashMap<Uuid, Uuid>,
 }
 
-/// The assembly orders of `order`: open units per line and the line each one builds.
-pub(crate) async fn in_assembly_by_line(
-    db: &Database,
-    scope: Scope,
-    order: Uuid,
-) -> Result<Assembling> {
-    let open: Vec<Record> = records(db)
+async fn of_order(db: &Database, scope: Scope, order: Uuid) -> Result<Vec<Record>> {
+    records(db)
         .find(doc! {
             "_id.tenantId": scope.tenant.to_string(),
             "_id.organizationId": scope.organization.to_string(),
@@ -1085,9 +1081,52 @@ pub(crate) async fn in_assembly_by_line(
         .limit(MAX_PER_LINE * 25)
         .await?
         .try_collect()
-        .await?;
+        .await
+}
+
+/// The components consumed for the order, less the pieces built from them. A part that is still
+/// missing in a finished piece is not consumed yet.
+pub(crate) async fn taken(db: &Database, scope: Scope, order: Uuid) -> Result<Vec<Taken>> {
+    let mut taken = Vec::new();
+    for record in of_order(db, scope, order).await? {
+        let Some(at) = record
+            .completions
+            .iter()
+            .map(|done| done.completed_at)
+            .max()
+        else {
+            continue;
+        };
+        for component in &record.components {
+            let consumed = preview::reservations(db)
+                .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
+                .await?
+                .ok_or_else(inconsistent)?
+                .get_i32("shipped")
+                .unwrap_or(0);
+            taken.push(Taken {
+                sku: component.sku.clone(),
+                pieces: i64::from(consumed),
+                at,
+            });
+        }
+        taken.push(Taken {
+            sku: record.sku.clone(),
+            pieces: -i64::from(record.completed),
+            at,
+        });
+    }
+    Ok(taken)
+}
+
+/// The assembly orders of `order`: open units per line and the line each one builds.
+pub(crate) async fn in_assembly_by_line(
+    db: &Database,
+    scope: Scope,
+    order: Uuid,
+) -> Result<Assembling> {
     let mut assembling = Assembling::default();
-    for record in open {
+    for record in of_order(db, scope, order).await? {
         let id = Uuid::parse_str(&record.key.assembly_order_id).map_err(|_| inconsistent())?;
         assembling.line_of.insert(id, record.line_id);
         let sum: &mut i32 = assembling.open.entry(record.line_id).or_default();

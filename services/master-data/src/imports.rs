@@ -126,8 +126,14 @@ impl Kind {
                 (Self::Articles, "ek" | "ek_preis" | "ek_netto") => Some("purchase_price"),
                 (Self::Articles, "einheit") => Some("unit"),
                 (Self::Articles, "nummer" | "number") => Some("sku"),
+                (Self::Articles, "zolltarifnr" | "warennummer" | "hs_code") => {
+                    Some("tariff_number")
+                }
                 (Self::Partners, "plz") => Some("postal_code"),
                 (Self::Partners, "firma") => Some("name"),
+                (Self::Partners, "ustid" | "ust_id" | "ust_idnr" | "ust_id_nr" | "uid") => {
+                    Some("vat_id")
+                }
                 (Self::Partners, other) => role(other).map(|_| "code"),
                 _ => None,
             })

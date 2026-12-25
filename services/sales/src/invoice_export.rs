@@ -508,7 +508,9 @@ fn documents(listed: &[(&Invoice, Option<&Cancellation>)]) -> Result<Vec<Documen
                     .iter()
                     .map(|tax| {
                         (
-                            rate_key(&tax.percent.to_string()),
+                            tax.tax_case
+                                .key()
+                                .map_or_else(|| rate_key(&tax.percent.to_string()), str::to_owned),
                             tax.taxable.minor_units() + tax.amount.minor_units(),
                         )
                     })

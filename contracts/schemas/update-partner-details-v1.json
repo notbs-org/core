@@ -18,7 +18,8 @@
             "contact": { "$ref": "register-partner-v1.json#/properties/name" },
             "payment_days": { "$ref": "partner-profile-v1.json#/properties/payment_days" },
             "currency": { "$ref": "partner-profile-v1.json#/properties/currency" },
-            "language": { "$ref": "partner-profile-v1.json#/properties/language" }
+            "language": { "$ref": "partner-profile-v1.json#/properties/language" },
+            "vat_id": { "description": "Omitted keeps the stored VAT ID; null clears it.", "oneOf": [{ "$ref": "partner-profile-v1.json#/properties/vat_id" }, { "type": "null" }] }
           }
         }
       ]

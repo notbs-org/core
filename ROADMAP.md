@@ -55,7 +55,7 @@ or `area:X0N` label. ● = part of Goal 1.
 | 06 | Manufacturing, BOM and production | Goal 2 (done) |
 | 07 | Fulfillment, shipping and delivery | ● |
 | 08 | Resources, capacity and planning | |
-| 09 | Costing, actuals and forecasting | Calculation (done), actuals: Goal 5 |
+| 09 | Costing, actuals and forecasting | Calculation (done), actuals: Goal 5 (now) |
 | 10 | Projects, services and workforce | Goal 4 |
 | 11 | Finance and controlling | |
 | 12 | Quality and traceability | |
@@ -73,9 +73,16 @@ or `area:X0N` label. ● = part of Goal 1.
 
 ## Next goals
 
-**Now:** what is there gets stable: the way from a quotation to the invoice, own assembly, the
-assistant and the handbook. Fixes and simplifications help most. The open parts of goals 4 to 6
-below wait until then; please do not start on them yet.
+The order from here:
+
+1. **Now:** goal 5, the actual costs of an order. Calculation, purchasing and working time are
+   there; the comparison is what is missing.
+2. **Next:** goal 4, service. Spare parts for a delivered product, then service reports on the phone
+   ([#971](https://github.com/notbs-org/core/issues/971)).
+3. **Then:** goal 6, connections. A parcel service first, then design software.
+
+Beside this, what is there keeps getting more stable: the way from a quotation to the invoice, own
+assembly, the assistant and the handbook. Fixes and simplifications always help.
 
 Each goal is again a vertical cut a real business can use end to end, kept small and assistant-first.
 New capabilities start as a published contract (API first); the UI and the assistant use the same API.
@@ -96,22 +103,24 @@ New capabilities start as a published contract (API first); the UI and the assis
    attributes, receive, shelve, reserve for a customer, move between shelves, hand over, reorder below a
    threshold. Physical, reserved and available stock stay correct at every step. Nothing of
    manufacturing is needed or shown, and no bookstore-specific code is added to the services.
-3. **Goal 4: Service and maintenance of delivered machines** (stages 10, 13) — **started**: every
+3. **Goal 5: Actual costs per order** (stage 09) — **now**: planned against actual cost and margin
+   on the order. The calculation of the quotation supplies the plan; what was bought, billed and
+   taken from stock for the order and the working time recorded on it and its assembly orders supply
+   the rest. Nobody types anything twice, a cost that is not known is named instead of counted as
+   zero, and only who may see purchase prices sees it. Working time is recorded ("I am working on
+   this now", until the person says something else) where the company switches it on.
+4. **Goal 4: Service and maintenance of delivered machines** (stages 10, 13) — **started**: every
    delivered product has its file by serial number, with its history and service cases from the report
-   to the finished work, with the hours spent on it. Next: spare parts on a case, maintenance reminders, billing with the
-   existing invoices.
-4. **Goal 5: Actual costs per order** (stage 09): planned against actual cost and margin per order.
-   The calculation of a quotation supplies the plan. Working time is recorded on orders, assembly
-   orders and service cases ("I am working on this now", until the person says something else) where
-   the company switches it on; its cost against the plan comes next
-   ([#730](https://github.com/notbs-org/core/issues/730)).
+   to the finished work, with the hours spent on it. Next: the spare parts ordered for a product, service
+   reports on the phone, a simple maintenance reminder, billing with the existing invoices.
 5. **Goal 6: Connections in both directions** (stage 14): a connection is a small program of its own
    beside the system, with its own API access and only the rights it is given; no plugin code in the
    services and no store. A parcel service comes first: a booked shipment is announced, the label and
    the tracking number come back. Then design software: it brings bills of materials, which works today,
    and shows prices, costs, stock and delivery times while someone designs.
 
-Later, when a customer needs it: quality and complaints (stage 12), Machinery Regulation hints in the
+Later, when a real business needs it: quality and complaints (stage 12), batches and recalls (stages
+03, 12), customs clearance (stage 07), Machinery Regulation hints in the
 assistant (stage 15, possibly earlier as a small slice because the regulation applies from 2027-01-20),
 and further integrations and localisation (stage 14); larger manufacturing with routings,
 machine capacity and shifts (stages 06, 08), measured quantities for a small sawmill (stage 06).

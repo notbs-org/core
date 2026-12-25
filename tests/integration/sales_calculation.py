@@ -439,8 +439,22 @@ def accept_and_bill(path, sales, issued):
     for line in stored["lines"]:
         status, _, done = sales(f"{order_path}/service-lines/{line['id']}/done", method="POST", bearer=office)
         assert status == 200, done
+    # What is done waits for its invoice; an unusual VAT is named before the invoice is final.
+    to_bill = "/v1/sales/order-directory/combined?to_bill=true"
+    assert order["id"] in [item["order"]["id"] for item in sales(to_bill, bearer=office)[2]["items"]]
+    status, _, seen = sales(order_path + "/invoices:preview", {
+        "command_id": str(uuid4()), "expected_revision": stored["revision"], "vat_rates": [
+            {"line_id": stored["lines"][0]["id"], "percent": "70"}]}, bearer=office)
+    assert status == 200 and seen["hints"] == [
+        {"line_id": stored["lines"][0]["id"], "usual_vat_percent": "19"}], seen
+    assert sales(order_path + "/invoices:preview", {
+        "command_id": str(uuid4()), "expected_revision": stored["revision"], "vat_rates": [
+            {"line_id": stored["lines"][0]["id"], "percent": "19", "tax_case": "export"}]}, bearer=office)[0] == 422
+    status, _, abroad = sales(f"/v1/sales/customers/{stored['customer']['id']}/delivery-abroad", bearer=office)
+    assert status == 200 and abroad["goods"] == abroad["services"] == "domestic", abroad
     status, _, invoice = sales(order_path + "/invoices", {
         "command_id": str(uuid4()), "expected_revision": stored["revision"]}, bearer=office)
+    assert order["id"] not in [item["order"]["id"] for item in sales(to_bill, bearer=office)[2]["items"]]
     assert status == 201 and invoice["net"] == issued["offer"]["total"], invoice
     assert all(line["vat_percent"] == "19" and "sku" not in line for line in invoice["lines"])
     status, _, xml = document(f"/v1/sales/invoices/{invoice['id']}/xml", office)

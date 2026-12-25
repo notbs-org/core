@@ -27,6 +27,23 @@ pub(crate) enum Filter {
     Sku(String),
     /// The delivery note of one of the order's shipments.
     DeliveryNote(String),
+    /// Orders with something delivered or done that is not billed yet.
+    ToBill,
+}
+
+/// Every delivery note and every service done is billed once, so the numbers tell whether
+/// something is left.
+pub(super) fn to_bill(mut query: Document) -> Document {
+    let size = |field: &str| doc! {"$size": {"$ifNull": [field, []]}};
+    query.insert("draft.status", "confirmed");
+    query.insert(
+        "$expr",
+        doc! {"$or": [
+            {"$gt": [size("$shipments"), size("$billed_shipments")]},
+            {"$gt": [size("$services_done"), size("$billed_services")]},
+        ]},
+    );
+    query
 }
 
 #[derive(Serialize)]
@@ -129,6 +146,7 @@ fn search(scope: Scope, filter: Option<&Filter>) -> Document {
             "$or",
             SKU.map(|path| doc! { path: value.as_str() }).to_vec(),
         ),
+        Some(Filter::ToBill) => return to_bill(query),
         None => None,
     };
     query

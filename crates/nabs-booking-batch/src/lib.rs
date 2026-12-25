@@ -105,7 +105,8 @@ pub struct Settings {
     /// The customer or supplier account for every row ("Konto").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner_account: Option<String>,
-    /// Revenue or expense account per VAT rate ("Gegenkonto"), e.g. `{"19": "8400"}`.
+    /// Revenue or expense account per VAT rate ("Gegenkonto"), e.g. `{"19": "8400"}`; for sales
+    /// without VAT also per reason: `eu_delivery`, `reverse_charge`, `export`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
     /// Tax key per VAT rate ("BU-Schlüssel"). Replaces the defaults (3/2 outgoing, 9/8
@@ -118,8 +119,11 @@ fn digits(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
     lengths.contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Sales without VAT have an account of their own per reason instead of per rate.
+const TAX_FREE: [&str; 3] = ["eu_delivery", "reverse_charge", "export"];
+
 fn valid_rate(rate: &str) -> bool {
-    rate_key(rate) == rate && rate.len() <= 6
+    TAX_FREE.contains(&rate) || rate_key(rate) == rate && rate.len() <= 6
 }
 
 impl Settings {
@@ -231,7 +235,8 @@ pub struct Document {
     pub partner: String,
     /// A credit note reverses debit and credit.
     pub credit_note: bool,
-    /// The gross amount (net plus VAT) in cents per VAT rate key, see [`rate_key`].
+    /// The gross amount (net plus VAT) in cents per VAT rate key, see [`rate_key`], or per
+    /// reason for sales without VAT.
     pub gross_by_rate: Vec<(String, i128)>,
 }
 
