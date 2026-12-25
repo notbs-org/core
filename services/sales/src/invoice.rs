@@ -473,7 +473,11 @@ async fn issue(
         old.replay(caller, order, &input)
     } else {
         let issuing = issuing(&app, &headers, caller).await?;
-        if !seller_missing(issuing.seller.as_ref()).is_empty() {
+        let needs_vat_id = input
+            .vat_rates
+            .iter()
+            .any(|rate| rate.tax_case.needs_vat_id());
+        if !seller_missing(issuing.seller.as_ref(), needs_vat_id).is_empty() {
             return Err(Refusal::seller_incomplete());
         }
         // Lines the command leaves unrated take their article's VAT rate from Master Data.
@@ -505,6 +509,7 @@ async fn issue(
         ResultOfIssue::Replay(value) => Ok((StatusCode::OK, Json(*value))),
         ResultOfIssue::Conflict => Err(StatusCode::CONFLICT.into()),
         ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND.into()),
+        ResultOfIssue::CustomerVatId => Err(Refusal::customer_vat_id_missing()),
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY.into()),
     }
 }
@@ -545,7 +550,9 @@ async fn preview(
             let seller = issuing.seller.as_ref();
             Ok(Json(Preview::new(*invoice, seller, &article_vat)))
         }
-        ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
+        ResultOfIssue::Invalid | ResultOfIssue::CustomerVatId => {
+            Err(StatusCode::UNPROCESSABLE_ENTITY)
+        }
         _ => Err(StatusCode::CONFLICT),
     }
 }

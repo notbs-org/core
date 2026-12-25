@@ -203,11 +203,20 @@ fn hints(invoice: &Invoice, article_vat: &HashMap<String, Decimal>, home: &str) 
 
 /// What an invoice must say about who writes it (§ 14 (4) UStG) and the company profile lacks.
 /// The profile itself always has the name and the address.
-pub(crate) fn seller_missing(seller: Option<&Letterhead>) -> Vec<&'static str> {
+/// Billing a business abroad without VAT takes the VAT ID (§ 14a UStG).
+pub(crate) fn seller_missing(seller: Option<&Letterhead>, needs_vat_id: bool) -> Vec<&'static str> {
     match seller {
         None => vec!["company_profile"],
         Some(own) if own.vat_id.is_none() && own.tax_number.is_none() => vec!["company_tax_id"],
+        Some(own) if own.vat_id.is_none() && needs_vat_id => vec!["company_vat_id"],
         Some(_) => Vec::new(),
+    }
+}
+
+impl Invoice {
+    /// Whether a line is billed without VAT to a business the tax authorities match by VAT ID.
+    pub(crate) fn needs_vat_id(&self) -> bool {
+        self.lines.iter().any(|line| line.tax_case.needs_vat_id())
     }
 }
 
@@ -219,7 +228,7 @@ impl Preview {
     ) -> Self {
         Self {
             hints: hints(&invoice, article_vat, home(seller)),
-            seller_missing: seller_missing(seller),
+            seller_missing: seller_missing(seller, invoice.needs_vat_id()),
             e_invoice_missing: einvoice::missing(&invoice, seller),
             prices_include_vat: invoice.prices_include_vat,
             payment_days: invoice.payment_days,
@@ -665,6 +674,14 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
     now["profile"]["payment_days"] = 99.into();
     let now: Customer = from_value(now).unwrap();
     billing.customer_now = Some(&now);
+    let mut seller = super::letterhead_fixture();
+    assert!(seller_missing(Some(&seller), true).is_empty());
+    seller.vat_id = None;
+    assert_eq!(seller_missing(Some(&seller), false), ["company_tax_id"]);
+    seller.tax_number = Some("99/000/00001".into());
+    assert!(seller_missing(Some(&seller), false).is_empty());
+    assert_eq!(seller_missing(Some(&seller), true), ["company_vat_id"]);
+    assert_eq!(seller_missing(None, false), ["company_profile"]);
     let abroad = issue(&billing, &input).unwrap();
     assert_eq!(abroad.customer.name(), "Renamed GmbH");
     assert_eq!(abroad.customer.profile.address.street, "New Street 1");

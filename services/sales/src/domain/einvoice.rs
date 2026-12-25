@@ -121,10 +121,7 @@ fn payment_means(seller: &Letterhead) -> Option<String> {
 /// the invoice is final.
 pub(crate) fn missing(invoice: &Invoice, seller: Option<&Letterhead>) -> Vec<&'static str> {
     let mut missing = Vec::new();
-    let needs_vat_id = invoice
-        .lines
-        .iter()
-        .any(|line| line.tax_case.needs_vat_id());
+    let needs_vat_id = invoice.needs_vat_id();
     // At home the tax number does as well as the VAT ID.
     if seller
         .and_then(|own| {

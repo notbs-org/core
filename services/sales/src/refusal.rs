@@ -265,6 +265,16 @@ impl Refusal {
         )
     }
 
+    /// A delivery or service to a business abroad goes without VAT only with its VAT ID.
+    pub(crate) fn customer_vat_id_missing() -> Self {
+        Self::invalid(
+            CUSTOMER_VAT_ID_MISSING,
+            "VAT ID of the customer missing",
+            "An invoice without VAT for a business in another country names its VAT ID. Enter it \
+             at the customer, or charge VAT.",
+        )
+    }
+
     /// The same transfer was recorded already, perhaps by a colleague a moment ago.
     pub(crate) fn payment_repeated() -> Self {
         Self(Box::new(
@@ -327,6 +337,7 @@ const LINE_UNIT: &str = "sales-line-unit";
 const LINE_PRICE_BASIS: &str = "sales-line-price-basis";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
 const BANK_STATEMENT: &str = "sales-bank-statement-unreadable";
+const CUSTOMER_VAT_ID_MISSING: &str = "sales-invoice-customer-vat-id-missing";
 const SELLER_INCOMPLETE: &str = "sales-invoice-seller-incomplete";
 const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";

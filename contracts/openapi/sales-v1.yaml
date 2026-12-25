@@ -480,7 +480,9 @@ paths:
         billed whole, once it is marked done. Requires sales.invoice.issue,
         sales.order.read and master-data.company-profile.read. Refused with the problem
         `sales-invoice-seller-incomplete` (422) while the company has no profile, or neither a tax
-        number nor a VAT ID. The customer's name, contact, billing address and VAT ID are those of
+        number nor a VAT ID; a line billed as eu_delivery or reverse_charge needs the VAT ID.
+        Without the customer's VAT ID such a line is refused with
+        `sales-invoice-customer-vat-id-missing` (422). The customer's name, contact, billing address and VAT ID are those of
         Master Data now; terms and place of delivery are the order's. The invoice carries the date
         of the company's time zone. Uses the order's prices, discounts
         and customer payment days unless payment_days is supplied. Include one VAT rate for
@@ -2490,11 +2492,11 @@ components:
         vat: { $ref: '#/components/schemas/Money' }
         total: { $ref: '#/components/schemas/Money', description: What the customer pays. }
         seller_missing:
-          description: What the company profile lacks. While it is not empty, issuing is refused. company_tax_id means neither a tax number nor a VAT ID.
+          description: What the company profile lacks. While it is not empty, issuing is refused. company_tax_id means neither a tax number nor a VAT ID; company_vat_id that a line without VAT to a business abroad needs the VAT ID.
           type: array
-          items: { type: string, enum: [company_profile, company_tax_id] }
+          items: { type: string, enum: [company_profile, company_tax_id, company_vat_id] }
         e_invoice_missing:
-          description: What the electronic invoice (EN 16931) needs and the company profile or the customer lacks now. Empty when it can be created.
+          description: What the electronic invoice (EN 16931) needs and the company profile or the customer lacks now. Empty when it can be created. With customer_vat_id a line is billed without VAT to a business abroad whose VAT ID is missing; issuing is then refused.
           type: array
           items: { type: string, enum: [company_vat_id, company_address, customer_address, customer_vat_id] }
         hints:

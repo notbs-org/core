@@ -101,6 +101,8 @@ pub(crate) enum ResultOfIssue {
     Replay(Box<Invoice>),
     Conflict,
     Invalid,
+    /// Without VAT for a business abroad, whose VAT ID is not known.
+    CustomerVatId,
     Missing,
 }
 
@@ -977,6 +979,9 @@ impl Store {
             ResultOfIssue::Created(invoice) => *invoice,
             refused => return Ok(refused),
         };
+        if invoice.needs_vat_id() && invoice.customer.vat_id().is_none() {
+            return Ok(ResultOfIssue::CustomerVatId);
+        }
         let notes: Vec<_> = billable.shipment_ids.iter().map(Uuid::to_string).collect();
         let services: Vec<_> = billable
             .service_line_ids
