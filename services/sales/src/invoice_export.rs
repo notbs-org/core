@@ -35,7 +35,7 @@ use nabs_owner_http::problem::Problem;
 use nabs_values::{Currency, Money};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use time::{Date, OffsetDateTime};
+use time::{Date, UtcOffset};
 use uuid::Uuid;
 
 pub(crate) const EXPORT: &str = "sales.invoice.export";
@@ -168,7 +168,12 @@ async fn open_items(
         .as_deref()
         .map(|text| parse_date(text).ok_or(StatusCode::BAD_REQUEST))
         .transpose()?;
-    let today = OffsetDateTime::now_utc().date();
+    let today = app
+        .orders
+        .company_now(caller)
+        .await
+        .map_err(storage)?
+        .date();
     let mut saved = app
         .orders
         .open_invoices(caller, today, query.overdue, due_until, MAX_OPEN)
@@ -244,7 +249,7 @@ async fn start(
         actor_name,
     } = exporter(&app, &headers)?;
     let Json(input) = body.map_err(command_rejection)?;
-    let now = OffsetDateTime::now_utc();
+    let now = app.orders.company_now(caller).await.map_err(storage)?;
     if input.command_id.is_nil() || !input.settings.valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -323,7 +328,8 @@ async fn start(
         id: input.command_id,
         from: from_text,
         to: to_text,
-        created_at: crate::store::after_timestamp(now).map_err(storage)?,
+        created_at: crate::store::after_timestamp(now.to_offset(UtcOffset::UTC))
+            .map_err(storage)?,
         created_by: caller.actor,
         created_by_name: actor_name,
         settings: input.settings,

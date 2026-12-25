@@ -1,11 +1,11 @@
 //! EN 16931 Cross Industry Invoice, using the ZUGFeRD EN 16931 profile.
 use super::{
     Letterhead,
-    invoice::{Cancellation, Invoice},
+    invoice::{Cancellation, Invoice, InvoiceLine},
     parse_date,
     tax_case::TaxCase,
 };
-use nabs_values::Decimal;
+use nabs_values::{Decimal, FormattedText};
 
 fn text(value: &str) -> Option<String> {
     if value.trim().is_empty()
@@ -66,12 +66,68 @@ fn address(street: &str, postal_code: &str, city: &str, country: &str) -> Option
     ))
 }
 
+/// What the line covers, as it prints under its name.
+fn description(line: &InvoiceLine) -> Option<String> {
+    let Some(covers) = line.text.as_ref().map(FormattedText::plain) else {
+        return Some(String::new());
+    };
+    let covers = text(&covers.split_whitespace().collect::<Vec<_>>().join(" "))?;
+    Some(format!("<ram:Description>{covers}</ram:Description>"))
+}
+
+/// The numbers the tax authorities know the seller by.
+fn registrations(seller: &Letterhead) -> Option<String> {
+    let mut lines = String::new();
+    for (scheme, number) in [("VA", &seller.vat_id), ("FC", &seller.tax_number)] {
+        if let Some(number) = number {
+            lines.push_str(&format!(
+                r#"
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="{scheme}">{}</ram:ID></ram:SpecifiedTaxRegistration>"#,
+                text(number)?
+            ));
+        }
+    }
+    Some(lines)
+}
+
+/// The account the customer pays to, by credit transfer.
+fn payment_means(seller: &Letterhead) -> Option<String> {
+    let Some(bank) = &seller.bank else {
+        return Some(String::new());
+    };
+    let bic = match &bank.bic {
+        Some(bic) => format!(
+            r#"
+        <ram:PayeeSpecifiedCreditorFinancialInstitution>
+          <ram:BICID>{}</ram:BICID>
+        </ram:PayeeSpecifiedCreditorFinancialInstitution>"#,
+            text(bic)?
+        ),
+        None => String::new(),
+    };
+    Some(format!(
+        r#"      <ram:SpecifiedTradeSettlementPaymentMeans>
+        <ram:TypeCode>58</ram:TypeCode>
+        <ram:PayeePartyCreditorFinancialAccount>
+          <ram:IBANID>{}</ram:IBANID>
+        </ram:PayeePartyCreditorFinancialAccount>{bic}
+      </ram:SpecifiedTradeSettlementPaymentMeans>
+"#,
+        text(&bank.iban)?
+    ))
+}
+
 /// What the electronic invoice needs and master data lacks, so that it can be completed before
 /// the invoice is final.
 pub(crate) fn missing(invoice: &Invoice, seller: Option<&Letterhead>) -> Vec<&'static str> {
     let mut missing = Vec::new();
+    let needs_vat_id = invoice.needs_vat_id();
+    // At home the tax number does as well as the VAT ID.
     if seller
-        .and_then(|own| text(own.vat_id.as_deref()?))
+        .and_then(|own| {
+            let number = own.tax_number.as_deref().filter(|_| !needs_vat_id);
+            text(own.vat_id.as_deref().or(number)?)
+        })
         .is_none()
     {
         missing.push("company_vat_id");
@@ -90,10 +146,6 @@ pub(crate) fn missing(invoice: &Invoice, seller: Option<&Letterhead>) -> Vec<&'s
     if address(&to.street, &to.postal_code, &to.city, &to.country).is_none() {
         missing.push("customer_address");
     }
-    let needs_vat_id = invoice
-        .lines
-        .iter()
-        .any(|line| line.tax_case.needs_vat_id());
     if needs_vat_id && invoice.customer.vat_id().is_none() {
         missing.push("customer_vat_id");
     }
@@ -107,7 +159,7 @@ pub(crate) fn render(
     cancellation: Option<&Cancellation>,
     seller: &Letterhead,
 ) -> Option<String> {
-    if missing(invoice, Some(seller)).contains(&"customer_vat_id") {
+    if !missing(invoice, Some(seller)).is_empty() {
         return None;
     }
     let (number, issued_at, code, note) = match cancellation {
@@ -152,7 +204,7 @@ pub(crate) fn render(
         // discounts and rounding even for a fractional price per piece.
         xml.push_str(&format!(r#"    <ram:IncludedSupplyChainTradeLineItem>
       <ram:AssociatedDocumentLineDocument><ram:LineID>{position}</ram:LineID></ram:AssociatedDocumentLineDocument>
-      <ram:SpecifiedTradeProduct><ram:Name>{name}</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedTradeProduct><ram:Name>{name}</ram:Name>{description}</ram:SpecifiedTradeProduct>
       <ram:SpecifiedLineTradeAgreement>
         <ram:NetPriceProductTradePrice>
           <ram:ChargeAmount>{net}</ram:ChargeAmount>
@@ -173,7 +225,7 @@ pub(crate) fn render(
         </ram:SpecifiedTradeSettlementLineMonetarySummation>
       </ram:SpecifiedLineTradeSettlement>
     </ram:IncludedSupplyChainTradeLineItem>
-"#,position=index+1,name=text(&line.name)?,net=line.net.amount(),quantity=line.quantity.value,
+"#,position=index+1,name=text(&line.name)?,description=description(line)?,net=line.net.amount(),quantity=line.quantity.value,
             unit=unit_code(line.quantity.unit.as_str()),code=category(line.vat_percent,line.tax_case),rate=line.vat_percent));
     }
     let days = invoice
@@ -197,6 +249,26 @@ pub(crate) fn render(
         ),
         None => String::new(),
     };
+    // The number the customer ordered with, so that their purchasing can match the invoice.
+    let ordered = match &invoice.customer_reference {
+        Some(reference) => format!(
+            r#"
+      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>{}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>"#,
+            text(reference)?
+        ),
+        None => String::new(),
+    };
+    // Nothing is paid on a cancellation.
+    let (pay, means) = match cancellation {
+        Some(_) => Default::default(),
+        None => (
+            format!(
+                "\n      <ram:PaymentReference>{}</ram:PaymentReference>",
+                text(number)?
+            ),
+            payment_means(seller)?,
+        ),
+    };
     // A delivery within the EU names where the goods went.
     let delivered = &invoice.customer.profile.delivery_address;
     let ship_to = if invoice
@@ -219,27 +291,31 @@ pub(crate) fn render(
     } else {
         String::new()
     };
-    xml.push_str(&format!(r#"    <ram:ApplicableHeaderTradeAgreement>
+    xml.push_str(&format!(
+        r#"    <ram:ApplicableHeaderTradeAgreement>
       <ram:SellerTradeParty>
         <ram:Name>{}</ram:Name>
-        {}
-        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">{}</ram:ID></ram:SpecifiedTaxRegistration>
+        {}{}
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
         <ram:Name>{}</ram:Name>
         {}{buyer_vat}
-      </ram:BuyerTradeParty>
+      </ram:BuyerTradeParty>{ordered}
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeDelivery>{ship_to}
       <ram:ActualDeliverySupplyChainEvent>
         <ram:OccurrenceDateTime>{end}</ram:OccurrenceDateTime>
       </ram:ActualDeliverySupplyChainEvent>
     </ram:ApplicableHeaderTradeDelivery>
-    <ram:ApplicableHeaderTradeSettlement>
+    <ram:ApplicableHeaderTradeSettlement>{pay}
       <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
-"#,text(&seller.legal_name)?,address(&from.street,&from.postal_code,&from.city,&from.country)?,
-        text(seller.vat_id.as_deref()?)?,text(invoice.customer.name())?,
-        address(&to.street,&to.postal_code,&to.city,&to.country)?));
+{means}"#,
+        text(&seller.legal_name)?,
+        address(&from.street, &from.postal_code, &from.city, &from.country)?,
+        registrations(seller)?,
+        text(invoice.customer.name())?,
+        address(&to.street, &to.postal_code, &to.city, &to.country)?
+    ));
     for tax in &invoice.taxes {
         let (reason, code) = match tax.tax_case.reason().zip(tax.tax_case.reason_code()) {
             Some(((reason, _), code)) => (
@@ -341,6 +417,13 @@ fn issued_invoice_matches_the_validated_xml_fixture() {
     );
     assert!(missing(&invoice, Some(&profile)).is_empty());
     profile.vat_id = None;
+    profile.tax_number = Some("99/000/00001".into());
+    assert!(
+        render(&invoice, None, &profile)
+            .unwrap()
+            .contains("<ram:ID schemeID=\"FC\">99/000/00001</ram:ID>")
+    );
+    profile.tax_number = None;
     assert!(render(&invoice, None, &profile).is_none());
     assert_eq!(missing(&invoice, Some(&profile)), ["company_vat_id"]);
     assert_eq!(

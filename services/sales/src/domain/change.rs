@@ -5,8 +5,8 @@
 //! the totals are computed again. Once something shipped, only the open rest can be cancelled:
 //! a line shrinks down to what shipped, never below.
 use super::{
-    Cancellation, Draft, Line, LineInput, MAX_LINES, Product, Shipment, Status,
-    offer::OfferError,
+    Cancellation, DeliveryPlace, Draft, Line, LineInput, MAX_LINES, Product, Shipment, Status,
+    offer::{self, OfferError},
     parse_date,
     shipment::{ServiceDone, shipped},
     valid_delivery_date, valid_line_quantity,
@@ -49,6 +49,52 @@ pub(crate) struct ChangeLine {
     pub text: Option<FormattedText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+/// Corrects what an order says without touching what is delivered: the customer's order number,
+/// where the goods go, and the prices of lines no valid invoice bills. Also after shipping.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AmendOrder {
+    pub command_id: Uuid,
+    pub expected_revision: u32,
+    /// Empty removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customer_reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_address: Option<DeliveryPlace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prices: Vec<LinePrice>,
+}
+
+/// A line's price and discount after the correction; without `discount_percent` it has none.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinePrice {
+    pub id: Uuid,
+    pub unit_price: UnitPrice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount_percent: Option<Decimal>,
+}
+
+/// A customer's order number fits in one line of a letter.
+const MAX_REFERENCE: usize = 60;
+
+impl AmendOrder {
+    pub(crate) fn well_formed(&self) -> bool {
+        !self.command_id.is_nil()
+            && self.expected_revision > 0
+            && (self.customer_reference.is_some()
+                || self.delivery_address.is_some()
+                || !self.prices.is_empty())
+            && self.prices.len() <= MAX_LINES
+            && self.prices.iter().enumerate().all(|(index, price)| {
+                !price.id.is_nil()
+                    && self.prices[..index]
+                        .iter()
+                        .all(|other| other.id != price.id)
+            })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -313,6 +359,59 @@ impl Draft {
             revision: order.revision,
             lines: reduced,
         });
+        Ok(order)
+    }
+
+    /// The order after `amend`; `billed` tells the lines a valid invoice bills.
+    pub(crate) fn amended(
+        &self,
+        amend: &AmendOrder,
+        billed: impl Fn(Uuid) -> bool,
+        at: String,
+    ) -> Result<Self, Rejected> {
+        if self.status == Status::Cancelled {
+            return Err(Rejected::State);
+        }
+        let mut order = self.clone();
+        if let Some(reference) = &amend.customer_reference {
+            if !reference.is_empty()
+                && !(super::valid_title(reference) && reference.chars().count() <= MAX_REFERENCE)
+            {
+                return Err(Rejected::Invalid);
+            }
+            order.customer_reference = Some(reference.clone()).filter(|text| !text.is_empty());
+        }
+        if !amend.prices.is_empty() {
+            let mut lines = self.offer.lines().to_vec();
+            for price in &amend.prices {
+                let line = lines
+                    .iter_mut()
+                    .find(|line| line.id == price.id)
+                    .ok_or(Rejected::Invalid)?;
+                if billed(price.id)
+                    || !offer::valid_price(&price.unit_price)
+                    || price.unit_price.per.unit != line.quantity().unit
+                    || !offer::valid_percent(price.discount_percent.as_ref())
+                {
+                    return Err(Rejected::Invalid);
+                }
+                *line = line
+                    .repriced(price.unit_price.clone(), price.discount_percent)
+                    .map_err(|_| Rejected::Invalid)?;
+            }
+            order.offer = self
+                .offer
+                .with_lines(lines)
+                .map_err(|_| Rejected::Invalid)?;
+        }
+        if let Some(place) = &amend.delivery_address {
+            if !place.valid() {
+                return Err(Rejected::Invalid);
+            }
+            order.offer = order.offer.delivered_to(place.clone());
+        }
+        order.revision = self.revision.checked_add(1).ok_or(Rejected::Invalid)?;
+        order.updated_at = Some(at);
         Ok(order)
     }
 
@@ -824,6 +923,79 @@ mod tests {
             };
             assert!(!invalid.well_formed(), "{reason:?}");
         }
+    }
+
+    #[test]
+    fn a_correction_reprices_unbilled_lines_and_names_the_place_of_delivery() {
+        let customer: Customer = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "revision": 1, "code": "K-1", "name": "Example GmbH",
+            "profile": {
+                "address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
+                "delivery_address": {"street": "Example 1", "postal_code": "10115", "city": "Berlin", "country": "DE"},
+                "payment_days": 30, "currency": "EUR", "language": "de"
+            }
+        }))
+        .unwrap();
+        let price = |amount: &str| -> UnitPrice {
+            serde_json::from_value(json!({
+                "amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "EA"}
+            }))
+            .unwrap()
+        };
+        let line = |amount| {
+            Line::new(
+                Uuid::new_v4(),
+                "NM-1".into(),
+                None,
+                "Motor".into(),
+                Quantity::parse("2", "EA").unwrap(),
+                price(amount),
+                None,
+            )
+            .unwrap()
+        };
+        let lines = vec![line("10"), line("20")];
+        let offer = Offer::total(customer, lines, None, false).unwrap();
+        let order =
+            Draft::new(Uuid::new_v4(), &offer, String::new()).confirmed(String::new(), Uuid::nil());
+        let lines = order.offer().lines();
+        let (open, billed) = (lines[0].id, lines[1].id);
+        let amend = |id: Uuid, amount: &str| AmendOrder {
+            command_id: Uuid::new_v4(),
+            expected_revision: 2,
+            customer_reference: Some("4500012345".into()),
+            delivery_address: serde_json::from_value(json!({
+                "name": "Halle 3", "street": "Hafen 7", "postal_code": "20457",
+                "city": "Hamburg", "country": "DE"
+            }))
+            .unwrap(),
+            prices: vec![LinePrice {
+                id,
+                unit_price: price(amount),
+                discount_percent: None,
+            }],
+        };
+        let after = |amend: &AmendOrder| order.amended(amend, |id| id == billed, String::new());
+        let input = amend(open, "12.5");
+        assert!(input.well_formed());
+        let changed = after(&input).ok().unwrap();
+        assert_eq!(changed.revision(), 3);
+        assert_eq!(changed.offer().total_amount().minor_units(), 6_500);
+        assert!(changed.offer().lines()[0].manual_price());
+        assert_eq!(changed.customer_reference(), Some("4500012345"));
+        let place = changed.offer().customer();
+        assert_eq!(place.delivery_name.as_deref(), Some("Halle 3"));
+        assert_eq!(place.profile.delivery_address.city, "Hamburg");
+        assert_eq!(place.profile.address.city, "Berlin");
+        assert!(after(&amend(billed, "1")).is_err(), "billed already");
+        assert!(after(&amend(Uuid::new_v4(), "1")).is_err());
+        let mut nothing = amend(open, "1");
+        nothing.prices.clear();
+        nothing.delivery_address = None;
+        nothing.customer_reference = Some(String::new());
+        assert_eq!(after(&nothing).ok().unwrap().customer_reference(), None);
+        nothing.customer_reference = None;
+        assert!(!nothing.well_formed());
     }
 
     #[test]

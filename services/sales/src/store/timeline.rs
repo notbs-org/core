@@ -1,7 +1,10 @@
 //! The timelines of Sales records, read from what each record already keeps: its creation, the
 //! confirmation, changes and cancellations, shipments, service lines done, invoices and
 //! payments. Nothing is written twice; a fact the record never kept is not in its timeline.
-use super::{CommandKind, SavedOrder, invoice::SavedInvoice};
+use super::{
+    CommandKind, SavedOrder,
+    invoice::{SavedInvoice, outbox::utc},
+};
 use nabs_record_file::{Attachment, Entry, Link, RecordRef, Severity, Source, Timeline};
 use uuid::Uuid;
 
@@ -100,7 +103,7 @@ impl SavedOrder {
         for command in self
             .commands
             .iter()
-            .filter(|command| command.kind == CommandKind::Change)
+            .filter(|command| matches!(command.kind, CommandKind::Change | CommandKind::Amend))
         {
             let mut entry = Entry::new(
                 &order,
@@ -230,12 +233,14 @@ impl SavedInvoice {
         let record = self.record();
         let order = RecordRef::new(ORDER, invoice.order_id, Some(&invoice.order_number));
         let number = &invoice.invoice_number;
+        // Timelines sort by time as text, which only works in one time zone.
+        let at = |local: &str| utc(local).unwrap_or_else(|_| local.to_owned());
         let mut timeline = Timeline::new(record.clone());
         timeline.entries.push(
             Entry::new(
                 &record,
                 "issued",
-                &invoice.issued_at,
+                &at(&invoice.issued_at),
                 Source::User,
                 "sales-invoice.issued",
                 format!("Invoice {number} issued over {}", invoice.total),
@@ -253,13 +258,40 @@ impl SavedInvoice {
                 format!("/v1/sales/invoices/{}/pdf", invoice.id),
             )),
         );
-        for (index, saved) in self.payments.iter().enumerate() {
-            let payment = &saved.entry;
+        for own in &self.reversed_payments {
+            let amount = own.entry.payment.amount.to_string();
             timeline.entries.push(
                 Entry::new(
                     &record,
-                    &format!("payment:{index}"),
-                    &payment.recorded_at,
+                    &format!("payment-reversed:{}", own.id),
+                    &at(&own.reversed_at),
+                    Source::User,
+                    "sales-invoice.payment-reversed",
+                    format!("Payment of {amount} taken back: {}", own.reason),
+                )
+                .by(
+                    Some(&own.reversed_by.to_string()),
+                    own.reversed_by_name.as_deref(),
+                )
+                .param("amount", amount)
+                .param("reason", &own.reason)
+                .severity(Severity::Warning),
+            );
+        }
+        let taken_back = self
+            .reversed_payments
+            .iter()
+            .map(|own| (own.id, &own.entry));
+        let recorded = self
+            .payments
+            .iter()
+            .map(|saved| (saved.entry.payment.command_id, &saved.entry));
+        for (id, payment) in recorded.chain(taken_back) {
+            timeline.entries.push(
+                Entry::new(
+                    &record,
+                    &format!("payment:{id}"),
+                    &at(&payment.recorded_at),
                     Source::User,
                     "sales-invoice.payment-recorded",
                     format!(
@@ -282,7 +314,7 @@ impl SavedInvoice {
                 Entry::new(
                     &record,
                     "cancelled",
-                    &own.cancelled_at,
+                    &at(&own.cancelled_at),
                     Source::User,
                     "sales-invoice.cancelled",
                     format!(

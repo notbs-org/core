@@ -1,8 +1,8 @@
 use crate::{
     delivery::{self, OrderCancelled, OrderChanged, OrderConfirmed, Outgoing},
     domain::{
-        Actor, CancelOrder, ChangeOrder, CreateDraft, Draft, Line, OrderView, Product, ReduceOrder,
-        Rejected, ServiceDone, Shipment, Status,
+        Actor, AmendOrder, CancelOrder, ChangeOrder, CreateDraft, Draft, Line, OrderView, Product,
+        ReduceOrder, Rejected, ServiceDone, Shipment, Status,
     },
 };
 use issued::Paper;
@@ -100,6 +100,8 @@ struct Confirmation {
 #[serde(rename_all = "snake_case")]
 enum CommandKind {
     Change,
+    /// Correct the order number of the customer, the place of delivery or prices.
+    Amend,
     Cancel,
     /// Cancel the open rest of a partly shipped order.
     Reduce,
@@ -344,6 +346,16 @@ impl SavedOrder {
         &self.billed_services
     }
 
+    /// Whether a valid invoice bills something of this line; a cancelled one no longer does.
+    fn is_line_billed(&self, id: Uuid) -> bool {
+        self.billed_services.contains(&id.to_string())
+            || self.shipments.iter().any(|shipment| {
+                self.billed_shipments
+                    .contains(&shipment.shipment_id.to_string())
+                    && shipment.lines.iter().any(|line| line.line_id == id)
+            })
+    }
+
     /// The command with the delivery notes and services it bills: those it names, or else
     /// every delivery note (at most 50, oldest first) and every service done of the order that
     /// is not billed yet.
@@ -519,8 +531,13 @@ impl ToBill {
             return Ok(None);
         };
         let rates = std::collections::HashMap::new();
-        let invoice::ResultOfIssue::Created(bill) =
-            invoice::preview(order, scope, &input, &rates, None)?
+        let invoice::ResultOfIssue::Created(bill) = invoice::preview(
+            order,
+            scope,
+            &input,
+            (&rates, None),
+            OffsetDateTime::now_utc(),
+        )?
         else {
             return Ok(None);
         };
@@ -617,6 +634,7 @@ pub(crate) enum OrderMutation<'a> {
         /// The catalog articles of kept lines whose quantity changes.
         current: &'a [Product],
     },
+    Amend(&'a AmendOrder),
     Cancel(&'a CancelOrder),
     Reduce(&'a ReduceOrder),
 }
@@ -625,19 +643,21 @@ impl OrderMutation<'_> {
     fn kind(&self) -> CommandKind {
         match self {
             Self::Change { .. } => CommandKind::Change,
+            Self::Amend(_) => CommandKind::Amend,
             Self::Cancel(_) => CommandKind::Cancel,
             Self::Reduce(_) => CommandKind::Reduce,
         }
     }
 
-    /// Only the open rest may be cancelled once something shipped.
+    /// Once something shipped, the open rest may be cancelled and what the order says corrected.
     fn after_shipment(&self) -> bool {
-        matches!(self, Self::Reduce(_))
+        matches!(self, Self::Reduce(_) | Self::Amend(_))
     }
 
     fn command_id(&self) -> Uuid {
         match self {
             Self::Change { input, .. } => input.command_id,
+            Self::Amend(input) => input.command_id,
             Self::Cancel(input) => input.command_id,
             Self::Reduce(input) => input.command_id,
         }
@@ -646,6 +666,7 @@ impl OrderMutation<'_> {
     fn expected_revision(&self) -> u32 {
         match self {
             Self::Change { input, .. } => input.expected_revision,
+            Self::Amend(input) => input.expected_revision,
             Self::Cancel(input) => input.expected_revision,
             Self::Reduce(input) => input.expected_revision,
         }
@@ -654,6 +675,7 @@ impl OrderMutation<'_> {
     fn request(&self) -> Result<String, Error> {
         match self {
             Self::Change { input, .. } => serde_json::to_string(input),
+            Self::Amend(input) => serde_json::to_string(input),
             Self::Cancel(input) => serde_json::to_string(input),
             Self::Reduce(input) => serde_json::to_string(input),
         }
@@ -663,7 +685,7 @@ impl OrderMutation<'_> {
     fn apply(
         &self,
         order: &Draft,
-        (shipments, services_done): (&[Shipment], &[ServiceDone]),
+        saved: &SavedOrder,
         (scope, actor_name): (Scope, Option<&str>),
         at: OffsetDateTime,
     ) -> Result<Draft, Rejected> {
@@ -681,7 +703,16 @@ impl OrderMutation<'_> {
                 current,
             } => order.changed_at(input, priced, current, at.date(), timestamp),
             Self::Cancel(input) => order.cancel(input, actor, timestamp),
-            Self::Reduce(input) => order.reduced(input, shipments, services_done, actor, timestamp),
+            Self::Amend(input) => {
+                order.amended(input, |line| saved.is_line_billed(line), timestamp)
+            }
+            Self::Reduce(input) => order.reduced(
+                input,
+                &saved.shipments,
+                &saved.services_done,
+                actor,
+                timestamp,
+            ),
         }
     }
 
@@ -694,7 +725,7 @@ impl OrderMutation<'_> {
         traceparent: Option<String>,
     ) -> Result<OutboxEvent, Error> {
         let (message_id, json) = match self {
-            Self::Change { .. } | Self::Reduce(_) => {
+            Self::Change { .. } | Self::Amend(_) | Self::Reduce(_) => {
                 let event = delivery::envelope(scope, OrderChanged(after.fact()), traceparent)
                     .map_err(Error::custom)?;
                 (event.message_id, serde_json::to_string(&event))
@@ -1317,12 +1348,7 @@ impl Store {
             return Ok(Mutation::Rejected);
         }
         let now = OffsetDateTime::now_utc();
-        let Ok(after) = command.apply(
-            &before,
-            (&order.shipments, &order.services_done),
-            (scope, actor_name),
-            now,
-        ) else {
+        let Ok(after) = command.apply(&before, &order, (scope, actor_name), now) else {
             return Ok(Mutation::Rejected);
         };
         // What was done is billed as it was ordered.

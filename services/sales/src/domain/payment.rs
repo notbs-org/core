@@ -52,7 +52,38 @@ impl RecordPayment {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// Takes back a payment that was recorded wrongly.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReversePayment {
+    pub command_id: Uuid,
+    pub reason: String,
+}
+
+impl ReversePayment {
+    pub fn valid(&self) -> bool {
+        !self.command_id.is_nil()
+            && (1..=140).contains(&self.reason.chars().count())
+            && self.reason.trim() == self.reason
+            && !self.reason.chars().any(char::is_control)
+    }
+}
+
+/// A payment that was taken back; it counts nowhere and stays visible.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Reversed {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub id: Uuid,
+    pub entry: Payment,
+    pub reason: String,
+    pub reversed_at: String,
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub reversed_by: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversed_by_name: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Payment {
     pub payment: RecordPayment,
     #[serde(with = "uuid::serde::hyphenated")]

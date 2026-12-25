@@ -226,6 +226,7 @@ impl Heading {
         if let Some(quotation) = order.quotation_number() {
             facts.push((say("Your quotation", "Ihr Angebot"), quotation.to_owned()));
         }
+        facts.extend(ordered_as(language, order.customer_reference()));
         let notice = (order.status() == Status::Cancelled)
             .then(|| order.cancellation())
             .flatten()
@@ -260,7 +261,10 @@ impl Heading {
                 )
                 .to_owned(),
                 delivery,
-            ],
+            ]
+            .into_iter()
+            .chain(delivered_to(language, order.offer().customer()))
+            .collect(),
         }
     }
 
@@ -280,6 +284,7 @@ impl Heading {
         if let Some(day) = note.order.delivery_date() {
             facts.push((say("Delivery date", "Liefertermin"), language.date(day)));
         }
+        facts.extend(ordered_as(language, note.order.customer_reference()));
         let state = if note.complete {
             say(
                 "This delivery completes your order.",
@@ -349,11 +354,7 @@ impl Heading {
             recipient: Recipient {
                 label: label.to_owned(),
                 name: customer.name.clone(),
-                lines: customer
-                    .profile
-                    .contact
-                    .iter()
-                    .map(|contact| format!("{attention} {}", person(contact)))
+                lines: receiver(customer, self.ship_to, attention)
                     .chain([
                         address.street.clone(),
                         format!("{} {}", address.postal_code, address.city),
@@ -363,6 +364,46 @@ impl Heading {
             },
         }
     }
+}
+
+/// Who at the customer the letter or parcel is for: the place an order names for its goods, else
+/// the contact person.
+fn receiver(customer: &Customer, ship_to: bool, attention: &str) -> std::option::IntoIter<String> {
+    let place = customer.delivery_name.clone().filter(|_| ship_to);
+    let contact = || {
+        let contact = customer.profile.contact.as_deref()?;
+        Some(format!("{attention} {}", person(contact)))
+    };
+    place.or_else(contact).into_iter()
+}
+
+/// The customer's own number for the order.
+fn ordered_as(language: Language, reference: Option<&str>) -> Option<(&'static str, String)> {
+    let label = language.say("Your order no.", "Ihre Bestellung");
+    Some((label, reference?.to_owned()))
+}
+
+/// Where the goods go, when that is not where the letter goes.
+fn delivered_to(language: Language, customer: &Customer) -> Option<String> {
+    let (bill, ship) = (
+        &customer.profile.address,
+        &customer.profile.delivery_address,
+    );
+    let lines = |place: &super::Address| {
+        format!(
+            "{}, {} {}, {}",
+            place.street, place.postal_code, place.city, place.country
+        )
+    };
+    if customer.delivery_name.is_none() && lines(bill) == lines(ship) {
+        return None;
+    }
+    let name = customer
+        .delivery_name
+        .as_ref()
+        .map_or(String::new(), |name| format!("{name}, "));
+    let label = language.say("Deliver to", "Lieferanschrift");
+    Some(format!("{label}: {name}{}", lines(ship)))
 }
 
 /// The contact without the email address it may carry: `Erika Beispiel <erika@example.com>`.
@@ -385,11 +426,7 @@ pub(crate) fn parcel_label(
     nabs_label::Parcel {
         sender: sender.map(Letterhead::sender_line),
         name: customer.name.clone(),
-        address: customer
-            .profile
-            .contact
-            .iter()
-            .map(|contact| format!("{attention} {}", person(contact)))
+        address: receiver(customer, true, attention)
             .chain([to.street.clone(), format!("{} {}", to.postal_code, to.city)])
             .chain(abroad.then(|| to.country.clone()))
             .collect(),
@@ -666,6 +703,10 @@ pub(crate) fn render_invoice(
             ],
         ),
     };
+    let facts = facts
+        .into_iter()
+        .chain(ordered_as(language, invoice.customer_reference.as_deref()))
+        .collect();
     let heading = Heading {
         language,
         title,
@@ -1330,6 +1371,31 @@ mod tests {
             "no serial numbers without serial-numbered lines"
         );
         assert_eq!(render_delivery_note(&note, None), bytes);
+
+        // The customer's order number and the building site print on what goes out from then on.
+        let amend = serde_json::from_value(json!({
+            "command_id": Uuid::from_u128(9), "expected_revision": 2,
+            "customer_reference": "4500012345",
+            "delivery_address": {"name": "Halle 3", "street": "Hafen 7", "postal_code": "20457",
+                                 "city": "Hamburg", "country": "DE"}
+        }))
+        .unwrap();
+        let sent = order.amended(&amend, |_| false, "2026-12-15T10:00:00Z".into());
+        let sent = sent.ok().unwrap();
+        let note = delivery_note("SO-00000007", &sent, &shipments, 0).unwrap();
+        let text = String::from_utf8_lossy(&render_delivery_note(&note, None)).into_owned();
+        for expected in ["(4500012345)", "(Halle 3)", "(Hafen 7)"] {
+            assert!(text.contains(expected), "{expected}");
+        }
+        let heading = Heading::order_confirmation("SO-00000007", &sent);
+        let bytes = render(&heading, sent.offer(), None);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        for expected in [
+            "(4500012345)",
+            "(Deliver to: Halle 3, Hafen 7, 20457 Hamburg, DE)",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
         let last = delivery_note("SO-00000007", &order, &shipments, 1).unwrap();
         assert!(last.complete);
         let text = String::from_utf8_lossy(&render_delivery_note(&last, None)).into_owned();

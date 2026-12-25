@@ -98,6 +98,9 @@ pub(crate) struct Invoice {
     pub issued_by_name: Option<String>,
     pub letterhead_revision: Option<u32>,
     pub customer: Customer,
+    /// The customer's own number for the order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customer_reference: Option<String>,
     pub payment_days: u16,
     pub due_date: String,
     pub final_invoice: bool,
@@ -161,6 +164,8 @@ pub(crate) struct Preview {
     pub vat: Money,
     /// What the customer pays.
     pub total: Money,
+    /// What the company profile lacks before any invoice may leave; empty when it can.
+    pub seller_missing: Vec<&'static str>,
     /// Entries the electronic invoice needs and master data lacks.
     pub e_invoice_missing: Vec<&'static str>,
     /// What to look at before the invoice is final, per line; empty when all is as usual.
@@ -196,6 +201,25 @@ fn hints(invoice: &Invoice, article_vat: &HashMap<String, Decimal>, home: &str) 
     invoice.lines.iter().filter_map(of_line).collect()
 }
 
+/// What an invoice must say about who writes it (§ 14 (4) UStG) and the company profile lacks.
+/// The profile itself always has the name and the address.
+/// Billing a business abroad without VAT takes the VAT ID (§ 14a UStG).
+pub(crate) fn seller_missing(seller: Option<&Letterhead>, needs_vat_id: bool) -> Vec<&'static str> {
+    match seller {
+        None => vec!["company_profile"],
+        Some(own) if own.vat_id.is_none() && own.tax_number.is_none() => vec!["company_tax_id"],
+        Some(own) if own.vat_id.is_none() && needs_vat_id => vec!["company_vat_id"],
+        Some(_) => Vec::new(),
+    }
+}
+
+impl Invoice {
+    /// Whether a line is billed without VAT to a business the tax authorities match by VAT ID.
+    pub(crate) fn needs_vat_id(&self) -> bool {
+        self.lines.iter().any(|line| line.tax_case.needs_vat_id())
+    }
+}
+
 impl Preview {
     pub(crate) fn new(
         invoice: Invoice,
@@ -204,6 +228,7 @@ impl Preview {
     ) -> Self {
         Self {
             hints: hints(&invoice, article_vat, home(seller)),
+            seller_missing: seller_missing(seller, invoice.needs_vat_id()),
             e_invoice_missing: einvoice::missing(&invoice, seller),
             prices_include_vat: invoice.prices_include_vat,
             payment_days: invoice.payment_days,
@@ -290,8 +315,9 @@ pub(crate) struct Billing<'a> {
     pub billed_services: &'a [String],
     /// The VAT rate of each Master Data article by SKU, for lines the command does not rate.
     pub article_vat: &'a HashMap<String, Decimal>,
-    /// The customer's VAT ID as it is now; the order may have been written without it.
-    pub customer_vat_id: Option<&'a str>,
+    /// The customer as it is now; the order may have been written with an old address.
+    pub customer_now: Option<&'a Customer>,
+    pub customer_reference: Option<&'a str>,
 }
 
 impl Billing<'_> {
@@ -490,11 +516,7 @@ impl Billing<'_> {
         let net = Money::sum(Currency::EUR, lines.iter().map(|l| &l.net)).ok()?;
         let vat = Money::sum(Currency::EUR, taxes.iter().map(|t| &t.amount)).ok()?;
         let total = net.checked_add(&vat).ok()?;
-        let customer = self
-            .offer
-            .customer()
-            .clone()
-            .with_vat_id(self.customer_vat_id);
+        let customer = self.offer.customer().clone().billed_as(self.customer_now);
         let payment_days = input.payment_days.unwrap_or(customer.profile.payment_days);
         Some(Invoice {
             id: input.command_id,
@@ -506,6 +528,7 @@ impl Billing<'_> {
             issued_at,
             letterhead_revision,
             customer,
+            customer_reference: self.customer_reference.map(str::to_owned),
             payment_days,
             due_date: today
                 .checked_add(Duration::days(payment_days.into()))?
@@ -565,7 +588,8 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
         services_done: &[],
         billed_services: &[],
         article_vat: &HashMap::new(),
-        customer_vat_id: None,
+        customer_now: None,
+        customer_reference: Some("4500012345"),
     };
     let issue = |b: &Billing<'_>, i: &Issue| {
         b.issue(
@@ -641,8 +665,28 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
     }];
     let without_id = issue(&billing, &input).unwrap();
     assert!(einvoice::missing(&without_id, None).contains(&"customer_vat_id"));
-    billing.customer_vat_id = Some("ATU12345678");
+    // The customer moved and got a VAT ID after the order was written.
+    let mut now = expected["customer"].clone();
+    now["revision"] = 9.into();
+    now["name"] = "Renamed GmbH".into();
+    now["profile"]["address"]["street"] = "New Street 1".into();
+    now["profile"]["vat_id"] = "ATU12345678".into();
+    now["profile"]["payment_days"] = 99.into();
+    let now: Customer = from_value(now).unwrap();
+    billing.customer_now = Some(&now);
+    let mut seller = super::letterhead_fixture();
+    assert!(seller_missing(Some(&seller), true).is_empty());
+    seller.vat_id = None;
+    assert_eq!(seller_missing(Some(&seller), false), ["company_tax_id"]);
+    seller.tax_number = Some("99/000/00001".into());
+    assert!(seller_missing(Some(&seller), false).is_empty());
+    assert_eq!(seller_missing(Some(&seller), true), ["company_vat_id"]);
+    assert_eq!(seller_missing(None, false), ["company_profile"]);
     let abroad = issue(&billing, &input).unwrap();
+    assert_eq!(abroad.customer.name(), "Renamed GmbH");
+    assert_eq!(abroad.customer.profile.address.street, "New Street 1");
+    assert_ne!(abroad.payment_days, 99);
+    assert_eq!(abroad.customer_reference.as_deref(), Some("4500012345"));
     assert!(!einvoice::missing(&abroad, None).contains(&"customer_vat_id"));
     assert_eq!((abroad.vat.minor_units(), abroad.total), (0, abroad.net));
     assert_eq!(abroad.taxes.len(), 1);
@@ -728,7 +772,8 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
             services_done: done,
             billed_services: billed.1,
             article_vat: &vat,
-            customer_vat_id: None,
+            customer_now: None,
+            customer_reference: None,
         }
         .issue(
             &input,
@@ -870,7 +915,8 @@ mod gross {
                     services_done: &[],
                     billed_services: &[],
                     article_vat: &article_vat,
-                    customer_vat_id: None,
+                    customer_now: None,
+                    customer_reference: None,
                 }
                 .issue(
                     &input,

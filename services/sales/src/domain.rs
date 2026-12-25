@@ -25,12 +25,14 @@ mod validity;
 pub(crate) mod vat;
 mod version;
 
-pub(crate) use change::{Actor, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines};
+pub(crate) use change::{
+    Actor, AmendOrder, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines,
+};
 pub(crate) use document::{
     Heading, parcel_label, render as render_document, render_delivery_note, render_invoice,
 };
 pub(crate) use letterhead::Letterhead;
-pub(crate) use validity::{end_of, whole_day};
+pub(crate) use validity::{end_of, local, whole_day};
 pub(crate) use version::{OfferChanges, changes as offer_changes, keep_ids};
 
 /// A synthetic letterhead with a logo, for store tests.
@@ -224,6 +226,32 @@ pub(crate) struct Customer {
     code: String,
     name: String,
     profile: Profile,
+    /// Who takes the goods where the order goes to another place, such as a building site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_name: Option<String>,
+}
+
+/// Where the goods of one order go instead of the customer's usual delivery address.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeliveryPlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    street: String,
+    postal_code: String,
+    city: String,
+    country: String,
+}
+
+impl DeliveryPlace {
+    fn valid(&self) -> bool {
+        self.name.as_deref().is_none_or(valid_title)
+            && [&self.street, &self.postal_code, &self.city]
+                .into_iter()
+                .all(|text| valid_title(text))
+            && self.country.len() == 2
+            && self.country.bytes().all(|b| b.is_ascii_uppercase())
+    }
 }
 
 impl Customer {
@@ -248,11 +276,29 @@ impl Customer {
         self.profile.vat_id.as_deref()
     }
 
-    /// Takes over the VAT ID a customer got after the order was written.
-    pub(crate) fn with_vat_id(mut self, vat_id: Option<&str>) -> Self {
-        if let Some(vat_id) = vat_id {
-            self.profile.vat_id = Some(vat_id.to_owned());
+    /// The customer as an invoice addresses it: name, contact, billing address and VAT ID as
+    /// Master Data has them now. Terms and the place of delivery stay as ordered.
+    pub(crate) fn billed_as(mut self, now: Option<&Customer>) -> Self {
+        if let Some(now) = now {
+            self.revision = now.revision;
+            self.name = now.name.clone();
+            self.profile.contact = now.profile.contact.clone();
+            self.profile.address = now.profile.address.clone();
+            if now.profile.vat_id.is_some() {
+                self.profile.vat_id = now.profile.vat_id.clone();
+            }
         }
+        self
+    }
+
+    fn delivered_to(mut self, place: DeliveryPlace) -> Self {
+        self.delivery_name = place.name;
+        self.profile.delivery_address = Address {
+            street: place.street,
+            postal_code: place.postal_code,
+            city: place.city,
+            country: place.country,
+        };
         self
     }
 }
@@ -291,6 +337,7 @@ impl Prospect {
             code: self.code.clone(),
             name: self.name.clone(),
             profile: self.profile.clone()?,
+            delivery_name: None,
         })
     }
 
@@ -579,6 +626,9 @@ pub(crate) struct Draft {
     updated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cancellation: Option<Cancellation>,
+    /// The customer's own number for this order, printed on every document of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    customer_reference: Option<String>,
     /// Open quantities the customer no longer wants, cancelled after shipping started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reductions: Vec<change::Reduction>,
@@ -790,6 +840,23 @@ impl Line {
         })
     }
 
+    /// The same line at another price; the price is then this line's own.
+    pub(crate) fn repriced(
+        &self,
+        unit_price: UnitPrice,
+        discount_percent: Option<Decimal>,
+    ) -> Result<Self, ValueError> {
+        let net = offer::net(&self.quantity, &unit_price, discount_percent.as_ref())?;
+        Ok(Self {
+            unit_price,
+            discount_percent,
+            net,
+            price_break_from: None,
+            manual_price: true,
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn sku(&self) -> &str {
         &self.sku
     }
@@ -875,6 +942,7 @@ impl Draft {
             source_quotation: None,
             updated_at: None,
             cancellation: None,
+            customer_reference: None,
             reductions: Vec::new(),
         }
     }
@@ -917,6 +985,10 @@ impl Draft {
 
     pub(crate) fn delivery_date(&self) -> Option<&str> {
         self.delivery_date.as_deref()
+    }
+
+    pub(crate) fn customer_reference(&self) -> Option<&str> {
+        self.customer_reference.as_deref()
     }
 
     pub(crate) fn confirmed_at(&self) -> Option<&str> {

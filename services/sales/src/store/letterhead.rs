@@ -1,7 +1,7 @@
 //! Letterheads Sales has printed with: one immutable copy per company profile revision, so a
 //! re-print of an issued document looks the same after the profile changed.
 use super::{Store, scoped};
-use crate::domain::Letterhead;
+use crate::domain::{Letterhead, local};
 use mongodb::{
     Collection, Database, IndexModel,
     bson::{self, Binary, doc, spec::BinarySubtype},
@@ -10,6 +10,7 @@ use mongodb::{
 };
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct SavedLetterhead {
@@ -78,6 +79,26 @@ impl Store {
                 "Sales letterhead missing for a printed revision",
             )),
         }
+    }
+
+    /// This moment on the company's clocks, by the address it last printed with.
+    pub(crate) async fn company_now(&self, scope: Scope) -> Result<OffsetDateTime, Error> {
+        let last = self
+            .letterheads
+            .clone_with_type::<bson::Document>()
+            .find_one(scoped(scope))
+            .projection(doc! { "_id": 0, "letterhead.address.country": 1 })
+            .sort(doc! { "revision": -1 })
+            .await?;
+        let country = last.as_ref().and_then(|saved| {
+            let letterhead = saved.get_document("letterhead").ok()?;
+            letterhead
+                .get_document("address")
+                .ok()?
+                .get_str("country")
+                .ok()
+        });
+        Ok(local(OffsetDateTime::now_utc(), country))
     }
 
     pub(crate) async fn has_letterhead(&self, scope: Scope, revision: u32) -> Result<bool, Error> {
