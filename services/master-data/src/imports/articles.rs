@@ -556,9 +556,22 @@ pub(crate) async fn run(
         .collect();
     let suppliers = crate::partners::import::suppliers(store, scope, &codes).await?;
     let units = store.registered_unit_codes(scope, 500).await?;
+    let mut first: BTreeMap<String, &Row> = BTreeMap::new();
     let mut reports = Vec::with_capacity(rows.len());
     for (row, (number, sku)) in rows.iter().zip(keys) {
+        // The same Article again, only its quantity or shelf differ: that is for Inventory.
+        let same = first.entry(sku.clone()).or_insert(row).cells == row.cells;
         if let Some(repeat) = repeats.get(&number) {
+            if same {
+                reports.push(Report {
+                    row: number,
+                    key: sku,
+                    status: Status::Unchanged,
+                    changes: Vec::new(),
+                    errors: Vec::new(),
+                });
+                continue;
+            }
             reports.push(Report::error(number, &sku, vec![repeat.clone()]));
             continue;
         }
