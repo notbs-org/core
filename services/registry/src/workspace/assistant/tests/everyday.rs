@@ -508,6 +508,8 @@ async fn a_german_reader_gets_german_stages_and_a_sentence_for_an_unproven_answe
     assert!(
         said.starts_with("Das kann ich mit den gelesenen Daten nicht belegen")
             && said.contains("Gelesen habe ich: Aufträge (SO-00000015)")
+            && said
+                .contains("Fest steht: SO-00000015: noch nicht versandt, 1 Stück MCH-1 Maschine.")
             && !said.contains("777"),
         "{said}"
     );
