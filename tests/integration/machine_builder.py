@@ -621,7 +621,7 @@ def main():
     assert amended["customer"]["delivery_name"] == "Halle 3" and amended["fulfillment"]["status"] == "shipped", amended
     assert sales(details, amend)[2] == amended
     assert sales(details, command(expected_revision=shipped["revision"], customer_reference="x"))[0] == 409
-    for expected in ("4500012345", "Halle 3"):
+    for expected in ("4500012345", "Lieferanschrift: Halle 3, Hafen 7, 20457 Hamburg, DE"):
         assert printed(expected) in document(f"{ORDERS}/{order['id']}"), expected
     shipped = amended
     # Invoices continue the numbers of the system before, until the first one is issued.
