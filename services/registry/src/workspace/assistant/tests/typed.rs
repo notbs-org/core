@@ -306,6 +306,44 @@ async fn an_invalid_typed_argument_cannot_spend_a_second_retry_or_leak_into_the_
     assert_eq!(owner.count(), 0);
 }
 
+#[tokio::test]
+async fn one_failed_read_keeps_what_was_read_before_it() {
+    let owner = serve(|seen| match seen.path.as_str() {
+        "/v1/assistant/tools" => Reply::json(200, &json!({"tools": specs()})),
+        "/v1/assistant/tools/article_search" => Reply::json(
+            200,
+            &table(
+                "article_search",
+                &json!({}),
+                vec![article("NM-1", "Motor", "85.00")],
+            ),
+        ),
+        _ => Reply::json(503, &json!({"title": "Service Unavailable", "status": 503})),
+    })
+    .await;
+    let search = || tool("article_search", &json!({"limit": 1}));
+    let parts = || tool("bom_components", &json!({"sku": "NM-1"}));
+    // Asked again, the model answers from the first result; if it fails twice, the rows stand.
+    for (second, expected) in [
+        (done("NM-1 Motor.", &[1]), "NM-1 Motor."),
+        (parts(), "I could not finish answering the question."),
+    ] {
+        let model = scripted(vec![search(), parts(), second]).await;
+        let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+        let (status, body) = gateway.ask("Which article is NM-1 made of?").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            body["answer"].as_str().unwrap().starts_with(expected),
+            "{body}"
+        );
+        assert_eq!(model.count(), 3);
+    }
+    // With nothing read before it, a failed read stays a failure.
+    let model = scripted(vec![parts()]).await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    assert_eq!(gateway.ask("Which article is NM-1 made of?").await.0, 503);
+}
+
 fn eur(amount: &str) -> Value {
     json!({"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "EA"}})
 }
