@@ -230,11 +230,17 @@ type Part<'a, 'i> = (Option<Node<'a, 'i>>, Node<'a, 'i>);
 
 /// A collective entry is one payment per transaction when each names its amount in the currency
 /// of the account; every other entry is one payment. So is one whose transactions do not add up
-/// to it, which the second value tells.
+/// to it or take money away, which the second value tells.
 fn parts<'a, 'i>(entry: Node<'a, 'i>) -> (Vec<Part<'a, 'i>>, bool) {
     let transactions: Vec<_> = children(entry, "NtryDtls")
         .flat_map(|details| children(details, "TxDtls"))
         .collect();
+    let takes = |part: &Node<'_, '_>| {
+        child(*part, "CdtDbtInd").is_some_and(|node| all_text(node) == "DBIT")
+    };
+    if transactions.iter().any(takes) {
+        return (vec![(child(entry, "Amt"), entry)], false);
+    }
     if let [transaction] = transactions[..] {
         return (vec![(child(entry, "Amt"), transaction)], true);
     }
@@ -311,8 +317,10 @@ fn goes_back(text: &str) -> bool {
         "rueckzahl",
         "rückbuch",
         "rueckbuch",
+        "gutschrift",
         "refund",
         "reversal",
+        "credit note",
     ]
     .iter()
     .any(|word| text.contains(word))
@@ -520,6 +528,16 @@ mod tests {
     }
 
     #[test]
+    fn a_part_that_takes_money_away_leaves_the_whole_to_a_person() {
+        let part = r#"<Amt Ccy="EUR">19.90</Amt>"#;
+        assert!(EXAMPLE.contains(part));
+        let changed = EXAMPLE.replace(part, &format!("{part}<CdtDbtInd>DBIT</CdtDbtInd>"));
+        let entry = &payments(&changed)[2];
+        assert_eq!(entry.payment.amount.amount(), "24.90");
+        assert_eq!(entry.doubt, Some(Doubt::Total));
+    }
+
+    #[test]
     fn reads_every_number_and_that_money_goes_back() {
         let of = |text: &str| payments(&EXAMPLE.replace("Danke", text)).remove(3);
         let numbers = |text: &str| Vec::from_iter(of(text).numbers);
@@ -529,6 +547,7 @@ mod tests {
         );
         assert!(numbers("Kunde 00000003").is_empty());
         assert_eq!(of("Storno INV-00000004").doubt, Some(Doubt::Reversal));
+        assert_eq!(of("Gutschrift INV-00000004").doubt, Some(Doubt::Reversal));
         let both =
             "<Ustrd>siehe Anlage</Ustrd><Strd><RfrdDocInf><Nb>INV-4</Nb></RfrdDocInf></Strd>";
         let entry = payments(&EXAMPLE.replace("<Ustrd>Danke</Ustrd>", both)).remove(3);

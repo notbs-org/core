@@ -7,7 +7,9 @@ mod model;
 mod repository;
 mod search;
 
-pub(crate) use repository::{AssignedRevision, CURRENT_ASSIGNMENTS, ensure_indexes};
+pub(crate) use repository::{
+    AssignedRevision, CURRENT_ASSIGNMENTS, ensure_indexes, technical_data,
+};
 pub(crate) use search::{ClassFilter, class_lookup};
 
 use self::{
@@ -87,6 +89,9 @@ fn require_multi_select_opt_in(headers: &HeaderMap, has_multi_select: bool) -> R
     }
     Ok(())
 }
+
+/// Reading what the attributes of an Article say.
+pub(crate) const CLASSIFICATION_READ: &str = READ;
 
 pub(crate) fn routes(auth: Auth) -> Router<Store> {
     let permit = |permission| middleware::from_fn_with_state((auth.clone(), permission), authorize);

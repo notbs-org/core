@@ -115,6 +115,19 @@ impl Kind {
                 (self == Self::Articles && vat.contains(&heading.trim_end_matches(['%', '_'])))
                     .then_some("vat_percent")
             })
+            // As people head the columns of their own lists.
+            .or_else(|| match (self, heading.trim_matches(['.', '_'])) {
+                (Self::Articles, "artikelnr" | "artikel_nr") => Some("sku"),
+                (Self::Articles, "preis" | "price" | "vk" | "vk_preis" | "vk_netto") => {
+                    Some("sales_price")
+                }
+                (Self::Articles, "ek" | "ek_preis" | "ek_netto") => Some("purchase_price"),
+                (Self::Articles, "einheit") => Some("unit"),
+                (Self::Partners, "plz") => Some("postal_code"),
+                (Self::Partners, "firma") => Some("name"),
+                (Self::Partners, other) => role(other).map(|_| "code"),
+                _ => None,
+            })
     }
 
     /// `sku` makes an Article file, `code` a partner file.
@@ -131,6 +144,17 @@ impl Kind {
         } else {
             None
         }
+    }
+}
+
+/// Whose numbers a column holds: a list of customers or of suppliers says so in its heading.
+fn role(heading: &str) -> Option<&'static str> {
+    match name(heading).trim_matches(['.', '_']) {
+        "kundennummer" | "kundennr" | "kunden_nr" | "customer_no" => Some("customer"),
+        "lieferantennummer" | "lieferantennr" | "lieferanten_nr" | "supplier_no" => {
+            Some("supplier")
+        }
+        _ => None,
     }
 }
 
@@ -330,6 +354,11 @@ fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'stati
             _ => ignored.push(heading.clone()),
         }
     }
+    let role = table
+        .header
+        .iter()
+        .find_map(|heading| role(heading))
+        .filter(|_| kind == Kind::Partners && !known.values().any(|known| *known == "roles"));
     if table.rows.is_empty() {
         return Err("The file has no rows below the header");
     }
@@ -346,6 +375,7 @@ fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'stati
                 .enumerate()
                 .filter(|(_, value)| !value.is_empty())
                 .filter_map(|(index, value)| Some(((*known.get(&index)?).to_owned(), value)))
+                .chain(role.map(|role| ("roles".to_owned(), role.to_owned())))
                 .collect(),
         })
         .collect();
@@ -639,6 +669,27 @@ mod tests {
         assert!(rows("sku,name\n").is_err());
         let many = format!("sku\n{}", "P-1\n".repeat(MAX_ROWS + 1));
         assert!(rows(&many).is_err());
+    }
+
+    #[test]
+    fn plain_lists_are_read_as_people_head_them() {
+        let (kind, ignored, read) =
+            rows("Kundennr.;Firma;Straße;PLZ;Ort\nK-1;Beispiel GmbH;Weg 1;70173;Stuttgart\n")
+                .unwrap();
+        assert!(kind == Kind::Partners && ignored.is_empty());
+        for (column, value) in [
+            ("code", "K-1"),
+            ("roles", "customer"),
+            ("name", "Beispiel GmbH"),
+            ("postal_code", "70173"),
+        ] {
+            assert_eq!(read[0].get(column), Some(value));
+        }
+        let (kind, ignored, read) =
+            rows("Artikelnr;Bezeichnung;Preis;Lagerplatz\nM-1;Tisch;890,00;A1\n").unwrap();
+        assert!(kind == Kind::Articles);
+        assert_eq!(ignored, ["Lagerplatz"]);
+        assert_eq!(read[0].get("sales_price"), Some("890,00"));
     }
 
     #[test]

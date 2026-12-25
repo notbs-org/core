@@ -615,6 +615,45 @@ pub(super) async fn attributes(
     Ok(definitions)
 }
 
+/// The technical data of these Articles on one line each: `Voltage: 400 V; Software: EPLAN`.
+pub(crate) async fn technical_data(
+    store: &Store,
+    scope: Scope,
+    articles: impl Iterator<Item = Uuid>,
+) -> Result<BTreeMap<Uuid, String>> {
+    let mut selector = Store::scope_selector(scope);
+    let ids: Vec<_> = articles.map(|id| id.to_string()).collect();
+    selector.insert("id", doc! { "$in": ids });
+    let mut cursor = collection::<Assignment>(store.database(), CURRENT_ASSIGNMENTS)
+        .find(selector)
+        .max_time(DB_TIMEOUT)
+        .await?;
+    let mut assigned = Vec::new();
+    while cursor.advance().await? {
+        assigned.push(cursor.deserialize_current()?.supported()?);
+    }
+    let known = attributes(
+        store,
+        scope,
+        assigned
+            .iter()
+            .flat_map(|record| record.body.written().map(|(id, _)| id)),
+    )
+    .await?;
+    Ok(assigned
+        .into_iter()
+        .map(|record| {
+            let line: Vec<String> = record
+                .body
+                .written()
+                .filter_map(|(id, value)| Some(format!("{}: {value}", known.get(&id)?.name)))
+                .collect();
+            (record.id, line.join("; "))
+        })
+        .filter(|(_, line)| !line.is_empty())
+        .collect())
+}
+
 /// Counts the current assignments of one class revision that meet `filters`,
 /// and summarizes their recorded values per attribute. One bounded read of the
 /// scoped class index; nothing is cached or sampled.

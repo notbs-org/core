@@ -4,6 +4,7 @@
 use crate::{
     article_commercial::{Kind, PriceBreak, price_at},
     article_search::Query,
+    classification::{CLASSIFICATION_READ, technical_data},
     domain::{Article, Scope},
     http::{PURCHASE_PRICE_READ, problem, unavailable},
     store::Store,
@@ -44,13 +45,19 @@ const KINDS: [&str; 5] = [
 fn article_search() -> Spec {
     Spec {
         name: "article_search".into(),
-        description: "List articles (Artikel). Omit filters to list all, use limit for a count. \
-                      Most expensive: sort sales_price, direction desc. Combine filters as needed."
-            .into(),
+        description:
+            "List articles (Artikel) and services (Leistungen, kind service). Omit filters \
+                      to list all, use limit for a count. Most expensive: sort sales_price, \
+                      direction desc. attributes holds the technical data (Merkmale)."
+                .into(),
         permission: ARTICLE_READ.into(),
         kind: "article".into(),
         parameters: vec![
-            Param::new("text", ParamType::Text, "Words or the SKU of the article"),
+            Param::new(
+                "text",
+                ParamType::Text,
+                "Words of the name or of the technical data such as EPLAN or 400 V, or the SKU",
+            ),
             Param::new(
                 "name_contains",
                 ParamType::Text,
@@ -90,6 +97,7 @@ fn article_search() -> Spec {
             sales_vat(),
             Column::new("purchase_price", "Purchase price", ColumnType::Money),
             Column::new("tags", "Tags", ColumnType::Text),
+            Column::new("attributes", "Attributes", ColumnType::Text),
             Column::new("article_id", "Article ID", ColumnType::Id),
         ],
     }
@@ -267,9 +275,22 @@ async fn run(auth: &Auth, store: &Store, name: &str, headers: &HeaderMap, body: 
         Err(detail) => return problem(StatusCode::UNPROCESSABLE_ENTITY, detail),
     };
     let partners = auth.authorize(headers, PARTNER_READ).is_ok();
+    let attributes = auth.authorize(headers, CLASSIFICATION_READ).is_ok();
     let result = timeout(DEADLINE, async {
         match spec.name.as_str() {
-            "article_search" => search(store, scope, &spec, arguments).await,
+            "article_search" => {
+                let mut arguments = arguments;
+                let mut found = search(store, scope, &spec, arguments.clone(), attributes).await?;
+                // A word that is in no name may be in the technical data.
+                if matches!(&found, Ok(table) if table.total == 0)
+                    && !arguments.contains_key("text")
+                    && let Some(words) = arguments.remove("name_contains")
+                {
+                    arguments.insert("text".into(), words);
+                    found = search(store, scope, &spec, arguments, attributes).await?;
+                }
+                Ok(found)
+            }
             _ => prices(store, scope, &spec, arguments, partners).await,
         }
     })
@@ -378,6 +399,7 @@ async fn search(
     scope: Scope,
     spec: &Spec,
     arguments: Map<String, Value>,
+    attributes: bool,
 ) -> Outcome {
     // Text matches and listed SKUs narrow the Articles together.
     let mut wanted: Option<Vec<String>> = None;
@@ -468,6 +490,13 @@ async fn search(
             articles.iter().map(|article| article.id.to_string()),
         )
         .await?;
+    // Only a search asks what the articles are like; a plain list stays short.
+    let searched = ["text", "name_contains", "skus"];
+    let data = if attributes && searched.iter().any(|key| arguments.contains_key(*key)) {
+        technical_data(store, scope, articles.iter().map(|article| article.id)).await?
+    } else {
+        BTreeMap::new()
+    };
     let includes_vat = crate::company_profile::prices_include_vat(store, scope).await?;
     let rows = articles
         .iter()
@@ -481,6 +510,7 @@ async fn search(
                 spec,
                 json!({
                     "tags": tags,
+                    "attributes": data.get(&article.id),
                     "article_id": article.id,
                     "sku": article.sku,
                     "name": article.name,
