@@ -294,6 +294,55 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
 }
 
 #[tokio::test]
+async fn an_invoice_is_written_on_the_order_the_answer_links() {
+    let delivered = "00000000-0000-4000-8000-0000000000b1";
+    let mut open = directory();
+    let order = &mut open["items"][0]["order"];
+    order["fulfillment"]["shipments"] = json!([{"shipment_id": delivered}]);
+    order["fulfillment"]["services"] = json!([
+        {"line_id": LINE_ID, "status": "done"}, {"line_id": OTHER_LINE_ID, "status": "open"}
+    ]);
+    let mut billed = open.clone();
+    billed["items"][0]["order"]["billed_shipment_ids"] = json!([delivered]);
+    billed["items"][0]["order"]["billed_service_ids"] = json!([LINE_ID]);
+    for (page, question, expected) in [
+        (
+            directory(),
+            "Rechnung für Auftrag 42 erstellen",
+            "Für Auftrag SO-00000042 ist noch nichts geliefert. Die Rechnung folgt nach der \
+             Lieferung.",
+        ),
+        (
+            open.clone(),
+            "Erstelle bitte die Rechnung für Auftrag 42",
+            "Auftrag SO-00000042: 1 Lieferschein und 1 erledigte Dienstleistung noch nicht \
+             berechnet. Öffne den Auftrag und erstelle die Rechnung dort im Abschnitt „Rechnung“.",
+        ),
+        (
+            open,
+            "Create an invoice for order 42",
+            "Order SO-00000042: 1 delivery note and 1 finished service can be billed. Open the \
+             order and create the invoice in the “Invoice” section.",
+        ),
+        (
+            billed,
+            "Auftrag 42 in Rechnung stellen",
+            "Für Auftrag SO-00000042 ist alles Gelieferte schon berechnet.",
+        ),
+    ] {
+        let owner = owner(vec![("/v1/sales/order-directory/combined", 200, page)]).await;
+        let gateway = start(&PROCESS, &owner).await;
+        let (status, body) = gateway.ask(question).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["answer"], expected, "{question}");
+        assert_eq!(
+            source(&body, "sales_order")["ui"],
+            format!("/sales/orders/{ORDER_ID}")
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_uncovered_part_without_a_step_from_the_order_file_still_ends_in_what_to_do() {
     let mut board = stage();
     board["item"].as_object_mut().unwrap().remove("next_step");

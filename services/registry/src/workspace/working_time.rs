@@ -100,6 +100,9 @@ pub(super) struct Running {
     pub(super) day: String,
     pub(super) started_at: String,
     note: Option<String>,
+    /// Counts the corrections, so that one does not undo another unseen.
+    #[serde(default)]
+    pub(super) revision: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -119,6 +122,8 @@ pub(super) struct Entry {
     ended_at: Option<String>,
     note: Option<String>,
     recorded_at: String,
+    #[serde(default)]
+    pub(super) revision: i32,
 }
 
 fn parsed(at: &str) -> Option<OffsetDateTime> {
@@ -164,6 +169,7 @@ impl Running {
             started_at: Some(self.started_at),
             note: self.note,
             recorded_at: stamp(end)?,
+            revision: self.revision + 1,
         }))
     }
 
@@ -171,6 +177,7 @@ impl Running {
         json!({
             "id": self.id, "subject": self.subject, "day": self.day,
             "started_at": self.started_at, "minutes": self.minutes(now), "note": self.note,
+            "revision": self.revision,
         })
     }
 }
@@ -180,6 +187,7 @@ impl Entry {
         let mut view = json!({
             "id": self.id, "subject": self.subject, "day": self.day, "minutes": self.minutes,
             "started_at": self.started_at, "ended_at": self.ended_at, "note": self.note,
+            "revision": self.revision,
         });
         if named {
             view["person"] = json!({"id": self.person, "name": self.person_name});
@@ -476,6 +484,12 @@ const INVALID: Refused = Refused::Said(
     StatusCode::UNPROCESSABLE_ENTITY,
     "Invalid working time",
     "Name a day up to today and between 1 minute and 24 hours; notes have at most 200 characters.",
+);
+
+const CHANGED: Refused = Refused::Said(
+    StatusCode::CONFLICT,
+    "Changed in the meantime",
+    "This time was corrected in the meantime. Look at it again before changing it.",
 );
 
 type Reply<T = Json<Value>> = Result<T, Refused>;
@@ -792,6 +806,7 @@ async fn start(State(workspace): State<Arc<Workspace>>, request: Request) -> Rep
         day,
         started_at: stamp(begun)?,
         note,
+        revision: 0,
     };
     let entry = caller
         .store
@@ -869,9 +884,26 @@ async fn add(
         ended_at: None,
         note: said(add.note)?,
         recorded_at: stamp(caller.now)?,
+        revision: 0,
     };
+    within_a_day(&caller, &entry).await?;
     caller.store.add(&entry).await?;
     Ok((StatusCode::CREATED, left(&caller, Some(&entry)).await?))
+}
+
+/// A day has 24 hours, however many entries it has.
+async fn within_a_day(caller: &Caller, entry: &Entry) -> Reply<()> {
+    let day = caller.store.own(caller.scope, &entry.day, &entry.day);
+    let others = day.await?.into_iter().filter(|known| known.id != entry.id);
+    let minutes = others.chain([entry.clone()]).filter_map(|one| one.minutes);
+    if minutes.map(i64::from).sum::<i64>() <= i64::from(MOST_MINUTES) {
+        return Ok(());
+    }
+    Err(Refused::Said(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "More than a day",
+        "This day would have more than 24 hours. Check the day and the duration.",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -928,6 +960,19 @@ struct Correction {
     day: Option<String>,
     #[serde(default)]
     note: Option<String>,
+    /// The entry as the person saw it; refused when it was corrected since.
+    #[serde(default)]
+    expected_revision: Option<i32>,
+}
+
+/// The entry as it was read. One from before corrections were counted has no revision.
+fn unchanged(filter: &mut Document, revision: i32) {
+    let seen = if revision == 0 {
+        doc! {"$in": [0, null]}
+    } else {
+        doc! {"$eq": revision}
+    };
+    filter.insert("revision", seen);
 }
 
 /// `POST /v1/workspace/working-time/{id}/correct`: the person's own entry, also the one running
@@ -958,20 +1003,33 @@ async fn correct(
     };
     let id = id.to_string();
     let store = &caller.store;
+    let outdated = |revision| {
+        change
+            .expected_revision
+            .is_some_and(|seen| seen != revision)
+    };
     if let Some(mut running) = store
         .running(caller.scope)
         .await?
         .filter(|running| running.id == id)
     {
-        let known = doc! {
+        if outdated(running.revision) {
+            return Err(CHANGED);
+        }
+        let mut known = doc! {
             "_id": person(caller.scope), "id": &running.id, "started_at": &running.started_at,
         };
+        unchanged(&mut known, running.revision);
         if change.minutes == Some(0) {
-            bounded(store.running.delete_one(known))
+            let removed = bounded(store.running.delete_one(known))
                 .await
                 .map_err(unavailable)?;
+            if removed.deleted_count == 0 {
+                return Err(CHANGED);
+            }
             return left(&caller, None).await;
         }
+        running.revision += 1;
         if let Some(minutes) = change.minutes {
             running.started_at = stamp(caller.now - time::Duration::minutes(minutes.into()))?;
         }
@@ -985,7 +1043,7 @@ async fn correct(
             .await
             .map_err(unavailable)?;
         if replaced.matched_count == 0 {
-            return Err(StatusCode::CONFLICT.into());
+            return Err(CHANGED);
         }
         return left(&caller, None).await;
     }
@@ -997,12 +1055,21 @@ async fn correct(
     else {
         return Err(StatusCode::NOT_FOUND.into());
     };
+    if outdated(entry.revision) {
+        return Err(CHANGED);
+    }
+    unchanged(&mut own, entry.revision);
     if change.minutes == Some(0) {
-        bounded(store.entries.delete_one(own))
+        let removed = bounded(store.entries.delete_one(own))
             .await
             .map_err(unavailable)?;
+        if removed.deleted_count == 0 {
+            return Err(CHANGED);
+        }
         return left(&caller, None).await;
     }
+    let before = (entry.day.clone(), entry.minutes);
+    entry.revision += 1;
     if let Some(minutes) = change.minutes {
         entry.minutes = Some(minutes);
         entry.started_at = None;
@@ -1013,9 +1080,15 @@ async fn correct(
     if noted {
         entry.note = note;
     }
-    bounded(store.entries.replace_one(own, &entry))
+    if entry.day != before.0 || entry.minutes > before.1 {
+        within_a_day(&caller, &entry).await?;
+    }
+    let replaced = bounded(store.entries.replace_one(own, &entry))
         .await
         .map_err(unavailable)?;
+    if replaced.matched_count == 0 {
+        return Err(CHANGED);
+    }
     left(&caller, Some(&entry)).await
 }
 
@@ -1107,6 +1180,7 @@ mod tests {
             day: "2026-12-24".into(),
             started_at: "2026-12-24T08:00:00Z".into(),
             note: None,
+            revision: 0,
         }
     }
 

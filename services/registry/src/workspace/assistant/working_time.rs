@@ -939,6 +939,7 @@ async fn correct(
                 &entry.day,
                 entry.minutes.map(i64::from),
                 false,
+                entry.revision,
             )
         });
     let running = mine
@@ -952,17 +953,18 @@ async fn correct(
                 &running.day,
                 Some(running.minutes(mine.now)),
                 true,
+                running.revision,
             )
         });
     let forgotten = ended
         .as_ref()
-        .is_some_and(|(.., minutes, _)| minutes.is_none());
+        .is_some_and(|(.., minutes, _, _)| minutes.is_none());
     let chosen = if said.past || forgotten {
         ended.or(running)
     } else {
         running.or(ended)
     };
-    let Some((id, subject, on, before, runs)) = chosen else {
+    let Some((id, subject, on, before, runs, revision)) = chosen else {
         run.say(
             "I find no entry of yours that this could mean.".into(),
             "Ich finde keinen Eintrag von dir, der gemeint sein könnte.".into(),
@@ -980,7 +982,7 @@ async fn correct(
         }
     };
     let (was_en, was_de) = (was(Language::English), was(Language::German));
-    let mut body = json!({});
+    let mut body = json!({"expected_revision": revision});
     let mut details = json!({
         "entry": {"id": id, "subject": subject, "day": on, "minutes": before, "running": runs},
     });

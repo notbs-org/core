@@ -137,6 +137,9 @@ enum Question {
     Reserved(super::reserved::Part, String),
     /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
     Order(super::conversation::About, String),
+    /// Bill a Sales order. What goes on the invoice is the person's choice, so the answer says
+    /// what is left to bill and links the order where the invoice is written.
+    Invoice(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,7 +170,8 @@ impl Recognized {
             | Question::OrderStatusAndDate(_)
             | Question::Pickup(_)
             | Question::Reserved(..)
-            | Question::Order(..) => Tool::SalesOrderByNumber,
+            | Question::Order(..)
+            | Question::Invoice(_) => Tool::SalesOrderByNumber,
             Question::Assembly(..) => Tool::AssemblyOrders,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
             Question::LatePurchaseOrders | Question::LateBySupplier => Tool::LatePurchaseOrders,
@@ -806,6 +810,48 @@ fn named_record(lower: &str) -> Option<Recognized> {
     })
 }
 
+/// "Rechnung für Auftrag 21 erstellen": the order to bill, by its business number.
+fn invoice(lower: &str) -> Option<(String, Language)> {
+    const VERBS: &[&str] = &["erstellen", "schreiben", "ausstellen", "stellen", "anlegen"];
+    const COMMANDS: &[(&str, Language)] = &[
+        ("erstelle", Language::German),
+        ("schreibe", Language::German),
+        ("create", Language::English),
+        ("issue", Language::English),
+        ("write", Language::English),
+    ];
+    const FILLERS: &[&str] = &[
+        "bitte", "please", "die", "eine", "the", "an", "nr.", "sales", "customer",
+    ];
+    let mut words: Vec<&str> = lower
+        .split(' ')
+        .filter(|word| !FILLERS.contains(word))
+        .collect();
+    let language = if let Some((_, language)) = COMMANDS.iter().find(|(c, _)| *c == words[0]) {
+        words.remove(0);
+        *language
+    } else if words.last().is_some_and(|word| VERBS.contains(word)) {
+        words.pop();
+        Language::German
+    } else {
+        return None;
+    };
+    let number = match words.as_slice() {
+        [
+            "rechnung" | "invoice",
+            "für" | "zu" | "zum" | "for",
+            "auftrag" | "order",
+            number,
+        ] => number,
+        ["rechnung" | "invoice", "für" | "zu" | "for", number] if number.starts_with("so-") => {
+            number
+        }
+        ["auftrag", number, "in", "rechnung"] => number,
+        _ => return None,
+    };
+    Some((order_number(number)?, language))
+}
+
 /// Recognize the exact question shapes. Everything else stays with the existing routing.
 pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     let trimmed = text.trim().trim_end_matches(['?', '.', '!']).trim_end();
@@ -832,6 +878,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     if let Some((part, number, language)) = super::reserved::question(&original, &lower) {
         return Some(Recognized {
             question: Question::Reserved(part, number),
+            language,
+        });
+    }
+    if let Some((number, language)) = invoice(&lower) {
+        return Some(Recognized {
+            question: Question::Invoice(number),
             language,
         });
     }
@@ -1210,6 +1262,7 @@ pub(in crate::workspace) async fn answer(
             delivery::order_on_day(&mut run, &number, day).await?;
         }
         Question::PurchaseOrderDate(number) => purchase_order_arrival(&mut run, &number).await?,
+        Question::Invoice(number) => left_to_bill(&mut run, &number).await?,
         Question::Order(super::conversation::About::Reply, number) => {
             super::conversation::customer_reply(&mut run, &number).await?;
         }
@@ -1392,6 +1445,103 @@ pub(super) async fn order_to_deliver(
         _ => {}
     }
     Ok(Some((order_id, order)))
+}
+
+/// What of order `number` can be billed now, and where the invoice is written.
+async fn left_to_bill(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
+    let (outcome, directory) = run
+        .primary(Tool::SalesOrderByNumber, json!({"order_number": number}))
+        .await?;
+    if outcome != Outcome::Found {
+        run.say(
+            format!("There is no order {number} that you may see."),
+            format!("Es gibt keinen Auftrag {number}, den du sehen darfst."),
+        );
+        return Ok(());
+    }
+    let order = &directory["items"][0]["order"];
+    let open = |done: &Value, id: &str, billed: &Value| {
+        let billed = billed.as_array().map(Vec::as_slice).unwrap_or_default();
+        done.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|one| one["status"] != "open" && !billed.contains(&one[id]))
+            .count()
+    };
+    let delivered = &order["fulfillment"];
+    let shipments = open(
+        &delivered["shipments"],
+        "shipment_id",
+        &order["billed_shipment_ids"],
+    );
+    let services = open(
+        &delivered["services"],
+        "line_id",
+        &order["billed_service_ids"],
+    );
+    let billed = [&order["billed_shipment_ids"], &order["billed_service_ids"]]
+        .into_iter()
+        .any(|ids| ids.as_array().is_some_and(|ids| !ids.is_empty()));
+    let (english, german) = match text(&order["status"]) {
+        Some("cancelled") => (
+            format!("Order {number} is cancelled; there is nothing to bill."),
+            format!("Auftrag {number} ist storniert; es gibt nichts zu berechnen."),
+        ),
+        Some("draft") => (
+            format!("Order {number} is not confirmed yet. An invoice follows the delivery."),
+            format!(
+                "Auftrag {number} ist noch nicht bestätigt. Die Rechnung folgt nach der Lieferung."
+            ),
+        ),
+        _ if shipments + services > 0 => {
+            let mut english = Vec::new();
+            let mut german = Vec::new();
+            if shipments > 0 {
+                let (notes, scheine) = if shipments == 1 {
+                    ("delivery note", "Lieferschein")
+                } else {
+                    ("delivery notes", "Lieferscheine")
+                };
+                english.push(format!("{shipments} {notes}"));
+                german.push(format!("{shipments} {scheine}"));
+            }
+            if services > 0 {
+                let (done, erledigt) = if services == 1 {
+                    ("finished service", "erledigte Dienstleistung")
+                } else {
+                    ("finished services", "erledigte Dienstleistungen")
+                };
+                english.push(format!("{services} {done}"));
+                german.push(format!("{services} {erledigt}"));
+            }
+            (
+                format!(
+                    "Order {number}: {} can be billed. Open the order and create the invoice in the \
+                     “Invoice” section.",
+                    english.join(" and ")
+                ),
+                format!(
+                    "Auftrag {number}: {} noch nicht berechnet. Öffne den Auftrag und erstelle die \
+                     Rechnung dort im Abschnitt „Rechnung“.",
+                    german.join(" und ")
+                ),
+            )
+        }
+        _ if billed => (
+            format!("Everything delivered for order {number} is already billed."),
+            format!("Für Auftrag {number} ist alles Gelieferte schon berechnet."),
+        ),
+        _ => (
+            format!(
+                "Nothing is delivered for order {number} yet. An invoice follows the delivery."
+            ),
+            format!(
+                "Für Auftrag {number} ist noch nichts geliefert. Die Rechnung folgt nach der Lieferung."
+            ),
+        ),
+    };
+    run.say(english, german);
+    Ok(())
 }
 
 /// What order `number` still needs. With `dated` the answer starts with what is not ordered yet
