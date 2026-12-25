@@ -1319,8 +1319,10 @@ paths:
         Upload opening stock or counted stock as one CSV (UTF-8 or Windows-1252, comma, semicolon
         or tab separated) or XLSX file (the first sheet with these columns), at most 1 MiB and 2000 rows, and get its
         check. The header row names `sku` and `quantity` (or `counted`) and optionally
-        `product_revision` (or `revision`) and `reason`, in any order and case; other columns are
-        ignored and listed. A row without a quantity counts nothing and is only counted in
+        `product_revision` (or `revision`), `location` (or `shelf`) and `reason`, in any order and
+        case; other columns are ignored and listed. A location names the shelf the article lies on, by code or name; one the
+        warehouse does not have is created when the import is applied (`new`). Without
+        inventory.warehouse-stock.place and inventory.warehouse.write the column is ignored. A row without a quantity counts nothing and is only counted in
         `uncounted_rows`, so an article list with a stock column can be sent as it is. Every other row is previewed like previewStockCorrection: `new` (the first
         stock of the article), `changed`, `unchanged` or `error` (with the reasons; every row of a
         repeated article is an error, and so is the first stock of a service or of a number Master
@@ -2320,6 +2322,15 @@ components:
               sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
               quantity: { type: integer, minimum: 1 }
         reason: { type: string, maxLength: 200 }
+        location:
+          description: The shelf a booked row puts its pieces on; those already on a shelf stay there.
+          type: object
+          additionalProperties: false
+          required: [code, name, new]
+          properties:
+            code: { type: string, maxLength: 32 }
+            name: { type: string, maxLength: 120 }
+            new: { type: boolean, description: The warehouse did not have it at the check. }
         correction_id: { $ref: '#/components/schemas/CanonicalId' }
         errors: { type: array, items: { type: string } }
     StockImport:

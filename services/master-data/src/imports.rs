@@ -125,6 +125,7 @@ impl Kind {
                 }
                 (Self::Articles, "ek" | "ek_preis" | "ek_netto") => Some("purchase_price"),
                 (Self::Articles, "einheit") => Some("unit"),
+                (Self::Articles, "nummer" | "number") => Some("sku"),
                 (Self::Partners, "plz") => Some("postal_code"),
                 (Self::Partners, "firma") => Some("name"),
                 (Self::Partners, other) => role(other).map(|_| "code"),
@@ -139,14 +140,27 @@ impl Kind {
                 .iter()
                 .any(|heading| kind.column(heading) == Some(key))
         };
-        if has(Self::Articles, "sku") {
+        // "Nummer" alone is an Article's, unless the other columns are a partner's.
+        let exact =
+            |heading: &String| !vague(heading) && Self::Articles.column(heading) == Some("sku");
+        let partner = |heading: &String| {
+            Self::Partners.column(heading).is_some() && Self::Articles.column(heading).is_none()
+        };
+        if header.iter().any(exact) {
             Some(Self::Articles)
         } else if has(Self::Partners, "code") {
             Some(Self::Partners)
+        } else if has(Self::Articles, "sku") && !header.iter().any(partner) {
+            Some(Self::Articles)
         } else {
             None
         }
     }
+}
+
+/// "Nummer" is the Article number only while no other heading says it better.
+fn vague(heading: &str) -> bool {
+    ["nummer", "number"].contains(&name(heading).trim_matches(['.', '_']))
 }
 
 /// Whose numbers a column holds: a list of customers or of suppliers says so in its heading.
@@ -348,8 +362,12 @@ fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'stati
     let mut known: BTreeMap<usize, &str> = BTreeMap::new();
     let mut ignored = Vec::new();
     for (index, heading) in table.header.iter().enumerate() {
+        let better = |name| {
+            let mut others = table.header.iter().filter(|other| !vague(other));
+            vague(heading) && others.any(|other| kind.column(other) == Some(name))
+        };
         match kind.column(heading) {
-            Some(column) if !known.values().any(|known| *known == column) => {
+            Some(column) if !known.values().any(|known| *known == column) && !better(column) => {
                 known.insert(index, column);
             }
             _ if heading.trim().is_empty() => {}
@@ -692,6 +710,24 @@ mod tests {
         assert!(kind == Kind::Articles);
         assert_eq!(ignored, ["Lagerplatz"]);
         assert_eq!(read[0].get("sales_price"), Some("890,00"));
+    }
+
+    #[test]
+    fn a_plain_number_is_the_article_number_unless_another_column_says_more() {
+        let (kind, ignored, read) = rows("Nummer;Bezeichnung;Menge\nM-1;Tisch;3\n").unwrap();
+        assert!(kind == Kind::Articles);
+        assert_eq!(ignored, ["Menge"]);
+        assert_eq!(read[0].get("sku"), Some("M-1"));
+        let (kind, ignored, read) =
+            rows("Nummer;Kundennummer;Firma\n1;K-1;Beispiel GmbH\n").unwrap();
+        assert!(kind == Kind::Partners);
+        assert_eq!(ignored, ["Nummer"]);
+        assert_eq!(read[0].get("code"), Some("K-1"));
+        let (_, ignored, read) = rows("Nummer;Artikelnummer;Name\n1;M-1;Tisch\n").unwrap();
+        assert_eq!(ignored, ["Nummer"]);
+        assert_eq!(read[0].get("sku"), Some("M-1"));
+        // Nobody can tell a customer from a supplier here, and it is no Article list.
+        assert!(rows("Nummer;Firma;PLZ\n1;Beispiel GmbH;70173\n").is_err());
     }
 
     #[test]

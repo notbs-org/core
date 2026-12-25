@@ -4,7 +4,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 import identity_fixture as identity
 from inventory_stock_threshold import inventory_http
@@ -12,6 +12,8 @@ from inventory_warehouses import request
 
 READ = "inventory.reservation.read"
 CORRECT = "inventory.stock-correction.write"
+# A file's storage locations: put goods away, create the missing ones, read what lies there.
+SHELVE = ["inventory.warehouse-stock.place", "inventory.warehouse.write", "inventory.warehouse-stock.read"]
 
 
 def each(value):
@@ -19,11 +21,14 @@ def each(value):
 
 
 def prove_stock_corrections(inventory, env, mongo, db):
-    warehouse = str(uuid4())
+    # The warehouse a company has without creating one.
+    warehouse = str(uuid5(UUID(identity.ORGANIZATION), f"first-warehouse:{identity.TENANT}"))
     scope = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION)
     stock = dict(scope, warehouseId=warehouse, catalogSku="CORR-1", productRevision="A", unit="EA")
     due_first, due_later = str(uuid4()), str(uuid4())
     first_line, later_line = str(uuid4()), str(uuid4())
+    # The other proofs wrote warehouses of their own to this disposable database.
+    mongo(db + """dbi.warehouse_layouts.deleteMany({});""")
     # Seven on hand: two free, three reserved for the order due first, two for the later one,
     # which still waits for two more.
     mongo(db + f"""
@@ -55,7 +60,7 @@ def prove_stock_corrections(inventory, env, mongo, db):
         identity.initialize()
         policy_path = identity.DIRECTORY / "identity-policy.json"
         policy = json.loads(policy_path.read_text())
-        for subject, permissions in (("synthetic-writer", [READ, CORRECT]), ("synthetic-reader", [READ])):
+        for subject, permissions in (("synthetic-writer", [READ, CORRECT, *SHELVE]), ("synthetic-reader", [READ])):
             policy["principals"][subject] = {"actor_id": str(uuid4()), "grants": [
                 {"tenant_id": identity.TENANT, "organization_id": identity.ORGANIZATION,
                  "permissions": permissions}]}
@@ -182,6 +187,18 @@ def prove_stock_import(port, correct, mongo, db, stock):
     opening = dict(stock, catalogSku="CORR-OPEN")
     assert mongo(db + f'print(dbi.balances.findOne({{_id:{json.dumps(opening)}}}).onHand)') == "5"
     assert int(mongo(db + "print(dbi.stock_corrections.countDocuments({}))")) == int(before) + 2
+
+    # A named shelf that is missing is created, and the opening stock lies on it.
+    shelved = upload(port, "Nummer;Menge;Revision;Lagerplatz\nCORR-SHELF;6;A;Regal Süd 3\n".encode(), 201)
+    [row] = shelved["check"]["rows"]
+    place = {"code": "REGAL-SUED-3", "name": "Regal Süd 3", "new": True}
+    assert row["location"] == place and shelved["ignored_columns"] == [], shelved
+    for _ in range(2):
+        applied = request(port, f"/stock-imports/{shelved['id']}/apply", 200, method="POST", body={})[1]
+        assert applied["result"]["rows"][0]["location"] == place, applied
+    shelves = request(port, f"/warehouses/{stock['warehouseId']}/shelves", 200)[1]["shelves"]
+    assert [(shelf["name"], [(a["sku"], a["quantity"]) for a in shelf["articles"]])
+            for shelf in shelves if shelf["code"] == place["code"]] == [("Regal Süd 3", [("CORR-SHELF", each(6))])], shelves
 
     # A row whose stock moved after the check is not booked.
     stale = upload(port, b"sku,product_revision,quantity\nCORR-NEW,A,8\n", 201)
