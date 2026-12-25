@@ -534,8 +534,9 @@ def verify_demo_hours(port):
         seed.history, seed.text, seed.shop = history, demo_functions.TEXTS[company], False
         seed.company_functions()
         assert history.counts == {"functions_switched_on": 1, "working_times": 13}, history.counts
+        # Without dates the list is the last week; the project hours lie before it.
         booked = client.call("GET", TIME)[1]["items"]
-        assert (len(booked), sum(item["minutes"] for item in booked)) == (13, 4110), booked
+        assert (len(booked), sum(item["minutes"] for item in booked)) == (8, 1770), booked
 
 
 def verify_model(port, prompts, seen):
