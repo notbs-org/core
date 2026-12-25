@@ -166,7 +166,7 @@ fn kind(text: &str) -> Option<Kind> {
         })
         .map_or(code.as_str(), |(code, _)| code);
     match code {
-        "goods" => Some(Kind::Goods),
+        "goods" | "ware" | "artikel" => Some(Kind::Goods),
         "machine" => Some(Kind::Machine),
         "spare_part" => Some(Kind::SparePart),
         "bought_in_part" => Some(Kind::BoughtInPart),

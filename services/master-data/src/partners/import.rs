@@ -47,6 +47,17 @@ struct Wanted {
     profile: Option<Profile>,
 }
 
+/// What a plain address list leaves out for a new partner; everything can be changed later.
+fn usual(column: &str) -> Option<&'static str> {
+    match column {
+        "country" => Some("DE"),
+        "payment_days" => Some("30"),
+        "currency" => Some("EUR"),
+        "language" => Some("de"),
+        _ => None,
+    }
+}
+
 fn roles(value: &str) -> Option<Vec<Role>> {
     let value = value.to_lowercase();
     let mut roles = Vec::new();
@@ -115,21 +126,21 @@ fn wanted(row: &Row, current: Option<&Partner>) -> Result<Wanted, Vec<String>> {
         row.get(column)
             .is_some_and(|given| kept(column).as_deref() != Some(given))
     });
-    let known = |column: &str| row.get(column).map(str::to_owned).or_else(|| kept(column));
-    // A partner may be kept without a contact; a new one is imported with it.
-    let no_contact = current.is_some_and(|partner| {
-        (partner.details.profile.as_ref()).is_some_and(|profile| profile.contact.is_none())
-    });
+    let known = |column: &str| {
+        (row.get(column).map(str::to_owned))
+            .or_else(|| kept(column))
+            .or_else(|| usual(column).map(str::to_owned))
+    };
     let missing: Vec<&str> = PROFILE
         .iter()
         .copied()
-        .filter(|column| known(column).is_none() && !(no_contact && *column == "contact"))
+        .filter(|column| known(column).is_none() && *column != "contact")
         .collect();
     let profile = if !changes {
         None
     } else if !missing.is_empty() {
         errors.push(format!(
-            "Fill in all of contact, address, payment days, currency and language or none; missing {}",
+            "Fill in all of street, postal code and city or none; missing {}",
             missing.join(", ")
         ));
         None
@@ -451,6 +462,20 @@ mod tests {
             ("currency", "eur"),
             ("language", "DE"),
         ]
+    }
+
+    #[test]
+    fn a_plain_address_is_enough_for_a_new_partner() {
+        let short: Vec<_> = full()
+            .into_iter()
+            .filter(|(column, _)| usual(column).is_none() && *column != "contact")
+            .collect();
+        let profile = wanted(&row(&short), None).unwrap().profile.unwrap();
+        assert_eq!((profile.payment_days, profile.contact), (30, None));
+        assert_eq!(profile.address.country, "DE");
+        let without_town: Vec<_> = short.into_iter().filter(|(c, _)| *c != "city").collect();
+        let errors = wanted(&row(&without_town), None).unwrap_err();
+        assert!(errors[0].ends_with("missing city"), "{errors:?}");
     }
 
     #[test]
