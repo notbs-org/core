@@ -6,7 +6,7 @@
 //! quantity breaks, so a company that buys everything it sells needs no Manufacturing products.
 //! A line with its own price can name an article without a sales price.
 use crate::domain::calculation::{CostInput, Source};
-use crate::domain::{ArticleVersion, EACH, PriceBreak, Product, Prospect};
+use crate::domain::{ArticleVersion, Customer, EACH, PriceBreak, Product, Prospect};
 use crate::refusal::Refusal;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -81,17 +81,19 @@ pub(crate) async fn customer(
     Ok(Prospect::from_partner(partner, customer_id)?)
 }
 
-/// The customer's VAT ID as Master Data has it now. The order says it when the caller may not
+/// The customer as Master Data has them now, with an address. The order says it when the caller may not
 /// read the customer or the customer is gone.
-pub(crate) async fn vat_id(
+pub(crate) async fn customer_now(
     headers: &HeaderMap,
     scope: Scope,
     customer_id: Uuid,
-) -> Result<Option<String>, StatusCode> {
+) -> Result<Option<Customer>, StatusCode> {
     let bearer = bearer(headers)?;
     let path = partner_path(customer_id);
     match get::<Partner>(MASTER_DATA, path, None, bearer, owner_scope(scope)).await {
-        Ok(partner) => Ok(partner.profile.and_then(|profile| profile.details.vat_id)),
+        Ok(partner) => Ok(Prospect::from_partner(partner, customer_id)
+            .ok()
+            .and_then(|customer| customer.sold())),
         Err(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY) => {
             Ok(None)
         }

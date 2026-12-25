@@ -18,7 +18,6 @@ use axum::{
     routing::post,
 };
 use serde::Serialize;
-use time::OffsetDateTime;
 
 pub(crate) fn router() -> Router<Sales> {
     Router::new()
@@ -48,7 +47,12 @@ async fn read(
     }
     let incoming = bank_statement::read(&body, caller.organization)
         .map_err(|reason| Refusal::bank_statement(reason.detail()))?;
-    let today = OffsetDateTime::now_utc().date();
+    let today = app
+        .orders
+        .company_now(caller)
+        .await
+        .map_err(storage)?
+        .date();
     let known: Vec<Known> = app
         .orders
         .invoices_for_statement(caller, today, &incoming)

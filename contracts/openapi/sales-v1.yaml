@@ -332,12 +332,7 @@ paths:
           description: Current balance and payments in recording order
           content:
             application/json:
-              schema:
-                type: object
-                required: [item, payments]
-                properties:
-                  item: {$ref: '#/components/schemas/InvoiceItem'}
-                  payments: {type: array, items: {$ref: '#/components/schemas/Payment'}}
+              schema: {$ref: '#/components/schemas/InvoiceLedger'}
         '400': {description: Invalid scope or ID}
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
@@ -365,6 +360,83 @@ paths:
         '413': {description: Command body over 16 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: Invalid reference or amount or payment date in the future}
+        '503': {description: Storage unavailable}
+  /v1/sales/invoices/{id}/payments/{payment_id}/reversal:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+      - {name: payment_id, in: path, required: true, description: The command_id of the payment, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    post:
+      operationId: reverseInvoicePayment
+      description: >-
+        Take back a payment that was recorded wrongly. It no longer counts and stays visible with
+        the reason under `reversed`; the invoice is open again by its amount, can be cancelled
+        when no other payment is left, and the same payment can be recorded again, here or on the
+        right invoice. An identical retry by the same actor returns the ledger. Requires
+        sales.payment.record and sales.invoice.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReversePayment'}
+      responses:
+        '200':
+          description: The balance and payments without the one taken back
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvoiceLedger'}
+        '400': {description: Invalid scope or request}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice or payment}
+        '409': {description: The payments changed concurrently or the command ID was used for another reversal}
+        '413': {description: Command body over 16 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: The reason is missing or not valid}
+        '503': {description: Storage unavailable}
+  /v1/sales/invoice-numbers:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getInvoiceNumbers
+      description: The number the next invoice takes. Requires sales.invoice.read.
+      responses:
+        '200':
+          description: The next number
+          content: { application/json: { schema: { $ref: '#/components/schemas/InvoiceNumbers' } } }
+        '400': {description: Invalid scope}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '503': {description: Storage unavailable}
+    put:
+      operationId: startInvoiceNumbers
+      description: >-
+        Let the invoices continue the numbers of an earlier system. Possible until the company
+        issues its first invoice; from then on the numbers follow without a gap. Requires
+        sales.invoice.issue and sales.invoice.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [next]
+              properties:
+                next: { type: integer, minimum: 1, maximum: 99999999 }
+      responses:
+        '200':
+          description: The next number
+          content: { application/json: { schema: { $ref: '#/components/schemas/InvoiceNumbers' } } }
+        '400': {description: Invalid scope or request}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '409': {description: The company has already issued an invoice}
+        '413': {description: Command body over 16 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: Not a whole number from 1 to 99999999}
         '503': {description: Storage unavailable}
   /v1/sales/bank-statements:read:
     parameters:
@@ -406,7 +478,11 @@ paths:
       description: >-
         Confirm issuance for whole delivery notes and services done of this order. A service line is
         billed whole, once it is marked done. Requires sales.invoice.issue,
-        sales.order.read and master-data.company-profile.read. Uses the order's prices, discounts
+        sales.order.read and master-data.company-profile.read. Refused with the problem
+        `sales-invoice-seller-incomplete` (422) while the company has no profile, or neither a tax
+        number nor a VAT ID. The customer's name, contact, billing address and VAT ID are those of
+        Master Data now; terms and place of delivery are the order's. The invoice carries the date
+        of the company's time zone. Uses the order's prices, discounts
         and customer payment days unless payment_days is supplied. Include one VAT rate for
         each distinct billed line. A new invoice takes its ID from command_id.
       requestBody:
@@ -424,7 +500,7 @@ paths:
         '409': { description: Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. }
         '413': { description: Command body over 16 KiB }
         '415': { description: Unsupported command media type }
-        '422': { description: 'Invalid terms, VAT, amounts or delivery selection' }
+        '422': { description: 'Invalid terms, VAT, amounts or delivery selection, or company data an invoice needs are missing' }
         '503': { description: Storage or company profile unavailable }
   /v1/sales/orders/{id}/invoices:preview:
     parameters:
@@ -1276,6 +1352,37 @@ paths:
         '415': { description: Unsupported command media type }
         '422': { description: 'The order is cancelled or something has shipped, the delivery date is in the past, a kept line ID is unknown or repeated, a quantity is outside 1–1000 EA, more than 50 lines, or an unknown article' }
         '503': { description: 'Storage or catalog unavailable' }
+  /v1/sales/orders/{id}/details:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
+    post:
+      operationId: amendSalesOrder
+      description: >-
+        Requires sales.order.change. Corrects what a draft or confirmed order says, also after
+        shipping: the customer's own order number, the place of delivery and the prices of lines
+        that no valid invoice bills (cancel the invoice first). Quantities stay. The revision
+        increases by one and a confirmed order gets a new order confirmation; delivery notes and
+        invoices already issued keep their content. On a confirmed order a pending
+        `sales.event.order.changed.v1` event is stored atomically. Repeating the same command ID
+        with the same body as the same actor returns the saved result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AmendOrder' }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '400': { description: 'Invalid scope, ID or command shape' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No matching order in this organization }
+        '409': { description: 'The expected revision is stale or the command ID was used for another command' }
+        '413': { description: 'Command body over 128 KiB' }
+        '415': { description: Unsupported command media type }
+        '422': { description: 'The order is cancelled, a line is unknown or on a valid invoice, or a price, the order number or the address is not valid' }
+        '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/cancellation:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2149,7 +2256,7 @@ components:
           $ref: '#/components/schemas/Money'
           properties:
             amount: { not: { const: '0.00' } }
-        payment_date: { type: string, format: date, description: No later than today in UTC and at most five years back. }
+        payment_date: { type: string, format: date, description: No later than today where the company is and at most five years back. }
         reference: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
         second_payment: { type: boolean, default: false, description: 'Confirms that a second payment with the same amount, date and reference came in.' }
     BankStatement:
@@ -2213,6 +2320,40 @@ components:
         recorded_by_name: { $ref: '#/components/schemas/ActorName' }
         recorded_at: { type: string, format: date-time }
         remaining: { $ref: '#/components/schemas/Money' }
+    ReversePayment:
+      type: object
+      additionalProperties: false
+      required: [command_id, reason]
+      properties:
+        command_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the reversal. }
+        reason: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
+    InvoiceLedger:
+      type: object
+      required: [item, payments]
+      properties:
+        item: { $ref: '#/components/schemas/InvoiceItem' }
+        payments: { type: array, items: { $ref: '#/components/schemas/Payment' } }
+        reversed:
+          description: Payments taken back, oldest first; they count nowhere. Absent when there are none.
+          type: array
+          items:
+            type: object
+            required: [id, entry, reason, reversed_at, reversed_by]
+            properties:
+              id: { $ref: '#/components/schemas/DirectoryUuid' }
+              entry: { $ref: '#/components/schemas/Payment' }
+              reason: { type: string }
+              reversed_at: { type: string, format: date-time }
+              reversed_by: { $ref: '#/components/schemas/DirectoryUuid' }
+              reversed_by_name: { $ref: '#/components/schemas/ActorName' }
+    InvoiceNumbers:
+      type: object
+      required: [next_number, next, changeable]
+      properties:
+        next_number: { type: string, pattern: '^INV-[0-9]{8,19}$' }
+        next: { type: integer, minimum: 1 }
+        changeable: { type: boolean, description: True until the company issues its first invoice. }
+    CustomerReference: { type: string, minLength: 1, maxLength: 60, description: "The customer's own number for the order, printed on its documents." }
     TaxCase:
       description: >-
         Why a line is taxed as it is. domestic: with its VAT rate. The others are billed at 0 % and
@@ -2273,13 +2414,14 @@ components:
         invoice_number: { type: string, pattern: '^INV-[0-9]{8,19}$' }
         order_id: { $ref: '#/components/schemas/DirectoryUuid' }
         order_number: { type: string }
-        issued_at: { type: string, format: date-time }
+        issued_at: { type: string, format: date-time, description: In the company's time zone; its date is the invoice date. }
         issued_by: { $ref: '#/components/schemas/DirectoryUuid' }
         issued_by_name: { $ref: '#/components/schemas/ActorName' }
         letterhead_revision: { type: [integer, 'null'], minimum: 1 }
         customer: { $ref: '#/components/schemas/CommercialSnapshot/properties/customer' }
+        customer_reference: { $ref: '#/components/schemas/CustomerReference' }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
-        due_date: { type: string, format: date, description: UTC issue date plus payment days. }
+        due_date: { type: string, format: date, description: Issue date plus payment days. }
         final_invoice: { type: boolean, description: All goods and services on the order have now been billed. }
         delivery_notes:
           description: Empty for an invoice that bills services only.
@@ -2336,7 +2478,7 @@ components:
     InvoicePreview:
       description: What issuing the same command now would invoice.
       type: object
-      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total, e_invoice_missing, hints]
+      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total, seller_missing, e_invoice_missing, hints]
       properties:
         prices_include_vat: { type: boolean }
         payment_days: { $ref: '#/components/schemas/Invoice/properties/payment_days' }
@@ -2347,6 +2489,10 @@ components:
         net: { $ref: '#/components/schemas/Money' }
         vat: { $ref: '#/components/schemas/Money' }
         total: { $ref: '#/components/schemas/Money', description: What the customer pays. }
+        seller_missing:
+          description: What the company profile lacks. While it is not empty, issuing is refused. company_tax_id means neither a tax number nor a VAT ID.
+          type: array
+          items: { type: string, enum: [company_profile, company_tax_id] }
         e_invoice_missing:
           description: What the electronic invoice (EN 16931) needs and the company profile or the customer lacks now. Empty when it can be created.
           type: array
@@ -3094,6 +3240,7 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time, description: Time of the last change }
         delivery_date: { $ref: '#/components/schemas/DeliveryDate' }
+        customer_reference: { $ref: '#/components/schemas/CustomerReference' }
         source_quotation: { $ref: '#/components/schemas/QuotationSource' }
         fulfillment: { $ref: '#/components/schemas/Fulfillment' }
         billed_shipment_ids:
@@ -3313,6 +3460,7 @@ components:
             code: { type: string }
             name: { type: string }
             profile: { $ref: '../schemas/partner-profile-v1.json' }
+            delivery_name: { type: string, description: 'Who takes the goods at the place of delivery the order names, such as a building site. Only on an order with its own place.' }
         lines:
           type: array
           minItems: 1
@@ -3361,6 +3509,38 @@ components:
                   quantity: { $ref: '#/components/schemas/LineQuantity' }
               - description: Add a line, priced like a quotation line.
                 $ref: '#/components/schemas/QuotationLineInput'
+    AmendOrder:
+      type: object
+      additionalProperties: false
+      required: [command_id, expected_revision]
+      minProperties: 3
+      properties:
+        command_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
+        customer_reference: { type: string, maxLength: 60, description: "The customer's own order number; empty removes it." }
+        delivery_address:
+          description: Where the goods of this order go. The customer's own delivery address stays as it is.
+          type: object
+          additionalProperties: false
+          required: [street, postal_code, city, country]
+          properties:
+            name: { type: string, minLength: 1, maxLength: 120, description: 'Who takes the goods there, such as a building site or a person.' }
+            street: { type: string, minLength: 1, maxLength: 120 }
+            postal_code: { type: string, minLength: 1, maxLength: 120 }
+            city: { type: string, minLength: 1, maxLength: 120 }
+            country: { type: string, pattern: '^[A-Z]{2}$' }
+        prices:
+          description: Corrected prices of lines no valid invoice bills. A corrected price is entered by hand and no longer follows the catalog.
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, unit_price]
+            properties:
+              id: { $ref: '#/components/schemas/DirectoryUuid' }
+              unit_price: { $ref: '#/components/schemas/QuotationUnitPrice' }
+              discount_percent: { $ref: '#/components/schemas/DiscountPercent', description: Omitted, the line has no discount. }
     ReduceOrder:
       type: object
       additionalProperties: false

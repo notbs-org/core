@@ -2,14 +2,14 @@ use super::{
     SavedOrder, Sequence, Store, after_timestamp, duplicate_key, issued::Paper, newest_first,
     older, order_filter, scoped, scoped_ids,
 };
-mod outbox;
+pub(super) mod outbox;
 use crate::domain::{
-    Status,
+    Customer, Status,
     bank_match::DAYS_APART,
     bank_statement::Incoming,
     invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
     parse_date,
-    payment::{Item, Payment, RecordPayment, Status as Balance},
+    payment::{Item, Payment, RecordPayment, ReversePayment, Reversed, Status as Balance},
 };
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -27,6 +27,9 @@ use uuid::Uuid;
 
 /// Invoices looked at beside those a bank statement names.
 const STATEMENT_INVOICES: usize = 2000;
+
+/// The numbers invoices take, one sequence per company.
+const INVOICE_NUMBERS: &str = "invoice_sequences";
 
 /// What one customer was invoiced in a period.
 pub(crate) struct Revenue {
@@ -51,6 +54,9 @@ pub(crate) struct SavedInvoice {
     pending: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payments: Vec<SavedPayment>,
+    /// Payments recorded wrongly and taken back; the balances above are without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reversed_payments: Vec<Reversed>,
     /// The invoice itself never changes; its cancellation is kept beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<Cancellation>,
@@ -70,6 +76,14 @@ pub(crate) enum PaymentResult {
     Conflict,
     /// The invoice already has this payment, recorded with another command.
     Repeated,
+}
+
+pub(crate) enum ReversalResult {
+    /// The invoice without the payment.
+    Saved(Box<SavedInvoice>),
+    Missing,
+    /// The invoice changed meanwhile, or the command ID was used for another reversal.
+    Conflict,
 }
 
 pub(crate) enum CancelResult {
@@ -290,16 +304,19 @@ fn issued_or_cancelled(from: &str, until: &str) -> Document {
     ]}
 }
 
-/// The VAT rates of the articles by SKU and the customer's VAT ID, as Master Data has them now.
-type Vat<'a> = (&'a HashMap<String, Decimal>, Option<&'a str>);
+/// The VAT rates of the articles by SKU and the customer, as Master Data has them now.
+type Now<'a> = (&'a HashMap<String, Decimal>, Option<&'a Customer>);
+
+/// The company profile revision a document prints and the moment on the company's clocks.
+type Issuing = (Option<u32>, OffsetDateTime);
 
 /// The invoice these delivery notes and services make, without a number; nothing is written.
 fn bill(
     order: &SavedOrder,
     scope: Scope,
     (id, billable): (Uuid, &Issue),
-    profile: Option<u32>,
-    (article_vat, customer_vat_id): Vat<'_>,
+    (profile, now): Issuing,
+    (article_vat, customer_now): Now<'_>,
 ) -> Result<ResultOfIssue, Error> {
     let draft = order.current();
     let Some(order_number) = order.document_number() else {
@@ -314,7 +331,6 @@ fn bill(
     {
         return Ok(ResultOfIssue::Conflict);
     }
-    let now = OffsetDateTime::now_utc();
     let billing = Billing {
         order_id: id,
         order_number,
@@ -324,7 +340,8 @@ fn bill(
         services_done: &order.services_done,
         billed_services: &order.billed_services,
         article_vat,
-        customer_vat_id,
+        customer_now,
+        customer_reference: draft.customer_reference(),
     };
     let issued_at = after_timestamp(now)?;
     Ok(billing
@@ -339,12 +356,18 @@ pub(crate) fn preview(
     order: &SavedOrder,
     scope: Scope,
     input: &Issue,
-    article_vat: &HashMap<String, Decimal>,
-    customer_vat_id: Option<&str>,
+    master_data: Now<'_>,
+    now: OffsetDateTime,
 ) -> Result<ResultOfIssue, Error> {
     let billable = order.billable(input);
-    let vat = (article_vat, customer_vat_id);
-    bill(order, scope, (order.draft.id, &billable), None, vat)
+    let order_id = order.draft.id;
+    bill(
+        order,
+        scope,
+        (order_id, &billable),
+        (None, now),
+        master_data,
+    )
 }
 
 impl Store {
@@ -620,6 +643,7 @@ impl Store {
         (scope, name): (Scope, Option<&str>),
         id: Uuid,
         input: RecordPayment,
+        now: OffsetDateTime,
     ) -> Result<PaymentResult, Error> {
         let Some(saved) = self.invoice(scope, id).await? else {
             return Ok(PaymentResult::Missing);
@@ -634,7 +658,6 @@ impl Store {
         if (saved.payments.iter()).any(|p| input.repeats(&p.entry.payment)) {
             return Ok(PaymentResult::Repeated);
         }
-        let now = OffsetDateTime::now_utc();
         let Some(remaining) = input.apply(saved.item(now.date()).remaining) else {
             return Ok(PaymentResult::Conflict);
         };
@@ -656,6 +679,11 @@ impl Store {
             format!("payments.{}", saved.payments.len()),
             doc! {"$exists":false},
         );
+        // Taking a payment back shortens the ledger and changes its balances.
+        guard.insert(
+            format!("reversed_payments.{}", saved.reversed_payments.len()),
+            doc! {"$exists":false},
+        );
         guard.insert("cancellation", doc! {"$exists":false});
         let update = doc! {"$push":{"payments":mongodb::bson::to_document(&payment).map_err(Error::custom)?}};
         match self.invoices().update_one(guard, update).await {
@@ -672,13 +700,118 @@ impl Store {
         }
     }
 
+    /// Takes a payment back that was recorded wrongly. The payments after it keep their amounts;
+    /// their balances are those without it.
+    pub(crate) async fn reverse_payment(
+        &self,
+        (scope, name): (Scope, Option<&str>),
+        (id, payment): (Uuid, Uuid),
+        input: &ReversePayment,
+    ) -> Result<ReversalResult, Error> {
+        let Some(mut saved) = self.invoice(scope, id).await? else {
+            return Ok(ReversalResult::Missing);
+        };
+        if let Some(own) = saved
+            .reversed_payments
+            .iter()
+            .find(|own| own.id == input.command_id)
+        {
+            let same = own.entry.payment.command_id == payment
+                && own.reversed_by == scope.actor
+                && own.reason == input.reason;
+            return Ok(if same {
+                ReversalResult::Saved(Box::new(saved))
+            } else {
+                ReversalResult::Conflict
+            });
+        }
+        let Some(at) = saved
+            .payments
+            .iter()
+            .position(|own| own.entry.payment.command_id == payment)
+        else {
+            return Ok(ReversalResult::Missing);
+        };
+        let mut guard = filter(scope, id);
+        let before = mongodb::bson::to_bson(&saved.payments).map_err(Error::custom)?;
+        guard.insert("payments", before);
+        // Its event is announced from the entry; that takes a moment.
+        if saved.payments[at].pending {
+            return Ok(ReversalResult::Conflict);
+        }
+        let taken = saved.payments.remove(at).entry;
+        for later in &mut saved.payments[at..] {
+            let remaining = &mut later.entry.remaining;
+            *remaining = remaining
+                .checked_add(&taken.payment.amount)
+                .map_err(Error::custom)?;
+        }
+        saved.reversed_payments.push(Reversed {
+            id: input.command_id,
+            entry: taken,
+            reason: input.reason.clone(),
+            reversed_at: after_timestamp(OffsetDateTime::now_utc())?,
+            reversed_by: scope.actor,
+            reversed_by_name: name.map(str::to_owned),
+        });
+        let payments = mongodb::bson::to_bson(&saved.payments).map_err(Error::custom)?;
+        let reversed = mongodb::bson::to_bson(&saved.reversed_payments).map_err(Error::custom)?;
+        let mut update = doc! {"$set":{"reversed_payments":reversed}};
+        if saved.payments.is_empty() {
+            update.insert("$unset", doc! {"payments":""});
+        } else if let Ok(set) = update.get_document_mut("$set") {
+            set.insert("payments", payments);
+        }
+        let result = self.invoices().update_one(guard, update).await?;
+        Ok(if result.modified_count == 1 {
+            ReversalResult::Saved(Box::new(saved))
+        } else {
+            ReversalResult::Conflict
+        })
+    }
+
+    /// The number of the last invoice, and whether it can still be set: only while the company
+    /// has not issued any.
+    pub(crate) async fn invoice_numbers(&self, scope: Scope) -> Result<(i64, bool), Error> {
+        let numbers = self.sequence(scope, INVOICE_NUMBERS).await?;
+        let last = numbers
+            .find_one(doc! {"_id": scoped(scope)})
+            .await?
+            .map_or(0, |number| number.last);
+        let first = self.invoices().find_one(scoped(scope)).await?.is_none();
+        Ok((last, first))
+    }
+
+    /// Lets the first invoice continue the numbers of the system before; `false` once there is
+    /// an invoice.
+    pub(crate) async fn start_invoice_numbers(
+        &self,
+        scope: Scope,
+        next: i64,
+    ) -> Result<bool, Error> {
+        let (last, first) = self.invoice_numbers(scope).await?;
+        if !first {
+            return Ok(false);
+        }
+        // An invoice issued meanwhile took the number read above.
+        let set = self
+            .db
+            .collection::<Sequence>(INVOICE_NUMBERS)
+            .update_one(
+                doc! {"_id": scoped(scope), "last": last},
+                doc! {"$set":{"last": next - 1}},
+            )
+            .await?;
+        Ok(set.matched_count == 1)
+    }
+
     /// Cancels the whole invoice: its delivery notes and services can be billed again.
     pub(crate) async fn cancel_invoice(
         &self,
         (scope, name): (Scope, Option<&str>),
         id: Uuid,
         input: &Cancel,
-        letterhead: Option<u32>,
+        issuing: Issuing,
     ) -> Result<CancelResult, Error> {
         let numbers = self
             .sequence(scope, "invoice_cancellation_sequences")
@@ -692,13 +825,7 @@ impl Store {
             .write_concern(WriteConcern::majority())
             .and_run((self, input, &numbers), |session, context| {
                 let (store, input, numbers) = *context;
-                Box::pin(store.cancel_once(
-                    session,
-                    (scope, name),
-                    (id, input),
-                    letterhead,
-                    numbers,
-                ))
+                Box::pin(store.cancel_once(session, (scope, name), (id, input), issuing, numbers))
             })
             .await
     }
@@ -708,7 +835,7 @@ impl Store {
         session: &mut ClientSession,
         (scope, name): (Scope, Option<&str>),
         (id, input): (Uuid, &Cancel),
-        letterhead_revision: Option<u32>,
+        (letterhead_revision, now): Issuing,
         numbers: &Collection<Sequence>,
     ) -> Result<CancelResult, Error> {
         let Some(saved) = self
@@ -749,7 +876,7 @@ impl Store {
             id: input.command_id,
             cancellation_number: format!("CAN-{number:08}"),
             reason: input.reason.clone(),
-            cancelled_at: after_timestamp(OffsetDateTime::now_utc())?,
+            cancelled_at: after_timestamp(now)?,
             cancelled_by: scope.actor,
             cancelled_by_name: name.map(str::to_owned),
             letterhead_revision,
@@ -784,10 +911,10 @@ impl Store {
         (scope, name): (Scope, Option<&str>),
         order: Uuid,
         input: &Issue,
-        profile: Option<u32>,
-        vat: Vat<'_>,
+        issuing: Issuing,
+        master_data: Now<'_>,
     ) -> Result<ResultOfIssue, Error> {
-        let numbers = self.sequence(scope, "invoice_sequences").await?;
+        let numbers = self.sequence(scope, INVOICE_NUMBERS).await?;
         let result = self
             .db
             .client()
@@ -796,14 +923,14 @@ impl Store {
             .start_transaction()
             .read_concern(ReadConcern::snapshot())
             .write_concern(WriteConcern::majority())
-            .and_run((self, input, &numbers, vat), |session, context| {
-                let (store, input, numbers, vat) = *context;
+            .and_run((self, input, &numbers, master_data), |session, context| {
+                let (store, input, numbers, master_data) = *context;
                 Box::pin(store.issue_once(
                     session,
                     (scope, name),
                     (order, input),
-                    profile,
-                    vat,
+                    issuing,
+                    master_data,
                     numbers,
                 ))
             })
@@ -824,8 +951,8 @@ impl Store {
         session: &mut ClientSession,
         (scope, name): (Scope, Option<&str>),
         (id, input): (Uuid, &Issue),
-        profile: Option<u32>,
-        vat: Vat<'_>,
+        issuing: Issuing,
+        master_data: Now<'_>,
         numbers: &Collection<Sequence>,
     ) -> Result<ResultOfIssue, Error> {
         let invoices = self.invoices();
@@ -846,7 +973,7 @@ impl Store {
             return Ok(ResultOfIssue::Missing);
         };
         let billable = order.billable(input);
-        let mut invoice = match bill(&order, scope, (id, &billable), profile, vat)? {
+        let mut invoice = match bill(&order, scope, (id, &billable), issuing, master_data)? {
             ResultOfIssue::Created(invoice) => *invoice,
             refused => return Ok(refused),
         };
@@ -879,6 +1006,7 @@ impl Store {
             message_id: Uuid::new_v4(),
             pending: true,
             payments: Vec::new(),
+            reversed_payments: Vec::new(),
             cancellation: None,
         };
         invoices.insert_one(&saved).session(&mut *session).await?;

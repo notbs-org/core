@@ -41,6 +41,7 @@
         "payment_days": 30, "currency": "EUR", "language": "de"
       }
     },
+    "customer_reference": "4500012345",
     "payment_days": 30,
     "due_date": "2027-01-16",
     "final_invoice": false,

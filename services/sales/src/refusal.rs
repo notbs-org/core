@@ -255,6 +255,16 @@ impl Refusal {
         ))
     }
 
+    /// An invoice without its issuer's name and tax number is none.
+    pub(crate) fn seller_incomplete() -> Self {
+        Self::invalid(
+            SELLER_INCOMPLETE,
+            "Company data incomplete",
+            "An invoice names the company with its address and its tax number or VAT ID. Complete \
+             them in the company profile, then issue the invoice.",
+        )
+    }
+
     /// The same transfer was recorded already, perhaps by a colleague a moment ago.
     pub(crate) fn payment_repeated() -> Self {
         Self(Box::new(
@@ -317,6 +327,7 @@ const LINE_UNIT: &str = "sales-line-unit";
 const LINE_PRICE_BASIS: &str = "sales-line-price-basis";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
 const BANK_STATEMENT: &str = "sales-bank-statement-unreadable";
+const SELLER_INCOMPLETE: &str = "sales-invoice-seller-incomplete";
 const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
 const CALCULATION_SOURCE_UNKNOWN: &str = "sales-calculation-source-unknown";
@@ -392,6 +403,10 @@ const REASONS: &[Reason] = &[
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and change its current revision."),
     ("POST", "/v1/sales/orders/{id}/change", INVALID, "sales-order-not-changeable", "Order cannot change",
      "The change cannot be applied: goods have shipped, a service is invoiced, a line of a service already done would change, the order is cancelled, the delivery date lies in the past, or a line or quantity is not valid. After shipping, cancel the open rest instead."),
+    ("POST", "/v1/sales/orders/{id}/details", CONFLICT, "sales-order-changed", "Order changed meanwhile",
+     "The order was changed meanwhile, or this command ID was used for another change. Reload the order and correct its current revision."),
+    ("POST", "/v1/sales/orders/{id}/details", INVALID, "sales-order-details-invalid", "Correction not possible",
+     "The order is cancelled, a line is on a valid invoice, or a price, the order number or the address is not valid. Cancel the invoice first to correct a price it bills."),
     ("POST", "/v1/sales/orders/{id}/cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and cancel its current revision."),
     ("POST", "/v1/sales/orders/{id}/cancellation", INVALID, "sales-order-not-cancellable", "Order cannot be cancelled",
@@ -416,6 +431,14 @@ const REASONS: &[Reason] = &[
      "The payment is more than the open balance of the invoice, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
      "A payment needs an amount in the invoice currency other than zero, a payment date no later than today and a reference."),
+    ("POST", "/v1/sales/invoices/{id}/payments/{payment_id}/reversal", CONFLICT, "sales-payment-changed", "Payment not taken back",
+     "The payments of this invoice changed meanwhile, or this command ID was used for another one. Reload the invoice and try again."),
+    ("POST", "/v1/sales/invoices/{id}/payments/{payment_id}/reversal", INVALID, "sales-payment-reversal-invalid", "Reason missing",
+     "Say in one line of at most 140 characters why the payment is taken back."),
+    ("PUT", "/v1/sales/invoice-numbers", CONFLICT, "sales-invoice-numbers-started", "Invoice numbers already in use",
+     "The company has already issued an invoice. Invoice numbers continue without a gap from there."),
+    ("PUT", "/v1/sales/invoice-numbers", INVALID, "sales-invoice-numbers-invalid", "Start number not valid",
+     "The next invoice number is a whole number from 1 to 99999999."),
 ];
 
 #[cfg(test)]

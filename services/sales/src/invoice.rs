@@ -1,13 +1,20 @@
 use crate::{
     PageQuery, READ, Sales, catalog, command_rejection,
-    domain::invoice::{Cancel, Cancellation, Invoice, Issue, Preview},
-    domain::payment::{Item, Payment, RecordPayment},
+    domain::{
+        Letterhead,
+        invoice::{Cancel, Cancellation, Invoice, Issue, Preview, seller_missing},
+        local,
+        payment::{Item, Payment, RecordPayment, ReversePayment, Reversed},
+    },
     letterhead, named_scope,
     quotation::{pdf_headers, printed},
     refusal::Refusal,
     scope, storage,
     store::{
-        invoice::{self as saved_invoice, Balances, CancelResult, PaymentResult, ResultOfIssue},
+        invoice::{
+            self as saved_invoice, Balances, CancelResult, PaymentResult, ResultOfIssue,
+            ReversalResult, SavedInvoice,
+        },
         issued::Paper,
     },
 };
@@ -36,6 +43,11 @@ pub(crate) fn router() -> Router<Sales> {
             "/v1/sales/invoices/{id}/payments",
             get(payments).post(record),
         )
+        .route(
+            "/v1/sales/invoices/{id}/payments/{payment_id}/reversal",
+            post(reverse),
+        )
+        .route("/v1/sales/invoice-numbers", get(numbers).put(start_numbers))
         .route("/v1/sales/invoices/{id}", get(detail))
         .route("/v1/sales/invoices/by-number/{number}", get(by_number))
         .route("/v1/sales/invoices/{id}/pdf", get(pdf))
@@ -170,10 +182,15 @@ async fn cancel(
     if !input.valid() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
-    let letterhead = letterhead::current(&headers, caller, &app.orders).await?;
+    let issuing = issuing(&app, &headers, caller).await?;
     match app
         .orders
-        .cancel_invoice((caller, actor_name.as_deref()), id, &input, letterhead)
+        .cancel_invoice(
+            (caller, actor_name.as_deref()),
+            id,
+            &input,
+            (issuing.revision, issuing.now),
+        )
         .await
         .map_err(storage)?
     {
@@ -183,6 +200,28 @@ async fn cancel(
         CancelResult::Paid => Err(Refusal::invoice_paid()),
         CancelResult::Missing => Err(StatusCode::NOT_FOUND.into()),
     }
+}
+
+/// Who issues a document, and when on the company's clocks.
+struct Issuing {
+    revision: Option<u32>,
+    seller: Option<Letterhead>,
+    now: OffsetDateTime,
+}
+
+async fn issuing(app: &Sales, headers: &HeaderMap, caller: Scope) -> Result<Issuing, StatusCode> {
+    let revision = letterhead::current(headers, caller, &app.orders).await?;
+    let seller = app
+        .orders
+        .printed_letterhead(caller, revision)
+        .await
+        .map_err(storage)?;
+    let country = seller.as_ref().map(|own| own.address.country.as_str());
+    Ok(Issuing {
+        revision,
+        now: local(OffsetDateTime::now_utc(), country),
+        seller,
+    })
 }
 
 #[derive(Deserialize)]
@@ -236,7 +275,12 @@ async fn list(
         limit: query.limit,
     }
     .bounds()?;
-    let today = OffsetDateTime::now_utc().date();
+    let today = app
+        .orders
+        .company_now(caller)
+        .await
+        .map_err(storage)?
+        .date();
     if query.count_only {
         let count = app
             .orders
@@ -265,6 +309,19 @@ async fn list(
 struct Ledger {
     item: Item,
     payments: Vec<Payment>,
+    /// Payments taken back; they count nowhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reversed: Vec<Reversed>,
+}
+
+impl Ledger {
+    fn of(saved: SavedInvoice, now: OffsetDateTime) -> Self {
+        Self {
+            item: saved.item(now.date()),
+            payments: saved.payments.into_iter().map(|p| p.entry).collect(),
+            reversed: saved.reversed_payments,
+        }
+    }
 }
 
 async fn payments(
@@ -279,10 +336,88 @@ async fn payments(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(Ledger {
-        item: saved.item(OffsetDateTime::now_utc().date()),
-        payments: saved.payments.into_iter().map(|p| p.entry).collect(),
+    let now = app.orders.company_now(caller).await.map_err(storage)?;
+    Ok(Json(Ledger::of(saved, now)))
+}
+
+/// Takes back a payment somebody recorded wrongly. Whoever may record payments may do that.
+async fn reverse(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path((id, payment)): Path<(Uuid, Uuid)>,
+    body: Result<Json<ReversePayment>, JsonRejection>,
+) -> Result<Json<Ledger>, StatusCode> {
+    let NamedScope {
+        scope: caller,
+        actor_name,
+    } = named_scope(&app.auth, &headers, "sales.payment.record")?;
+    scope(&app.auth, &headers, VIEW)?;
+    let Json(input) = body.map_err(command_rejection)?;
+    if !input.valid() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let now = app.orders.company_now(caller).await.map_err(storage)?;
+    match app
+        .orders
+        .reverse_payment((caller, actor_name.as_deref()), (id, payment), &input)
+        .await
+        .map_err(storage)?
+    {
+        ReversalResult::Saved(saved) => Ok(Json(Ledger::of(*saved, now))),
+        ReversalResult::Missing => Err(StatusCode::NOT_FOUND),
+        ReversalResult::Conflict => Err(StatusCode::CONFLICT),
+    }
+}
+
+#[derive(Serialize)]
+struct Numbers {
+    /// What the next invoice will be called.
+    next_number: String,
+    next: i64,
+    /// Whether the start can still be set.
+    changeable: bool,
+}
+
+async fn numbers(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+) -> Result<Json<Numbers>, StatusCode> {
+    let caller = scope(&app.auth, &headers, VIEW)?;
+    let (last, changeable) = app.orders.invoice_numbers(caller).await.map_err(storage)?;
+    Ok(Json(Numbers {
+        next_number: format!("INV-{:08}", last + 1),
+        next: last + 1,
+        changeable,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartNumbers {
+    next: i64,
+}
+
+/// A company that moves here continues the invoice numbers it had, before its first invoice.
+async fn start_numbers(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    body: Result<Json<StartNumbers>, JsonRejection>,
+) -> Result<Json<Numbers>, StatusCode> {
+    let caller = scope(&app.auth, &headers, "sales.invoice.issue")?;
+    scope(&app.auth, &headers, VIEW)?;
+    let Json(input) = body.map_err(command_rejection)?;
+    if !(1..=99_999_999).contains(&input.next) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if !app
+        .orders
+        .start_invoice_numbers(caller, input.next)
+        .await
+        .map_err(storage)?
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    numbers(State(app), headers).await
 }
 
 async fn record(
@@ -297,12 +432,13 @@ async fn record(
     } = named_scope(&app.auth, &headers, "sales.payment.record")?;
     scope(&app.auth, &headers, VIEW)?;
     let Json(input) = body.map_err(command_rejection)?;
-    if !input.valid(OffsetDateTime::now_utc().date()) {
+    let now = app.orders.company_now(caller).await.map_err(storage)?;
+    if !input.valid(now.date()) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     match app
         .orders
-        .record_payment((caller, actor_name.as_deref()), id, input)
+        .record_payment((caller, actor_name.as_deref()), id, input, now)
         .await
         .map_err(storage)?
     {
@@ -318,7 +454,7 @@ async fn issue(
     headers: HeaderMap,
     Path(order): Path<Uuid>,
     input: Result<Json<Issue>, JsonRejection>,
-) -> Result<(StatusCode, Json<Invoice>), StatusCode> {
+) -> Result<(StatusCode, Json<Invoice>), Refusal> {
     let NamedScope {
         scope: caller,
         actor_name,
@@ -326,7 +462,7 @@ async fn issue(
     scope(&app.auth, &headers, READ)?;
     let Json(input) = input.map_err(command_rejection)?;
     if order.is_nil() || !input.valid() {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     let result = if let Some(old) = app
         .orders
@@ -336,7 +472,10 @@ async fn issue(
     {
         old.replay(caller, order, &input)
     } else {
-        let revision = letterhead::current(&headers, caller, &app.orders).await?;
+        let issuing = issuing(&app, &headers, caller).await?;
+        if !seller_missing(issuing.seller.as_ref()).is_empty() {
+            return Err(Refusal::seller_incomplete());
+        }
         // Lines the command leaves unrated take their article's VAT rate from Master Data.
         let saved = app
             .orders
@@ -346,17 +485,17 @@ async fn issue(
             .ok_or(StatusCode::NOT_FOUND)?;
         let unrated = saved.unrated_articles(&saved.billable(&input));
         let customer = saved.current().offer().customer().id();
-        let (article_vat, vat_id) = tokio::try_join!(
+        let (article_vat, customer) = tokio::try_join!(
             catalog::vat_rates(&headers, caller, &unrated),
-            catalog::vat_id(&headers, caller, customer),
+            catalog::customer_now(&headers, caller, customer),
         )?;
         app.orders
             .issue(
                 (caller, actor_name.as_deref()),
                 order,
                 &input,
-                revision,
-                (&article_vat, vat_id.as_deref()),
+                (issuing.revision, issuing.now),
+                (&article_vat, customer.as_ref()),
             )
             .await
             .map_err(storage)?
@@ -364,9 +503,9 @@ async fn issue(
     match result {
         ResultOfIssue::Created(value) => Ok((StatusCode::CREATED, Json(*value))),
         ResultOfIssue::Replay(value) => Ok((StatusCode::OK, Json(*value))),
-        ResultOfIssue::Conflict => Err(StatusCode::CONFLICT),
-        ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND),
-        ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
+        ResultOfIssue::Conflict => Err(StatusCode::CONFLICT.into()),
+        ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND.into()),
+        ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY.into()),
     }
 }
 
@@ -393,21 +532,18 @@ async fn preview(
     // The rated lines too: a hint tells where the rate is not the article's.
     let billed = saved.billed_articles(&saved.billable(&input), |_| true);
     let customer = saved.current().offer().customer().id();
-    let (article_vat, vat_id) = tokio::try_join!(
+    let (article_vat, customer, issuing) = tokio::try_join!(
         catalog::vat_rates(&headers, caller, &billed),
-        catalog::vat_id(&headers, caller, customer),
+        catalog::customer_now(&headers, caller, customer),
+        issuing(&app, &headers, caller),
     )?;
-    match saved_invoice::preview(&saved, caller, &input, &article_vat, vat_id.as_deref())
+    let master_data = (&article_vat, customer.as_ref());
+    match saved_invoice::preview(&saved, caller, &input, master_data, issuing.now)
         .map_err(storage)?
     {
         ResultOfIssue::Created(invoice) => {
-            let revision = letterhead::current(&headers, caller, &app.orders).await?;
-            let seller = app
-                .orders
-                .printed_letterhead(caller, revision)
-                .await
-                .map_err(storage)?;
-            Ok(Json(Preview::new(*invoice, seller.as_ref(), &article_vat)))
+            let seller = issuing.seller.as_ref();
+            Ok(Json(Preview::new(*invoice, seller, &article_vat)))
         }
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
         _ => Err(StatusCode::CONFLICT),

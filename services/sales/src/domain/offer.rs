@@ -336,6 +336,14 @@ impl Offer {
         &self.customer
     }
 
+    /// The same offer, delivered to another place.
+    pub(super) fn delivered_to(self, place: super::DeliveryPlace) -> Self {
+        Self {
+            customer: self.customer.delivered_to(place),
+            ..self
+        }
+    }
+
     /// A single catalog-priced line without discounts.
     #[cfg(test)]
     pub(crate) fn single(customer: Customer, line: Line) -> Result<Self, ValueError> {

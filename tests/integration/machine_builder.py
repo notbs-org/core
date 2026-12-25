@@ -22,6 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from delivery import eventually
 from identity_fixture import ORGANIZATION, TENANT, token
@@ -64,8 +65,8 @@ def master(path, body=None, subject=STEWARD, **options):
     return call(path, body, origin=MASTER_DATA, subject=subject, **options)
 
 
-def sales(path, body=None, subject=SELLER):
-    return call(path, body, origin=SALES, subject=subject)
+def sales(path, body=None, subject=SELLER, method=None):
+    return call(path, body, origin=SALES, subject=subject, method=method)
 
 
 def document(path, subject=SELLER):
@@ -610,11 +611,39 @@ def main():
     assert [row["shipment_id"] for row in body["shipments"]] == [first_id, second_id]
     assert all(line["shipped"] == line["ordered"] and line["outstanding"] == each(0) for line in lines.values())
     assert ship(order["id"], [(machine_line, 1)])[0] == 422
+    # The customer's own order number and the building site come late; they still get on the invoice.
+    details = f"{ORDERS}/{order['id']}/details"
+    amend = command(expected_revision=shipped["revision"], customer_reference="4500012345", delivery_address={
+        "name": "Halle 3", "street": "Hafen 7", "postal_code": "20457", "city": "Hamburg", "country": "DE"})
+    assert sales(details, amend, subject=SHIPPER)[0] == 403
+    status, _, amended = sales(details, amend)
+    assert status == 200 and amended["revision"] == shipped["revision"] + 1, (status, amended)
+    assert amended["customer"]["delivery_name"] == "Halle 3" and amended["fulfillment"]["status"] == "shipped", amended
+    assert sales(details, amend)[2] == amended
+    assert sales(details, command(expected_revision=shipped["revision"], customer_reference="x"))[0] == 409
+    for expected in ("4500012345", "Halle 3"):
+        assert printed(expected) in document(f"{ORDERS}/{order['id']}"), expected
+    shipped = amended
+    # Invoices continue the numbers of the system before, until the first one is issued.
+    numbers = "/v1/sales/invoice-numbers"
+    status, _, start = sales(numbers)
+    assert status == 200, (status, start)
+    if start["changeable"]:
+        assert sales(numbers, {"next": 0}, method="PUT")[0] == 422
+        status, _, start = sales(numbers, {"next": 4711}, method="PUT")
+        assert status == 200 and start["next_number"] == "INV-00004711", start
     # 8. Bill both delivery notes. The commissioning hours are not on a delivery note.
     issue = command(expected_revision=shipped["revision"], shipment_ids=[first_id, second_id],
                     vat_rates=[{"line_id": line, "percent": "19"} for line in (machine_line, spare_line, screw_line)])
     status, _, invoice = sales(f"{ORDERS}/{order['id']}/invoices", issue)
     assert status == 201 and not invoice["final_invoice"], (status, invoice)
+    assert invoice["invoice_number"] == start["next_number"], (invoice, start)
+    assert invoice["customer_reference"] == "4500012345", invoice
+    # The invoice carries the date of the company, which is at home in Germany.
+    assert invoice["issued_at"][-6:] in ("+01:00", "+02:00"), invoice
+    assert sales(numbers, {"next": 9000}, method="PUT")[0] == 409
+    cheaper = {"id": machine_line, "unit_price": {"amount": "1", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}}
+    assert sales(details, command(expected_revision=shipped["revision"], prices=[cheaper]))[0] == 422
     goods = sum(Decimal(net) for net in nets[:3])
     assert invoice["net"] == eur(cents(goods)) and invoice["total"] == eur(cents(goods * Decimal("1.19")))
     status, _, receivable = sales("/v1/sales/invoices/open-items")
@@ -637,6 +666,19 @@ def main():
     status, _, ledger = sales(payments)
     assert status == 200 and ledger["item"]["status"] == "paid" and ledger["payments"] == [receipt]
     assert ledger["item"]["order_id"] == order["id"], ledger
+    # Recorded on the wrong invoice: taken back it stays visible, and the invoice is open again.
+    reversal = f"{payments}/{payment['command_id']}/reversal"
+    undo = command(reason="Synthetic mix-up")
+    assert sales(reversal, command(reason=""))[0] == 422 and sales(reversal, undo, subject=SHIPPER)[0] == 403
+    # Right after recording, the payment is still being announced; that takes a moment.
+    ledger = eventually(lambda: next((body for status, _, body in [sales(reversal, undo)] if status == 200), None),
+                        "payment taken back")
+    assert ledger["item"]["status"] == "open" and ledger["payments"] == [], ledger
+    assert ledger["item"]["remaining"] == invoice["total"], ledger
+    assert [own["reason"] for own in ledger["reversed"]] == [undo["reason"]], ledger
+    assert sales(reversal, undo)[2] == ledger and sales(reversal, command(reason="again"))[0] == 404
+    status, _, receipt = sales(payments, {**payment, "command_id": str(uuid4())})
+    assert status == 200 and receipt["remaining"] == eur("0.00"), (status, receipt)
     status, _, read = sales(f"{ORDERS}/{order['id']}")
     assert status == 200 and read["billed_shipment_ids"] == [first_id, second_id], read
     assert read["billed_service_ids"] == [service_line], read
@@ -677,7 +719,7 @@ def main():
     assert status == 200 and quote_id in [q["id"] for q in offers["items"]], offers
     project_offer(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     period = {"from": today, "to": today}
     export = command(**period, overlap="repeat", settings={"partner_account": "10000", "accounts": {"19": "8400"}})
     status, _, run = sales("/v1/sales/invoice-exports", export)

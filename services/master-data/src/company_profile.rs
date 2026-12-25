@@ -84,6 +84,9 @@ pub(crate) struct Details {
     contact_lines: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vat_id: Option<String>,
+    /// The number the tax office gave the company. An invoice names it or the VAT ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tax_number: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     register_entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,6 +266,9 @@ impl Details {
         }
         if self.vat_id.as_deref().is_some_and(|id| !valid_vat_id(id)) {
             return Err("The VAT ID must look like DE123456789");
+        }
+        if !optional_text(self.tax_number.as_ref(), 30) {
+            return Err("The tax number must be a single line of at most 30 characters");
         }
         if !optional_text(self.register_entry.as_ref(), 120)
             || !optional_text(self.footer_text.as_ref(), 160)

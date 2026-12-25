@@ -5,11 +5,20 @@ use mongodb::{
     error::Error,
 };
 use nabs_identity::Scope;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub(crate) struct Pending {
     pub event: BillingEvent,
     guard: Document,
     update: Document,
+}
+
+/// Documents carry the company's local time, events UTC.
+pub(in crate::store) fn utc(at: &str) -> Result<String, Error> {
+    let at = OffsetDateTime::parse(at, &Rfc3339).map_err(Error::custom)?;
+    at.to_offset(UtcOffset::UTC)
+        .format(&Rfc3339)
+        .map_err(Error::custom)
 }
 
 impl SavedInvoice {
@@ -32,7 +41,7 @@ impl SavedInvoice {
                 payload,
                 None,
                 self.message_id,
-                self.invoice.issued_at,
+                utc(&self.invoice.issued_at)?,
             )
             .map_err(Error::custom)?;
             guard.insert("message_id", self.message_id.to_string());
@@ -60,7 +69,7 @@ impl SavedInvoice {
             payload,
             None,
             saved.message_id,
-            saved.entry.recorded_at,
+            utc(&saved.entry.recorded_at)?,
         )
         .map_err(Error::custom)?;
         guard.insert(

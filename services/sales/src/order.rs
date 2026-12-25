@@ -3,7 +3,7 @@
 //! printable order confirmation.
 use crate::{
     READ, Sales, catalog, command_rejection,
-    domain::{CancelOrder, ChangeOrder, OrderView, ReduceOrder, price_new_lines},
+    domain::{AmendOrder, CancelOrder, ChangeOrder, OrderView, ReduceOrder, price_new_lines},
     named_scope,
     quotation::{pdf_headers, printed},
     refusal::Refusal,
@@ -27,6 +27,7 @@ const SERVICE_DONE: &str = "sales.order.service-done";
 pub(crate) fn router() -> Router<Sales> {
     Router::new()
         .route("/v1/sales/orders/{id}/change", post(change))
+        .route("/v1/sales/orders/{id}/details", post(amend))
         .route("/v1/sales/orders/{id}/cancellation", post(cancel))
         .route(
             "/v1/sales/orders/{id}/remainder-cancellation",
@@ -121,6 +122,33 @@ async fn change(
             .await
             .map_err(storage)?,
     )?)
+}
+
+/// Corrects the customer's order number, the place of delivery and prices not yet billed, also
+/// after shipping. The customer gets a new order confirmation; what already left keeps its papers.
+async fn amend(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    input: Result<Json<AmendOrder>, JsonRejection>,
+) -> Result<Json<OrderView>, StatusCode> {
+    let NamedScope { scope, actor_name } = named_scope(&app.auth, &headers, CHANGE)?;
+    let Json(input) = input.map_err(command_rejection)?;
+    if id.is_nil() || !input.well_formed() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let trace = traceparent(&headers).map(str::to_owned);
+    reply(
+        app.orders
+            .mutate(
+                (scope, actor_name.as_deref()),
+                id,
+                OrderMutation::Amend(&input),
+                trace,
+            )
+            .await
+            .map_err(storage)?,
+    )
 }
 
 async fn cancel(

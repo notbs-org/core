@@ -43,16 +43,16 @@ nabs-record-tags = { path = "crates/nabs-record-tags", version = "0.1.0" }
 nabs-spreadsheet = { path = "crates/nabs-spreadsheet", version = "0.1.0" }
 nabs-table-export = { path = "crates/nabs-table-export", version = "0.1.0" }
 nabs-article-catalog = { path = "services/master-data/client/article", version = "0.1.0" }
-nabs-identity = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.1.0" }
+nabs-identity = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
 nabs-manufacturing = { path = "services/manufacturing/client", version = "0.1.0" }
-nabs-mcp = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.1.0" }
-nabs-messaging = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.1.0" }
-nabs-owner-http = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.2.0" }
+nabs-mcp = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
+nabs-messaging = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
+nabs-owner-http = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.2.0" }
 nabs-partner-catalog = { path = "services/master-data/client/partner", version = "0.1.0" }
-nabs-s3 = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.1.0" }
-nabs-service-runtime = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.2.0", features = ["json-tracing", "mongo", "version"] }
-nabs-letter = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.1.0" }
-nabs-values = { git = "https://github.com/notbs-org/sdk", rev = "2eb1be78c4b1cc378fbfedc376f9e92a0b5ad90a", version = "0.1.0" }
+nabs-s3 = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
+nabs-service-runtime = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.2.0", features = ["json-tracing", "mongo", "version"] }
+nabs-letter = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
+nabs-values = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.157"
 uuid = { version = "=1.29.3", features = ["serde"] }
