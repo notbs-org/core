@@ -1173,18 +1173,36 @@ impl<P: ModelProvider> Assistant<P> {
                         .progress
                         .start(usage.tool_calls + 1, Some(&typed.spec.name))
                         .await;
-                    let mut table = timeout_at(
+                    let read = timeout_at(
                         deadline,
                         typed::run(owners, typed, &arguments, request.scope, request.bearer),
                     )
                     .await
-                    .map_err(|_| Stop::Clarify(ModelTimedOut))?
-                    .map_err(|status| match status {
-                        StatusCode::UNPROCESSABLE_ENTITY => Stop::Invalid(
-                            reply::Invalid::Arguments(String::new()).message(request.language),
-                        ),
-                        status => Stop::Status(status),
-                    })?;
+                    .map_err(|_| Stop::Clarify(ModelTimedOut))?;
+                    let mut table = match read {
+                        Ok(table) => table,
+                        // One read that failed does not throw away what was read before it.
+                        Err(StatusCode::SERVICE_UNAVAILABLE | StatusCode::UNPROCESSABLE_ENTITY)
+                            if !steps.is_empty() =>
+                        {
+                            usage.tool_calls += 1;
+                            if corrected
+                                || usage.model_calls >= admission.limits.max_model_calls
+                                || usage.tool_calls >= admission.limits.max_tool_calls
+                            {
+                                return partial(tables, steps, usage, request.language);
+                            }
+                            corrected = true;
+                            correction = Some(reply::FAILED_READ.into());
+                            continue;
+                        }
+                        Err(StatusCode::UNPROCESSABLE_ENTITY) => {
+                            return Err(Stop::Invalid(
+                                reply::Invalid::Arguments(String::new()).message(request.language),
+                            ));
+                        }
+                        Err(status) => return Err(Stop::Status(status)),
+                    };
                     if typed.spec.name == stage::AT_RISK {
                         stage::present(&mut table.rows, request.language == Language::German);
                     }

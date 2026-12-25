@@ -1,5 +1,6 @@
 //! Validate before starting a read. Correction hints use only fixed text and the
 //! authorized catalogue, never the model's output or an owner's error body.
+use super::super::working_time;
 use super::{
     Invocation, MAX_ANSWER_BYTES, Offered, Reply, SeenIds, Tool, parse_reply, process::Language,
     tools, typed,
@@ -9,6 +10,9 @@ use serde_json::{Map, Value};
 use std::{collections::HashSet, fmt};
 
 const MAX_ASK_BYTES: usize = 400;
+
+/// After a read that failed while earlier results stand.
+pub(super) const FAILED_READ: &str = "The last tool call failed. Do not repeat it. Answer from tool_results if they are enough, or call another tool. Days are YYYY-MM-DD.";
 
 pub(super) enum Checked<'a> {
     Read(Invocation),
@@ -85,6 +89,19 @@ pub(super) fn check<'a>(
                 if value.as_object() != Some(&checked) {
                     return Err(Invalid::Arguments(format!(
                         "{tool}: omit null fields, trim text and remove duplicates."
+                    )));
+                }
+                let wrong = owner.spec.parameters.iter().find(|p| {
+                    p.description.contains("YYYY-MM-DD")
+                        && checked
+                            .get(&p.name)
+                            .and_then(Value::as_str)
+                            .is_some_and(|day| working_time::date(day).is_none())
+                });
+                if let Some(wrong) = wrong {
+                    return Err(Invalid::Arguments(format!(
+                        "{tool}.{}: not a calendar day. Write it as YYYY-MM-DD.",
+                        wrong.name
                     )));
                 }
                 return Ok(Checked::Typed(owner, value));
