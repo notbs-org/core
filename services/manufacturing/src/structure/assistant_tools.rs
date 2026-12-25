@@ -35,7 +35,9 @@ fn where_used_spec() -> Spec {
     Spec {
         name: "bom_where_used".into(),
         description: "Which assemblies and machines contain an article in their released bill \
-                      of materials, and how many pieces of it each one needs."
+                      of materials, and how many pieces of it each one needs: quantity is the \
+                      whole need with every sub-assembly inside; direct_quantity is what its own \
+                      list names. Never add the two or the rows: they contain each other."
             .into(),
         permission: PLAN_READ.into(),
         kind: "article".into(),
@@ -54,7 +56,8 @@ fn where_used_spec() -> Spec {
             Column::new("revision", "Revision", ColumnType::Text),
             Column::new("name", "Name", ColumnType::Text),
             Column::new("relation", "Relation", ColumnType::Text),
-            Column::new("quantity", "Quantity per piece", ColumnType::Quantity),
+            Column::new("direct_quantity", "Directly in it", ColumnType::Quantity),
+            Column::new("quantity", "Whole need per piece", ColumnType::Quantity),
         ],
     }
 }
@@ -251,6 +254,8 @@ fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
         direct: bool,
         top: bool,
         pieces: u64,
+        /// The pieces its own list names, without those inside its sub-assemblies.
+        own: u64,
         /// The ways down from this assembly to the article, each counted once.
         below: BTreeSet<String>,
     }
@@ -277,6 +282,9 @@ fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
             entry.top |= index == 0;
             if entry.below.insert(below.join(">")) {
                 entry.pieces = entry.pieces.saturating_add(pieces);
+                if index == last {
+                    entry.own = entry.own.saturating_add(pieces);
+                }
             }
         }
     }
@@ -293,6 +301,7 @@ fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
                 "revision": revision,
                 "name": found.name,
                 "relation": if found.direct { "direct" } else { "indirect" },
+                "direct_quantity": found.direct.then(|| quantity(&found.own.to_string(), "EA")),
                 "quantity": quantity(&found.pieces.to_string(), "EA"),
             }))
         })
@@ -373,6 +382,7 @@ mod tests {
         let rows = using(&usage, None);
         let get = |sku: &str| rows.iter().find(|row| row["sku"] == sku).cloned().unwrap();
         assert_eq!(get("M-1")["quantity"], quantity("7", "EA"));
+        assert_eq!(get("M-1")["direct_quantity"], quantity("1", "EA"));
         assert_eq!(get("M-1")["relation"], "direct");
         assert_eq!(get("SUB-1")["quantity"], quantity("3", "EA"));
         assert_eq!(using(&usage, Some("top_level")).len(), 3);

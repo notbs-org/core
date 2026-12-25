@@ -109,6 +109,26 @@ fn supplier_invoices(name: &str, description: &str, date: Column, amount: Column
     }
 }
 
+fn supplier_reliability() -> Spec {
+    Spec {
+        name: "supplier_reliability".into(),
+        description: "How reliably every supplier delivers (Liefertreue, zuverlässig, \
+                      unzuverlässig, pünktlich): completely received purchase orders, those of \
+                      them on time by their due date, and open ones overdue now. Most late first."
+            .into(),
+        permission: READ_PURCHASE_PERMISSION.into(),
+        kind: "supplier".into(),
+        parameters: Vec::new(),
+        columns: vec![
+            Column::new("supplier", "Supplier", ColumnType::Text),
+            Column::new("code", "Code", ColumnType::Text),
+            Column::new("delivered", "Received orders", ColumnType::Number),
+            Column::new("on_time", "On time", ColumnType::Number),
+            Column::new("overdue", "Overdue now", ColumnType::Number),
+        ],
+    }
+}
+
 fn open_supplier_invoices() -> Spec {
     supplier_invoices(
         "open_supplier_invoices",
@@ -184,6 +204,7 @@ async fn catalog(State(api): State<Api>, headers: HeaderMap) -> Result<Json<Cata
     let mut tools = Vec::new();
     for spec in [
         open_po_lines(),
+        supplier_reliability(),
         open_supplier_invoices(),
         supplier_invoices_to_check(),
         supplier_invoice_by_number(),
@@ -440,6 +461,45 @@ async fn run(
             .collect::<Option<Vec<_>>>()
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
+    }
+    let spec = supplier_reliability();
+    if spec.name == name {
+        let scope = purchase_identity(&api.auth, &headers, false)?.into();
+        let arguments = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|arguments| spec.arguments(&arguments).ok())
+            .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+        let mut suppliers = bounded(
+            &api.operations.clone(),
+            Instant::now() + LOOKUP_TIMEOUT,
+            async move {
+                Ok(api
+                    .order_purchases
+                    .supplier_deliveries(scope, today())
+                    .await?)
+            },
+        )
+        .await?;
+        suppliers.retain(|one| one.delivered + one.overdue > 0);
+        suppliers.sort_by_key(|one| {
+            let late = one.delivered - one.on_time + one.overdue;
+            (std::cmp::Reverse(late), one.code.clone())
+        });
+        let total = suppliers.len() as u64;
+        let rows = suppliers
+            .into_iter()
+            .take(100)
+            .map(|one| {
+                Map::from_iter([
+                    ("supplier".to_owned(), one.name.into()),
+                    ("code".to_owned(), one.code.into()),
+                    ("delivered".to_owned(), one.delivered.into()),
+                    ("on_time".to_owned(), one.on_time.into()),
+                    ("overdue".to_owned(), one.overdue.into()),
+                ])
+            })
+            .collect();
         return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }
     let spec = open_po_lines();

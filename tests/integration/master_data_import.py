@@ -168,6 +168,12 @@ def main():
     status, check = upload(xlsx(articles[:3]), XLSX)
     assert statuses(check["check"]) == {2: "unchanged", 3: "changed"}, check
     assert check["check"]["rows"][1]["changes"] == ["name"]
+    # The same Article on two shelves is one Article; another value for it stays an error.
+    shelf = f"IMPS-{run}"
+    status, check = upload(f"SKU;Name;Sales price;Quantity;Shelf\n{shelf};Synthetic clamp;5;6;R1\n"
+                           f"{shelf};Synthetic clamp;5;4;R2\n{shelf};Synthetic clamp;7;1;R3\n".encode(), CSV)
+    assert statuses(check["check"]) == {2: "new", 3: "unchanged", 4: "error"}, check
+    assert statuses(apply(check["id"])[2]["result"]) == {2: "created", 3: "unchanged", 4: "error"}
     # Who may not see purchase prices is told so per row, also for the price that is stored, and
     # imports the rest without the column; the stored price stays.
     clerk = {"bearer": token(subject="synthetic-article-clerk")}

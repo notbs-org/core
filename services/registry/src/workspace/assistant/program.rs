@@ -139,11 +139,17 @@ impl Proposable {
             ),
             _ => (
                 "propose_partner",
-                "A new customer or supplier. Search first whether it already exists.",
+                "A new customer or supplier. Search first whether it already exists. Give the \
+                 whole address when you know it: documents need it, and the contact is only kept \
+                 together with it.",
                 json!({
                     "role": {"type": "string", "enum": ["customer", "supplier"]},
                     "name": text("The company's name", 120),
                     "contact": text("A mail address or phone number", 120),
+                    "street": text("Street and number", 120),
+                    "postal_code": text("Postal code", 20),
+                    "city": text("City", 120),
+                    "country": text("Two letters, for example DE", 2),
                 }),
                 &["role", "name"],
             ),
@@ -227,6 +233,7 @@ impl Proposable {
                     .contains_key("contact")
                     .then(|| of("contact"))
                     .transpose()?,
+                address: address(&arguments)?,
                 attached: None,
             },
             // The model's own check of numbers and service cases; neither takes an ID.
@@ -258,6 +265,24 @@ impl Proposable {
             })?;
         Ok(run.finish())
     }
+}
+
+/// The address of a new partner: whole or not at all.
+fn address(arguments: &Map<String, Value>) -> Result<Option<Value>, InvalidArguments> {
+    const PARTS: [&str; 4] = ["street", "postal_code", "city", "country"];
+    if !PARTS.iter().any(|part| arguments.contains_key(*part)) {
+        return Ok(None);
+    }
+    let mut address = Map::new();
+    for part in PARTS {
+        address.insert(part.into(), said(arguments.get(part))?.into());
+    }
+    let country = said(arguments.get("country"))?.to_ascii_uppercase();
+    if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(InvalidArguments);
+    }
+    address.insert("country".into(), country.into());
+    Ok(Some(address.into()))
 }
 
 fn said(value: Option<&Value>) -> Result<String, InvalidArguments> {
@@ -316,6 +341,7 @@ mod tests {
                 let value = match key.as_str() {
                     "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
                     "due_on" => json!("2026-12-24"),
+                    "country" => json!("DE"),
                     "quotation_number"
                     | "order_number"
                     | "purchase_order_number"

@@ -425,6 +425,8 @@ pub(super) enum Command {
         role: Role,
         name: Option<String>,
         contact: Option<String>,
+        /// As Master Data keeps it: street, postal_code, city and country.
+        address: Option<Value>,
         attached: Option<Attached>,
     },
     /// A quotation with the lines of an earlier one, at today's prices.
@@ -1357,8 +1359,9 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
             role,
             name,
             contact,
+            address,
             attached,
-        } => register::prepare_partner(run, role, name, contact, attached).await,
+        } => register::prepare_partner(run, role, name, contact, address, attached).await,
         Command::Like(like) => register::prepare_like(run, like).await,
         Command::Inquiry(attached) => register::prepare_inquiry(run, &attached).await,
         Command::Offer(attached) => offer::prepare(run, attached).await,
@@ -2135,6 +2138,7 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
     }
     let mut body_lines = Vec::new();
     let mut said = Vec::new();
+    let mut booked = Vec::new();
     for line in receipts["lines"].as_array().into_iter().flatten() {
         let (Some(line_id), Some(open)) = (canonical(&line["line_id"]), quantity(&line["open"]))
         else {
@@ -2144,6 +2148,7 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
             continue;
         }
         said.push(format!("{open} {}", part(line)));
+        booked.push(line.clone());
         body_lines.push(json!({"line_id": line_id, "quantity": line["open"]}));
     }
     if body_lines.is_empty() {
@@ -2166,7 +2171,7 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
         details: json!({
             "purchase_order": {"id": id, "purchase_order_number": number},
             "supplier": purchase["supplier"],
-            "lines": receipts["lines"],
+            "lines": booked,
         }),
     });
     Ok(())

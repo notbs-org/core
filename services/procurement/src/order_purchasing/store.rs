@@ -557,6 +557,21 @@ pub(crate) struct Created {
 /// Open orders the assistant's open purchase lines consider.
 pub(crate) const MAX_OPEN_ORDERS: i64 = 500;
 
+/// Received orders the suppliers' reliability considers.
+const MAX_DELIVERED: i64 = 500;
+
+/// How one supplier delivered.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SupplierDeliveries {
+    pub code: String,
+    pub name: String,
+    /// Orders received completely, and those of them that came by their due date.
+    pub delivered: u32,
+    pub on_time: u32,
+    /// Open orders past their due date.
+    pub overdue: u32,
+}
+
 /// An article line of an issued purchase order that still waits for goods.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OpenLine {
@@ -1368,6 +1383,61 @@ impl Store {
             }
         }
         Ok(open)
+    }
+
+    /// Per supplier: how many of its completely received orders came on time, by the last goods
+    /// receipt, and how many open orders are overdue. The most recently issued received orders
+    /// count, at most [`MAX_DELIVERED`].
+    pub(crate) async fn supplier_deliveries(
+        &self,
+        scope: Scope,
+        today: Date,
+    ) -> Result<Vec<SupplierDeliveries>, Failure> {
+        let mut received = scoped(scope);
+        received.insert("state", "received");
+        let mut late = open_orders(scope);
+        late.extend(overdue(today));
+        let mut suppliers: HashMap<Uuid, SupplierDeliveries> = HashMap::new();
+        for (filter, limit) in [(received, MAX_DELIVERED), (late, MAX_OPEN_ORDERS)] {
+            let records: Vec<Record> = self
+                .orders
+                .find(filter)
+                .sort(doc! {"issued.issuedAt": -1, "_id": 1})
+                .limit(limit)
+                .max_time(DB_TIMEOUT)
+                .await
+                .map_err(|_| Failure::Unavailable)?
+                .try_collect()
+                .await
+                .map_err(|_| Failure::Unavailable)?;
+            for record in records {
+                if !record.consistent() {
+                    return Err(Failure::Unavailable);
+                }
+                let entry =
+                    suppliers
+                        .entry(record.supplier.id)
+                        .or_insert_with(|| SupplierDeliveries {
+                            code: record.supplier.code.clone(),
+                            name: record.supplier.name.clone(),
+                            delivered: 0,
+                            on_time: 0,
+                            overdue: 0,
+                        });
+                if record.state.open() {
+                    entry.overdue += 1;
+                } else if let Some(last) = record
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.received_on.as_deref())
+                    .max()
+                {
+                    entry.delivered += 1;
+                    entry.on_time += u32::from(last <= record.due_date());
+                }
+            }
+        }
+        Ok(suppliers.into_values().collect())
     }
 
     /// Count orders, not lines. Both facets see the same open orders, without a page or
