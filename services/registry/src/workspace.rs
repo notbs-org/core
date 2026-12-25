@@ -459,7 +459,8 @@ async fn answer_goal(
         .ok_or(StatusCode::UNAUTHORIZED)?
         .clone();
     bearer.set_sensitive(true);
-    let accept_language = request.headers().get(header::ACCEPT_LANGUAGE).cloned();
+    let headers = request.headers().clone();
+    let accept_language = headers.get(header::ACCEPT_LANGUAGE).cloned();
     let goal = Goal::extract(request).await?;
     if matches!(
         goal.mode,
@@ -686,17 +687,13 @@ async fn answer_goal(
     });
     if assistant_mode && let Some(lookup) = lookup {
         let session = goal.session()?;
-        let typed = if lookup.attention_today() {
-            if !grants.catalog.contains(&Catalog::PurchaseOrders) {
-                return Err(StatusCode::FORBIDDEN);
-            }
-            if !workspace.owners.serves(owner::Owner::Procurement) {
-                return Err(StatusCode::SERVICE_UNAVAILABLE);
-            }
-            grants.local
-        } else {
-            typed_tools(&workspace, &grants, &bearer).await
-        };
+        if lookup.attention_today() {
+            let german = language == assistant::Language::German;
+            let (text, records) = tasks::today::told(&workspace, &headers, german).await?;
+            let answer = assistant::for_today(text, &records);
+            return Ok(answered(Source::Deterministic, answer, language));
+        }
+        let typed = typed_tools(&workspace, &grants, &bearer).await;
         let previous = workspace.memory.recall(grants.scope, session);
         if lookup.follows_up() && previous.is_none() {
             return Ok(clarify_assistant(

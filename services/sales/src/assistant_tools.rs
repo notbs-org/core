@@ -267,11 +267,15 @@ fn invoice_tools() -> [Spec; 3] {
         ],
     };
     [
-        balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices: what customers, or one customer, still owe (offene Posten, Saldo). Earliest due first, up to 50."),
+        balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices: what customers, or one customer, still owe (offene Posten, Saldo). Earliest due first, up to 50. Use it for who owes the longest or the most, also when nothing is overdue."),
         balances("overdue_invoices","Invoices with an outstanding balance after the due date. Earliest due first, up to 50."),
-        Spec {name:"monthly_revenue".into(),description:"Net revenue from invoices issued this calendar month to date in UTC, including unpaid invoices, less invoices cancelled in it.".into(),
+        Spec {name:"monthly_revenue".into(),description:"Net revenue from invoices issued this calendar month to date in UTC, including unpaid invoices, less invoices cancelled in it; to compare, the previous month up to the same day and as a whole.".into(),
             permission:VIEW.into(),kind:"revenue".into(),parameters:vec![],
-            columns:vec![Column::new("net","Net revenue",ColumnType::Money)]}
+            columns:vec![
+                Column::new("net","Net revenue",ColumnType::Money),
+                Column::new("previous_to_date","Previous month to the same day",ColumnType::Money),
+                Column::new("previous","Previous month",ColumnType::Money),
+            ]}
     ]
 }
 
@@ -678,16 +682,29 @@ async fn sales_table(
             .collect();
         (rows, count)
     } else if spec.name == "monthly_revenue" {
-        let sum = app
-            .orders
-            .monthly_revenue(scope, today)
-            .await
-            .map_err(crate::storage)?;
+        let first = today
+            .replace_day(1)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let last = first
+            .previous_day()
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let before = last
+            .replace_day(1)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let same_day = last.replace_day(today.day()).unwrap_or(last);
+        let (net, to_date, previous) = tokio::try_join!(
+            app.orders.net_revenue(scope, first, today),
+            app.orders.net_revenue(scope, before, same_day),
+            app.orders.net_revenue(scope, before, last),
+        )
+        .map_err(crate::storage)?;
+        let cell = |sum: &Money| money(&sum.amount(), &sum.currency().to_string());
         (
-            vec![Map::from_iter([(
-                "net".to_owned(),
-                money(&sum.amount(), &sum.currency().to_string()),
-            )])],
+            vec![Map::from_iter([
+                ("net".to_owned(), cell(&net)),
+                ("previous_to_date".to_owned(), cell(&to_date)),
+                ("previous".to_owned(), cell(&previous)),
+            ])],
             1,
         )
     } else {

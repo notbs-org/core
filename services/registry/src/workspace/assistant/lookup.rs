@@ -94,6 +94,7 @@ pub(in crate::workspace) struct Lookup {
 }
 
 impl Lookup {
+    /// Answered from the start page, not from one owner's tool.
     pub(in crate::workspace) fn attention_today(&self) -> bool {
         self.question == Question::AttentionToday
     }
@@ -1808,31 +1809,8 @@ pub(in crate::workspace) async fn answer(
             };
             (text, table)
         }
-        Question::AttentionToday => {
-            let Some(table) = run.call(attention::TOOL, json!({})).await? else {
-                return Ok(Err(Clarification::Unsupported));
-            };
-            let count = |key| {
-                table
-                    .rows
-                    .first()
-                    .and_then(|row| row.get(key))
-                    .and_then(Value::as_u64)
-                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)
-            };
-            let late = count("overdue_purchase_orders")?;
-            let waiting = count("unconfirmed_purchase_orders")?;
-            let text = pick(
-                english,
-                format!(
-                    "Open purchase orders today: {late} overdue, {waiting} awaiting supplier confirmation."
-                ),
-                format!(
-                    "Offene Bestellungen heute: {late} überfällig, {waiting} ohne Lieferantenbestätigung."
-                ),
-            );
-            (text, table)
-        }
+        // The workspace answers it from the start page.
+        Question::AttentionToday => return Ok(Err(Clarification::Unsupported)),
         Question::ArrivingTomorrow => {
             let Some(table) = run
                 .call("open_po_lines", json!({"when": "tomorrow", "limit": 50}))
@@ -1959,14 +1937,23 @@ pub(in crate::workspace) async fn answer(
                 .and_then(|row| row.get("net"))
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             let amount = money(net, english);
-            (
-                pick(
+            let mut said = pick(
+                english,
+                format!("Net revenue invoiced this month: {amount}."),
+                format!("Nettoumsatz aus Rechnungen dieses Monats: {amount}."),
+            );
+            let before = |key| table.rows.first().and_then(|row| row.get(key));
+            if let (Some(to_date), Some(previous)) =
+                (before("previous_to_date"), before("previous"))
+            {
+                let (to_date, previous) = (money(to_date, english), money(previous, english));
+                said.push_str(&pick(
                     english,
-                    format!("Net revenue invoiced this month: {amount}."),
-                    format!("Nettoumsatz aus Rechnungen dieses Monats: {amount}."),
-                ),
-                table,
-            )
+                    format!(" Last month up to the same day: {to_date}, in total {previous}."),
+                    format!(" Im Vormonat bis zum gleichen Tag: {to_date}, insgesamt {previous}."),
+                ));
+            }
+            (said, table)
         }
         Question::TopCustomers => {
             let Some(table) = run.call("top_customers", json!({})).await? else {
@@ -2273,7 +2260,7 @@ fn orders_to_bill_text(table: &Table, english: bool) -> String {
         ),
         (
             "Orders you can bill now",
-            "Diese Aufträge kannst du abrechnen",
+            "Aufträge, die du abrechnen kannst",
         ),
         ("Waiting longest", "Am längsten wartet"),
         |row| {

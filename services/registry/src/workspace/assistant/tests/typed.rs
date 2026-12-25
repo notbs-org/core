@@ -508,29 +508,63 @@ async fn attention_today_uses_one_scoped_owner_read_for_each_entry_point() {
             {"key": "unconfirmed_purchase_orders", "count": 501, "filter": {"unconfirmed": true}}
         ]})
     );
-    for question in ["What needs my attention today?", "Was steht heute an?"] {
-        let answer = ask(&gateway, question, Some(SESSION)).await;
-        assert_eq!(answer["source"], "deterministic");
-        assert_eq!(answer["result"]["query"]["tool"], "attention_today");
-        assert_eq!(answer["result"]["query"]["service"], "registry");
-        assert_eq!(
-            answer["result"]["rows"],
-            json!([{
-                "overdue_purchase_orders": 0, "unconfirmed_purchase_orders": 501
-            }])
-        );
-    }
-    assert_eq!(source.count(), 3);
-    for read in source.requests() {
-        assert_eq!(read.method, "GET");
-        assert_eq!(read.path, COUNTS);
-        assert_eq!(read.headers["authorization"], BEARER);
-        assert_eq!(read.headers["x-nabs-tenant"], TENANT.to_string());
-        assert_eq!(
-            read.headers["x-nabs-organization"],
-            ORGANIZATION.to_string()
-        );
-    }
+    assert_eq!(source.count(), 1);
+    let read = &source.requests()[0];
+    assert_eq!((read.method.as_str(), read.path.as_str()), ("GET", COUNTS));
+    assert_eq!(read.headers["authorization"], BEARER);
+    assert_eq!(read.headers["x-nabs-tenant"], TENANT.to_string());
+    assert_eq!(
+        read.headers["x-nabs-organization"],
+        ORGANIZATION.to_string()
+    );
+}
+
+#[tokio::test]
+async fn what_is_to_do_today_is_the_persons_start_page() {
+    let order = Uuid::from_u128(71);
+    let source = owner(vec![
+        (
+            "/v1/procurement/order-purchase-orders?state=issued",
+            200,
+            json!({"items": [
+                {"purchase_order_id": Uuid::from_u128(70), "purchase_order_number": "PO-00000008",
+                 "state": "issued", "supplier": {"name": "Synthetic Supply"}, "confirmation": null,
+                 "overdue": false, "due_date": "2099-01-01"},
+                {"purchase_order_id": order, "purchase_order_number": "PO-00000007",
+                 "state": "issued", "supplier": {"name": "Synthetic Supply"}, "confirmation": null,
+                 "overdue": true, "due_date": "2026-01-02"}
+            ], "next_cursor": null}),
+        ),
+        (
+            "/v1/procurement/order-purchase-orders?state=partly_received",
+            200,
+            json!({"items": [], "next_cursor": null}),
+        ),
+    ])
+    .await;
+    let gateway = Gateway::start_with_config(&BUYER, config(&source), None).await;
+    let answer = ask(&gateway, "Was steht heute an?", Some(SESSION)).await;
+    assert_eq!(answer["source"], "deterministic");
+    let text = answer["answer"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "Das steht heute an, das Wichtigste zuerst:\n\
+             1. Bestellung PO-00000007 bei Synthetic Supply ist überfällig\n\
+             2. Bestellung PO-00000008 ist von Synthetic Supply nicht bestätigt"
+        ),
+        "{text}"
+    );
+    // The number opens the purchase order.
+    assert_eq!(answer["sources"][0]["label"], "PO-00000007", "{answer}");
+    assert_eq!(answer["sources"][0]["id"], order.to_string());
+    let answer = ask(&gateway, "What needs my attention today?", None).await;
+    assert!(
+        answer["answer"]
+            .as_str()
+            .unwrap()
+            .contains("1. Purchase order PO-00000007 from Synthetic Supply is overdue"),
+        "{answer}"
+    );
 }
 
 #[tokio::test]
@@ -575,7 +609,6 @@ async fn attention_today_rejects_foreign_scope_missing_grant_and_query_overrides
     let source = owner(Vec::new()).await;
     let denied = Gateway::start_with_config(&PERMISSIONS, config(&source), None).await;
     assert_eq!(today(&denied, TODAY, TENANT, ORGANIZATION).await.0, 403);
-    assert_eq!(denied.ask("Was steht heute an?").await.0, 403);
     let gateway = Gateway::start_with_config(&BUYER, config(&source), None).await;
     let other = Uuid::from_u128(77);
     assert_eq!(today(&gateway, TODAY, TENANT, other).await.0, 403);
@@ -592,7 +625,6 @@ async fn attention_today_requires_a_configured_procurement_owner() {
     config["procurement"] = Value::Null;
     let gateway = Gateway::start_with_config(&BUYER, config, None).await;
     assert_eq!(today(&gateway, TODAY, TENANT, ORGANIZATION).await.0, 503);
-    assert_eq!(gateway.ask("Was steht heute an?").await.0, 503);
     assert_eq!(source.count(), 0);
 }
 
@@ -615,10 +647,6 @@ async fn attention_today_never_turns_denial_or_partial_data_into_counts() {
         let gateway = Gateway::start_with_config(&BUYER, config(&source), None).await;
         assert_eq!(
             today(&gateway, TODAY, TENANT, ORGANIZATION).await.0,
-            expected
-        );
-        assert_eq!(
-            gateway.ask("What needs my attention today?").await.0,
             expected
         );
     }

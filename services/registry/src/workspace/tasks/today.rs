@@ -9,7 +9,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
 };
-use nabs_record_file::{Severity, task::WorkItem};
+use nabs_record_file::{RecordRef, Severity, task::WorkItem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -241,6 +241,15 @@ async fn assembles(workspace: &Workspace, headers: &HeaderMap, gathered: &Gather
     }
 }
 
+/// The items of one viewpoint, the most important first.
+struct Viewed {
+    view: View,
+    default: View,
+    offered: Vec<View>,
+    items: Vec<Shown>,
+    incomplete: Vec<&'static str>,
+}
+
 /// `GET /v1/workspace/today?view=…`
 pub(in crate::workspace) async fn today(
     State(workspace): State<Arc<Workspace>>,
@@ -249,10 +258,123 @@ pub(in crate::workspace) async fn today(
 ) -> Result<Json<Value>, StatusCode> {
     let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
     let _slot = super::slot(&workspace).await?;
-    let gathered = gather(&workspace, &headers, true).await?;
-    let allowed = |permission: &str| may(&workspace, &headers, permission);
+    let viewed = viewed(&workspace, &headers, query.view).await?;
+    Ok(Json(json!({
+        "view": viewed.view,
+        "default": viewed.default,
+        "views": viewed.offered,
+        "items": viewed.items,
+        "incomplete": viewed.incomplete,
+    })))
+}
+
+/// "Was steht heute an?": the person's own start page as an answer, the most important first,
+/// with the records it names.
+pub(in crate::workspace) async fn told(
+    workspace: &Workspace,
+    headers: &HeaderMap,
+    german: bool,
+) -> Result<(String, Vec<RecordRef>), StatusCode> {
+    const TOLD: usize = 5;
+    let _slot = super::slot(workspace).await?;
+    let viewed = viewed(workspace, headers, None).await?;
+    let mut records: Vec<RecordRef> = Vec::new();
+    let mut lines = Vec::new();
+    // An order can be blocked and at risk; the first says enough.
+    for item in viewed.items.iter().map(|shown| &shown.item) {
+        if records.contains(&item.record) {
+            continue;
+        }
+        records.push(item.record.clone());
+        lines.push(line(item, german));
+    }
+    let more = lines.len().saturating_sub(TOLD);
+    records.truncate(TOLD);
+    lines.truncate(TOLD);
+    let mut text = match (lines.len(), german) {
+        (0, true) => "Heute steht nichts Dringendes an.".to_owned(),
+        (0, false) => "Nothing urgent today.".to_owned(),
+        (_, true) => format!(
+            "Das steht heute an, das Wichtigste zuerst:\n{}",
+            numbered(&lines)
+        ),
+        (_, false) => format!("For today, most important first:\n{}", numbered(&lines)),
+    };
+    if more > 0 {
+        text.push_str(&if german {
+            format!("\nDazu {more} weitere auf der Startseite.")
+        } else {
+            format!("\nAnd {more} more on the start page.")
+        });
+    }
+    if !viewed.incomplete.is_empty() {
+        text.push_str(if german {
+            "\nEinen Teil konnte ich gerade nicht lesen, es kann also mehr anstehen."
+        } else {
+            "\nI could not read everything just now, so there may be more."
+        });
+    }
+    Ok((text, records))
+}
+
+fn numbered(lines: &[String]) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(at, line)| format!("{}. {line}", at + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The item in one line, worded as on the start page.
+fn line(item: &WorkItem, german: bool) -> String {
+    if !german {
+        return item.title.text.clone();
+    }
+    let template = match item.kind.as_str() {
+        "mail-new" => "Neue Mail: {subject}",
+        "mailbox-failing" => "Es kommen keine Mails an: {mailbox}",
+        "article-duplicate" => "Mögliche Artikel-Dublette: {left} und {right}",
+        "partner-duplicate" => "Mögliche Partner-Dublette: {left} und {right}",
+        "assistant-request" => "Deine Mail an den Assistenten: {subject}",
+        "quotation-issue" => "Angebot für {customer} fertigstellen und senden",
+        "quotation-customer" => "Kunden für Angebot „{subject}“ wählen",
+        "quotation-convert" => "Angebot {quotation} wurde angenommen: Auftrag anlegen",
+        "sales-order-confirm" => "Auftrag von {customer} bestätigen",
+        "sales-order-blocked" => "Auftrag {order} für {customer} ist blockiert",
+        "sales-order-at-risk" => "Auftrag {order} für {customer} ist gefährdet",
+        "purchase-order-unconfirmed" => {
+            "Bestellung {purchase_order} ist von {supplier} nicht bestätigt"
+        }
+        "purchase-order-overdue" => "Bestellung {purchase_order} bei {supplier} ist überfällig",
+        "goods-receipt-expected" => "Ware erwartet: Bestellung {purchase_order} von {supplier}",
+        "supplier-invoice-check" => "Rechnung {invoice} von {supplier} prüfen",
+        "supplier-invoice-overdue" => "Rechnung {invoice} von {supplier} ist zur Zahlung fällig",
+        "sales-invoice-overdue" => "Rechnung {invoice} an {customer} ist überfällig",
+        "quotation-follow-up" => "Bei {customer} zu Angebot {quotation} nachfassen",
+        "sales-order-ship" => "Auftrag {order} an {customer} liefern",
+        "supplier-confirmation-mail" => "Bestätigung von {from} übernehmen: {subject}",
+        "reorder" => "{article} nachbestellen: unter Mindestbestand",
+        "assembly-order-complete" => "{article} für Auftrag {order} montieren ({assembly_order})",
+        "service-case" => "{case}: {problem} ({unit})",
+        _ => return item.title.text.clone(),
+    };
+    let mut text = template.to_owned();
+    for (name, value) in &item.title.params {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
+async fn viewed(
+    workspace: &Workspace,
+    headers: &HeaderMap,
+    asked: Option<View>,
+) -> Result<Viewed, StatusCode> {
+    let gathered = gather(workspace, headers, true).await?;
+    let allowed = |permission: &str| may(workspace, headers, permission);
     let production =
-        allowed(View::Production.read()) && { assembles(&workspace, &headers, &gathered).await };
+        allowed(View::Production.read()) && { assembles(workspace, headers, &gathered).await };
     let offered: Vec<View> = ALL
         .into_iter()
         .filter(|view| allowed(view.read()) && (*view != View::Production || production))
@@ -261,7 +383,7 @@ pub(in crate::workspace) async fn today(
         return Err(StatusCode::FORBIDDEN);
     }
     let default = default_view(&gathered, &offered, allowed);
-    let view = query.view.unwrap_or(default);
+    let view = asked.unwrap_or(default);
     if !offered.contains(&view) {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -298,13 +420,13 @@ pub(in crate::workspace) async fn today(
                 &b.item.id,
             ))
     });
-    Ok(Json(json!({
-        "view": view,
-        "default": default,
-        "views": offered,
-        "items": items,
-        "incomplete": gathered.incomplete,
-    })))
+    Ok(Viewed {
+        view,
+        default,
+        offered,
+        items,
+        incomplete: gathered.incomplete,
+    })
 }
 
 #[cfg(test)]

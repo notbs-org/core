@@ -763,7 +763,7 @@ fn system_prompt(offered: &[Tool], typed: &[Offered], commands: &[Kind], brief: 
         );
     } else {
         prompt.push_str(
-            "- You never write anything yourself and cannot grant access. When the user asks for one of the commands below, reply with propose: the system reads the facts, shows the user exactly what will happen, and only the user can confirm it. For anything else that would change data, or when no tool or command fits, reply with unsupported.\n",
+            "- You never write anything yourself and cannot grant access. When the user asks for one of the commands below, reply with propose: the system reads the facts, shows the user exactly what will happen, and only the user can confirm it. Asked to take care of something, propose the command that helps. Asked for several, propose the first and name the others. For anything else that would change data, or when no tool or command fits, reply with unsupported.\n",
         );
     }
     prompt.push_str(
@@ -771,7 +771,7 @@ fn system_prompt(offered: &[Tool], typed: &[Offered], commands: &[Kind], brief: 
          - One read per reply: action call_tool, name only in tool. Omit unused filters. Use listed arguments, counts as integers, search terms and IDs from question or results only.\n\
          - Answer in the question's language: first the decision or the number, then why and what to do next, in up to four short sentences. Several records: one line each. Dates as the reader writes them. In German say \"du\". Never mention steps, tools or field names; translate states and next steps.\n\
          - Asked for a text to someone, read the record first and put the finished text into answer. If its note shows that what the text asks for is already settled, say that instead of writing it.\n\
-         - The question may continue conversation: \"it\", \"both\" or \"of that\" mean the record and customer named there; keep them. Read current facts again.\n\
+         - The question may continue conversation: \"it\", \"both\" or \"of that\" mean the record and customer named there, \"the first one\" the first one listed there; keep them. Read current facts again before final.\n\
          - If several records fit and the answer depends on which, name them and use ask. Never switch to another record on your own.\n\
          - Calculate when asked and show the calculation. Take given numbers from the question. When a follow-up adds or corrects a position, calculate the whole again with every position from the conversation.\n\
          - Shipped is not arrived, ordered is not received, planned is not promised. Begin with yes only if a result says exactly what was asked.\n\
@@ -887,6 +887,28 @@ fn fitted_message(
 /// The last reply a request may still get: another read would leave it without an answer.
 const LAST_REPLY: &str = "No tool call is left. Reply with final (or propose for a requested command): say what tool_results show and what is missing.";
 
+/// What a follow-up is about when the model answered or gave up without reading anything: the
+/// records the last answer named.
+fn read_first(turns: &[Turn]) -> Option<String> {
+    let last = turns.iter().rev().find(|turn| !turn.answer.is_empty())?;
+    let mut named: Vec<String> = facts::named(&last.answer)
+        .into_iter()
+        .map(|(_, number)| number)
+        .collect();
+    named.truncate(3);
+    let about = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" It named {}, the first one first.", named.join(", "))
+    };
+    Some(format!(
+        "Nothing was read yet, and the conversation is no evidence. The question goes on from the \
+         last answer.{about} Read the record or list it is about with call_tool now; for a \
+         customer or supplier use the name from the conversation. Only for a change no command \
+         covers reply unsupported."
+    ))
+}
+
 /// When the model gives up on a question whose records it could still read or already has.
 fn reconsider(question: &str, steps: &[Step]) -> Option<String> {
     if !steps.is_empty() {
@@ -936,7 +958,12 @@ fn partial(
     let mut answer = match (language, u64::try_from(shown).ok() == Some(total)) {
         (Language::German, true) => format!(
             "Die Frage ließ sich nicht vollständig auswerten. Das zuletzt gelesene Ergebnis hat \
-             {total} Einträge; sie stehen in der Tabelle."
+             {}; sie stehen in der Tabelle.",
+            if total == 1 {
+                "einen Eintrag".to_owned()
+            } else {
+                format!("{total} Einträge")
+            }
         ),
         (Language::German, false) => format!(
             "Die Frage ließ sich nicht vollständig auswerten. Das zuletzt gelesene Ergebnis hat \
@@ -968,6 +995,16 @@ fn partial(
         customer_text: None,
         usage,
     })
+}
+
+/// What is to do today, from the person's own start page.
+pub(in crate::workspace) fn for_today(
+    text: String,
+    records: &[nabs_record_file::RecordRef],
+) -> Answer {
+    let mut answer = conversation::plain(text);
+    answer.sources = records.iter().filter_map(tools::of_record).collect();
+    answer
 }
 
 /// Whether a step holds document text: untrusted quotes, never instructions or ids to act on.
@@ -1145,6 +1182,8 @@ impl<P: ModelProvider> Assistant<P> {
         let turns = request.noted.turns();
         let mut correction = None;
         let mut corrected = false;
+        // A follow-up answered from memory, or given up on, before anything was read.
+        let mut pointed = false;
         let mut rechecked = false;
         let mut tables: Vec<(u8, Table)> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
@@ -1179,6 +1218,16 @@ impl<P: ModelProvider> Assistant<P> {
             let checked = match checked {
                 Ok(checked) => checked,
                 Err(error) => {
+                    if steps.is_empty()
+                        && !pointed
+                        && matches!(error, reply::Invalid::Evidence)
+                        && usage.model_calls < admission.limits.max_model_calls
+                        && let Some(hint) = read_first(turns)
+                    {
+                        pointed = true;
+                        correction = Some(hint);
+                        continue;
+                    }
                     if !corrected
                         && usage.model_calls < admission.limits.max_model_calls
                         && let Some(hint) = error.hint()
@@ -1213,6 +1262,16 @@ impl<P: ModelProvider> Assistant<P> {
                     return Ok(answer);
                 }
                 reply::Checked::Unsupported => {
+                    if steps.is_empty()
+                        && !pointed
+                        && facts::named(request.question).is_empty()
+                        && usage.model_calls < admission.limits.max_model_calls
+                        && let Some(hint) = read_first(turns)
+                    {
+                        pointed = true;
+                        correction = Some(hint);
+                        continue;
+                    }
                     if !corrected
                         && usage.model_calls < admission.limits.max_model_calls
                         && let Some(hint) = reconsider(request.question, &steps)

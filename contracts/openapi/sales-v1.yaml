@@ -1869,7 +1869,8 @@ paths:
         optional customer, a name or customer code of which every word must occur, and then sum up
         what this customer owes; without a sum nobody of that name was ever invoiced. Revenue is
         the net value of invoices issued this calendar month to date in UTC, minus the invoices
-        cancelled in it. An authenticated
+        cancelled in it; monthly_revenue also gives the previous month up to the same day and as a
+        whole. An authenticated
         caller without any of their permissions gets an empty list. open_quotations takes no
         arguments and lists up to 50 issued, unexpired quotations awaiting a decision, with the full count.
         quotation_versions takes a quotation_number and lists every version, newest first, with its

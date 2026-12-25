@@ -243,7 +243,7 @@ impl Kind {
                 r#"propose_shipment {"order_number": text}: ship what is reserved and ready for a confirmed Sales order."#
             }
             Self::PurchaseOrderMail => {
-                r#"propose_purchase_order_mail {"purchase_order_number": text}: send an issued purchase order with its PDF to the supplier's contact mail address (PO-00000007, or just 7)."#
+                r#"propose_purchase_order_mail {"purchase_order_number": text}: a mail to the supplier with the issued purchase order as PDF; for an overdue one it asks when the goods arrive (PO-00000007, or just 7)."#
             }
             Self::ServiceCase => service_case::DESCRIPTION,
             Self::WorkingTime => working_time::DESCRIPTION,

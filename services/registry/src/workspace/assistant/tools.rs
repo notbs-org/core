@@ -685,6 +685,51 @@ pub(super) fn linked(table: &nabs_assistant_tools::Table) -> Vec<Citation> {
     links
 }
 
+/// The record a task is about, so its number in the answer opens it.
+pub(super) fn of_record(record: &nabs_record_file::RecordRef) -> Option<Citation> {
+    let id = record.id;
+    let (service, resource, path, page) = match record.kind.as_str() {
+        "sales-order" => (
+            Owner::Sales,
+            "sales_order",
+            "/v1/sales/orders/",
+            Some("/sales/orders/"),
+        ),
+        "sales-quotation" => (
+            Owner::Sales,
+            "quotation",
+            "/v1/sales/quotations/",
+            Some("/sales/quotations/"),
+        ),
+        "sales-invoice" => (Owner::Sales, "invoice", "/v1/sales/invoices/", None),
+        "order-purchase-order" => (
+            Owner::Procurement,
+            "purchase_order",
+            "/v1/procurement/order-purchase-orders/",
+            None,
+        ),
+        "supplier-invoice" => (
+            Owner::Procurement,
+            "supplier_invoice",
+            "/v1/procurement/supplier-invoices/",
+            None,
+        ),
+        _ => return None,
+    };
+    Some(Citation {
+        service: service.service(),
+        resource,
+        id: id.to_string(),
+        label: Some(record.number.clone()?),
+        api: format!("{path}{id}"),
+        ui: page.map(|page| format!("{page}{id}")),
+        version: None,
+        page: None,
+        support: None,
+        basis: Basis::CurrentFact,
+    })
+}
+
 fn label(value: &Value) -> Option<String> {
     value
         .as_str()
