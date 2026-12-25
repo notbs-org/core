@@ -40,6 +40,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 /// Manage users and roles, and read them.
+const STOCK_JOURNAL: &str = "inventory.warehouse-stock.journal.read";
 pub(crate) const MANAGE: &str = "registry.users.manage";
 /// Owners read the principals file again at most once a second (nabs-identity); this
 /// bound includes Registry's write and leaves room for slow disks.
@@ -374,6 +375,7 @@ impl Access {
         let accounts = self.keycloak.accounts().await.map_err(keycloak_failure)?;
         let members = self.store.members(scope).await.map_err(|_| unavailable())?;
         let last = self.keycloak.last_sign_ins().await;
+        let invited = self.store.invitations().await.map_err(|_| unavailable())?;
         let mut users: Vec<UserView> = accounts
             .into_iter()
             .map(|account| {
@@ -383,7 +385,8 @@ impl Access {
                     .map(|member| member.roles.clone())
                     .unwrap_or_default();
                 let last_sign_in = last.get(&account.id).copied();
-                UserView::new(account, roles, last_sign_in)
+                let invited_until = invited.get(&account.id.to_string()).copied();
+                UserView::new(account, roles, last_sign_in, invited_until)
             })
             .collect();
         users.sort_by_key(|user| {
@@ -394,6 +397,37 @@ impl Access {
             )
         });
         Ok(users)
+    }
+
+    /// The company's people and its API accesses by name.
+    async fn people(&self, scope: Scope) -> Result<Vec<PersonView>, Refusal> {
+        let accounts = self.keycloak.accounts().await.map_err(keycloak_failure)?;
+        let members = self.store.members(scope).await.map_err(|_| unavailable())?;
+        let clients = self
+            .store
+            .clients(Some(scope))
+            .await
+            .map_err(|_| unavailable())?;
+        let people = accounts
+            .into_iter()
+            .filter(|account| members.iter().any(|member| member.subject == account.id))
+            .map(|account| {
+                let names = [account.first_name, account.last_name];
+                let name = names.into_iter().flatten().collect::<Vec<_>>().join(" ");
+                PersonView {
+                    id: account.id.to_string(),
+                    name: if name.trim().is_empty() {
+                        account.username
+                    } else {
+                        name
+                    },
+                }
+            });
+        let programs = clients.into_iter().map(|client| PersonView {
+            id: client.subject,
+            name: client.name,
+        });
+        Ok(people.chain(programs).collect())
     }
 
     pub(crate) async fn add_user(&self, scope: Scope, request: NewUser) -> Result<Value, Refusal> {
@@ -458,7 +492,7 @@ impl Access {
         audit("user_added", scope, id);
         let account = self.keycloak.account(id).await.map_err(keycloak_failure)?;
         let mut answer = json!({
-            "user": UserView::new(account, member.roles, None),
+            "user": UserView::new(account, member.roles, None, None),
             "takes_effect_within_seconds": TAKES_EFFECT_WITHIN_SECONDS,
         });
         if request.password.is_none() {
@@ -504,7 +538,7 @@ impl Access {
             .map_err(|_| unavailable())?;
         self.published().await?;
         audit("user_roles_changed", scope, id);
-        Ok(json!(UserView::new(account, member.roles, None)))
+        Ok(json!(UserView::new(account, member.roles, None, None)))
     }
 
     pub(crate) async fn set_enabled(
@@ -1159,10 +1193,17 @@ pub(crate) struct UserView {
     pub(crate) enabled: bool,
     pub(crate) roles: BTreeSet<String>,
     pub(crate) last_sign_in: Option<String>,
+    /// Until when the open link to set a password works or worked; nothing once it was used.
+    pub(crate) invited_until: Option<String>,
 }
 
 impl UserView {
-    fn new(account: Account, roles: BTreeSet<String>, last_sign_in_ms: Option<i64>) -> Self {
+    fn new(
+        account: Account,
+        roles: BTreeSet<String>,
+        last_sign_in_ms: Option<i64>,
+        invited_until: Option<i64>,
+    ) -> Self {
         Self {
             id: account.id,
             username: account.username,
@@ -1177,8 +1218,21 @@ impl UserView {
                     .format(&Rfc3339)
                     .ok()
             }),
+            invited_until: invited_until.and_then(|at| {
+                OffsetDateTime::from_unix_timestamp(at)
+                    .ok()?
+                    .format(&Rfc3339)
+                    .ok()
+            }),
         }
     }
+}
+
+/// Who booked something, for lists that keep only the person's ID.
+#[derive(Serialize)]
+struct PersonView {
+    id: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -1396,6 +1450,22 @@ pub(crate) fn routes(access: Option<Shared>) -> Router {
                     let wanted = body::<Acceptance>(request).await?;
                     access.accept(&wanted.token, &wanted.password).await?;
                     Ok(StatusCode::NO_CONTENT.into_response())
+                }.await)
+            }),
+        )
+        // Who may read the stock journal may read who booked.
+        .route(
+            "/v1/registry/people",
+            get(|State(access): State<Shared>, headers: HeaderMap| async move {
+                result(async {
+                    let scope = access.auth.authorize(&headers, STOCK_JOURNAL).map_err(|denial| {
+                        problem(
+                            crate::denial_status(denial),
+                            "Not allowed",
+                            "Reading who booked needs inventory.warehouse-stock.journal.read.",
+                        )
+                    })?;
+                    Ok(Json(json!({ "people": access.people(scope).await? })).into_response())
                 }.await)
             }),
         )

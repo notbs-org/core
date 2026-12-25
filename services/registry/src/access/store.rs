@@ -9,7 +9,7 @@ use mongodb::{
 };
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 const ROLES: &str = "access_roles_v1";
@@ -300,6 +300,19 @@ impl Store {
         bounded(self.invitations.find_one(doc! { "tokenHash": token_hash }))
             .await
             .map_err(unavailable)
+    }
+
+    /// Until when each open link works or worked, by person.
+    pub(crate) async fn invitations(&self) -> Result<HashMap<String, i64>, Unavailable> {
+        let cursor = bounded(self.invitations.find(doc! {}))
+            .await
+            .map_err(unavailable)?;
+        let records: Vec<InvitationRecord> =
+            bounded(cursor.try_collect()).await.map_err(unavailable)?;
+        Ok(records
+            .into_iter()
+            .map(|open| (open.subject, open.expires_at))
+            .collect())
     }
 
     /// Take the link back unless a newer one replaced it.

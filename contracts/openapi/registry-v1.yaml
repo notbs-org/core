@@ -2068,6 +2068,42 @@ paths:
           $ref: '#/components/responses/Problem'
       tags:
       - Functions
+  /v1/registry/people:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: readPeople
+      description: >-
+        The names of the company's people and API accesses, for lists that keep only an ID. Requires inventory.warehouse-stock.journal.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [people]
+                properties:
+                  people:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        name:
+                          type: string
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Users, roles and API accesses
   /v1/registry/sign-in-text:
     get:
       operationId: readSignInText
@@ -3361,7 +3397,7 @@ components:
     Functions:
       type: object
       additionalProperties: false
-      required: [revision, working_time, bank_statement]
+      required: [revision, working_time, bank_statement, works_alone]
       properties:
         revision:
           type: integer
@@ -3373,6 +3409,9 @@ components:
         bank_statement:
           type: boolean
           description: Payments are taken from the bank's statement file.
+        works_alone:
+          type: boolean
+          description: Nobody else is to be invited, so the first setup does not ask for it.
     FunctionsChange:
       type: object
       additionalProperties: false
@@ -3385,6 +3424,9 @@ components:
           type: boolean
         bank_statement:
           type: boolean
+        works_alone:
+          type: boolean
+          default: false
     WorkingTimeOn:
       type: object
       additionalProperties: false
@@ -4567,6 +4609,7 @@ components:
       - enabled
       - roles
       - last_sign_in
+      - invited_until
       properties:
         id:
           type: string
@@ -4596,6 +4639,12 @@ components:
           - string
           - 'null'
           format: date-time
+        invited_until:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Until when the open link to set a password works or worked; null once it was used.
       example:
         id: 7a0c5b0e-3c55-4a7c-9c43-5c3f0d1b8e21
         username: max.muster@example.com
@@ -4606,6 +4655,7 @@ components:
         roles:
         - purchasing
         last_sign_in: null
+        invited_until: '2026-12-31T08:00:00Z'
     BundleSha256:
       type: string
       const: 6fb0e873737e7b680753891a7f805288de5b5bdd78c04d3e57434e6037f017bb

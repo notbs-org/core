@@ -117,7 +117,9 @@ impl Kind {
             })
             // As people head the columns of their own lists.
             .or_else(|| match (self, heading.trim_matches(['.', '_'])) {
-                (Self::Articles, "artikelnr" | "artikel_nr") => Some("sku"),
+                (Self::Articles, "artikelnr" | "artikel_nr" | "article_no" | "article_number") => {
+                    Some("sku")
+                }
                 (Self::Articles, "preis" | "price" | "vk" | "vk_preis" | "vk_netto") => {
                     Some("sales_price")
                 }

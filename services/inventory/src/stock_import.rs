@@ -308,9 +308,9 @@ struct Row {
 /// The column a heading means, by its name or as German spreadsheets call it.
 fn column(heading: &str) -> Option<&'static str> {
     let heading = heading.trim().to_lowercase().replace([' ', '-'], "_");
-    let name = match heading.as_str() {
-        "artikelnummer" | "artikelnr." | "artikelnr" => "sku",
-        "counted" | "menge" | "bestand" | "anzahl" => "quantity",
+    let name = match heading.trim_end_matches('.') {
+        "artikelnummer" | "artikelnr" | "artikel_nr" | "article_no" | "article_number" => "sku",
+        "counted" | "menge" | "bestand" | "anzahl" | "stock" => "quantity",
         "revision" | "materialrevision" => "product_revision",
         "grund" => "reason",
         other => other,
@@ -781,6 +781,7 @@ mod tests {
         assert!(parse("sku;name\nNM-1;x\n").is_err());
         let (_, rows) = parse("Artikelnummer;Menge;Lagerort\nNM-1;3;R1\n").unwrap();
         assert_eq!(request(&rows[0]).unwrap().0.counted, 3);
+        assert!(parse("Article no.;Name;Quantity\nNM-1;Bolt;3\n").is_ok());
         assert!(parse("sku;quantity\n").is_err());
     }
 
