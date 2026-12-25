@@ -218,6 +218,10 @@ struct Record {
     /// None for a purchase order for stock.
     #[serde(default, with = "optional_id", skip_serializing_if = "Option::is_none")]
     sales_order_id: Option<Uuid>,
+    /// The Sales order a stated purchase counts for. Unlike `sales_order_id` it covers none of
+    /// the order's missing parts.
+    #[serde(default, with = "optional_id", skip_serializing_if = "Option::is_none")]
+    for_sales_order_id: Option<Uuid>,
     revision: i32,
     state: State,
     supplier: Supplier,
@@ -253,6 +257,9 @@ pub(crate) struct PurchaseOrder {
     pub purchase_order_number: Option<String>,
     /// None for a purchase order for stock.
     pub sales_order_id: Option<Uuid>,
+    /// The Sales order a purchase for stock was stated for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_sales_order_id: Option<Uuid>,
     pub revision: i32,
     pub state: State,
     pub supplier: Supplier,
@@ -408,6 +415,7 @@ impl Record {
                 .as_ref()
                 .and_then(|issued| issued.printed.supplier_address.clone()),
             sales_order_id: self.sales_order_id,
+            for_sales_order_id: self.for_sales_order_id,
             revision: self.revision,
             state: self.state,
             supplier: self.supplier,
@@ -496,6 +504,12 @@ fn scoped(scope: Scope) -> Document {
     }
 }
 
+/// Bought for this Sales order: its missing parts or what somebody stated for it.
+fn for_order(id: Uuid) -> Document {
+    let id = id.to_string();
+    doc! {"$and": [{"$or": [{"salesOrderId": &id}, {"forSalesOrderId": &id}]}]}
+}
+
 fn open_orders(scope: Scope) -> Document {
     let mut filter = scoped(scope);
     filter.insert("state", doc! {"$in": ["issued", "partly_received"]});
@@ -534,15 +548,22 @@ pub(crate) enum Basis {
     Order(Uuid, HashMap<Part, OnOrder>),
     /// The open purchase quantities of these SKUs on any purchase order.
     Stock(HashMap<String, OnOrder>),
-    /// A person stated the lines; nothing was subtracted.
-    Stated,
+    /// A person stated the lines, maybe for a Sales order; nothing was subtracted.
+    Stated(Option<Uuid>),
 }
 
 impl Basis {
     fn sales_order_id(&self) -> Option<Uuid> {
         match self {
             Self::Order(id, _) => Some(*id),
-            Self::Stock(_) | Self::Stated => None,
+            Self::Stock(_) | Self::Stated(_) => None,
+        }
+    }
+
+    fn for_sales_order_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Stated(id) => *id,
+            _ => None,
         }
     }
 }
@@ -892,6 +913,7 @@ impl Store {
         orders
             .create_indexes([
                 index(doc! {"tenantId": 1, "organizationId": 1, "salesOrderId": 1, "_id": 1}),
+                index(doc! {"tenantId": 1, "organizationId": 1, "forSalesOrderId": 1, "_id": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "state": 1, "expectedDate": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "supplier.id": 1, "_id": 1}),
                 index(doc! {"tenantId": 1, "organizationId": 1, "createdAt": -1, "_id": -1}),
@@ -1125,7 +1147,7 @@ impl Store {
                 let skus: Vec<String> = open.keys().cloned().collect();
                 Self::stock_filter(scope, &skus)
             }
-            Basis::Stated => return Ok(true),
+            Basis::Stated(_) => return Ok(true),
         };
         let records: Vec<Record> = self
             .orders
@@ -1145,7 +1167,7 @@ impl Store {
                     now.get(sku).copied().unwrap_or_default().total() == open[sku].total()
                 })
             }
-            Basis::Stated => true,
+            Basis::Stated(_) => true,
         })
     }
 
@@ -1227,6 +1249,7 @@ impl Store {
                 tenant_id: scope.tenant_id,
                 organization_id: scope.organization_id,
                 sales_order_id,
+                for_sales_order_id: basis.for_sales_order_id(),
                 revision: 1,
                 state: State::Draft,
                 supplier: order.supplier.clone(),
@@ -1482,7 +1505,7 @@ impl Store {
             scoped(scope)
         };
         if let Some(id) = selection.sales_order_id {
-            filter.insert("salesOrderId", id.to_string());
+            filter.extend(for_order(id));
         }
         if let Some(id) = selection.supplier_id {
             filter.insert("supplier.id", id.to_string());
@@ -2155,6 +2178,7 @@ mod tests {
             tenant_id: Uuid::from_u128(2),
             organization_id: Uuid::from_u128(3),
             sales_order_id: Some(Uuid::from_u128(4)),
+            for_sales_order_id: None,
             revision: 2,
             state,
             supplier: supplier(5, "SUP-A"),

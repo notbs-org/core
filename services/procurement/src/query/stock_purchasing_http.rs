@@ -334,6 +334,9 @@ struct CreateStated {
     command_id: Uuid,
     #[serde(with = "canonical_id")]
     supplier_id: Uuid,
+    /// The Sales order the purchase counts for, without being a part of its lines.
+    #[serde(default)]
+    for_sales_order_id: Option<Uuid>,
     lines: Vec<StatedLine>,
 }
 
@@ -411,7 +414,9 @@ pub(super) async fn create_stated(
     let scope: Scope = identity.into();
     let bearer = bearer(&headers)?;
     let command: CreateStated = body(&api, request).await?;
-    if !(1..=MAX_LINES).contains(&command.lines.len()) {
+    if !(1..=MAX_LINES).contains(&command.lines.len())
+        || command.for_sales_order_id.is_some_and(|id| id.is_nil())
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
     let wanted: Vec<Wanted> = command
@@ -460,7 +465,7 @@ pub(super) async fn create_stated(
                     .create_drafts(
                         &api.guard,
                         (scope, actor, command.command_id),
-                        Basis::Stated,
+                        Basis::Stated(command.for_sales_order_id),
                         (vec![order], Vec::new()),
                         deadline,
                     )

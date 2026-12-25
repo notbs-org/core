@@ -77,6 +77,7 @@ pub(in crate::workspace) async fn discover(
                 "article_search"
                     | "open_quotations"
                     | "overdue_orders"
+                    | "orders_to_bill"
                     | "open_supplier_invoices"
                     | "supplier_invoices_to_check"
             ) && !matches!(
@@ -86,7 +87,11 @@ pub(in crate::workspace) async fn discover(
                     "article_search",
                     "master-data.article.read"
                 ) | (Owner::Sales, "open_quotations", "sales.quotation.read")
-                    | (Owner::Sales, "overdue_orders", "sales.order.read")
+                    | (
+                        Owner::Sales,
+                        "overdue_orders" | "orders_to_bill",
+                        "sales.order.read"
+                    )
                     | (
                         Owner::Procurement,
                         "open_supplier_invoices" | "supplier_invoices_to_check",

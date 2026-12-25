@@ -51,6 +51,7 @@ pub(in crate::workspace) enum Question {
     TopCustomersByRevenue(Value),
     OpenQuotations,
     OverdueOrders,
+    OrdersToBill,
     /// Orders at risk or blocked.
     OrdersAtRisk,
     /// The stock of the articles with these words, or of every article.
@@ -727,6 +728,12 @@ const EXAMPLES: &[Example] = &[
         topics: &["kunde", "customer", "viele", "many", "anzahl", "number"],
     },
     Example {
+        tool: "orders_to_bill",
+        german: "Was kann ich heute abrechnen?",
+        english: "What can I bill today?",
+        topics: &["rechn", "bill", "invoice", "geliefert", "delivered"],
+    },
+    Example {
         tool: "overdue_orders",
         german: "Welche Aufträge sind überfällig?",
         english: "Which orders are overdue?",
@@ -1023,6 +1030,124 @@ fn open_offers(text: &str) -> Option<Language> {
     )
 }
 
+/// "Was darf ich heute abrechnen?", "Welche Aufträge sind noch nicht berechnet?", "What can I
+/// bill today?": orders with something delivered that is not billed. A number, a name or a
+/// month leaves the question to the regular routing.
+fn orders_to_bill(text: &str) -> Option<Language> {
+    const BILL: &[(&str, Language)] = &[
+        ("abrechnen", Language::German),
+        ("abzurechnen", Language::German),
+        ("berechnen", Language::German),
+        ("fakturieren", Language::German),
+        ("abgerechnet", Language::German),
+        ("berechnet", Language::German),
+        ("in rechnung stellen", Language::German),
+        ("in rechnung gestellt", Language::German),
+        ("rechnungen schreiben", Language::German),
+        ("rechnungen stellen", Language::German),
+        ("eine rechnung schreiben", Language::German),
+        ("bill", Language::English),
+        ("billed", Language::English),
+        ("invoice", Language::English),
+        ("invoiced", Language::English),
+    ];
+    const DONE: &[&str] = &[
+        "abgerechnet",
+        "berechnet",
+        "in rechnung gestellt",
+        "billed",
+        "invoiced",
+    ];
+    const FILLERS: &[&str] = &[
+        "was",
+        "welche",
+        "aufträge",
+        "auftrag",
+        "kann",
+        "können",
+        "darf",
+        "dürfen",
+        "muss",
+        "müssen",
+        "soll",
+        "ich",
+        "wir",
+        "heute",
+        "jetzt",
+        "noch",
+        "alles",
+        "alle",
+        "offen",
+        "schon",
+        "bereits",
+        "ist",
+        "sind",
+        "aber",
+        "nicht",
+        "geliefert",
+        "geliefertes",
+        "gelieferte",
+        "zu",
+        "gibt",
+        "es",
+        "für",
+        "zeig",
+        "zeige",
+        "mir",
+        "die",
+        "bitte",
+        "haben",
+        "wurde",
+        "wurden",
+        "what",
+        "which",
+        "orders",
+        "order",
+        "can",
+        "may",
+        "should",
+        "i",
+        "we",
+        "today",
+        "now",
+        "still",
+        "is",
+        "are",
+        "to",
+        "be",
+        "not",
+        "yet",
+        "delivered",
+        "but",
+        "have",
+        "show",
+        "me",
+        "the",
+        "please",
+        "do",
+        "have",
+        "left",
+    ];
+    let (phrase, language) = BILL
+        .iter()
+        .filter(|(phrase, _)| format!(" {text} ").contains(&format!(" {phrase} ")))
+        .max_by_key(|(phrase, _)| phrase.len())?;
+    let rest: Vec<&str> = text
+        .split(phrase)
+        .flat_map(str::split_whitespace)
+        .map(|word| word.trim_matches([',', '.', '?', '!']))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let open = !DONE.contains(phrase) || rest.iter().any(|word| ["nicht", "not"].contains(word));
+    let asks = rest.iter().any(|word| {
+        [
+            "was", "welche", "zeig", "zeige", "für", "what", "which", "show",
+        ]
+        .contains(word)
+    });
+    (open && asks && rest.iter().all(|word| FILLERS.contains(word))).then_some(*language)
+}
+
 /// Customer orders past their delivery date and not fully shipped.
 fn overdue_orders(text: &str) -> Option<Language> {
     listing(
@@ -1266,6 +1391,9 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
     if let Some(language) = open_offers(text) {
         return found(Question::OpenQuotations, language);
     }
+    if let Some(language) = orders_to_bill(text) {
+        return found(Question::OrdersToBill, language);
+    }
     if let Some(language) = overdue_orders(text) {
         return found(Question::OverdueOrders, language);
     }
@@ -1428,6 +1556,12 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             (reliability::text(&table, best, english), table)
+        }
+        Question::OrdersToBill => {
+            let Some(table) = run.call("orders_to_bill", json!({})).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (orders_to_bill_text(&table, english), table)
         }
         Question::OverdueOrders => {
             let Some(table) = run.call("overdue_orders", json!({})).await? else {
@@ -2126,6 +2260,44 @@ fn days_overdue(row: &Map<String, Value>, english: bool) -> String {
         }
         None => "?".to_owned(),
     }
+}
+
+/// The count and the order waiting longest for its invoice.
+fn orders_to_bill_text(table: &Table, english: bool) -> String {
+    bounded_summary(
+        table,
+        english,
+        (
+            "Everything delivered is billed.",
+            "Alles, was geliefert ist, ist auch berechnet.",
+        ),
+        (
+            "Orders you can bill now",
+            "Diese Aufträge kannst du abrechnen",
+        ),
+        ("Waiting longest", "Am längsten wartet"),
+        |row| {
+            let since = text_of(row, "delivered_since");
+            let partly = row.get("more_to_deliver").and_then(Value::as_str) == Some("true");
+            let details = pick(
+                english,
+                format!(
+                    "delivered since {since}{}",
+                    if partly { ", more to deliver" } else { "" }
+                ),
+                format!(
+                    "geliefert seit {}{}",
+                    de_date(&since),
+                    if partly { ", Rest folgt noch" } else { "" }
+                ),
+            );
+            format!(
+                "{} ({}, {details})",
+                text_of(row, "order_number"),
+                text_of(row, "customer")
+            )
+        },
+    )
 }
 
 /// The count and the most overdue orders.
@@ -3093,6 +3265,34 @@ mod tests {
             asked("Bereite den Export für November und Dezember vor"),
             None
         );
+    }
+
+    #[test]
+    fn asks_what_can_be_billed_in_plain_words() {
+        for text in [
+            "was darf ich heute abrechnen",
+            "was kann ich heute abrechnen",
+            "welche aufträge kann ich in rechnung stellen",
+            "was ist geliefert, aber noch nicht berechnet",
+            "welche aufträge sind noch nicht abgerechnet",
+            "für welche aufträge muss ich noch rechnungen schreiben",
+        ] {
+            assert_eq!(orders_to_bill(text), Some(Language::German), "{text}");
+        }
+        for text in [
+            "what can i bill today",
+            "which orders are delivered but not yet invoiced",
+        ] {
+            assert_eq!(orders_to_bill(text), Some(Language::English), "{text}");
+        }
+        for text in [
+            "was kann ich bei auftrag 21 abrechnen",
+            "welche aufträge sind schon berechnet",
+            "was haben wir im november berechnet",
+            "abrechnen",
+        ] {
+            assert_eq!(orders_to_bill(text), None, "{text}");
+        }
     }
 
     #[test]

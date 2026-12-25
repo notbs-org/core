@@ -585,8 +585,10 @@ paths:
       operationId: createStatedPurchaseOrder
       description: >
         Requires procurement.purchase-order.draft.write, master-data.article.read and
-        master-data.partner.read. Drafts one purchase order for stock, without a Sales order,
-        with exactly the stated lines. An article line is priced at the article's purchase
+        master-data.partner.read. Drafts one purchase order for stock with exactly the stated
+        lines. for_sales_order_id names a Sales order the purchase counts for, such as a project
+        sold at a flat price: it is listed with the order and part of its costs
+        (getSalesOrderMaterialCost), but covers none of the order's missing parts. An article line is priced at the article's purchase
         price unless unit_price is given; its lead time counts when this supplier is the
         article's preferred supplier. A text line (text, quantity, unit_price) is no article:
         it is never received into the warehouse and creates no stock. An unknown article, a
@@ -2739,6 +2741,7 @@ components:
       properties:
         command_id: { $ref: '#/components/schemas/CanonicalId' }
         supplier_id: { $ref: '#/components/schemas/CanonicalId' }
+        for_sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
         lines:
           type: array
           minItems: 1
@@ -2971,6 +2974,7 @@ components:
         sales_order_id:
           description: The Sales order the purchase is for; null for a purchase order for stock.
           oneOf: [{ $ref: '#/components/schemas/CanonicalId' }, { type: 'null' }]
+        for_sales_order_id: { $ref: '#/components/schemas/CanonicalId', description: The Sales order a purchase order for stock was stated for; absent without one. }
         revision: { type: integer, minimum: 1 }
         supplier: { $ref: '#/components/schemas/OrderPurchaseSupplier' }
         currency: { $ref: '../schemas/business-values-v1.json#/$defs/Currency' }

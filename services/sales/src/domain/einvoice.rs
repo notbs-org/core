@@ -3,6 +3,7 @@ use super::{
     Letterhead,
     invoice::{Cancellation, Invoice},
     parse_date,
+    tax_case::TaxCase,
 };
 use nabs_values::Decimal;
 
@@ -40,8 +41,14 @@ fn unit_code(unit: &str) -> &'static str {
     }
 }
 
-fn category(rate: Decimal) -> &'static str {
-    if rate == Decimal::ZERO { "Z" } else { "S" }
+fn category(rate: Decimal, case: TaxCase) -> &'static str {
+    match case {
+        TaxCase::EuDelivery => "K",
+        TaxCase::ReverseCharge => "AE",
+        TaxCase::Export => "G",
+        TaxCase::Domestic if rate == Decimal::ZERO => "Z",
+        TaxCase::Domestic => "S",
+    }
 }
 
 fn address(street: &str, postal_code: &str, city: &str, country: &str) -> Option<String> {
@@ -83,6 +90,13 @@ pub(crate) fn missing(invoice: &Invoice, seller: Option<&Letterhead>) -> Vec<&'s
     if address(&to.street, &to.postal_code, &to.city, &to.country).is_none() {
         missing.push("customer_address");
     }
+    let needs_vat_id = invoice
+        .lines
+        .iter()
+        .any(|line| line.tax_case.needs_vat_id());
+    if needs_vat_id && invoice.customer.vat_id().is_none() {
+        missing.push("customer_vat_id");
+    }
     missing
 }
 
@@ -93,6 +107,9 @@ pub(crate) fn render(
     cancellation: Option<&Cancellation>,
     seller: &Letterhead,
 ) -> Option<String> {
+    if missing(invoice, Some(seller)).contains(&"customer_vat_id") {
+        return None;
+    }
     let (number, issued_at, code, note) = match cancellation {
         Some(own) => (
             &own.cancellation_number,
@@ -157,7 +174,7 @@ pub(crate) fn render(
       </ram:SpecifiedLineTradeSettlement>
     </ram:IncludedSupplyChainTradeLineItem>
 "#,position=index+1,name=text(&line.name)?,net=line.net.amount(),quantity=line.quantity.value,
-            unit=unit_code(line.quantity.unit.as_str()),code=category(line.vat_percent),rate=line.vat_percent));
+            unit=unit_code(line.quantity.unit.as_str()),code=category(line.vat_percent,line.tax_case),rate=line.vat_percent));
     }
     let days = invoice
         .delivery_notes
@@ -172,6 +189,36 @@ pub(crate) fn render(
     let end = date(days.clone().max()?)?;
     let from = &seller.address;
     let to = &invoice.customer.profile.address;
+    let buyer_vat = match invoice.customer.vat_id() {
+        Some(vat_id) => format!(
+            r#"
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">{}</ram:ID></ram:SpecifiedTaxRegistration>"#,
+            text(vat_id)?
+        ),
+        None => String::new(),
+    };
+    // A delivery within the EU names where the goods went.
+    let delivered = &invoice.customer.profile.delivery_address;
+    let ship_to = if invoice
+        .lines
+        .iter()
+        .any(|line| line.tax_case == TaxCase::EuDelivery)
+    {
+        format!(
+            r#"
+      <ram:ShipToTradeParty>
+        {}
+      </ram:ShipToTradeParty>"#,
+            address(
+                &delivered.street,
+                &delivered.postal_code,
+                &delivered.city,
+                &delivered.country
+            )?
+        )
+    } else {
+        String::new()
+    };
     xml.push_str(&format!(r#"    <ram:ApplicableHeaderTradeAgreement>
       <ram:SellerTradeParty>
         <ram:Name>{}</ram:Name>
@@ -180,10 +227,10 @@ pub(crate) fn render(
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
         <ram:Name>{}</ram:Name>
-        {}
+        {}{buyer_vat}
       </ram:BuyerTradeParty>
     </ram:ApplicableHeaderTradeAgreement>
-    <ram:ApplicableHeaderTradeDelivery>
+    <ram:ApplicableHeaderTradeDelivery>{ship_to}
       <ram:ActualDeliverySupplyChainEvent>
         <ram:OccurrenceDateTime>{end}</ram:OccurrenceDateTime>
       </ram:ActualDeliverySupplyChainEvent>
@@ -194,18 +241,27 @@ pub(crate) fn render(
         text(seller.vat_id.as_deref()?)?,text(invoice.customer.name())?,
         address(&to.street,&to.postal_code,&to.city,&to.country)?));
     for tax in &invoice.taxes {
+        let (reason, code) = match tax.tax_case.reason().zip(tax.tax_case.reason_code()) {
+            Some(((reason, _), code)) => (
+                format!("\n        <ram:ExemptionReason>{reason}</ram:ExemptionReason>"),
+                format!("\n        <ram:ExemptionReasonCode>{code}</ram:ExemptionReasonCode>"),
+            ),
+            None => Default::default(),
+        };
         xml.push_str(&format!(
             r#"      <ram:ApplicableTradeTax>
         <ram:CalculatedAmount>{}</ram:CalculatedAmount>
-        <ram:TypeCode>VAT</ram:TypeCode>
+        <ram:TypeCode>VAT</ram:TypeCode>{}
         <ram:BasisAmount>{}</ram:BasisAmount>
-        <ram:CategoryCode>{}</ram:CategoryCode>
+        <ram:CategoryCode>{}</ram:CategoryCode>{}
         <ram:RateApplicablePercent>{}</ram:RateApplicablePercent>
       </ram:ApplicableTradeTax>
 "#,
             tax.amount.amount(),
+            reason,
             tax.taxable.amount(),
-            category(tax.percent),
+            category(tax.percent, tax.tax_case),
+            code,
             tax.percent
         ));
     }
@@ -291,4 +347,43 @@ fn issued_invoice_matches_the_validated_xml_fixture() {
         missing(&invoice, None),
         ["company_vat_id", "company_address"]
     );
+}
+
+#[test]
+fn a_delivery_within_the_eu_names_both_vat_ids_the_reason_and_where_it_went() {
+    let example: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../contracts/examples/sales/invoice-v1.json"
+    ))
+    .unwrap();
+    let mut value = example["invoice"].clone();
+    for (list, key) in [("lines", "vat_percent"), ("taxes", "percent")] {
+        value[list].as_array_mut().unwrap().truncate(1);
+        value[list][0][key] = "0".into();
+        value[list][0]["tax_case"] = "eu_delivery".into();
+    }
+    let net = value["lines"][0]["net"].clone();
+    value["taxes"][0]["taxable"] = net.clone();
+    let nothing = serde_json::json!({"amount": "0.00", "currency": "EUR"});
+    value["taxes"][0]["amount"] = nothing.clone();
+    value["vat"] = nothing;
+    value["net"] = net.clone();
+    value["total"] = net;
+    value["customer"]["profile"]["delivery_address"]["country"] = "AT".into();
+    let profile = super::letterhead_fixture();
+    let invoice: Invoice = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(missing(&invoice, Some(&profile)), ["customer_vat_id"]);
+    assert!(render(&invoice, None, &profile).is_none());
+    value["customer"]["profile"]["vat_id"] = "ATU12345678".into();
+    let invoice: Invoice = serde_json::from_value(value).unwrap();
+    let xml = render(&invoice, None, &profile).unwrap();
+    for part in [
+        "<ram:ID schemeID=\"VA\">ATU12345678</ram:ID>",
+        "<ram:ExemptionReason>VAT-exempt intra-Community supply</ram:ExemptionReason>",
+        "<ram:CategoryCode>K</ram:CategoryCode>",
+        "<ram:ExemptionReasonCode>VATEX-EU-IC</ram:ExemptionReasonCode>",
+        "<ram:ShipToTradeParty>",
+        "<ram:CountryID>AT</ram:CountryID>",
+    ] {
+        assert!(xml.contains(part), "{part}\n{xml}");
+    }
 }

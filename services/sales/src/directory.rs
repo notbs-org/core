@@ -25,6 +25,8 @@ pub(crate) struct Search<C> {
     delivery_note_number: Option<String>,
     /// Orders carrying this tag (any case); like the other filters, alone.
     tag: Option<String>,
+    /// `true`: orders with something delivered or done that is not billed yet.
+    to_bill: Option<bool>,
     after: Option<C>,
     limit: Option<u8>,
 }
@@ -95,6 +97,8 @@ impl<C> Search<C> {
             self.customer_code.map(Filter::CustomerCode),
             self.sku.map(Filter::Sku),
             self.delivery_note_number.map(Filter::DeliveryNote),
+            self.to_bill
+                .and_then(|wanted| wanted.then_some(Filter::ToBill)),
         ]
         .into_iter()
         .flatten();

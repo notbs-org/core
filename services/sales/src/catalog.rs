@@ -81,6 +81,24 @@ pub(crate) async fn customer(
     Ok(Prospect::from_partner(partner, customer_id)?)
 }
 
+/// The customer's VAT ID as Master Data has it now. The order says it when the caller may not
+/// read the customer or the customer is gone.
+pub(crate) async fn vat_id(
+    headers: &HeaderMap,
+    scope: Scope,
+    customer_id: Uuid,
+) -> Result<Option<String>, StatusCode> {
+    let bearer = bearer(headers)?;
+    let path = partner_path(customer_id);
+    match get::<Partner>(MASTER_DATA, path, None, bearer, owner_scope(scope)).await {
+        Ok(partner) => Ok(partner.profile.and_then(|profile| profile.details.vat_id)),
+        Err(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY) => {
+            Ok(None)
+        }
+        Err(status) => Err(status),
+    }
+}
+
 /// The sellable articles among `wanted`, with their current sales prices.
 pub(crate) async fn products(
     headers: &HeaderMap,

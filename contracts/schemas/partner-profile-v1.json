@@ -11,7 +11,8 @@
     "delivery_address": {"$ref": "#/$defs/address"},
     "payment_days": {"type": "integer", "minimum": 0, "maximum": 365, "default": 30},
     "currency": {"type": "string", "pattern": "^[A-Z]{3}(?![\\s\\S])", "default": "EUR"},
-    "language": {"type": "string", "pattern": "^[a-z]{2}(?![\\s\\S])"}
+    "language": {"type": "string", "pattern": "^[a-z]{2}(?![\\s\\S])"},
+    "vat_id": {"type": "string", "pattern": "^[A-Z]{2}[A-Z0-9]{2,13}(?![\\s\\S])", "description": "The partner's VAT ID; a tax-free delivery and a reverse charge within the EU need it."}
   },
   "$defs": {
     "label": {

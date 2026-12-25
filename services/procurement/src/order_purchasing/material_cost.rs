@@ -53,6 +53,8 @@ pub(crate) struct Bought {
     pub quantity: Pieces,
     pub unit_price: UnitPrice,
     pub agreed: Agreed,
+    /// Somebody bought it for the order: it counts at once, there is nothing to wait for.
+    pub stated: bool,
 }
 
 /// What the supplier billed per purchase order line.
@@ -185,7 +187,14 @@ pub(crate) fn material_cost(
         let taken = open.min(line.quantity.0);
         for (pieces, state) in [
             (taken, EntryState::Used),
-            (line.quantity.0 - taken, EntryState::Ordered),
+            (
+                line.quantity.0 - taken,
+                if line.stated {
+                    EntryState::Used
+                } else {
+                    EntryState::Ordered
+                },
+            ),
         ] {
             if pieces > 0 {
                 let names = (Some(sku), line.name.as_str());
@@ -305,6 +314,7 @@ mod tests {
             name: sku.unwrap_or("Freight").into(),
             quantity: Pieces(pieces),
             unit_price: price(amount, "EUR", "1"),
+            stated: false,
             agreed: agreed(id),
         };
         let bought = [

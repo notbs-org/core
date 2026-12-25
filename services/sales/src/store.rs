@@ -377,12 +377,21 @@ impl SavedOrder {
 
     /// The Master Data articles the command bills and leaves unrated.
     pub(crate) fn unrated_articles(&self, input: &crate::domain::invoice::Issue) -> Vec<String> {
+        self.billed_articles(input, |line| input.rate(line).is_none())
+    }
+
+    /// The Master Data articles of the lines the command bills that are `wanted`.
+    pub(crate) fn billed_articles(
+        &self,
+        input: &crate::domain::invoice::Issue,
+        wanted: impl Fn(Uuid) -> bool,
+    ) -> Vec<String> {
         let mut skus: Vec<String> = self
             .shipments
             .iter()
             .filter(|shipment| input.shipment_ids.contains(&shipment.shipment_id))
             .flat_map(|shipment| &shipment.lines)
-            .filter(|line| line.product_revision.is_none() && input.rate(line.line_id).is_none())
+            .filter(|line| line.product_revision.is_none() && wanted(line.line_id))
             .map(|line| line.sku.clone())
             .collect();
         let current = self.current();
@@ -391,9 +400,7 @@ impl SavedOrder {
                 .offer()
                 .lines()
                 .iter()
-                .filter(|line| {
-                    input.service_line_ids.contains(&line.id) && input.rate(line.id).is_none()
-                })
+                .filter(|line| input.service_line_ids.contains(&line.id) && wanted(line.id))
                 .filter_map(|line| line.article())
                 .map(str::to_owned),
         );
@@ -471,6 +478,64 @@ impl SavedOrder {
                     .map(|confirmation| confirmation.order_number.clone()),
             )
             .with_shipments(&self.shipments, &self.services_done)
+    }
+}
+
+/// An order with something delivered or done that is not billed yet.
+pub(crate) struct ToBill {
+    pub id: Uuid,
+    pub number: String,
+    pub customer: String,
+    /// The day the oldest of it was delivered or done.
+    pub since: String,
+    /// What the lines come to as the order prices them; with VAT where its prices include it.
+    pub amount: nabs_values::Money,
+    /// More of the order is still to deliver.
+    pub partly: bool,
+}
+
+impl ToBill {
+    fn of(order: &SavedOrder, scope: Scope) -> Result<Option<Self>, Error> {
+        use crate::domain::invoice::Issue;
+        let input = order.billable(&Issue {
+            command_id: Uuid::nil(),
+            expected_revision: order.current().revision(),
+            shipment_ids: Vec::new(),
+            service_line_ids: Vec::new(),
+            vat_rates: Vec::new(),
+            payment_days: None,
+        });
+        let delivered = order
+            .shipments
+            .iter()
+            .filter(|shipment| input.shipment_ids.contains(&shipment.shipment_id))
+            .map(|shipment| shipment.shipped_at.as_str());
+        let done = order
+            .services_done
+            .iter()
+            .filter(|done| input.service_line_ids.contains(&done.line_id))
+            .map(|done| done.done_at.as_str());
+        let Some(since) = delivered.chain(done).min().map(str::to_owned) else {
+            return Ok(None);
+        };
+        let rates = std::collections::HashMap::new();
+        let invoice::ResultOfIssue::Created(bill) =
+            invoice::preview(order, scope, &input, &rates, None)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            id: order.draft.id,
+            number: bill.order_number.clone(),
+            customer: bill.customer.name().to_owned(),
+            since: since.chars().take(10).collect(),
+            amount: if bill.prices_include_vat {
+                bill.total
+            } else {
+                bill.net
+            },
+            partly: !bill.final_invoice,
+        }))
     }
 }
 
@@ -978,6 +1043,26 @@ impl Store {
                 items.push(overdue);
             }
         }
+        Ok((items, total))
+    }
+
+    /// Orders with something delivered or done that is not billed yet, longest waiting first:
+    /// at most 50, and how many there are.
+    pub(crate) async fn orders_to_bill(&self, scope: Scope) -> Result<(Vec<ToBill>, u64), Error> {
+        let mut cursor = self
+            .orders
+            .find(directory::to_bill(scoped(scope)))
+            .limit(5000)
+            .max_time(Duration::from_secs(4))
+            .await?;
+        let mut items = Vec::new();
+        while cursor.advance().await? {
+            let saved: SavedOrder = cursor.deserialize_current()?;
+            items.extend(ToBill::of(&saved, scope)?);
+        }
+        let total = items.len() as u64;
+        items.sort_by(|a, b| (&a.since, &a.number).cmp(&(&b.since, &b.number)));
+        items.truncate(50);
         Ok((items, total))
     }
 

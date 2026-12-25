@@ -2752,7 +2752,7 @@ paths:
 
         Partners: `code`, `name`, `roles` (customer, supplier or both) and, all or none of them,
         `contact`, `street`, `postal_code`, `city`, `country` (DE), `payment_days`, `currency`
-        (EUR), `language` (de). A new partner gets the address as billing and delivery address.
+        (EUR), `language` (de), and optionally `vat_id`. A new partner gets the address as billing and delivery address.
         Roles are only added, never removed. For a partner that exists, an empty cell keeps the stored value.
         The row of a partner that was merged into another one is an error row that names the partner kept.
 
@@ -2761,9 +2761,9 @@ paths:
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
         and `unit` (default EA; a standard or registered unit, a standard one also by its German or English name), where the purchase price is quoted in another way also `purchase_currency`,
         `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together, optionally
-        `supplier_article_number` (kept while the supplier stays the same), `minimum_stock` in whole pieces and `vat_percent` (19, 7 or 0; also headed `USt.`, `MwSt.` or `VAT`; none means 19). A missing
+        `supplier_article_number` (kept while the supplier stays the same), `minimum_stock` in whole pieces and `vat_percent` (19, 7 or 0; also headed `USt.`, `MwSt.` or `VAT`; none means 19), and for deliveries abroad `tariff_number`, `origin_country` and `net_weight_kg`. A missing
         column or an empty cell keeps the stored value, so re-importing an export with gaps
-        changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number`, `minimum_stock` or `vat_percent` clears that value, and the dry
+        changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number`, `minimum_stock`, `vat_percent` or a customs column clears that value, and the dry
         run names it as `<field>: cleared`. An Article without commercial facts needs a `kind`
         before prices or a supplier. Decimals may use a decimal comma. A row with a `purchase_price` from a
         caller without master-data.purchase-price.read is an error row that says so; without the column the

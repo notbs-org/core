@@ -20,6 +20,7 @@ mod offer;
 pub(crate) mod payment;
 mod shipment;
 pub(crate) mod similar;
+pub(crate) mod tax_case;
 mod validity;
 pub(crate) mod vat;
 mod version;
@@ -200,6 +201,8 @@ pub(crate) struct Profile {
     payment_days: u16,
     currency: String,
     language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vat_id: Option<String>,
 }
 
 impl From<nabs_partner_catalog::Address> for Address {
@@ -234,6 +237,23 @@ impl Customer {
 
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Where the goods go.
+    pub(crate) fn delivery_country(&self) -> &str {
+        &self.profile.delivery_address.country
+    }
+
+    pub(crate) fn vat_id(&self) -> Option<&str> {
+        self.profile.vat_id.as_deref()
+    }
+
+    /// Takes over the VAT ID a customer got after the order was written.
+    pub(crate) fn with_vat_id(mut self, vat_id: Option<&str>) -> Self {
+        if let Some(vat_id) = vat_id {
+            self.profile.vat_id = Some(vat_id.to_owned());
+        }
+        self
     }
 }
 
@@ -307,6 +327,7 @@ impl Prospect {
                 payment_days: profile.details.payment_days,
                 currency: profile.details.currency,
                 language: profile.details.language,
+                vat_id: profile.details.vat_id,
             }),
         })
     }

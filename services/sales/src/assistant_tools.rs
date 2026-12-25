@@ -129,6 +129,27 @@ fn open_quotations() -> Spec {
     }
 }
 
+fn orders_to_bill() -> Spec {
+    Spec {
+        name: "orders_to_bill".into(),
+        description: "Sales orders that can be billed now (abrechnen, noch nicht berechnet): \
+                      something was delivered or a service done that no invoice bills yet, \
+                      also of partly delivered orders. Longest waiting first, up to 50."
+            .into(),
+        permission: READ.into(),
+        kind: "order".into(),
+        parameters: vec![],
+        columns: vec![
+            Column::new("order_number", "Order", ColumnType::Text),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("amount", "To bill", ColumnType::Money),
+            Column::new("delivered_since", "Delivered since", ColumnType::Date),
+            Column::new("more_to_deliver", "More to deliver", ColumnType::Text),
+            Column::new("order_id", "Order ID", ColumnType::Id),
+        ],
+    }
+}
+
 fn overdue_orders() -> Spec {
     Spec {
         name: "overdue_orders".into(),
@@ -612,6 +633,26 @@ async fn sales_table(
             ]));
         }
         (rows, count)
+    } else if spec.name == "orders_to_bill" {
+        let (items, count) = app
+            .orders
+            .orders_to_bill(scope)
+            .await
+            .map_err(crate::storage)?;
+        let rows = items
+            .into_iter()
+            .map(|item| {
+                cells([
+                    ("order_number", Some(item.number.into())),
+                    ("customer", Some(item.customer.into())),
+                    ("amount", Some(amount(&item.amount))),
+                    ("delivered_since", Some(item.since.into())),
+                    ("more_to_deliver", Some(item.partly.to_string().into())),
+                    ("order_id", Some(item.id.to_string().into())),
+                ])
+            })
+            .collect();
+        (rows, count)
     } else if spec.name == "overdue_orders" {
         let (items, count) = app
             .orders
@@ -707,6 +748,7 @@ fn specs() -> impl Iterator<Item = Spec> {
         top_customers_by_revenue(),
         open_quotations(),
         overdue_orders(),
+        orders_to_bill(),
     ]
     .into_iter()
     .chain(invoice_tools())

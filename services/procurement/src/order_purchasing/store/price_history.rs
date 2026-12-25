@@ -67,7 +67,7 @@ impl Store {
         sales_order_id: Uuid,
     ) -> Result<Vec<Bought>, Failure> {
         let mut filter = scoped(scope);
-        filter.insert("salesOrderId", sales_order_id.to_string());
+        filter.extend(super::for_order(sales_order_id));
         filter.insert("state", doc! {"$in": BOUGHT.to_vec()});
         let records: Vec<Record> = self
             .orders
@@ -88,6 +88,7 @@ impl Store {
                     name: line.line.name.clone(),
                     quantity: line.line.quantity,
                     unit_price: line.line.unit_price.clone(),
+                    stated: record.for_sales_order_id.is_some(),
                     agreed: record.agreed(line).ok_or(Failure::Unavailable)?,
                 });
             }

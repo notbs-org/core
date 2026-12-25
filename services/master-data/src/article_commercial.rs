@@ -135,6 +135,30 @@ pub(crate) struct Facts {
     /// The VAT rate invoices default to for this article; absent means the standard 19%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vat_percent: Option<Decimal>,
+    /// The commodity code customs asks for, 6 to 11 digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tariff_number: Option<String>,
+    /// Where it was made, as an ISO 3166 country code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin_country: Option<String>,
+    /// The weight of one piece without packaging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) net_weight_kg: Option<Decimal>,
+}
+
+pub(crate) fn valid_tariff_number(number: &str) -> bool {
+    (6..=11).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn valid_country(country: &str) -> bool {
+    country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// More than 0 and up to 1,000,000 kg, to the gram.
+pub(crate) fn valid_weight(weight: &Decimal) -> bool {
+    weight.is_positive()
+        && weight.scale() <= 3
+        && weight.units() <= 1_000_000 * 10i128.pow(u32::from(weight.scale()))
 }
 
 /// German VAT: the standard (19), reduced (7) or zero rate, in whole percent.
@@ -240,6 +264,12 @@ impl Facts {
             if self.serial_numbered {
                 return Err("A service is not shipped: it has no serial numbers");
             }
+            if self.tariff_number.is_some()
+                || self.origin_country.is_some()
+                || self.net_weight_kg.is_some()
+            {
+                return Err("A service is not shipped: it has no customs facts");
+            }
         }
         if self
             .vat_percent
@@ -247,6 +277,19 @@ impl Facts {
             .is_some_and(|percent| !valid_vat_percent(percent))
         {
             return Err("VAT rate must be 19, 7 or 0 percent");
+        }
+        if !self
+            .tariff_number
+            .as_deref()
+            .is_none_or(valid_tariff_number)
+        {
+            return Err("Customs tariff number must be 6 to 11 digits");
+        }
+        if !self.origin_country.as_deref().is_none_or(valid_country) {
+            return Err("Country of origin must be a two-letter code such as DE");
+        }
+        if !self.net_weight_kg.as_ref().is_none_or(valid_weight) {
+            return Err("Net weight must be more than 0 and up to 1000000 kg, to the gram");
         }
         if self
             .minimum_stock
@@ -301,6 +344,13 @@ struct SetCommercial {
     /// Absent keeps the stored rate; `null` resets it to the standard rate.
     #[serde(default, deserialize_with = "present")]
     vat_percent: Option<Option<Decimal>>,
+    /// Absent keeps what is stored, `null` clears it; the next two likewise.
+    #[serde(default, deserialize_with = "present")]
+    tariff_number: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    origin_country: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    net_weight_kg: Option<Option<Decimal>>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -350,6 +400,9 @@ async fn set(
         || command.minimum_stock.is_none()
         || command.serial_numbered.is_none()
         || command.vat_percent.is_none()
+        || command.tariff_number.is_none()
+        || command.origin_country.is_none()
+        || command.net_weight_kg.is_none()
         || command.sales_price_breaks.is_none()
         || command.purchase_price_breaks.is_none()
     {
@@ -374,6 +427,8 @@ async fn set(
         None if price.is_some() => stored.as_ref().map(kept).cloned().unwrap_or_default(),
         None => Vec::new(),
     };
+    // An article that becomes a service is not shipped any more.
+    let shipped = (command.kind != Kind::Service).then_some(());
     let facts = Facts {
         kind: command.kind,
         sales_price_breaks: breaks(command.sales_price_breaks, &command.sales_price, |f| {
@@ -398,6 +453,18 @@ async fn set(
         vat_percent: command
             .vat_percent
             .unwrap_or_else(|| stored.as_ref().and_then(|stored| stored.vat_percent)),
+        tariff_number: command.tariff_number.unwrap_or_else(|| {
+            let stored = shipped.and(stored.as_ref());
+            stored.and_then(|stored| stored.tariff_number.clone())
+        }),
+        origin_country: command.origin_country.unwrap_or_else(|| {
+            let stored = shipped.and(stored.as_ref());
+            stored.and_then(|stored| stored.origin_country.clone())
+        }),
+        net_weight_kg: command.net_weight_kg.unwrap_or_else(|| {
+            let stored = shipped.and(stored.as_ref());
+            stored.and_then(|stored| stored.net_weight_kg)
+        }),
     };
     if let Err(detail) = facts.validate() {
         let without = Facts {

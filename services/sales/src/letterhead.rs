@@ -34,16 +34,37 @@ pub(crate) async fn current(
     current_from(MASTER_DATA, headers, scope, store).await
 }
 
+/// What Sales asks the profile about the company itself.
+#[derive(Deserialize)]
+struct Company {
+    #[serde(default)]
+    prices_include_vat: bool,
+    address: CompanyAddress,
+}
+
+#[derive(Deserialize)]
+struct CompanyAddress {
+    country: String,
+}
+
 /// Whether the company's sales prices include VAT now; net without a profile.
 pub(crate) async fn prices_include_vat(
     headers: &HeaderMap,
     scope: Scope,
 ) -> Result<bool, StatusCode> {
-    #[derive(Deserialize)]
-    struct Prices {
-        #[serde(default)]
-        prices_include_vat: bool,
-    }
+    let company = company(headers, scope).await?;
+    Ok(company.is_some_and(|company| company.prices_include_vat))
+}
+
+/// The country the company sells from, as its profile has it.
+pub(crate) async fn country(
+    headers: &HeaderMap,
+    scope: Scope,
+) -> Result<Option<String>, StatusCode> {
+    Ok((company(headers, scope).await?).map(|company| company.address.country))
+}
+
+async fn company(headers: &HeaderMap, scope: Scope) -> Result<Option<Company>, StatusCode> {
     let (address, host) = MASTER_DATA;
     let bearer = headers
         .get(header::AUTHORIZATION)
@@ -69,10 +90,10 @@ pub(crate) async fn prices_include_vat(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     match reply.response.status {
         200 => reply
-            .decode_no_store_json::<Prices>(MAX_PROFILE_BYTES)
-            .map(|profile| profile.prices_include_vat)
+            .decode_no_store_json(MAX_PROFILE_BYTES)
+            .map(Some)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
-        404 => Ok(false),
+        404 => Ok(None),
         status => Err(denied(status)),
     }
 }

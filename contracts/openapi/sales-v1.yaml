@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.28.0
+  version: 4.29.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -1385,6 +1385,29 @@ paths:
         '403': { description: Missing exact permission in this scope }
         '404': { description: No matching order in this organization }
         '503': { description: Storage unavailable }
+  /v1/sales/customers/{id}/delivery-abroad:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - { in: path, name: id, required: true, schema: { $ref: '#/components/schemas/DirectoryUuid' } }
+    get:
+      operationId: getDeliveryAbroad
+      description: >-
+        Requires sales.quotation.read or sales.order.read. Whether this customer is supplied abroad
+        and how goods and services will be billed, so it is known while a quotation or an order is
+        written. Compares the customer's delivery address with the company profile (Germany without
+        one), both read with the caller's token. A read; nothing is written.
+      responses:
+        '200':
+          description: Where the customer is supplied
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveryAbroad' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such customer in this organization }
+        '422': { description: Not a customer Sales can sell to }
+        '503': { description: Master Data unavailable }
   /v1/sales/orders/{id}/pdf:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1733,6 +1756,10 @@ paths:
           name: tag
           schema: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
         - in: query
+          name: to_bill
+          description: '`true` lists the orders with something delivered or a service done that no invoice bills yet, also partly delivered ones. Counts as the one filter; `false` is no filter.'
+          schema: { type: boolean }
+        - in: query
           name: after
           description: The previous page's next_after. Omit for order_number lookups.
           schema: { $ref: '#/components/schemas/CombinedDirectoryCursor' }
@@ -1850,6 +1877,10 @@ paths:
         overdue_orders (sales.order.read) takes no arguments and lists up to 50 confirmed orders
         whose delivery date has passed with goods not fully shipped, most overdue first, with the
         full count.
+        orders_to_bill (sales.order.read) takes no arguments and lists up to 50 orders with something
+        delivered or a service done that no invoice bills yet, longest waiting first, with the full
+        count; amount is what the lines come to as the order prices them (with VAT where its prices
+        include it) and more_to_deliver says whether the order is only partly delivered.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -2065,8 +2096,9 @@ components:
         partner_account: {type: string, pattern: '^[0-9]{1,9}$', description: Customer (or supplier) account on every row.}
         accounts:
           type: object
-          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}.'
+          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export.'
           maxProperties: 10
+          propertyNames: {pattern: '^([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
           additionalProperties: {type: string, pattern: '^[0-9]{1,9}$'}
         tax_keys:
           type: object
@@ -2180,6 +2212,24 @@ components:
         recorded_by_name: { $ref: '#/components/schemas/ActorName' }
         recorded_at: { type: string, format: date-time }
         remaining: { $ref: '#/components/schemas/Money' }
+    TaxCase:
+      description: >-
+        Why a line is taxed as it is. domestic: with its VAT rate. The others are billed at 0 % and
+        the invoice names the reason: eu_delivery (goods to a business in another EU country),
+        reverse_charge (a service to one; the customer owes the VAT), export (goods to a country
+        outside the EU). Absent means domestic.
+      type: string
+      enum: [domestic, eu_delivery, reverse_charge, export]
+    DeliveryAbroad:
+      type: object
+      required: [abroad, within_eu, vat_id_missing, goods, services]
+      properties:
+        abroad: { type: boolean, description: The customer's goods go to another country than the company's. }
+        country: { type: string, pattern: '^[A-Z]{2}$', description: The country of the delivery address; absent without an address. }
+        within_eu: { type: boolean }
+        vat_id_missing: { type: boolean, description: 'Within the EU, but Master Data has no VAT ID of the customer: an invoice then carries VAT.' }
+        goods: { $ref: '#/components/schemas/TaxCase' }
+        services: { $ref: '#/components/schemas/TaxCase' }
     IssueInvoice:
       type: object
       additionalProperties: false
@@ -2213,6 +2263,7 @@ components:
             properties:
               line_id: { $ref: '#/components/schemas/DirectoryUuid' }
               percent: { $ref: '#/components/schemas/Percent' }
+              tax_case: { $ref: '#/components/schemas/TaxCase', description: 'Anything but domestic needs percent 0, else 422.' }
     Invoice:
       type: object
       required: [id, invoice_number, order_id, order_number, issued_at, issued_by, letterhead_revision, customer, payment_days, due_date, final_invoice, delivery_notes, lines, taxes, net, vat, total]
@@ -2263,6 +2314,7 @@ components:
               net: { $ref: '#/components/schemas/Money' }
               gross: { $ref: '#/components/schemas/Money', description: The line amount with VAT; only when prices_include_vat. }
               vat_percent: { $ref: '#/components/schemas/Percent' }
+              tax_case: { $ref: '#/components/schemas/TaxCase' }
               performed_at: { type: string, format: date-time, description: When the service was marked done; absent for goods. }
               text: { $ref: '#/components/schemas/FormattedText' }
         taxes:
@@ -2274,6 +2326,7 @@ components:
             required: [percent, taxable, amount]
             properties:
               percent: { $ref: '#/components/schemas/Percent' }
+              tax_case: { $ref: '#/components/schemas/TaxCase', description: What is billed without VAT stands per reason. }
               taxable: { $ref: '#/components/schemas/Money' }
               amount: { $ref: '#/components/schemas/Money' }
         net: { $ref: '#/components/schemas/Money' }
@@ -2282,7 +2335,7 @@ components:
     InvoicePreview:
       description: What issuing the same command now would invoice.
       type: object
-      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total, e_invoice_missing]
+      required: [prices_include_vat, payment_days, due_date, final_invoice, lines, taxes, net, vat, total, e_invoice_missing, hints]
       properties:
         prices_include_vat: { type: boolean }
         payment_days: { $ref: '#/components/schemas/Invoice/properties/payment_days' }
@@ -2296,7 +2349,17 @@ components:
         e_invoice_missing:
           description: What the electronic invoice (EN 16931) needs and the company profile or the customer lacks now. Empty when it can be created.
           type: array
-          items: { type: string, enum: [company_vat_id, company_address, customer_address] }
+          items: { type: string, enum: [company_vat_id, company_address, customer_address, customer_vat_id] }
+        hints:
+          description: Lines with an unusual VAT, for a person to look at before the invoice is final. Nothing is refused.
+          type: array
+          items:
+            type: object
+            required: [line_id]
+            properties:
+              line_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              usual_vat_percent: { $ref: '#/components/schemas/Percent', description: 'The rate of the article (19 when it names none), where the line has another one.' }
+              suggested_tax_case: { $ref: '#/components/schemas/TaxCase', description: 'What fits the customer''s country and VAT ID, where the line has another case.' }
     QuotationNumber:
       type: string
       pattern: '^SQ-(?!00000000(?![\s\S]))(?:[0-9]{8}|[1-9][0-9]{8,18})(?![\s\S])'

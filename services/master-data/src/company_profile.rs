@@ -207,7 +207,7 @@ fn upper_alphanumeric(value: &str) -> bool {
 }
 
 /// `DE123456789`: a country prefix and 2-13 letters or digits.
-fn valid_vat_id(value: &str) -> bool {
+pub(crate) fn valid_vat_id(value: &str) -> bool {
     (4..=15).contains(&value.len())
         && value.bytes().take(2).all(|b| b.is_ascii_uppercase())
         && upper_alphanumeric(value)
