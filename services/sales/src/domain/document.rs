@@ -1371,6 +1371,31 @@ mod tests {
             "no serial numbers without serial-numbered lines"
         );
         assert_eq!(render_delivery_note(&note, None), bytes);
+
+        // The customer's order number and the building site print on what goes out from then on.
+        let amend = serde_json::from_value(json!({
+            "command_id": Uuid::from_u128(9), "expected_revision": 2,
+            "customer_reference": "4500012345",
+            "delivery_address": {"name": "Halle 3", "street": "Hafen 7", "postal_code": "20457",
+                                 "city": "Hamburg", "country": "DE"}
+        }))
+        .unwrap();
+        let sent = order.amended(&amend, |_| false, "2026-12-15T10:00:00Z".into());
+        let sent = sent.ok().unwrap();
+        let note = delivery_note("SO-00000007", &sent, &shipments, 0).unwrap();
+        let text = String::from_utf8_lossy(&render_delivery_note(&note, None)).into_owned();
+        for expected in ["(4500012345)", "(Halle 3)", "(Hafen 7)"] {
+            assert!(text.contains(expected), "{expected}");
+        }
+        let heading = Heading::order_confirmation("SO-00000007", &sent);
+        let bytes = render(&heading, sent.offer(), None);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        for expected in [
+            "(4500012345)",
+            "(Deliver to: Halle 3, Hafen 7, 20457 Hamburg, DE)",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
         let last = delivery_note("SO-00000007", &order, &shipments, 1).unwrap();
         assert!(last.complete);
         let text = String::from_utf8_lossy(&render_delivery_note(&last, None)).into_owned();
