@@ -113,10 +113,15 @@ struct OrderCommand {
     command_id: Uuid,
     kind: CommandKind,
     actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    actor_name: Option<String>,
     /// The command body as received, for exact replays.
     request: String,
     revision: u32,
     recorded_at: String,
+    /// The delivery date before and after, when the command moved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_date: Option<(String, String)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1359,9 +1364,15 @@ impl Store {
             command_id: command.command_id(),
             kind: command.kind(),
             actor: scope.actor.to_string(),
+            actor_name: actor_name.map(str::to_owned),
             request: request.to_owned(),
             revision: after.revision(),
             recorded_at: after_timestamp(now)?,
+            delivery_date: before
+                .delivery_date()
+                .zip(after.delivery_date())
+                .filter(|(old, new)| old != new)
+                .map(|(old, new)| (old.to_owned(), new.to_owned())),
         };
         let mut push = doc! { "commands": bson::to_document(&record).map_err(Error::custom)? };
         if before.status() == Status::Confirmed {

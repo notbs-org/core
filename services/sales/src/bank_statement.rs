@@ -53,6 +53,11 @@ async fn read(
         .await
         .map_err(storage)?
         .date();
+    let orders = app
+        .orders
+        .orders_for_statement(caller, &incoming)
+        .await
+        .map_err(storage)?;
     let known: Vec<Known> = app
         .orders
         .invoices_for_statement(caller, today, &incoming)
@@ -69,6 +74,6 @@ async fn read(
         })
         .collect();
     Ok(Json(Statement {
-        items: matched(incoming, &known, today),
+        items: matched(incoming, &known, &orders, today),
     }))
 }

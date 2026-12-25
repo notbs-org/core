@@ -5,7 +5,7 @@ use super::{
 pub(super) mod outbox;
 use crate::domain::{
     Customer, Status,
-    bank_match::DAYS_APART,
+    bank_match::{DAYS_APART, NamedOrder},
     bank_statement::Incoming,
     invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
     parse_date,
@@ -21,7 +21,7 @@ use mongodb::{
 use nabs_identity::Scope;
 use nabs_values::{Currency, Decimal, Money};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use time::{Date, Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -1106,12 +1106,14 @@ impl Store {
         let near = Duration::days(DAYS_APART);
         let from = first.saturating_sub(near).to_string();
         let until = last.saturating_add(near).to_string();
-        let limit = numbers.len() + commands.len();
+        let orders: Vec<&String> = incoming.iter().flat_map(|entry| &entry.orders).collect();
+        let limit = numbers.len() + commands.len() + STATEMENT_INVOICES;
         let mut about = scoped(scope);
         about.insert(
             "$or",
             vec![
                 doc! {"invoice.invoice_number":{"$in":numbers}},
+                doc! {"invoice.order_number":{"$in":orders}},
                 doc! {"payments.entry.payment.command_id":{"$in":commands}},
             ],
         );
@@ -1131,6 +1133,34 @@ impl Store {
                 .await?,
         );
         Ok(found)
+    }
+
+    /// The sales orders the entries of a bank statement name.
+    pub(crate) async fn orders_for_statement(
+        &self,
+        scope: Scope,
+        incoming: &[Incoming],
+    ) -> Result<Vec<NamedOrder>, Error> {
+        let numbers: BTreeSet<&String> = incoming.iter().flat_map(|entry| &entry.orders).collect();
+        if numbers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut filter = scoped(scope);
+        filter.insert(
+            "confirmation.order_number",
+            doc! {"$in": numbers.into_iter().collect::<Vec<_>>()},
+        );
+        let saved: Vec<SavedOrder> = self.orders.find(filter).await?.try_collect().await?;
+        Ok(saved
+            .iter()
+            .filter_map(|order| {
+                Some(NamedOrder {
+                    order_id: order.draft.id,
+                    order_number: order.confirmation.as_ref()?.order_number.clone(),
+                    customer: order.current().offer().customer().name().to_owned(),
+                })
+            })
+            .collect())
     }
 
     async fn saved_invoices(

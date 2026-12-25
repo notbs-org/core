@@ -44,9 +44,19 @@ pub(crate) enum State {
     Unnamed,
 }
 
+/// A sales order the text of an entry names.
+#[derive(Clone, Serialize)]
+pub(crate) struct NamedOrder {
+    pub order_id: Uuid,
+    pub order_number: String,
+    pub customer: String,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Proposal {
     pub invoice: Item,
+    /// The text names the order the invoice bills.
+    pub order_matches: bool,
     pub amount_matches: bool,
     pub customer_matches: bool,
 }
@@ -61,6 +71,9 @@ pub(crate) struct Entry {
     pub doubt: Option<Doubt>,
     /// The invoices the state is about: where the payment is recorded, else those its text names.
     pub invoices: Vec<Item>,
+    /// The sales orders its text names, when it names no invoice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<NamedOrder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
 }
@@ -74,7 +87,12 @@ struct ByHand<'a> {
 
 /// Matches the entries in the order of the file with the invoices they name, the payments
 /// recorded lately and the invoices with a balance.
-pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known], today: Date) -> Vec<Entry> {
+pub(crate) fn matched(
+    incoming: Vec<Incoming>,
+    known: &[Known],
+    orders: &[NamedOrder],
+    today: Date,
+) -> Vec<Entry> {
     let listed: HashSet<Uuid> = incoming.iter().map(|e| e.payment.command_id).collect();
     let mut by_number = HashMap::new();
     let mut recorded_on = HashMap::new();
@@ -136,8 +154,15 @@ pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known], today: Date) -> 
             if state == State::Clear && doubt.is_some() {
                 state = State::Check;
             }
+            let orders: Vec<NamedOrder> = orders
+                .iter()
+                .filter(|order| {
+                    state == State::Unnamed && entry.orders.contains(&order.order_number)
+                })
+                .cloned()
+                .collect();
             let proposal = (state == State::Unnamed)
-                .then(|| proposal(&entry, &open, &by_hand))
+                .then(|| proposal(&entry, &orders, &open, &by_hand))
                 .flatten();
             Entry {
                 payment: entry.payment,
@@ -145,6 +170,7 @@ pub(crate) fn matched(incoming: Vec<Incoming>, known: &[Known], today: Date) -> 
                 state,
                 doubt,
                 invoices: invoices.into_iter().cloned().collect(),
+                orders,
                 proposal,
             }
         })
@@ -218,10 +244,18 @@ fn state<'a>(
     (state, named)
 }
 
-/// The one invoice that fits best; none when several fit equally well.
-fn proposal(entry: &Incoming, open: &[&Item], by_hand: &[ByHand<'_>]) -> Option<Proposal> {
+/// The one invoice that fits best; none when several fit equally well. An entry that names an
+/// order belongs to that order, never to somebody else's invoice over the same amount.
+fn proposal(
+    entry: &Incoming,
+    orders: &[NamedOrder],
+    open: &[&Item],
+    by_hand: &[ByHand<'_>],
+) -> Option<Proposal> {
+    let order_matches = !orders.is_empty();
     let mut fitting: Vec<_> = open
         .iter()
+        .filter(|item| !order_matches || orders.iter().any(|order| order.order_id == item.order_id))
         .filter(|item| covers(item, &entry.payment))
         // An equal payment typed in on this invoice may be this very one.
         .filter(|item| {
@@ -236,7 +270,7 @@ fn proposal(entry: &Incoming, open: &[&Item], by_hand: &[ByHand<'_>]) -> Option<
                 item,
             )
         })
-        .filter(|(amount, customer, _)| *amount || *customer)
+        .filter(|(amount, customer, _)| *amount || *customer || order_matches)
         .collect();
     fitting.sort_by_key(|(amount, customer, _)| std::cmp::Reverse((*amount, *customer)));
     let (amount_matches, customer_matches, item) = *fitting.first()?;
@@ -248,6 +282,7 @@ fn proposal(entry: &Incoming, open: &[&Item], by_hand: &[ByHand<'_>]) -> Option<
     }
     Some(Proposal {
         invoice: (**item).clone(),
+        order_matches,
         amount_matches,
         customer_matches,
     })
@@ -314,6 +349,7 @@ mod tests {
             payer: Some(payer.to_owned()),
             numbers: numbers.iter().map(|n| format!("INV-{n:08}")).collect(),
             readings: [(); 2].map(|()| numbers.iter().map(|n| format!("INV-{n:08}")).collect()),
+            orders: std::collections::BTreeSet::new(),
             doubt: None,
         }
     }
@@ -338,8 +374,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_entry_that_names_an_order_belongs_to_that_order() {
+        let order = NamedOrder {
+            order_id: Uuid::from_u128(21),
+            order_number: "SO-00000021".into(),
+            customer: "Mill".into(),
+        };
+        let named = order.order_number.clone();
+        let entries = || {
+            let mut entry = paid_in(1, "100.00", "MILL", &[]);
+            entry.orders.insert(named.clone());
+            vec![entry]
+        };
+        // Somebody else owes the same amount: a prepayment is not theirs.
+        let others = invoice(1, "Baker", "100.00", &[]);
+        let known = [others];
+        let found = matched(entries(), &known, std::slice::from_ref(&order), today());
+        assert!(found[0].proposal.is_none());
+        assert_eq!(found[0].orders[0].customer, "Mill");
+        let mut own = invoice(2, "Mill", "300.00", &[]);
+        own.item.order_id = order.order_id;
+        let [others] = known;
+        let found = matched(entries(), &[others, own], &[order], today());
+        let proposal = found[0].proposal.as_ref().unwrap();
+        assert_eq!(proposal.invoice.invoice_number, "INV-00000002");
+        assert!(proposal.order_matches && !proposal.amount_matches);
+    }
+
     fn states(incoming: Vec<Incoming>, known: &[Known]) -> Vec<(State, Vec<String>)> {
-        matched(incoming, known, today())
+        matched(incoming, known, &[], today())
             .into_iter()
             .map(|entry| {
                 let numbers = entry.invoices.into_iter().map(|item| item.invoice_number);
@@ -391,7 +455,7 @@ mod tests {
             invoice(2, "Pelmenta GmbH", "80.00", &[]),
         ];
         let of = |entry: Incoming| {
-            let entry = matched(vec![entry], &known, today()).remove(0);
+            let entry = matched(vec![entry], &known, &[], today()).remove(0);
             (entry.state, entry.doubt)
         };
         let clear = (State::Clear, None);
@@ -419,7 +483,7 @@ mod tests {
         assert_eq!(of(twice), doubted(Doubt::Repeated));
         // Each fits alone, not both.
         let both = [1, 2].map(|id| paid_in(id, "300.00", "Quirquarn", &[1]));
-        let doubts: Vec<_> = matched(both.into(), &known, today())
+        let doubts: Vec<_> = matched(both.into(), &known, &[], today())
             .into_iter()
             .map(|entry| entry.doubt)
             .collect();
@@ -454,7 +518,7 @@ mod tests {
         // Of somebody else with another text it stays open, but is no proposal either.
         let mut other = paid_in(1, "50.00", "Somebody", &[]);
         other.payment.reference = "Other".to_owned();
-        let [entry] = &matched(vec![other], &known, today())[..] else {
+        let [entry] = &matched(vec![other], &known, &[], today())[..] else {
             panic!("one entry");
         };
         assert_eq!(entry.state, State::Unnamed);
@@ -464,7 +528,7 @@ mod tests {
     #[test]
     fn proposes_only_the_one_invoice_that_fits_best() {
         let proposed = |incoming: Incoming, known: &[Known]| {
-            matched(vec![incoming], known, today())
+            matched(vec![incoming], known, &[], today())
                 .remove(0)
                 .proposal
                 .map(|p| {
@@ -508,6 +572,6 @@ mod tests {
             entry("70.00", "Somebody"),
             paid_in(2, "70.00", "Beispiel AG", &[4]),
         ];
-        assert!(matched(both, &known, today())[0].proposal.is_none());
+        assert!(matched(both, &known, &[], today())[0].proposal.is_none());
     }
 }

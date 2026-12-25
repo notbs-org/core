@@ -567,8 +567,11 @@ async fn batch(
     download("text/csv; charset=windows-1252", &name, csv)
 }
 
-/// A ZIP with the booking batch and, per invoice, `documents/<number>.pdf` and, when the
-/// invoice has its seller's letterhead, `documents/<number>.xml` (EN 16931).
+/// Names the documents of the archive without an electronic invoice, one number per line.
+const WITHOUT_E_INVOICE: &str = "Ohne_E-Rechnung.txt";
+
+/// A ZIP with the booking batch and, per invoice, `documents/<number>.pdf` and, when there is
+/// one, `documents/<number>.xml` (EN 16931).
 async fn archive(
     State(app): State<Sales>,
     headers: HeaderMap,
@@ -579,6 +582,7 @@ async fn archive(
     let listed = listed(&run, &invoices)?;
     let (name, csv) = render(&run, &listed)?;
     let mut files = vec![(name, csv)];
+    let mut without = String::new();
     for (invoice, cancellation) in listed {
         let (number, pdf, xml) = match cancellation {
             Some(own) => (
@@ -595,8 +599,13 @@ async fn archive(
         for (paper, extension) in [(pdf, "pdf"), (xml, "xml")] {
             if let Some(bytes) = app.orders.paper(caller, paper).await.map_err(storage)? {
                 files.push((document_path(number, extension), bytes));
+            } else if extension == "xml" {
+                without.push_str(&format!("{number}\r\n"));
             }
         }
+    }
+    if !without.is_empty() {
+        files.push((WITHOUT_E_INVOICE.to_owned(), without.into_bytes()));
     }
     let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
         let mut archive = Archive::default();

@@ -2303,14 +2303,26 @@ components:
                 type: array
                 description: The invoices the state is about; empty when the text names none.
                 items: { $ref: '#/components/schemas/InvoiceItem' }
+              orders:
+                type: array
+                description: The sales orders the text names when it names no invoice, for example a prepayment. Absent when it names none.
+                items:
+                  type: object
+                  required: [order_id, order_number, customer]
+                  properties:
+                    order_id: { $ref: '#/components/schemas/DirectoryUuid' }
+                    order_number: { $ref: '#/components/schemas/OrderNumber' }
+                    customer: { type: string }
               proposal:
                 type: object
                 description: >-
                   Only when the text names no invoice: the one open invoice that fits best. A person
-                  decides whether it is the right one. Missing when none or several fit equally well.
-                required: [invoice, amount_matches, customer_matches]
+                  decides whether it is the right one. Missing when none or several fit equally well. When
+                  the text names an order, only invoices of that order are proposed.
+                required: [invoice, order_matches, amount_matches, customer_matches]
                 properties:
                   invoice: { $ref: '#/components/schemas/InvoiceItem' }
+                  order_matches: { type: boolean, description: The text names the order this invoice bills. }
                   amount_matches: { type: boolean, description: Exactly this amount is open on the invoice. }
                   customer_matches: { type: boolean, description: The payer's name fits the customer. }
     Payment:

@@ -1721,7 +1721,12 @@ components:
         client_number: { type: string, pattern: '^[0-9]{1,5}$' }
         account_length: { type: integer, minimum: 4, maximum: 8, default: 4 }
         partner_account: { type: string, pattern: '^[0-9]{1,9}$' }
-        accounts: { type: object, maxProperties: 10, additionalProperties: { type: string, pattern: '^[0-9]{1,9}$' } }
+        accounts:
+          type: object
+          description: 'Expense account per VAT rate, e.g. {"19": "3400"}; invoices without VAT go by the reason the supplier states: eu_delivery (category K), reverse_charge (AE), export (G).'
+          maxProperties: 10
+          propertyNames: { pattern: '^([0-9.]{1,6}|eu_delivery|reverse_charge|export)$' }
+          additionalProperties: { type: string, pattern: '^[0-9]{1,9}$' }
         tax_keys: { type: object, maxProperties: 10, additionalProperties: { type: string, pattern: '^[0-9]{1,4}$' } }
     SupplierExported:
       type: object

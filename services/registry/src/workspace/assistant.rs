@@ -1461,7 +1461,8 @@ impl<P: ModelProvider> Assistant<P> {
                     let result = tables
                         .into_iter()
                         .rev()
-                        .find(|(step, _)| evidence.contains(step))
+                        // What was read stays visible also when the words around it are not proven.
+                        .find(|(step, _)| !verified || evidence.contains(step))
                         .map(|(_, table)| table);
                     let sources = focus(
                         cite(steps.iter().filter(|step| evidence.contains(&step.step))),
