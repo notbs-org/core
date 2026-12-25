@@ -35,7 +35,7 @@ use nabs_owner_http::problem::Problem;
 use nabs_values::{Currency, Money};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use time::Date;
+use time::{Date, UtcOffset};
 use uuid::Uuid;
 
 pub(crate) const EXPORT: &str = "sales.invoice.export";
@@ -328,7 +328,8 @@ async fn start(
         id: input.command_id,
         from: from_text,
         to: to_text,
-        created_at: crate::store::after_timestamp(now).map_err(storage)?,
+        created_at: crate::store::after_timestamp(now.to_offset(UtcOffset::UTC))
+            .map_err(storage)?,
         created_by: caller.actor,
         created_by_name: actor_name,
         settings: input.settings,
