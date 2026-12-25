@@ -658,7 +658,25 @@ const RECEIPT: &[Shape] = &[
     ("buche wareneingang für bestellung ", "", Language::German),
     ("wareneingang für bestellung ", " buchen", Language::German),
     ("wareneingang für bestellung ", "", Language::German),
+    ("book the goods receipt for ", "", Language::English),
+    ("book goods receipt for ", "", Language::English),
+    ("goods receipt for ", "", Language::English),
     ("goods receipt ", "", Language::English),
+    (
+        "buche den wareneingang zu bestellung ",
+        "",
+        Language::German,
+    ),
+    ("buche den wareneingang für ", "", Language::German),
+    ("buche den wareneingang zu ", "", Language::German),
+    ("buche wareneingang für ", "", Language::German),
+    ("buche wareneingang zu ", "", Language::German),
+    ("wareneingang zu bestellung ", " buchen", Language::German),
+    ("wareneingang zu bestellung ", "", Language::German),
+    ("wareneingang für ", " buchen", Language::German),
+    ("wareneingang für ", "", Language::German),
+    ("wareneingang zu ", " buchen", Language::German),
+    ("wareneingang zu ", "", Language::German),
     ("wareneingang ", " buchen", Language::German),
     ("wareneingang ", "", Language::German),
 ];
@@ -2843,6 +2861,22 @@ mod tests {
             (
                 "Wareneingang für Bestellung 7 buchen",
                 Command::Receipt("PO-00000007".into()),
+            ),
+            (
+                "Wareneingang für PO-23",
+                Command::Receipt("PO-00000023".into()),
+            ),
+            (
+                "Buche den Wareneingang zu PO-00000023",
+                Command::Receipt("PO-00000023".into()),
+            ),
+            (
+                "Buche Wareneingang für PO-23",
+                Command::Receipt("PO-00000023".into()),
+            ),
+            (
+                "Goods receipt for PO-23",
+                Command::Receipt("PO-00000023".into()),
             ),
             ("Ship order #42", Command::Shipment("SO-00000042".into())),
             (

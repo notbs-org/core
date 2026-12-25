@@ -200,26 +200,22 @@ impl Table {
     /// names (see [`present`]). Rows keep every cell, so the IDs still link the records.
     pub fn present(&mut self, german: bool) {
         present(&mut self.columns, german);
-        if german && self.kind == "service_case" {
-            for row in &mut self.rows {
-                let state = match row.get("state").and_then(Value::as_str) {
-                    Some("open") => "offen",
-                    Some("in work") => "in Arbeit",
-                    Some("done") => "erledigt",
-                    _ => continue,
-                };
-                row.insert("state".into(), state.into());
-            }
+        // The Workspace names the states of these two itself.
+        if matches!(self.kind.as_str(), "open_item" | "invoice_export") {
+            return;
         }
         for row in &mut self.rows {
-            let basis = match row.get("age_basis").and_then(Value::as_str) {
-                Some("at_least") if german => "mindestens",
-                Some("receipts") if german => "aus Wareneingängen",
-                Some("at_least") => "at least",
-                Some("receipts") => "from receipts",
-                _ => continue,
-            };
-            row.insert("age_basis".into(), basis.into());
+            for key in WORDED {
+                let Some(word) = row.get(*key).and_then(Value::as_str) else {
+                    continue;
+                };
+                let said = match worded(word) {
+                    Some((_, said)) if german => said,
+                    Some((said, _)) => said,
+                    None => continue,
+                };
+                row.insert((*key).into(), said.into());
+            }
         }
     }
 
@@ -233,6 +229,76 @@ impl Table {
         }
         texts
     }
+}
+
+/// The columns whose cells are words of a fixed list, not names or texts of the company.
+const WORDED: &[&str] = &[
+    "age_basis",
+    "date_basis",
+    "finding",
+    "kind",
+    "relation",
+    "severity",
+    "shipping",
+    "state",
+    "status",
+];
+
+/// A word the tools use in a cell, for a person: in English and German.
+fn worded(word: &str) -> Option<(&'static str, &'static str)> {
+    Some(match word {
+        "open" => ("open", "offen"),
+        "in work" => ("in work", "in Arbeit"),
+        "done" => ("done", "erledigt"),
+        "draft" => ("draft", "Entwurf"),
+        "issued" => ("issued", "ausgestellt"),
+        "confirmed" => ("confirmed", "bestätigt"),
+        "expected" => ("expected", "erwartet"),
+        "cancelled" => ("cancelled", "storniert"),
+        "partly_paid" => ("partly paid", "teilweise bezahlt"),
+        "paid" => ("paid", "bezahlt"),
+        "overdue" => ("overdue", "überfällig"),
+        "matched" => ("matches the order", "passt zur Bestellung"),
+        "exception" => ("differs from the order", "weicht ab"),
+        "disputed" => ("disputed", "beanstandet"),
+        "not_shipped" => ("not shipped", "nicht geliefert"),
+        "partly_shipped" => ("partly shipped", "teilweise geliefert"),
+        "shipped" => ("shipped", "geliefert"),
+        "at_least" => ("at least", "mindestens"),
+        "receipts" => ("from receipts", "aus Wareneingängen"),
+        "goods" => ("goods", "Ware"),
+        "machine" => ("machine", "Maschine"),
+        "spare_part" => ("spare part", "Ersatzteil"),
+        "bought_in_part" => ("bought-in part", "Kaufteil"),
+        "service" => ("service", "Dienstleistung"),
+        "active" => ("active", "aktiv"),
+        "disabled" => ("disabled", "gesperrt"),
+        "direct" => ("direct", "direkt"),
+        "indirect" => ("indirect", "indirekt"),
+        "error" => ("error", "Fehler"),
+        "warning" => ("warning", "Warnung"),
+        "info" => ("note", "Hinweis"),
+        "no_price" => ("no purchase price", "kein Einkaufspreis"),
+        "no_supplier" => ("no preferred supplier", "kein Hauptlieferant"),
+        "quantity_deviation" => ("unusual quantity", "Menge ungewöhnlich"),
+        "replaced_part" => ("replaced part", "Teil ist ersetzt"),
+        "missing_part" => ("part may be missing", "Teil fehlt vielleicht"),
+        "extra_part" => ("part may be too much", "Teil vielleicht zu viel"),
+        "No capacity set" => ("No capacity set", "keine Kapazität hinterlegt"),
+        "draft, not issued, not valid" => (
+            "draft, not issued, not valid",
+            "Entwurf, nicht ausgestellt, nicht gültig",
+        ),
+        "issued, valid now" => ("issued, valid now", "ausgestellt, jetzt gültig"),
+        "accepted by the customer" => ("accepted by the customer", "vom Kunden angenommen"),
+        "declined by the customer" => ("declined by the customer", "vom Kunden abgelehnt"),
+        "expired, no longer valid" => ("expired, no longer valid", "abgelaufen, nicht mehr gültig"),
+        "replaced by a later version, not valid" => (
+            "replaced by a later version, not valid",
+            "durch eine neuere Version ersetzt, nicht gültig",
+        ),
+        _ => return None,
+    })
 }
 
 /// Columns for a person: labels in German when `german`, and no `{record}_id` column when the
@@ -264,6 +330,9 @@ pub fn present(columns: &mut Vec<Column>, german: bool) {
 /// The German label of an English column label the tools use.
 pub fn german(label: &str) -> Option<&'static str> {
     Some(match label {
+        "At delivery" => "Bei Auslieferung",
+        "Details" => "Angaben",
+        "Quantity × price difference" => "Menge × Preisdifferenz",
         "Issued in 12 months" => "Abgang in 12 Monaten",
         "Severity" => "Dringlichkeit",
         "Finding" => "Befund",
@@ -726,6 +795,28 @@ mod tests {
             text["columns"][0],
             json!({"key": "sku", "label": "SKU", "type": "text"})
         );
+    }
+
+    #[test]
+    fn a_presented_table_says_its_states_in_words() {
+        let mut spec = spec();
+        spec.columns = vec![
+            Column::new("name", "Name", ColumnType::Text),
+            Column::new("status", "Status", ColumnType::Text),
+        ];
+        let rows = vec![
+            json!({"name": "open", "status": "partly_paid"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        ];
+        let mut table = Table::new(&spec, Map::new(), rows, 1);
+        let mut english = table.clone();
+        table.present(true);
+        assert_eq!(table.rows[0]["status"], "teilweise bezahlt");
+        assert_eq!(table.rows[0]["name"], "open");
+        english.present(false);
+        assert_eq!(english.rows[0]["status"], "partly paid");
     }
 
     #[test]

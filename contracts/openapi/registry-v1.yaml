@@ -1097,7 +1097,7 @@ paths:
     post:
       operationId: correctWorkingTime
       description: >-
-        Change one's own entry; only the fields given change. 0 minutes remove it. For the work running now, minutes say how long it has been going on so far.
+        Change one's own entry; only the fields given change. 0 minutes remove it. For the work running now, minutes say how long it has been going on so far. With `expected_revision`, 409 when it was corrected since. 422 when the day would have more than 24 hours.
       requestBody:
         required: true
         content:
@@ -3434,7 +3434,7 @@ components:
     WorkingTimeRunning:
       type: object
       additionalProperties: false
-      required: [id, subject, day, started_at, minutes, note]
+      required: [id, subject, day, started_at, minutes, note, revision]
       properties:
         id:
           type: string
@@ -3453,10 +3453,14 @@ components:
           description: How long it has been going on.
         note:
           type: [string, 'null']
+        revision:
+          type: integer
+          minimum: 0
+          description: Counts the corrections; send it back as expected_revision.
     WorkingTimeEntry:
       type: object
       additionalProperties: false
-      required: [id, subject, day, minutes, started_at, ended_at, note]
+      required: [id, subject, day, minutes, started_at, ended_at, note, revision]
       properties:
         id:
           type: string
@@ -3479,6 +3483,10 @@ components:
           format: date-time
         note:
           type: [string, 'null']
+        revision:
+          type: integer
+          minimum: 0
+          description: Counts the corrections; send it back as expected_revision.
         person:
           type: object
           description: Only when others' entries were asked for.
@@ -3605,6 +3613,10 @@ components:
           type: string
           maxLength: 200
           description: Empty removes it.
+        expected_revision:
+          type: integer
+          minimum: 0
+          description: The entry as the person saw it. 409 when it was corrected since.
     WorkingTimeOnRecord:
       type: object
       additionalProperties: false
