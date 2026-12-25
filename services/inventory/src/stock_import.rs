@@ -1,12 +1,14 @@
 //! Opening stock and stock counts from one spreadsheet.
 //!
 //! Uploading a file (`POST /v1/inventory/stock-imports`, CSV or XLSX with the columns `sku`,
-//! `quantity`, optionally `product_revision` and `reason`) only checks it: every row is
+//! `quantity`, optionally `product_revision`, `location` and `reason`) only checks it: every row is
 //! previewed as a stock correction (see `stock_correction`) and kept with its result, and no
 //! stock changes. A first stock is only accepted for an article Master Data knows. Applying the import books every row that differs as one correction, guarded
 //! by the stock the check saw: a row whose stock moved since the check is reported and not
 //! booked. Bad rows do not block good ones. Each row carries its correction ID from the check,
 //! so applying again, or after an interruption, books nothing twice.
+//! A named location is the shelf the article lies on: one the warehouse does not have yet is
+//! created, and what a booked row leaves on no shelf goes there.
 use crate::{
     order_receipt::http::valid_revision,
     preview::{Warehouse, Warehouses},
@@ -14,6 +16,7 @@ use crate::{
     shipment::articles::{self, Known},
     stock_correction::{self, Command, MAX_COUNTED, Outcome, Rejected, Request},
     values::count_or_zero,
+    warehouse::shelf::{self, Place, Planned},
 };
 use axum::{
     Extension, Json, Router,
@@ -34,6 +37,11 @@ use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 const CORRECT: &str = "inventory.stock-correction.write";
+/// Whoever may not put goods away or add shelves has the locations of a file ignored.
+const SHELVE: [&str; 2] = [
+    "inventory.warehouse-stock.place",
+    "inventory.warehouse.write",
+];
 const PATH: &str = "/v1/inventory/stock-imports";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 /// As many as an article import takes: both may come from one file.
@@ -43,7 +51,7 @@ const MAX_REASON_CHARS: usize = 200;
 const MAX_ERROR_ROWS: usize = 100;
 /// Checking or booking every row of a large file takes longer than one command.
 const DB_TIME: Duration = Duration::from_secs(50);
-const COLUMNS: [&str; 4] = ["sku", "product_revision", "quantity", "reason"];
+const COLUMNS: [&str; 5] = ["sku", "product_revision", "quantity", "location", "reason"];
 
 pub(crate) fn routes(router: Router<Inventory>, warehouses: Warehouses) -> Router<Inventory> {
     let imports = Router::new()
@@ -92,6 +100,9 @@ struct Report {
     withdrawals: Vec<Withdrawal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// The shelf the pieces go to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<Place>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_id")]
     correction_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +145,7 @@ impl Report {
             counted: None,
             withdrawals: Vec::new(),
             reason: None,
+            location: None,
             correction_id: None,
             errors,
         }
@@ -313,9 +325,21 @@ fn column(heading: &str) -> Option<&'static str> {
         "counted" | "menge" | "bestand" | "anzahl" | "stock" => "quantity",
         "revision" | "materialrevision" => "product_revision",
         "grund" => "reason",
+        "lagerplatz" | "platz" | "regal" | "shelf" | "bin" => "location",
+        _ if vague(&heading).is_some() => return vague(&heading),
         other => other,
     };
     COLUMNS.into_iter().find(|known| *known == name)
+}
+
+/// What a heading means only while no other one says it better: "Nummer" beside
+/// "Artikelnummer" is some other number, "Lagerort" beside "Lagerplatz" the warehouse.
+fn vague(heading: &str) -> Option<&'static str> {
+    match heading.trim().to_lowercase().trim_end_matches('.') {
+        "nummer" | "number" => Some("sku"),
+        "lagerort" => Some("location"),
+        _ => None,
+    }
 }
 
 fn names_columns(header: &[String]) -> bool {
@@ -335,12 +359,20 @@ struct Counted {
 }
 
 /// The rows of a file, or why it cannot be imported at all.
-fn rows_of(table: table::Table) -> Result<Counted, &'static str> {
+fn rows_of(table: table::Table, shelves: bool) -> Result<Counted, &'static str> {
     let mut known: BTreeMap<usize, &'static str> = BTreeMap::new();
     let mut ignored = Vec::new();
     for (index, heading) in table.header.iter().enumerate() {
+        let better = |name| {
+            let mut others = table.header.iter().filter(|other| vague(other).is_none());
+            vague(heading).is_some() && others.any(|other| column(other) == Some(name))
+        };
         match column(heading) {
-            Some(column) if !known.values().any(|seen| *seen == column) => {
+            Some(column)
+                if !known.values().any(|seen| *seen == column)
+                    && !better(column)
+                    && (shelves || column != "location") =>
+            {
                 known.insert(index, column);
             }
             _ if !heading.is_empty() => ignored.push(heading.clone()),
@@ -519,6 +551,7 @@ async fn check_rows(
             counted: Some(outcome.counted),
             withdrawals: withdrawals(&outcome),
             reason: Some(reason),
+            location: None,
             correction_id: matches!(status, Status::New | Status::Changed).then(Uuid::new_v4),
             errors: Vec::new(),
         });
@@ -539,6 +572,59 @@ fn refuse_unknown(reports: &mut [Report], known: &BTreeMap<String, Known>) {
     }
 }
 
+/// Gives every row to be booked the shelf its file names; a name no shelf can have is an error.
+async fn place_rows(
+    db: &Database,
+    scope: nabs_identity::Scope,
+    warehouse: Warehouse,
+    rows: &[Row],
+    reports: &mut [Report],
+) -> mongodb::error::Result<()> {
+    let named: Vec<(&mut Report, &str)> = reports
+        .iter_mut()
+        .zip(rows)
+        .filter(|(report, _)| report.correction_id.is_some() && report.counted != Some(0))
+        .filter_map(|(report, row)| Some((report, row.cells.get("location")?.as_str())))
+        .collect();
+    let names = named.iter().map(|(_, name)| *name);
+    let planned = shelf::plan(db, scope, warehouse.id, names).await?;
+    for ((report, name), planned) in named.into_iter().zip(planned) {
+        match planned {
+            Planned::Nowhere => {}
+            Planned::Place(place) => report.location = Some(place),
+            Planned::Impossible => {
+                let error = format!("{name} cannot be a storage location");
+                *report = Report::error(report.row, &report.key, vec![error]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Puts what a booked row left on no shelf onto the row's shelf.
+async fn shelve(
+    db: &Database,
+    scope: nabs_identity::Scope,
+    warehouse: Warehouse,
+    report: &Report,
+    correction_id: Uuid,
+    to: Uuid,
+) -> mongodb::error::Result<()> {
+    let pool = warehouse.stock_key(&report.key, report.product_revision.as_deref());
+    let (_, pieces) = shelf::of_pool(db, &pool).await?;
+    if pieces == 0 {
+        return Ok(());
+    }
+    let command = shelf::Move {
+        command_id: Uuid::new_v5(&correction_id, b"shelf"),
+        pool,
+        from: None,
+        to: Some(to),
+        pieces,
+    };
+    shelf::relocate(db, scope, command).await.map(drop)
+}
+
 fn opens(report: &Report) -> bool {
     report.status == Status::New && report.product_revision.is_none()
 }
@@ -547,9 +633,11 @@ fn opens(report: &Report) -> bool {
 async fn book_rows(
     db: &Database,
     warehouse: Warehouse,
-    actor: Uuid,
+    scope: nabs_identity::Scope,
     checked: &[Report],
 ) -> mongodb::error::Result<Vec<Report>> {
+    let places = checked.iter().filter_map(|report| report.location.as_ref());
+    let shelves = shelf::ensure(db, scope, warehouse.id, places).await?;
     let mut rows = Vec::with_capacity(checked.len());
     for report in checked {
         let (Some(correction_id), Some(expected), Some(counted), Some(reason)) = (
@@ -563,7 +651,7 @@ async fn book_rows(
         };
         let command = Command {
             warehouse,
-            actor,
+            actor: scope.actor,
             correction_id,
             request: Request {
                 sku: report.key.clone(),
@@ -579,6 +667,12 @@ async fn book_rows(
             Ok((correction, _)) => {
                 row.status = Status::Booked;
                 row.withdrawals = withdrawals(&correction.outcome);
+                let shelf = row.location.as_ref().and_then(|at| shelves.get(&at.code));
+                match shelf {
+                    Some(to) => shelve(db, scope, warehouse, report, correction_id, *to).await?,
+                    // Closed or taken since the check: the pieces are there, on no shelf.
+                    None => row.location = None,
+                }
             }
             Err(error) => match error.get_custom::<Rejected>() {
                 Some(Rejected::NoDifference) => row.status = Status::Unchanged,
@@ -640,11 +734,14 @@ async fn check(
             return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, detail));
         }
     };
+    let shelves = SHELVE
+        .iter()
+        .all(|grant| authorize(&state.auth, &headers, grant).is_ok());
     let Counted {
         ignored_columns,
         uncounted_rows,
         rows,
-    } = match rows_of(table) {
+    } = match rows_of(table, shelves) {
         Ok(counted) => counted,
         Err(detail) => return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, detail)),
     };
@@ -653,6 +750,7 @@ async fn check(
     let new = check.iter().filter(|report| opens(report));
     let known = articles::known(&headers, scope, new.map(|row| row.key.clone()).collect()).await?;
     refuse_unknown(&mut check, &known);
+    bounded(place_rows(&state.db, scope, warehouse, &rows, &mut check)).await?;
     let import = Import {
         key: ImportKey {
             tenant_id: scope.tenant,
@@ -731,7 +829,7 @@ async fn apply(
     let warehouse = bounded(warehouses.ensure(&state.db, scope.tenant, scope.organization)).await?;
     // Every booked row has its own correction ID, so a concurrent or repeated apply books
     // nothing twice and reaches the same result.
-    let rows = bounded(book_rows(&state.db, warehouse, scope.actor, &import.check)).await?;
+    let rows = bounded(book_rows(&state.db, warehouse, scope, &import.check)).await?;
     let applied = Applied {
         applied_at: DateTime::now(),
         applied_by: scope.actor,
@@ -753,15 +851,15 @@ mod tests {
     use super::*;
 
     fn parse(csv: &str) -> Result<(Vec<String>, Vec<Row>), &'static str> {
-        rows_of(table::read(table::CSV, csv.as_bytes()).unwrap())
+        rows_of(table::read(table::CSV, csv.as_bytes()).unwrap(), true)
             .map(|counted| (counted.ignored_columns, counted.rows))
     }
 
     #[test]
     fn reads_the_template_columns_and_lists_the_others() {
         let (ignored, rows) =
-            parse("SKU;Counted;Revision;Shelf\nNM-1000;3;A;R1\nNM-2000;0;;\n").unwrap();
-        assert_eq!(ignored, ["Shelf"]);
+            parse("SKU;Counted;Revision;Colour\nNM-1000;3;A;R1\nNM-2000;0;;\n").unwrap();
+        assert_eq!(ignored, ["Colour"]);
         assert_eq!(rows.len(), 2);
         assert_eq!(
             request(&rows[0]).unwrap(),
@@ -786,9 +884,29 @@ mod tests {
     }
 
     #[test]
+    fn a_vague_heading_gives_way_to_an_exact_one() {
+        let (_, rows) = parse("Nummer;Menge;Lagerort\nNM-1;3;R1\n").unwrap();
+        assert_eq!(rows[0].cells["sku"], "NM-1");
+        assert_eq!(rows[0].cells["location"], "R1");
+        let (ignored, rows) =
+            parse("Nummer;Artikelnummer;Menge;Lagerort;Lagerplatz\n7;NM-1;3;Halle;R1\n").unwrap();
+        assert_eq!(ignored, ["Nummer", "Lagerort"]);
+        assert_eq!(rows[0].cells["sku"], "NM-1");
+        assert_eq!(rows[0].cells["location"], "R1");
+    }
+
+    #[test]
+    fn locations_are_ignored_for_people_who_may_not_put_goods_away() {
+        let table = table::read(table::CSV, b"sku;quantity;shelf\nNM-1;3;R1\n").unwrap();
+        let counted = rows_of(table, false).unwrap();
+        assert_eq!(counted.ignored_columns, ["shelf"]);
+        assert!(!counted.rows[0].cells.contains_key("location"));
+    }
+
+    #[test]
     fn an_article_list_counts_only_the_rows_with_a_quantity() {
         let csv = "sku;name;quantity\nNM-1;Bolt;3\nNM-2;Repair;\nNM-3;Nut;0\n";
-        let counted = rows_of(table::read(table::CSV, csv.as_bytes()).unwrap()).unwrap();
+        let counted = rows_of(table::read(table::CSV, csv.as_bytes()).unwrap(), true).unwrap();
         assert_eq!(counted.uncounted_rows, 1);
         assert_eq!(
             counted.rows.iter().map(|row| row.row).collect::<Vec<_>>(),

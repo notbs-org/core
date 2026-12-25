@@ -1,7 +1,7 @@
 //! Shelves: the locations of a warehouse layout, as people receive onto them, move goods between
 //! them and hand over from them. What lies where is the located stock of the warehouse
 //! (see `stock`); a shelf change happens in the transaction that changes the stock.
-use super::{Layout, Reject, stock, store};
+use super::{Layout, Location, MAX_LOCATIONS, Reject, stock, store, valid_code, valid_name};
 use crate::stock_admission;
 use futures_util::FutureExt;
 use mongodb::{
@@ -10,7 +10,8 @@ use mongodb::{
     error::{Error, Result},
 };
 use nabs_identity::Scope;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Why a shelf change was refused, in words the person can act on.
@@ -65,6 +66,115 @@ impl ShelfRefused {
     }
 }
 
+/// A shelf as a list of stock names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Place {
+    pub code: String,
+    pub name: String,
+    /// The warehouse does not have it yet.
+    pub new: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Planned {
+    Place(Place),
+    /// The warehouse itself: no shelf.
+    Nowhere,
+    /// Closed, holding other shelves, no usable name, or one shelf too many.
+    Impossible,
+}
+
+/// "Regal 3 / links" as a code: REGAL-3-LINKS.
+fn code_of(name: &str) -> String {
+    let plain = name
+        .to_uppercase()
+        .replace('Ä', "AE")
+        .replace('Ö', "OE")
+        .replace('Ü', "UE");
+    let words: Vec<&str> = plain
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join("-")
+}
+
+fn plan_in(layout: &Layout, names: &[&str]) -> Vec<Planned> {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let mut new: BTreeMap<String, String> = BTreeMap::new();
+    let mut place = |written: &str| {
+        let name = written.trim();
+        let code = code_of(name);
+        let site = &layout.warehouse;
+        let at = &layout.locations;
+        let found = at
+            .iter()
+            .find(|location| location.code == code)
+            .or_else(|| at.iter().find(|location| same(&location.name, name)));
+        if let Some(found) = found {
+            return if is_shelf(layout, found) {
+                Planned::Place(Place {
+                    code: found.code.clone(),
+                    name: found.name.clone(),
+                    new: false,
+                })
+            } else {
+                Planned::Impossible
+            };
+        }
+        if same(&site.name, name) || site.code == code {
+            return Planned::Nowhere;
+        }
+        let room = new.contains_key(&code) || at.len() + new.len() < MAX_LOCATIONS;
+        if !(room && valid_code(&code) && valid_name(name)) {
+            return Planned::Impossible;
+        }
+        let name = new.entry(code.clone()).or_insert_with(|| name.to_owned());
+        Planned::Place(Place {
+            code,
+            name: name.clone(),
+            new: true,
+        })
+    };
+    names.iter().map(|name| place(name)).collect()
+}
+
+/// The shelf each name means: an open one of the warehouse by code or name, or a new one.
+pub(crate) async fn plan(
+    db: &Database,
+    scope: Scope,
+    warehouse: Uuid,
+    names: impl Iterator<Item = &str>,
+) -> Result<Vec<Planned>> {
+    let names: Vec<&str> = names.collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let layout = store::load(db, &store::key(scope, warehouse)).await?;
+    Ok(plan_in(&layout, &names))
+}
+
+/// The open shelves of these places by code, after creating the missing ones.
+pub(crate) async fn ensure(
+    db: &Database,
+    scope: Scope,
+    warehouse: Uuid,
+    places: impl Iterator<Item = &Place>,
+) -> Result<BTreeMap<String, Uuid>> {
+    let wanted: BTreeMap<String, String> = places
+        .map(|place| (place.code.clone(), place.name.clone()))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let layout = store::add_locations(db, store::key(scope, warehouse), wanted.clone()).await?;
+    Ok(layout
+        .locations
+        .iter()
+        .filter(|location| wanted.contains_key(&location.code) && is_shelf(&layout, location))
+        .map(|location| (location.code.clone(), location.id))
+        .collect())
+}
+
 /// The pieces of one pool on one shelf.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct OnShelf {
@@ -99,7 +209,7 @@ async fn named(
 }
 
 /// A shelf is an active location nothing else lies in: the root and other groups are not.
-fn is_shelf(layout: &Layout, location: &super::Location) -> bool {
+fn is_shelf(layout: &Layout, location: &Location) -> bool {
     location.active
         && !layout
             .locations
@@ -376,5 +486,58 @@ mod tests {
         }
         .detail();
         assert_eq!(detail, "Only 2 pieces lie on shelf A-1");
+    }
+
+    #[test]
+    fn a_written_place_is_a_known_shelf_or_a_new_one() {
+        let mut layout = Layout::first(Uuid::from_u128(1), Uuid::from_u128(2));
+        let location = |code: &str, name: &str, active| Location {
+            id: Uuid::new_v4(),
+            code: code.into(),
+            name: name.into(),
+            parent_id: None,
+            active,
+            capacity: None,
+        };
+        layout
+            .locations
+            .push(location("A-01", "Regal A links", true));
+        layout.locations.push(location("OLD", "Altes Regal", false));
+        let names = [
+            "a-01",
+            "regal a LINKS",
+            "Regal Süd 3",
+            "REGAL SÜD 3",
+            "Lager",
+            "old",
+            "???",
+        ];
+        let planned = plan_in(&layout, &names);
+        let place = |code: &str, name: &str, new| {
+            Planned::Place(Place {
+                code: code.into(),
+                name: name.into(),
+                new,
+            })
+        };
+        assert_eq!(
+            planned,
+            [
+                place("A-01", "Regal A links", false),
+                place("A-01", "Regal A links", false),
+                place("REGAL-SUED-3", "Regal Süd 3", true),
+                place("REGAL-SUED-3", "Regal Süd 3", true),
+                Planned::Nowhere,
+                Planned::Impossible,
+                Planned::Impossible,
+            ]
+        );
+        let many: Vec<String> = (0..MAX_LOCATIONS).map(|n| format!("R{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let refused = plan_in(&layout, &many)
+            .iter()
+            .filter(|planned| **planned == Planned::Impossible)
+            .count();
+        assert_eq!(refused, layout.locations.len());
     }
 }

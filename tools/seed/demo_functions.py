@@ -8,6 +8,7 @@ bookstore.py for the shop. Everything is invented and the same on every run; dat
 """
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from uuid import NAMESPACE_URL, uuid5
 
 # Calculations: status → subject and packages (title, material in EUR, hours of the first and the
 # second service).
@@ -123,6 +124,9 @@ TEXTS = {
 # Hours on orders of the machine builder: order, days ago, minutes.
 WORKED = (("partly-shipped", 6, 210), ("partly-shipped", 5, 465), ("received", 5, 45), ("partly-shipped", 4, 180),
           ("received", 3, 390), ("waiting", 2, 90), ("received", 1, 315), ("at-risk", 1, 75))
+# A person's own days: the orders and minutes of each working day, today's first.
+OWN_DAYS = ((("partly-shipped", 90),), (("received", 240), ("at-risk", 210)), (("partly-shipped", 450),),
+            (("waiting", 120), ("partly-shipped", 330)), (("received", 435),), (("at-risk", 180), ("waiting", 285)))
 # Material markup and reserve in percent, so every calculation has its own margin.
 MARKUPS = {"offered": ("18", "5"), "accepted": ("30", "5"), "declined": ("8", "0"), "expired": ("12", "3"),
            "in_work": ("25", "10")}
@@ -137,6 +141,28 @@ def each(value):
 
 def eur(amount, unit="EA"):
     return {"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": unit}}
+
+
+def own_week(registry, profile, person, today):
+    """Working time of the last days that one person records for themselves. `registry` acts as that
+    person; false where the company records none or the person may not."""
+    status, used = registry.call("GET", "/v1/registry/functions", expect=(200, 403, 404))
+    if status != 200 or not used["working_time"]:
+        return False
+    days = [day for day in (today - timedelta(days=ago) for ago in range(8)) if day.weekday() < 5]
+    # At a weekend there is no work today.
+    planned = OWN_DAYS if today.weekday() < 5 else OWN_DAYS[1:]
+    seed = f"https://notbs.org/seed/{profile}/history"
+    for day, rows in zip(days, planned):
+        for order, minutes in rows:
+            status, _ = registry.call("POST", "/v1/workspace/working-time", {
+                "id": str(uuid5(NAMESPACE_URL, f"{seed}/own-time/{person}/{day}/{order}")),
+                "day": day.isoformat(), "minutes": minutes,
+                "subject": {"kind": "sales_order", "id": str(uuid5(NAMESPACE_URL, f"{seed}/order/{order}"))}},
+                expect=(200, 201, 403))
+            if status == 403:
+                return False
+    return True
 
 
 class Functions:

@@ -7,7 +7,8 @@ The same profile always produces the same data, and reruns only add what is miss
     NABS_SEED_TOKEN=... python3 tools/seed/seed_master_data.py \\
         --tenant <uuid> --organization <uuid> --profile machine-builder
 
-The bearer token comes from --token-env (default NABS_SEED_TOKEN) or --token-file and needs
+Inventory books as another person with NABS_SEED_WAREHOUSE_TOKEN; what that person may not do, the
+token below does. The bearer token comes from --token-env (default NABS_SEED_TOKEN) or --token-file and needs
 master-data.{unit,partner,article}.register, master-data.{partner,article}.read,
 master-data.partner.roles.assign, master-data.article-commercial.write and
 master-data.company-profile.{read,write} in that scope.
@@ -325,13 +326,16 @@ class SeedError(Exception):
 
 
 class Client:
-    def __init__(self, base_url, tenant, organization, token):
-        self.base = base_url.rstrip("/")
+    def __init__(self, base_url, tenant, organization, token, person=None):
+        """With `person`, the token of who does the work; `token` stands in where they may not."""
+        self.base, self.person = base_url.rstrip("/"), person
         self.headers = {"Accept": "application/json", "Authorization": f"Bearer {token}",
                         "X-Nabs-Tenant": tenant, "X-Nabs-Organization": organization}
 
     def call(self, method, path, body=None, expect=(200,), content_type=None, headers=None):
         headers = {**self.headers, **(headers or {})}
+        if self.person:
+            headers["Authorization"] = f"Bearer {self.person}"
         data = None
         if content_type is not None:
             headers["Content-Type"] = content_type
@@ -353,6 +357,9 @@ class Client:
                 continue
             if status == 503 and attempt < 4:
                 time.sleep(0.5 * 2 ** attempt)
+                continue
+            if status == 403 and self.person:
+                headers["Authorization"] = self.headers["Authorization"]
                 continue
             payload = json.loads(raw) if raw else None
             if status not in expect:
@@ -583,7 +590,9 @@ def main(argv=None):
     try:
         if not args.dry_run:
             token = read_token(args)
-            clients = {name: Client(url, args.tenant, args.organization, token) for name, url in (
+            warehouse = os.environ.get("NABS_SEED_WAREHOUSE_TOKEN")
+            clients = {name: Client(url, args.tenant, args.organization, token,
+                                    warehouse if name == "inventory" else None) for name, url in (
                 ("master", args.base_url), ("inventory", args.inventory_url), ("sales", args.sales_url),
                 ("procurement", args.procurement_url), ("documents", args.documents_url),
                 ("manufacturing", args.manufacturing_url), ("registry", args.registry_url)) if url}

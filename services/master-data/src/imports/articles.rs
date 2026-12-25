@@ -175,7 +175,8 @@ fn kind(text: &str) -> Option<Kind> {
     }
 }
 
-/// The code of a unit given by its code or, for a standard unit, by its name ("Stück", "Piece").
+/// The code of a unit given by its code or, for a standard unit, by its name ("Stück", "Piece");
+/// pieces also by what other programs write.
 fn unit(text: &str, registered: &[String]) -> Option<String> {
     let text = text.to_lowercase();
     STANDARD_UNITS
@@ -191,6 +192,11 @@ fn unit(text: &str, registered: &[String]) -> Option<String> {
                 .iter()
                 .find(|code| code.eq_ignore_ascii_case(&text))
                 .cloned()
+        })
+        .or_else(|| {
+            ["stk", "stck", "st", "pcs", "pc", "pce"]
+                .contains(&text.trim_end_matches('.'))
+                .then(|| "EA".to_owned())
         })
 }
 
@@ -825,6 +831,8 @@ mod tests {
             ("m", "M"),
             ("Stück", "EA"),
             ("piece", "EA"),
+            ("Stk.", "EA"),
+            ("pcs", "EA"),
             ("bag-9", "BAG-9"),
         ] {
             let Cell::Set(price) = read(unit).unwrap().commercial.sales_price else {
@@ -834,7 +842,7 @@ mod tests {
         }
         // Two prices share the unit: it is wrong once, and the prices are not.
         assert_eq!(
-            read("STK").unwrap_err(),
+            read("Handvoll").unwrap_err(),
             ["price_per and unit: a positive number per known unit such as EA"]
         );
     }

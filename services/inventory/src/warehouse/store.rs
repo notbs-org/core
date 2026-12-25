@@ -8,7 +8,11 @@ use mongodb::{
     options::{Hint, IndexOptions},
 };
 use nabs_identity::Scope;
-use std::{collections::HashMap, io, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    time::Duration,
+};
 use uuid::Uuid;
 
 const CODE_INDEX: &str = "warehouse_code_scope_v1";
@@ -536,6 +540,49 @@ pub(super) enum Edit {
         active: bool,
         capacity: Option<Option<super::usage::Capacity>>,
     },
+}
+
+/// Adds the locations (name by code) the warehouse does not have, as one change of its layout.
+pub(super) async fn add_locations(
+    db: &Database,
+    key: Document,
+    wanted: BTreeMap<String, String>,
+) -> Result<Layout> {
+    stock_admission::transaction(db, (db, key, wanted), |session, (db, key, wanted)| {
+        async move {
+            let mut layout = load_for_update(db, key, session).await?;
+            let missing: Vec<_> = wanted
+                .iter()
+                .filter(|(code, _)| !layout.locations.iter().any(|at| at.code == **code))
+                .collect();
+            if missing.is_empty() {
+                return Ok(layout);
+            }
+            for (code, name) in missing {
+                let added = layout.put_location(Location {
+                    id: Uuid::new_v4(),
+                    code: code.clone(),
+                    name: name.clone(),
+                    parent_id: None,
+                    active: true,
+                    capacity: None,
+                });
+                // Full or closed since the check: the caller finds the shelf missing.
+                if added.is_err() {
+                    break;
+                }
+            }
+            let revision = layout.warehouse.revision;
+            layout.advance(revision).map_err(Error::custom)?;
+            layouts(db)
+                .replace_one(doc! {"_id": key}, record(key, &layout)?)
+                .session(session)
+                .await?;
+            Ok(layout)
+        }
+        .boxed()
+    })
+    .await
 }
 
 pub(super) async fn edit(
