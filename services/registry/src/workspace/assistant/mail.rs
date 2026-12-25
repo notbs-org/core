@@ -132,6 +132,32 @@ fn purchase_template(language: &str, number: &str, name: &str) -> (String, Strin
     }
 }
 
+/// The mail about an order that should have arrived: when does it?
+fn chase_template(language: &str, number: &str, due: Option<&str>) -> (String, String) {
+    if language == "de" {
+        let due = due.map_or_else(String::new, |due| {
+            format!(
+                " war für den {} vorgesehen und",
+                super::process::de_date(due)
+            )
+        });
+        (
+            format!("Liefertermin zu unserer Bestellung {number}"),
+            format!(
+                "Guten Tag,\n\nunsere Bestellung {number}{due} ist noch nicht vollständig bei uns eingegangen. Bitte teilen Sie uns mit, wann wir mit der Lieferung rechnen können.\n\nMit freundlichen Grüßen\n"
+            ),
+        )
+    } else {
+        let due = due.map_or_else(String::new, |due| format!(" was due on {due} and"));
+        (
+            format!("Delivery date for our purchase order {number}"),
+            format!(
+                "Hello,\n\nour purchase order {number}{due} has not fully arrived yet. Please let us know when we can expect the delivery.\n\nKind regards\n"
+            ),
+        )
+    }
+}
+
 /// The partner's name, code, contact mail address and language; `None` once the reason was said.
 async fn recipient(
     run: &mut Run<'_>,
@@ -237,7 +263,12 @@ pub(super) async fn prepare_purchase_order(
     let Some((name, code, to, language)) = recipient(run, supplier_id, supplier).await? else {
         return Ok(());
     };
-    let (subject, body) = purchase_template(&language, number, &name);
+    let (subject, body) = if purchase["overdue"] == true {
+        let due = text(&purchase["due_date"]);
+        chase_template(&language, number, due)
+    } else {
+        purchase_template(&language, number, &name)
+    };
     run.say(
         format!(
             "Send purchase order {number} to {name} ({code}) at {to}: subject \"{subject}\", with the purchase order PDF attached. The mail goes out from the company mailbox and is stored with the purchase order."
@@ -461,5 +492,17 @@ mod tests {
             purchase_template("en", "PO-00000007", "Acme").0,
             "Purchase order PO-00000007"
         );
+    }
+
+    #[test]
+    fn an_overdue_order_asks_when_it_arrives() {
+        let (subject, text) = chase_template("de", "PO-00000026", Some("2026-12-19"));
+        assert_eq!(subject, "Liefertermin zu unserer Bestellung PO-00000026");
+        assert!(text.contains(
+            "unsere Bestellung PO-00000026 war für den 19.12.2026 vorgesehen und ist noch nicht \
+             vollständig bei uns eingegangen."
+        ));
+        let (_, text) = chase_template("en", "PO-00000026", None);
+        assert!(text.contains("our purchase order PO-00000026 has not fully arrived yet"));
     }
 }

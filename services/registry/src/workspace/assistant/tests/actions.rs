@@ -952,7 +952,7 @@ async fn stock_is_reordered_and_bought_only_after_confirmation() {
         "Below minimum stock: NM-2000 (Spare): minimum 20, 6 free, 1 on order, 1 in drafts, 3 needed by \
          waiting orders, reorder 15; NM-3000 (Seal kit): minimum 10, 0 free, 0 on order, 0 in \
          drafts, 0 needed by waiting orders, reorder 10. Proposed purchase order from Synthetic Supply \
-         (SUP-WORKS): 15 pcs NM-2000, total EUR 75.00, expected 2026-12-25. Not proposed, buy by \
+         (SUP-WORKS): 15 pcs NM-2000 Spare, total EUR 75.00, expected 2026-12-25. Not proposed, buy by \
          hand or complete the article: NM-3000 (no preferred supplier). Say \"Order what needs \
          reordering\" to draft these purchase orders. Asking ordered nothing."
     );

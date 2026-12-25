@@ -1259,6 +1259,33 @@ async fn the_model_reads_the_conversation_and_may_ask_back() {
 }
 
 #[tokio::test]
+async fn a_follow_up_answered_without_reading_is_told_what_it_goes_on_from() {
+    let model = scripted(vec![
+        tool("article_search", &json!({"query": "motor"})),
+        done("Article NM2-AUT-00002 is Motor 24V.", &[1]),
+        done("Because a part is missing.", &[]),
+        tool("article_search", &json!({"query": "motor"})),
+        done("NM2-AUT-00002 is Motor 24V.", &[1]),
+        unsupported(None),
+        tool("article_search", &json!({"query": "motor"})),
+        done("Ask about NM2-AUT-00002.", &[1]),
+    ])
+    .await;
+    let owner = default_owner().await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let session = Uuid::from_u128(6).to_string();
+    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
+    gateway.send(TENANT, &say(QUESTION)).await;
+    let first = model.count();
+    let (_, body) = gateway.send(TENANT, &say("Why the first one?")).await;
+    assert_eq!(body["answer"], "NM2-AUT-00002 is Motor 24V.", "{body}");
+    let hint = &model.requests()[first + 1].body;
+    assert!(hint.contains("Nothing was read yet"), "{hint}");
+    let (_, body) = gateway.send(TENANT, &say("What can I do about it?")).await;
+    assert_eq!(body["answer"], "Ask about NM2-AUT-00002.", "{body}");
+}
+
+#[tokio::test]
 async fn the_per_minute_model_call_limit_is_enforced() {
     let ((_, body), model, _) = run(
         Setup::new().limits(json!({"model_calls_per_minute": 1})),

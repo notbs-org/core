@@ -533,10 +533,14 @@ impl Store {
         Ok(found.first().map(|saved| saved.invoice.total.currency()))
     }
 
-    /// Net revenue of this month: what was invoiced less what was cancelled in it.
-    pub(crate) async fn monthly_revenue(&self, scope: Scope, today: Date) -> Result<Money, Error> {
-        let first = today.replace_day(1).map_err(Error::custom)?;
-        let revenue = self.revenue(scope, first, today).await?;
+    /// Net revenue from `from` to `until`: what was invoiced less what was cancelled in it.
+    pub(crate) async fn net_revenue(
+        &self,
+        scope: Scope,
+        from: Date,
+        until: Date,
+    ) -> Result<Money, Error> {
+        let revenue = self.revenue(scope, from, until).await?;
         let cents = revenue.iter().map(|customer| customer.cents).sum();
         Money::from_minor(cents, Currency::EUR).map_err(Error::custom)
     }
