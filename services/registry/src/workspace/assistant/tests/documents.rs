@@ -106,8 +106,9 @@ async fn a_figure_missing_from_the_passages_is_withheld() {
 #[tokio::test]
 async fn the_tool_needs_the_document_grants_and_a_configured_documents_owner() {
     let documents = owner(vec![("/v1/documents/search", 200, passages())]).await;
+    let search = || tool("search_documents", &json!({"query": "torque"}));
     // Configured, but the caller may not read document content.
-    let model = scripted(vec![tool("search_documents", &json!({"query": "torque"}))]).await;
+    let model = scripted(vec![search(), search()]).await;
     let gateway = Gateway::start_with_config(
         &["documents.document.read", "master-data.article.read"],
         config(&documents, &model, true),
@@ -118,7 +119,7 @@ async fn the_tool_needs_the_document_grants_and_a_configured_documents_owner() {
     assert_eq!(reason(&body), "model_invalid");
     assert!(!system_prompt(&model).contains("search_documents"));
     // Granted, but no Documents owner is configured.
-    let model = scripted(vec![tool("search_documents", &json!({"query": "torque"}))]).await;
+    let model = scripted(vec![search(), search()]).await;
     let mut permissions = READ.to_vec();
     permissions.push("master-data.article.read");
     let gateway =

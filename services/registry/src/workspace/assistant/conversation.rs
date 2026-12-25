@@ -9,9 +9,10 @@ use super::{
     tools::{self, Outcome, Tool},
 };
 use axum::http::StatusCode;
+use nabs_assistant_tools::{Column, ColumnType, Spec, Table};
 use nabs_identity::Scope;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -1277,6 +1278,128 @@ pub(super) async fn ready(run: &mut Run<'_>, number: &str) -> Result<(), StatusC
             format!("{}.", lines.1.join("; ")),
         );
     }
+    Ok(())
+}
+
+/// "Als Tabelle, Spalten bestellt, versandt, offen": the person wants rows, not sentences.
+pub(super) fn table_asked(lower: &str) -> bool {
+    words(lower).iter().any(|word| {
+        [
+            "tabelle",
+            "tabellarisch",
+            "spalte",
+            "spalten",
+            "table",
+            "column",
+            "columns",
+        ]
+        .contains(word)
+    })
+}
+
+/// What was ordered, is shipped, open and ready of each order, one row per article. When the
+/// question names articles in words ("nur Prüfzellen"), only their lines.
+pub(super) async fn ready_table(
+    run: &mut Run<'_>,
+    numbers: &[String],
+    question: &str,
+) -> Result<(), StatusCode> {
+    let mut rows: Vec<Map<String, Value>> = Vec::new();
+    let mut found: Vec<&String> = Vec::new();
+    for number in numbers.iter().take(MAX_OPEN_ORDERS) {
+        let Some(order) = order_entry(run, number).await? else {
+            continue;
+        };
+        found.push(number);
+        let mut shipments = Value::Null;
+        if run.owners.serves(Tool::OrderShipments.owner()) {
+            let (outcome, page) = run
+                .read(Tool::OrderShipments, json!({"order_id": order["id"]}))
+                .await?;
+            if outcome == Outcome::Forbidden {
+                run.refused(super::process::SHIPMENTS);
+            }
+            shipments = page;
+        }
+        let line_of = |lines: &Value, key: &str, id: &Value| {
+            let lines = lines.as_array()?;
+            lines.iter().find(|line| line[key] == *id).cloned()
+        };
+        // Services are not shipped and have no line here.
+        for line in order["fulfillment"]["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let id = &line["line_id"];
+            let article = line_of(&order["lines"], "id", id).unwrap_or_default();
+            let stock = line_of(&shipments["lines"], "line_id", id).unwrap_or_default();
+            rows.push(
+                [
+                    ("order_number", json!(number)),
+                    ("sku", article["sku"].clone()),
+                    ("name", article["name"].clone()),
+                    ("ordered", line["ordered"].clone()),
+                    ("shipped", line["shipped"].clone()),
+                    ("open", line["open"].clone()),
+                    ("ready", stock["ready"].clone()),
+                ]
+                .into_iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+            );
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let asked: Vec<String> = words(question)
+        .into_iter()
+        .filter(|word| word.chars().count() > 4 && word.chars().all(char::is_alphabetic))
+        .flat_map(super::records::forms)
+        .collect();
+    let named = |row: &Map<String, Value>| {
+        row.get("name").and_then(Value::as_str).is_some_and(|name| {
+            let name = name.to_lowercase();
+            asked.iter().any(|word| name.contains(word.as_str()))
+        })
+    };
+    if rows.iter().any(named) {
+        rows.retain(named);
+    }
+    run.say(
+        "The table shows what was ordered, is shipped, open and ready for pickup.".into(),
+        "Die Tabelle zeigt, was bestellt, versandt, offen und abholbereit ist.".into(),
+    );
+    for number in found {
+        if !rows.iter().any(|row| row["order_number"] == **number) {
+            run.say(
+                format!("{number} has no line for it."),
+                format!("{number} hat dazu keine Position."),
+            );
+        }
+    }
+    let spec = Spec {
+        name: Tool::OrderShipments.name().into(),
+        description: String::new(),
+        permission: "sales.order.read".into(),
+        kind: "order".into(),
+        parameters: Vec::new(),
+        columns: vec![
+            Column::new("order_number", "Order", ColumnType::Text),
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("name", "Name", ColumnType::Text),
+            Column::new("ordered", "Ordered", ColumnType::Quantity),
+            Column::new("shipped", "Shipped", ColumnType::Quantity),
+            Column::new("open", "Open", ColumnType::Quantity),
+            Column::new("ready", "Ready for pickup", ColumnType::Quantity),
+        ],
+    };
+    let mut arguments = Map::new();
+    arguments.insert("order_numbers".into(), json!(numbers));
+    let total = rows.len() as u64;
+    run.table = Some(Table::new(&spec, arguments, rows, total));
     Ok(())
 }
 

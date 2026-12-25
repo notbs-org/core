@@ -571,11 +571,13 @@ async fn the_model_phrases_free_questions_with_the_same_tools_and_cites_what_it_
     assert_eq!(paths(&owner), [DIRECTORY, AVAILABILITY]);
 
     // A model cannot invent the order a later tool reads.
-    let model = scripted(vec![tool(
-        "order_availability",
-        &json!({"order_id": "00000000-0000-4000-8000-0000000000c9"}),
-    )])
-    .await;
+    let invented = || {
+        tool(
+            "order_availability",
+            &json!({"order_id": "00000000-0000-4000-8000-0000000000c9"}),
+        )
+    };
+    let model = scripted(vec![invented(), invented()]).await;
     let gateway = Gateway::start_with_config(
         &PROCESS,
         config(&owner, Some(setup.model(model.addr))),
@@ -936,4 +938,167 @@ async fn a_pickup_is_announced_only_for_what_inventory_holds_ready() {
         body["answer"].as_str().unwrap().contains("abgeholt"),
         "{body}"
     );
+}
+
+/// The answer to `question` with a model that replies from `script`.
+async fn asked(
+    question: &str,
+    limits: Value,
+    script: Vec<super::support::Reply>,
+    owner: &Mock,
+) -> (Value, Mock) {
+    let model = scripted(script).await;
+    let setup = Setup::new().limits(limits);
+    let config = config(owner, Some(setup.model(model.addr)));
+    let gateway = Gateway::start_with_config(&PROCESS, config, None).await;
+    let (status, body) = gateway.ask(question).await;
+    assert_eq!(status, 200, "{body}");
+    (body, model)
+}
+
+const NOTE: &str = "Auf meinem Zettel steht „Zarwenko, SO-00000042, 2 Prüfzellen“. Was davon \
+                    kannst du bestätigen?";
+
+#[tokio::test]
+async fn a_model_that_gives_up_first_reads_the_record_the_question_names() {
+    let owner = owners().await;
+    let (body, model) = asked(
+        NOTE,
+        json!({}),
+        vec![
+            super::unsupported(None),
+            tool("sales_order_by_number", &json!({"order_number": "42"})),
+            done("SO-00000042 gibt es.", &[1]),
+        ],
+        &owner,
+    )
+    .await;
+    assert_eq!(body["answer"], "SO-00000042 gibt es.", "{body}");
+    let hint = &model.requests()[1].body;
+    assert!(hint.contains("The question names SO-00000042"), "{hint}");
+    // Asked once only; a second refusal stands.
+    let refusals = vec![super::unsupported(None), super::unsupported(None)];
+    let (body, model) = asked(NOTE, json!({}), refusals, &owner).await;
+    assert_eq!(reason(&body), "unsupported");
+    assert_eq!(model.count(), 2);
+}
+
+#[tokio::test]
+async fn a_business_number_in_place_of_an_id_is_corrected_once() {
+    let owner = owners().await;
+    let availability = |id: &str| tool("order_availability", &json!({"order_id": id}));
+    let (body, model) = asked(
+        NOTE,
+        json!({}),
+        vec![
+            availability("SO-00000042"),
+            tool("sales_order_by_number", &json!({"order_number": "42"})),
+            availability(ORDER_ID),
+            done("Es fehlen 4 EA NM-2000.", &[2]),
+        ],
+        &owner,
+    )
+    .await;
+    assert_eq!(body["grounding"], "verified", "{body}");
+    assert!(
+        model.requests()[1]
+            .body
+            .contains("An ID may only come from")
+    );
+    // Nothing was read with the invented ID.
+    assert_eq!(paths(&owner), [DIRECTORY, AVAILABILITY]);
+}
+
+#[tokio::test]
+async fn orders_already_read_are_told_when_the_model_does_not_finish() {
+    let owner = owners().await;
+    let read = || tool("sales_order_by_number", &json!({"order_number": "42"}));
+    let facts = "I could not finish answering the question. What is certain: SO-00000042: \
+                 partly shipped, 3 pcs NM-1000, 4 pcs NM-2000.";
+    let question = "Please tell me about order 42 as you see it, what do you think?";
+    let limits = json!({"max_model_calls": 2});
+    let (body, model) = asked(question, limits, vec![read(), read()], &owner).await;
+    assert_eq!(body["answer"], facts, "{body}");
+    assert_eq!(body["sources"][0]["label"], "SO-00000042");
+    // The last reply was asked for an answer, not for another read.
+    let requests = model.requests();
+    assert!(!requests[0].body.contains("No tool call is left"));
+    assert!(requests[1].body.contains("No tool call is left"));
+
+    let slow = done("Late.", &[1]).after(std::time::Duration::from_secs(5));
+    let limits = json!({"deadline_ms": 1500});
+    let (body, _) = asked(question, limits, vec![read(), slow], &owner).await;
+    assert_eq!(body["answer"], facts, "{body}");
+}
+
+#[tokio::test]
+async fn the_model_is_told_of_a_misread_number_and_of_a_settled_order() {
+    let mut page = purchase_orders();
+    page["items"][0]["state"] = json!("received");
+    let owner = owner(vec![("/v1/procurement/order-purchase-orders", 200, page)]).await;
+    let (body, model) = asked(
+        "Auf dem Papier hier steht angeblich P0-00000007. Bestellung oder Lesefehler?",
+        json!({}),
+        vec![
+            tool(
+                "purchase_order_by_number",
+                &json!({"purchase_order_number": "P0-00000007"}),
+            ),
+            done(
+                "P0-00000007 ist ein Lesefehler: gemeint ist PO-00000007.",
+                &[1],
+            ),
+        ],
+        &owner,
+    )
+    .await;
+    assert_eq!(body["grounding"], "verified", "{body}");
+    let seen = &model.requests()[1].body;
+    assert!(
+        seen.contains("P0-00000007 is PO-00000007 with a zero"),
+        "{seen}"
+    );
+    assert!(seen.contains("Settled: everything on this purchase order was received"));
+}
+
+#[tokio::test]
+async fn a_pickup_asked_as_a_table_answers_with_rows() {
+    let mut order = directory();
+    order["items"][0]["order"]["lines"][0]["name"] = json!("Prüfzelle PZB 1");
+    order["items"][0]["order"]["lines"][1]["name"] = json!("Greifer");
+    let owner = owner(vec![
+        ("/v1/sales/order-directory/combined", 200, order),
+        (
+            "/v1/inventory/sales-orders/00000000-0000-4000-8000-0000000000c1/shipments",
+            200,
+            json!({"sales_order_id": ORDER_ID, "lines": [
+                {"line_id": LINE_ID, "sku": "NM-1000", "ordered": each("3"),
+                 "shipped": each("1"), "ready": each("1"), "outstanding": each("1")}]}),
+        ),
+    ])
+    .await;
+    let gateway = start(&PROCESS, &owner).await;
+    let ask = async |text: &str| gateway.ask(text).await.1;
+    let body = ask("Zeig mir SO-00000042 als Tabelle, nur Prüfzellen, Spalten bestellt, versandt, offen, abholbereit.").await;
+    assert_eq!(body["source"], "deterministic", "{body}");
+    assert_eq!(
+        body["result"]["rows"],
+        json!([{"order_number": "SO-00000042", "sku": "NM-1000", "name": "Prüfzelle PZB 1",
+                "ordered": each("3"), "shipped": each("1"), "open": each("2"),
+                "ready": each("1")}])
+    );
+    let labels: Vec<_> = body["result"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| column["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels[3..],
+        ["Bestellt", "Versandt", "Offen", "Abholbereit"]
+    );
+    // Without a name every line is there; what Inventory did not say stays empty.
+    let body = ask("SO-00000042 als Tabelle: was ist abholbereit?").await;
+    assert_eq!(body["result"]["total"], 2, "{body}");
+    assert_eq!(body["result"]["rows"][1]["ready"], Value::Null);
 }

@@ -130,7 +130,8 @@ enum Question {
     /// Its price and stock; with a piece count also the total at the unit price.
     ArticlePriceAndStock(String, Option<u32>),
     /// What may be picked up now, for each Sales order named; none if the question names none.
-    Pickup(Vec<String>),
+    /// With the question itself when it asks for a table.
+    Pickup(Vec<String>, Option<String>),
     /// What an assembly order, by its business number, lacks or how many can be finished.
     Assembly(super::assembly::About, String),
     /// Whether a part of a Sales order is reserved, and what the supplier promised for it.
@@ -168,7 +169,7 @@ impl Recognized {
         match &self.question {
             Question::OrderMissing(_)
             | Question::OrderStatusAndDate(_)
-            | Question::Pickup(_)
+            | Question::Pickup(..)
             | Question::Reserved(..)
             | Question::Order(..)
             | Question::Invoice(_) => Tool::SalesOrderByNumber,
@@ -898,7 +899,10 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
     }
     if let Some((numbers, language)) = super::conversation::pickup(&lower) {
         return Some(Recognized {
-            question: Question::Pickup(numbers),
+            question: Question::Pickup(
+                numbers,
+                super::conversation::table_asked(&lower).then_some(lower),
+            ),
             language,
         });
     }
@@ -1078,6 +1082,8 @@ pub(super) struct Run<'a> {
     pub(super) prepared: Option<Prepared>,
     /// A text to send to the customer, apart from what is said to the person asking.
     pub(super) customer_text: Option<String>,
+    /// The rows behind the answer when a table was asked for.
+    pub(super) table: Option<nabs_assistant_tools::Table>,
 }
 
 impl<'a> Run<'a> {
@@ -1102,6 +1108,7 @@ impl<'a> Run<'a> {
             candidates: Vec::new(),
             prepared: None,
             customer_text: None,
+            table: None,
         }
     }
 }
@@ -1196,7 +1203,7 @@ impl Run<'_> {
             candidates: self.candidates,
             proposal: None,
             prepared: self.prepared,
-            result: None,
+            result: self.table,
             customer_text: self.customer_text,
             usage: Usage::default(),
         }
@@ -1204,7 +1211,7 @@ impl Run<'_> {
 }
 
 /// Nobody says "4 EA": the unit of pieces as a word.
-fn pieces_said(sentence: String, language: Language) -> String {
+pub(super) fn pieces_said(sentence: String, language: Language) -> String {
     let word = match language {
         Language::English => "pcs",
         Language::German => "Stück",
@@ -1269,7 +1276,10 @@ pub(in crate::workspace) async fn answer(
         Question::Assembly(about, number) => {
             super::assembly::answer(&mut run, about, &number).await?;
         }
-        Question::Pickup(numbers) => {
+        Question::Pickup(numbers, Some(question)) if !numbers.is_empty() => {
+            super::conversation::ready_table(&mut run, &numbers, &question).await?;
+        }
+        Question::Pickup(numbers, _) => {
             if numbers.is_empty() {
                 super::conversation::which_order(&mut run);
             }

@@ -425,7 +425,7 @@ def verify_working_time(port, writes):
     """Off until switched on; then one thing at a time, said, confirmed and corrected."""
     before = len(writes)
     assert call(port, (200,), FUNCTIONS, subject="synthetic-editor")[1] == {
-        "revision": 0, "working_time": False, "bank_statement": False}
+        "revision": 0, "working_time": False, "bank_statement": False, "works_alone": False}
     assert "Administrator" in ask(port, "Ich arbeite jetzt an SO-42")["answer"]
     proposal_call(port, "GET", TIME, (409,))
     switch = {"expected_revision": 0, "working_time": True, "bank_statement": False}

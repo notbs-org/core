@@ -26,6 +26,9 @@ pub(crate) struct Functions {
     pub(crate) revision: i32,
     pub(crate) working_time: bool,
     pub(crate) bank_statement: bool,
+    /// Nobody else is to be invited, so the first setup does not ask for it.
+    #[serde(default)]
+    pub(crate) works_alone: bool,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +37,8 @@ struct Change {
     expected_revision: i32,
     working_time: bool,
     bank_statement: bool,
+    #[serde(default)]
+    works_alone: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -83,6 +88,7 @@ impl Store {
             revision: change.expected_revision + 1,
             working_time: change.working_time,
             bank_statement: change.bank_statement,
+            works_alone: change.works_alone,
         };
         let record = Record {
             id: key(scope),

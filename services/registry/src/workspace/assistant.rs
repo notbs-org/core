@@ -17,6 +17,7 @@ mod delivery;
 mod difference;
 mod export;
 mod external;
+mod facts;
 mod figures;
 pub(super) mod from_mail;
 mod import_rows;
@@ -639,12 +640,17 @@ fn unproven(steps: &[Step], language: Language) -> String {
     if !records.is_empty() {
         what.push_str(&format!(" ({})", records.join(", ")));
     }
+    // What the records themselves say needs no model and often answers the question.
+    let mut facts = facts::read(steps, language);
+    if !facts.is_empty() {
+        facts.push(' ');
+    }
     match language {
         Language::German => format!(
-            "Das kann ich mit den gelesenen Daten nicht belegen, deshalb nenne ich keine Antwort. Gelesen habe ich: {what}. Frag bitte enger, zum Beispiel nach einer Nummer oder einem Zeitraum."
+            "Das kann ich mit den gelesenen Daten nicht belegen, deshalb nenne ich keine Antwort. Gelesen habe ich: {what}. {facts}Frag bitte enger, zum Beispiel nach einer Nummer oder einem Zeitraum."
         ),
         Language::English => format!(
-            "I cannot prove this from the records I read, so I give no answer. I read: {what}. Please ask more narrowly, for example about one number or period."
+            "I cannot prove this from the records I read, so I give no answer. I read: {what}. {facts}Please ask more narrowly, for example about one number or period."
         ),
     }
 }
@@ -762,12 +768,12 @@ fn system_prompt(offered: &[Tool], typed: &[Offered], commands: &[Kind], brief: 
         "- Final only after a result. Cite its step numbers. Copy names, IDs and numbers exactly; report no_match or no_evidence honestly.\n\
          - One read per reply: action call_tool, name only in tool. Omit unused filters. Use listed arguments, counts as integers, search terms and IDs from question or results only.\n\
          - Answer in the question's language: first the decision or the number, then why and what to do next, in up to four short sentences. Several records: one line each. Dates as the reader writes them. In German say \"du\". Never mention steps, tools or field names; translate states and next steps.\n\
-         - Asked for a text to someone, read the record first and put the finished text into answer.\n\
+         - Asked for a text to someone, read the record first and put the finished text into answer. If its note shows that what the text asks for is already settled, say that instead of writing it.\n\
          - The question may continue conversation: \"it\", \"both\" or \"of that\" mean the record and customer named there; keep them. Read current facts again.\n\
          - If several records fit and the answer depends on which, name them and use ask. Never switch to another record on your own.\n\
          - Calculate when asked and show the calculation. Take given numbers from the question. When a follow-up adds or corrects a position, calculate the whole again with every position from the conversation.\n\
          - Shipped is not arrived, ordered is not received, planned is not promised. Begin with yes only if a result says exactly what was asked.\n\
-         - If part of the question cannot be known from the tools, answer the rest and say what is missing. Use ask when something is missing to help; reply unsupported only when no tool helps at all.\n\
+         - If part of the question cannot be known from the tools, answer the rest and say what is missing; never guess what someone meant or a reason. Use ask when something is missing to help; reply unsupported only when no tool helps at all.\n\
          Tools:\n",
     );
     for tool in offered {
@@ -811,6 +817,8 @@ fn user_message(
             if step.outcome == Outcome::NoMatch {
                 result["note"] =
                     json!("Nothing matches these filters. This proves no payment and no balance.");
+            } else if let Some(note) = facts::settled(step) {
+                result["note"] = note;
             }
             if quoted(step) {
                 result["content"] = json!("quoted_document_text");
@@ -819,6 +827,9 @@ fn user_message(
         })
         .collect();
     let mut message = json!({"question": question, "tool_results": results});
+    if let Some(note) = facts::misread(question) {
+        message["note"] = note.into();
+    }
     if !turns.is_empty() {
         message["conversation"] = serde_json::to_value(turns).ok()?;
     }
@@ -871,20 +882,56 @@ fn fitted_message(
     None
 }
 
-/// When the assistant runs out of model calls, tool calls or input room, the last owner table
-/// it read is still a correct answer to part of the question: return it, saying how much of it
-/// there is, instead of failing. Without one the person is told the limit was reached.
+/// The last reply a request may still get: another read would leave it without an answer.
+const LAST_REPLY: &str = "No tool call is left. Reply with final (or propose for a requested command): say what tool_results show and what is missing.";
+
+/// When the model gives up on a question whose records it could still read or already has.
+fn reconsider(question: &str, steps: &[Step]) -> Option<String> {
+    if !steps.is_empty() {
+        return Some(
+            "tool_results may answer part of it. Reply with final: say what they show and what they cannot say."
+                .to_owned(),
+        );
+    }
+    let named: Vec<String> = facts::named(question)
+        .into_iter()
+        .map(|(_, number)| number)
+        .collect();
+    (!named.is_empty()).then(|| {
+        format!(
+            "The question names {}. Read it and say what the record shows. Only for a change no command covers reply unsupported again.",
+            named.join(", ")
+        )
+    })
+}
+
+/// When the assistant runs out of model calls, tool calls, input room or time, the last owner
+/// table and the orders it read are still a correct answer to part of the question: return
+/// them, saying how much there is, instead of failing. With neither the person gets `reason`.
 fn partial(
     tables: Vec<(u8, Table)>,
     steps: Vec<Step>,
     usage: Usage,
     language: Language,
+    reason: Clarification,
 ) -> Result<Answer, Stop> {
-    let Some((_, table)) = tables.into_iter().last() else {
-        return Err(Stop::Clarify(Clarification::AssistantLimit));
+    let facts = facts::read(&steps, language);
+    let table = tables.into_iter().last().map(|(_, table)| table);
+    let Some((total, shown)) = table.as_ref().map(|table| (table.total, table.rows.len())) else {
+        if facts.is_empty() {
+            return Err(Stop::Clarify(reason));
+        }
+        let unfinished = match language {
+            Language::German => "Die Frage ließ sich nicht vollständig auswerten.",
+            Language::English => "I could not finish answering the question.",
+        };
+        let mut answer = conversation::plain(format!("{unfinished} {facts}"));
+        answer.sources = cite(&steps);
+        answer.steps = steps;
+        answer.usage = usage;
+        return Ok(answer);
     };
-    let (total, shown) = (table.total, table.rows.len());
-    let answer = match (language, u64::try_from(shown).ok() == Some(total)) {
+    let mut answer = match (language, u64::try_from(shown).ok() == Some(total)) {
         (Language::German, true) => format!(
             "Die Frage ließ sich nicht vollständig auswerten. Das zuletzt gelesene Ergebnis hat \
              {total} Einträge; sie stehen in der Tabelle."
@@ -902,6 +949,10 @@ fn partial(
              entries; the first {shown} are in the table."
         ),
     };
+    if !facts.is_empty() {
+        answer.push(' ');
+        answer.push_str(&facts);
+    }
     Ok(Answer {
         answer: Some(answer),
         grounding: Grounding::Verified,
@@ -911,7 +962,7 @@ fn partial(
         candidates: Vec::new(),
         proposal: None,
         prepared: None,
-        result: Some(table),
+        result: table,
         customer_text: None,
         usage,
     })
@@ -1103,7 +1154,12 @@ impl<P: ModelProvider> Assistant<P> {
                     "{system}\nCorrect your last response: {hint} Return one valid JSON object."
                 )
             });
-            let prompt = retry.as_deref().unwrap_or(&system);
+            let last = !steps.is_empty()
+                && (usage.model_calls + 1 >= admission.limits.max_model_calls
+                    || steps.len() >= usize::from(admission.limits.max_tool_calls));
+            let ending =
+                last.then(|| format!("{}\n{LAST_REPLY}", retry.as_deref().unwrap_or(&system)));
+            let prompt = ending.as_deref().or(retry.as_deref()).unwrap_or(&system);
             let room = lane.budget.max_input_bytes.saturating_sub(prompt.len());
             let user = fitted_message(request.question, turns, &steps, request.previous, room)
                 .ok_or(Stop::Clarify(ModelInvalid))?;
@@ -1112,8 +1168,8 @@ impl<P: ModelProvider> Assistant<P> {
                 .await
             {
                 Ok(text) => text,
-                Err(AssistantLimit) => {
-                    return partial(tables, steps, usage, request.language);
+                Err(reason @ (AssistantLimit | ModelTimedOut)) => {
+                    return partial(tables, steps, usage, request.language, reason);
                 }
                 Err(reason) => return Err(Stop::Clarify(reason)),
             };
@@ -1130,16 +1186,14 @@ impl<P: ModelProvider> Assistant<P> {
                         continue;
                     }
                     // What was read already answers part of the question.
-                    if !tables.is_empty() {
-                        return partial(tables, steps, usage, request.language);
-                    }
-                    return Err(Stop::Invalid(error.message(request.language)));
+                    return partial(tables, steps, usage, request.language, ModelInvalid)
+                        .map_err(|_| Stop::Invalid(error.message(request.language)));
                 }
             };
             if matches!(checked, reply::Checked::Typed(..) | reply::Checked::Read(_))
                 && steps.len() >= usize::from(admission.limits.max_tool_calls)
             {
-                return partial(tables, steps, usage, request.language);
+                return partial(tables, steps, usage, request.language, AssistantLimit);
             }
             match checked {
                 reply::Checked::Ask(question) => {
@@ -1157,10 +1211,21 @@ impl<P: ModelProvider> Assistant<P> {
                     return Ok(answer);
                 }
                 reply::Checked::Unsupported => {
-                    if !tables.is_empty() {
-                        return partial(tables, steps, usage, request.language);
+                    if !corrected
+                        && usage.model_calls < admission.limits.max_model_calls
+                        && let Some(hint) = reconsider(request.question, &steps)
+                    {
+                        corrected = true;
+                        correction = Some(hint);
+                        continue;
                     }
-                    return Err(Stop::Clarify(Clarification::Unsupported));
+                    return partial(
+                        tables,
+                        steps,
+                        usage,
+                        request.language,
+                        Clarification::Unsupported,
+                    );
                 }
                 reply::Checked::Typed(typed, mut arguments) => {
                     if typed.spec.name == records::TOOL {
@@ -1190,7 +1255,13 @@ impl<P: ModelProvider> Assistant<P> {
                                 || usage.model_calls >= admission.limits.max_model_calls
                                 || usage.tool_calls >= admission.limits.max_tool_calls
                             {
-                                return partial(tables, steps, usage, request.language);
+                                return partial(
+                                    tables,
+                                    steps,
+                                    usage,
+                                    request.language,
+                                    AssistantLimit,
+                                );
                             }
                             corrected = true;
                             correction = Some(reply::FAILED_READ.into());
@@ -1314,8 +1385,8 @@ impl<P: ModelProvider> Assistant<P> {
                     {
                         rechecked = true;
                         correction = Some(if pickup {
-                            "What can be picked up or shipped is only the ready quantity of \
-                             order_shipments. Read it first and cite it, or answer without it."
+                            "No result says what is ready to be picked up or shipped. Answer \
+                             without it, or say that the ready quantity is not known here."
                                 .to_owned()
                         } else {
                             format!(
@@ -1360,7 +1431,7 @@ impl<P: ModelProvider> Assistant<P> {
                 }
             }
         }
-        partial(tables, steps, usage, request.language)
+        partial(tables, steps, usage, request.language, AssistantLimit)
     }
 
     /// One answer to a fixed instruction, for a suggestion outside a conversation. It is

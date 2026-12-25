@@ -107,13 +107,19 @@ pub(super) fn check<'a>(
                 return Ok(Checked::Typed(owner, value));
             }
             let Some(read) = Tool::from_name(&tool).filter(|read| offered.contains(read)) else {
-                return Err(Invalid::Unavailable);
+                return Err(Invalid::Arguments(
+                    "There is no such tool. Use only a listed tool.".into(),
+                ));
             };
             tools::validate(&tool, &arguments, offered, seen)
                 .map(Checked::Read)
                 .map_err(|_| {
                     if arguments.keys().any(|key| key.ends_with("_id")) {
-                        Invalid::Unavailable
+                        // Often a business number in place of the ID.
+                        Invalid::Arguments(
+                            "An ID may only come from tool_results. Read the record by its number or name first, then use its ID."
+                                .into(),
+                        )
                     } else {
                         Invalid::Arguments(format!(
                             "Invalid arguments. Expected: {}",
