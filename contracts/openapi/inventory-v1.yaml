@@ -2311,6 +2311,13 @@ components:
         status: { type: string, enum: [new, changed, unchanged, error, booked] }
         expected: { type: integer, minimum: 0, description: Physical stock at the check, in whole pieces. }
         counted: { type: integer, minimum: 0, maximum: 1000000 }
+        article_total:
+          description: >
+            The pieces of the article in all its rows, when its first stock lies on several
+            shelves: every such row names another one, and all share one correction ID.
+          type: integer
+          minimum: 0
+          maximum: 1000000
         withdrawals:
           description: Sales orders that give reserved pieces back.
           type: array

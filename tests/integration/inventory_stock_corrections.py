@@ -200,6 +200,27 @@ def prove_stock_import(port, correct, mongo, db, stock):
     assert [(shelf["name"], [(a["sku"], a["quantity"]) for a in shelf["articles"]])
             for shelf in shelves if shelf["code"] == place["code"]] == [("Regal Süd 3", [("CORR-SHELF", each(6))])], shelves
 
+    # The first stock of one article on two shelves is one correction, each shelf with its pieces.
+    split = upload(port, "Nummer;Menge;Revision;Lagerplatz\nCORR-SPLIT;6;A;Regal Süd 3\nCORR-SPLIT;4;A;Regal Süd 4\n"
+                   .encode(), 201)
+    assert split["check"]["counts"] == {"new": 2, "changed": 0, "unchanged": 0, "error": 0}, split
+    assert {row["article_total"] for row in split["check"]["rows"]} == {10}, split
+    assert len({row["correction_id"] for row in split["check"]["rows"]}) == 1, split
+    count = "print(dbi.stock_corrections.countDocuments({}))"
+    booked = int(mongo(db + count))
+    for _ in range(2):
+        result = request(port, f"/stock-imports/{split['id']}/apply", 200, method="POST", body={})[1]["result"]
+        assert result["counts"] == {"booked": 2, "unchanged": 0, "error": 0}, result
+    assert int(mongo(db + count)) == booked + 1
+    shelves = request(port, f"/warehouses/{stock['warehouseId']}/shelves", 200)[1]["shelves"]
+    assert {shelf["name"]: a["quantity"] for shelf in shelves for a in shelf["articles"]
+            if a["sku"] == "CORR-SPLIT"} == {"Regal Süd 3": each(6), "Regal Süd 4": each(4)}, shelves
+    # The same file again changes nothing; another count of it stays unclear.
+    again = "Nummer;Menge;Revision;Lagerplatz\nCORR-SPLIT;{};A;Regal Süd 3\nCORR-SPLIT;4;A;Regal Süd 4\n"
+    for pieces, status in [(6, "unchanged"), (5, "error")]:
+        rows = upload(port, again.format(pieces).encode(), 201)["check"]["rows"]
+        assert [row["status"] for row in rows] == [status, status], rows
+
     # A row whose stock moved after the check is not booked.
     stale = upload(port, b"sku,product_revision,quantity\nCORR-NEW,A,8\n", 201)
     correct(7, 201, sku="CORR-NEW")

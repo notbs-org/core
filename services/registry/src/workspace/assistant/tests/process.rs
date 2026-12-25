@@ -956,14 +956,26 @@ async fn asked(
     (body, model)
 }
 
-const NOTE: &str = "Auf meinem Zettel steht „Zarwenko, SO-00000042, 2 Prüfzellen“. Was davon \
-                    kannst du bestätigen?";
+const HEARD: &str = "Jemand rief wegen SO-00000042 an und war verärgert. Was sage ich dazu?";
+
+#[tokio::test]
+async fn a_note_is_held_against_its_order_without_a_model() {
+    let owner = owners().await;
+    let asked = "Auf meinem Zettel steht „SO-00000042, 3 NM-1000, 5 NM-2000“. Was davon stimmt?";
+    let (body, model) = self::asked(asked, json!({}), vec![], &owner).await;
+    assert_eq!(
+        body["answer"],
+        "Right: 3 pcs NM-1000. Not right: SO-00000042 has 4 pcs NM-2000, not 5.",
+        "{body}"
+    );
+    assert_eq!(model.count(), 0);
+}
 
 #[tokio::test]
 async fn a_model_that_gives_up_first_reads_the_record_the_question_names() {
     let owner = owners().await;
     let (body, model) = asked(
-        NOTE,
+        HEARD,
         json!({}),
         vec![
             super::unsupported(None),
@@ -978,7 +990,7 @@ async fn a_model_that_gives_up_first_reads_the_record_the_question_names() {
     assert!(hint.contains("The question names SO-00000042"), "{hint}");
     // Asked once only; a second refusal stands.
     let refusals = vec![super::unsupported(None), super::unsupported(None)];
-    let (body, model) = asked(NOTE, json!({}), refusals, &owner).await;
+    let (body, model) = asked(HEARD, json!({}), refusals, &owner).await;
     assert_eq!(reason(&body), "unsupported");
     assert_eq!(model.count(), 2);
 }
@@ -988,7 +1000,7 @@ async fn a_business_number_in_place_of_an_id_is_corrected_once() {
     let owner = owners().await;
     let availability = |id: &str| tool("order_availability", &json!({"order_id": id}));
     let (body, model) = asked(
-        NOTE,
+        HEARD,
         json!({}),
         vec![
             availability("SO-00000042"),

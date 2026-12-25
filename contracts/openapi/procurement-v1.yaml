@@ -1127,9 +1127,11 @@ paths:
       tags: [Assistant]
       description: >
         The assistant's typed read tools of this owner that the caller may run in the requested
-        scope (open_po_lines with procurement.purchase-order.read; open_supplier_invoices,
+        scope (open_po_lines and supplier_reliability with procurement.purchase-order.read; open_supplier_invoices,
         supplier_invoices_to_check and supplier_invoice_by_number with procurement.supplier-invoice.read). An authenticated caller
-        without any of their permissions gets an empty list. open_supplier_invoices lists up to 50
+        without any of their permissions gets an empty list. supplier_reliability takes no arguments
+        and counts, per supplier, the completely received orders, those of them on time and the open
+        ones overdue. open_supplier_invoices lists up to 50
         approved, unpaid supplier invoices, earliest due first; supplier_invoices_to_check up to 50
         matched or exception invoices, oldest received first; both take no arguments and give the
         full count. supplier_invoice_by_number takes the whole number and returns the invoice in any

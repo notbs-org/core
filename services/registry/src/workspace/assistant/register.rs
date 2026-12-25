@@ -198,19 +198,58 @@ fn article(original: &str, lower: &str) -> Option<(Command, Language)> {
 }
 
 /// "Lege Kunde Muster GmbH an", optionally with a mail address for the contact.
+///
+/// What follows a comma or a line break may be the address, as in a letterhead: "Lege Kunde
+/// Muster GmbH an, Hauptstr. 1, 12345 Berlin, anna@muster.example".
 fn partner(original: &str, lower: &str) -> Option<(Command, Language)> {
-    let (prefix, suffix, role, language) = PARTNER
-        .iter()
-        .find(|(prefix, suffix, _, _)| lower.starts_with(prefix) && lower.ends_with(suffix))?;
     if FROM_FILE.iter().any(|words| lower.contains(words)) {
         return None;
     }
-    let rest = original
-        .get(prefix.len()..original.len() - suffix.len())?
-        .trim();
+    let (rest, role, language) = PARTNER
+        .iter()
+        .find_map(|(prefix, suffix, role, language)| {
+            if !lower.starts_with(prefix) {
+                return None;
+            }
+            if lower.ends_with(suffix) {
+                let rest = original.get(prefix.len()..original.len() - suffix.len())?;
+                return Some((rest.to_owned(), *role, *language));
+            }
+            // "Lege Kunde Muster GmbH an, Hauptstr. 1, 12345 Berlin".
+            let at = lower.find(&format!("{suffix},"))?;
+            let (name, facts) = (
+                original.get(prefix.len()..at)?,
+                original.get(at + suffix.len()..)?,
+            );
+            Some((format!("{name}{facts}"), *role, *language))
+        })?;
+    let (name, contact, address) = match rest.split_once(',').and_then(|(name, facts)| {
+        let (address, contact) = address_and_contact(facts)?;
+        Some((clean(name)?, contact, Some(address)))
+    }) {
+        Some(parts) => parts,
+        None => {
+            let (name, contact) = name_and_mail(&rest)?;
+            (name, contact, None)
+        }
+    };
+    Some((
+        Command::Partner {
+            role,
+            name: Some(name),
+            contact,
+            address,
+            attached: None,
+        },
+        language,
+    ))
+}
+
+/// "Muster GmbH mit anna@muster.example": the name and the mail address in it.
+fn name_and_mail(text: &str) -> Option<(String, Option<String>)> {
     let mut contact = None;
     let mut words = Vec::new();
-    for word in rest.split_whitespace() {
+    for word in text.split_whitespace() {
         let bare = word.trim_matches(|c: char| matches!(c, ',' | '<' | '>' | '(' | ')' | ';'));
         if bare.contains('@') && contact.is_none() {
             contact = Some(bare.to_owned());
@@ -221,16 +260,36 @@ fn partner(original: &str, lower: &str) -> Option<(Command, Language)> {
             words.push(word);
         }
     }
-    let name = clean(&words.join(" "))?;
-    Some((
-        Command::Partner {
-            role: *role,
-            name: Some(name),
-            contact,
-            attached: None,
-        },
-        *language,
-    ))
+    Some((clean(&words.join(" "))?, contact))
+}
+
+/// "Hauptstr. 1, 12345 Berlin, Anna Muster, anna@muster.example": the address, and as contact
+/// whatever else is said. `None` without a whole address.
+fn address_and_contact(text: &str) -> Option<(Value, Option<String>)> {
+    const COUNTRIES: &[&str] = &[
+        "deutschland",
+        "germany",
+        "österreich",
+        "austria",
+        "schweiz",
+        "switzerland",
+    ];
+    let parts: Vec<&str> = text
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let facts = partner_facts(&parts.join("\n"));
+    let address = facts.address()?;
+    let city = format!("{} {}", facts.postal_code?, facts.city?);
+    let street = facts.street?;
+    let contact: Vec<&str> = parts
+        .into_iter()
+        .filter(|part| {
+            *part != street && *part != city && !COUNTRIES.contains(&part.to_lowercase().as_str())
+        })
+        .collect();
+    Some((address, clean(&contact.join(", "))))
 }
 
 const LIKE_NUMBER: &[(&str, Language)] = &[
@@ -367,6 +426,7 @@ pub(in crate::workspace) fn from_attached(
                 role,
                 name,
                 contact,
+                address,
                 ..
             },
             language,
@@ -377,6 +437,7 @@ pub(in crate::workspace) fn from_attached(
                     role,
                     name,
                     contact,
+                    address,
                     attached,
                 },
                 language,
@@ -413,6 +474,7 @@ pub(in crate::workspace) fn from_attached(
             role,
             name: None,
             contact: None,
+            address: None,
             attached: Some(attached),
         },
         None => Command::Article {
@@ -676,6 +738,18 @@ pub(super) struct PartnerFacts {
     city: Option<String>,
     country: Option<&'static str>,
     mail: Option<String>,
+}
+
+impl PartnerFacts {
+    /// Master Data's address, once every part of it is known.
+    fn address(&self) -> Option<Value> {
+        Some(json!({
+            "street": self.street.as_ref()?,
+            "postal_code": self.postal_code.as_ref()?,
+            "city": self.city.as_ref()?,
+            "country": self.country?,
+        }))
+    }
 }
 
 const LEGAL_FORMS: &[&str] = &[
@@ -1208,6 +1282,7 @@ pub(super) async fn prepare_partner(
     role: Role,
     name: Option<String>,
     contact: Option<String>,
+    address: Option<Value>,
     attached: Option<Attached>,
 ) -> Result<(), StatusCode> {
     let facts = attached
@@ -1254,17 +1329,7 @@ pub(super) async fn prepare_partner(
         })
         .and_then(|contact| clean(&contact));
     let mut body = json!({"code": code, "name": name, "roles": [role.as_str()]});
-    let address = match (
-        &facts.street,
-        &facts.postal_code,
-        &facts.city,
-        facts.country,
-    ) {
-        (Some(street), Some(postal_code), Some(city), Some(country)) => Some(json!({
-            "street": street, "postal_code": postal_code, "city": city, "country": country,
-        })),
-        _ => None,
-    };
+    let address = address.or_else(|| facts.address());
     if let Some(address) = &address {
         let mut profile = json!({"address": address, "delivery_address": address});
         if let Some(contact) = &contact {
@@ -1734,9 +1799,35 @@ mod tests {
                 role: Role::Customer,
                 name: Some("Muster GmbH".into()),
                 contact: Some("anna@muster.example".into()),
+                address: None,
                 attached: None
             })
         );
+        for said in [
+            "Lege Kunde Muster GmbH an, Hauptstr. 1, 12345 Berlin, Anna Muster, anna@muster.example",
+            "Neuer Kunde Muster GmbH, Hauptstr. 1, 12345 Berlin, Anna Muster, anna@muster.example",
+        ] {
+            assert_eq!(
+                recognized(said),
+                Some(Command::Partner {
+                    role: Role::Customer,
+                    name: Some("Muster GmbH".into()),
+                    contact: Some("Anna Muster, anna@muster.example".into()),
+                    address: Some(json!({
+                        "street": "Hauptstr. 1", "postal_code": "12345", "city": "Berlin",
+                        "country": "DE",
+                    })),
+                    attached: None
+                }),
+                "{said}"
+            );
+        }
+        // A comma in the name is no address.
+        assert!(matches!(
+            recognized("Lege Kunde Müller, Meier & Co. KG an"),
+            Some(Command::Partner { name: Some(name), address: None, .. })
+                if name == "Müller, Meier & Co. KG"
+        ));
         assert_eq!(
             recognized("Angebot wie SQ-12"),
             Some(Command::Like(Like::Number("SQ-00000012".into())))

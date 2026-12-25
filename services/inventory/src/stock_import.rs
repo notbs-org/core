@@ -33,7 +33,10 @@ use mongodb::{
 use nabs_owner_http::problem::Problem;
 use nabs_spreadsheet::{self as table, Unreadable};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use uuid::Uuid;
 
 const CORRECT: &str = "inventory.stock-correction.write";
@@ -95,6 +98,10 @@ struct Report {
     expected: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     counted: Option<i32>,
+    /// The pieces of the article in all its rows, when it is counted on several shelves. Its
+    /// rows share one correction ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    article_total: Option<i32>,
     /// Order lines that give reserved pieces back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     withdrawals: Vec<Withdrawal>,
@@ -143,6 +150,7 @@ impl Report {
             status: Status::Error,
             expected: None,
             counted: None,
+            article_total: None,
             withdrawals: Vec::new(),
             reason: None,
             location: None,
@@ -465,18 +473,34 @@ fn article(row: &Row) -> (Option<&String>, Option<&String>) {
     (row.cells.get("sku"), row.cells.get("product_revision"))
 }
 
+/// What rows of one article count together: each names another shelf. `None` when nobody can say
+/// which row is the stock.
+fn on_shelves(rows: &[&Row]) -> Option<i32> {
+    let mut shelves = BTreeSet::new();
+    let mut total = 0i32;
+    for row in rows {
+        let shelf = row.cells.get("location")?.trim().to_lowercase();
+        if !shelves.insert(shelf) {
+            return None;
+        }
+        total = total.checked_add(request(row).ok()?.0.counted)?;
+    }
+    (total <= MAX_COUNTED).then_some(total)
+}
+
 /// Previews every row as a correction.
 async fn check_rows(
     db: &Database,
     warehouse: Warehouse,
     rows: &[Row],
 ) -> mongodb::error::Result<Vec<Report>> {
-    // Two rows of one article may be two shelves: nobody can say which count is the stock, so
-    // neither row is booked.
-    let mut same: BTreeMap<_, Vec<u32>> = BTreeMap::new();
+    // Two rows of one article are its first stock on two shelves, or nobody can say which count
+    // is the stock and neither row is booked.
+    let mut same: BTreeMap<_, Vec<&Row>> = BTreeMap::new();
     for row in rows {
-        same.entry(article(row)).or_default().push(row.row);
+        same.entry(article(row)).or_default().push(row);
     }
+    let mut shared: BTreeMap<_, (Uuid, String)> = BTreeMap::new();
     let mut reports = Vec::with_capacity(rows.len());
     for row in rows {
         let key = row.cells.get("sku").cloned().unwrap_or_default();
@@ -487,15 +511,15 @@ async fn check_rows(
                 continue;
             }
         };
-        let other = same
-            .get(&article(row))
-            .and_then(|same| same.iter().find(|other| **other != row.row));
-        if let Some(other) = other {
-            reports.push(Report::error(
-                row.row,
-                &key,
-                vec![format!("Repeats {key} of row {other}")],
-            ));
+        let together = same.get(&article(row)).map_or(&[][..], Vec::as_slice);
+        let other = together.iter().find(|other| other.row != row.row);
+        let repeats = |other: &Row| {
+            let error = format!("Repeats {key} of row {}", other.row);
+            Report::error(row.row, &key, vec![error])
+        };
+        let article_total = other.and_then(|_| on_shelves(together));
+        if let (Some(other), None) = (other, article_total) {
+            reports.push(repeats(other));
             continue;
         }
         let outcome = match stock_correction::preview(
@@ -504,7 +528,7 @@ async fn check_rows(
             &request.sku,
             request.product_revision.as_deref(),
             None,
-            request.counted,
+            article_total.unwrap_or(request.counted),
         )
         .await
         {
@@ -535,6 +559,11 @@ async fn check_rows(
             _ if outcome.expected == 0 => Status::New,
             _ => Status::Changed,
         };
+        // Which shelf of an article already in stock lost or gained pieces is a count there.
+        if let Some(other) = other.filter(|_| status == Status::Changed) {
+            reports.push(repeats(other));
+            continue;
+        }
         let reason = if named_reason {
             request.reason
         } else if status == Status::New {
@@ -542,17 +571,26 @@ async fn check_rows(
         } else {
             "Stock count".to_owned()
         };
+        // One article is one correction, whatever its shelves.
+        let (correction_id, reason) = if article_total.is_some() {
+            let first = || (Uuid::new_v4(), reason);
+            shared.entry(article(row)).or_insert_with(first).clone()
+        } else {
+            (Uuid::new_v4(), reason)
+        };
+        let books = matches!(status, Status::New | Status::Changed);
         reports.push(Report {
             row: row.row,
             key,
             product_revision: request.product_revision,
             status,
             expected: Some(outcome.expected),
-            counted: Some(outcome.counted),
+            counted: Some(request.counted),
+            article_total,
             withdrawals: withdrawals(&outcome),
             reason: Some(reason),
             location: None,
-            correction_id: matches!(status, Status::New | Status::Changed).then(Uuid::new_v4),
+            correction_id: books.then_some(correction_id),
             errors: Vec::new(),
         });
     }
@@ -588,20 +626,33 @@ async fn place_rows(
         .collect();
     let names = named.iter().map(|(_, name)| *name);
     let planned = shelf::plan(db, scope, warehouse.id, names).await?;
+    let mut incomplete = BTreeSet::new();
     for ((report, name), planned) in named.into_iter().zip(planned) {
         match planned {
             Planned::Nowhere => {}
             Planned::Place(place) => report.location = Some(place),
             Planned::Impossible => {
                 let error = format!("{name} cannot be a storage location");
+                incomplete.extend(report.correction_id);
                 *report = Report::error(report.row, &report.key, vec![error]);
             }
+        }
+    }
+    // The other shelves of that article are not its whole stock.
+    for report in reports {
+        if report
+            .correction_id
+            .is_some_and(|id| incomplete.contains(&id))
+        {
+            let error = format!("Another row of {} has an error", report.key);
+            *report = Report::error(report.row, &report.key, vec![error]);
         }
     }
     Ok(())
 }
 
-/// Puts what a booked row left on no shelf onto the row's shelf.
+/// Puts what a booked row left on no shelf onto the row's shelf; of an article on several
+/// shelves the pieces of the row.
 async fn shelve(
     db: &Database,
     scope: nabs_identity::Scope,
@@ -611,6 +662,20 @@ async fn shelve(
     to: Uuid,
 ) -> mongodb::error::Result<()> {
     let pool = warehouse.stock_key(&report.key, report.product_revision.as_deref());
+    if let (Some(_), Some(pieces @ 1..)) = (report.article_total, report.counted) {
+        let command = shelf::Move {
+            command_id: Uuid::new_v5(&correction_id, format!("shelf {}", report.row).as_bytes()),
+            pool,
+            from: None,
+            to: Some(to),
+            pieces,
+        };
+        return match shelf::relocate(db, scope, command).await {
+            // Pieces that left since stay counted; the rest waits on no shelf.
+            Err(error) if error.get_custom::<shelf::ShelfRefused>().is_none() => Err(error),
+            _ => Ok(()),
+        };
+    }
     let (_, pieces) = shelf::of_pool(db, &pool).await?;
     if pieces == 0 {
         return Ok(());
@@ -638,7 +703,7 @@ async fn book_rows(
 ) -> mongodb::error::Result<Vec<Report>> {
     let places = checked.iter().filter_map(|report| report.location.as_ref());
     let shelves = shelf::ensure(db, scope, warehouse.id, places).await?;
-    let mut rows = Vec::with_capacity(checked.len());
+    let mut rows: Vec<Report> = Vec::with_capacity(checked.len());
     for report in checked {
         let (Some(correction_id), Some(expected), Some(counted), Some(reason)) = (
             report.correction_id,
@@ -657,7 +722,7 @@ async fn book_rows(
                 sku: report.key.clone(),
                 version_id: None,
                 product_revision: report.product_revision.clone(),
-                counted,
+                counted: report.article_total.unwrap_or(counted),
                 expected: Some(expected),
                 reason,
             },

@@ -315,18 +315,42 @@ pub(super) async fn prepare_invoice(run: &mut Run<'_>, number: &str) -> Result<(
             ),
         )
     };
-    run.say(
-        format!("Send invoice {number} as a PDF to {name} ({code}) at {to}. Subject: {subject}."),
-        format!("Rechnung {number} als PDF an {name} ({code}) senden: {to}. Betreff: {subject}."),
-    );
     let reference = json!({"kind":"sales-invoice","id":invoice_id});
+    let mut attachments = vec![reference.clone()];
+    let mut files = vec![format!("{number}.pdf")];
+    // Like the mail a person writes from the invoice: with the e-invoice whenever there is one.
+    let e_invoice = run
+        .owners
+        .offers(
+            Tool::InvoiceByNumber.owner(),
+            &format!("/v1/sales/invoices/{invoice_id}/xml"),
+            run.scope,
+            run.bearer,
+        )
+        .await;
+    if e_invoice {
+        attachments.push(json!({"kind":"sales-invoice","id":invoice_id,"print":"xml"}));
+        files.push(format!("{number}.xml"));
+    }
+    let (with, mit) = if e_invoice {
+        (
+            "as a PDF and an e-invoice (XML)",
+            "als PDF und E-Rechnung (XML)",
+        )
+    } else {
+        ("as a PDF", "als PDF")
+    };
+    run.say(
+        format!("Send invoice {number} {with} to {name} ({code}) at {to}. Subject: {subject}."),
+        format!("Rechnung {number} {mit} an {name} ({code}) senden: {to}. Betreff: {subject}."),
+    );
     run.prepared = Some(Prepared {
         kind: Kind::InvoiceMail,
         path: "/v1/documents/mail/outbound".into(),
         summary: String::new(),
-        body: json!({"command_id":Uuid::new_v4(),"to":[to],"subject":subject,"text":body,"attachments":[reference],"about":reference}),
+        body: json!({"command_id":Uuid::new_v4(),"to":[to],"subject":subject,"text":body,"attachments":attachments,"about":reference}),
         details: json!({"invoice":{"id":invoice_id,"invoice_number":number},"customer":{"id":customer_id,"code":code,"name":name},
-            "to":to,"subject":subject,"text":body}),
+            "to":to,"subject":subject,"text":body,"files":files}),
     });
     Ok(())
 }

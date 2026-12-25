@@ -138,6 +138,8 @@ enum Question {
     Reserved(super::reserved::Part, String),
     /// A reply for the customer of a Sales order, or whether it was shipped or arrived.
     Order(super::conversation::About, String),
+    /// What a note says about a Sales order, checked against it.
+    Note(super::note::Note),
     /// Bill a Sales order. What goes on the invoice is the person's choice, so the answer says
     /// what is left to bill and links the order where the invoice is written.
     Invoice(String),
@@ -172,6 +174,7 @@ impl Recognized {
             | Question::Pickup(..)
             | Question::Reserved(..)
             | Question::Order(..)
+            | Question::Note(_)
             | Question::Invoice(_) => Tool::SalesOrderByNumber,
             Question::Assembly(..) => Tool::AssemblyOrders,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
@@ -870,6 +873,12 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             language: *language,
         });
     }
+    if let Some((note, language)) = super::note::recognize(&original) {
+        return Some(Recognized {
+            question: Question::Note(note),
+            language,
+        });
+    }
     if let Some(language) = late_suppliers(&lower) {
         return Some(Recognized {
             question: Question::LateBySupplier,
@@ -1252,6 +1261,7 @@ pub(in crate::workspace) async fn answer(
         Question::Reserved(part, number) => {
             super::reserved::answer(&mut run, &part, &number).await?;
         }
+        Question::Note(note) => super::note::answer(&mut run, &note).await?,
         Question::LatePurchaseOrders => late_purchase_orders(&mut run).await?,
         Question::LateBySupplier => late_by_supplier(&mut run).await?,
         Question::ArticleStock(article) => article_stock(&mut run, article, None).await?,

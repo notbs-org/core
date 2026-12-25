@@ -357,7 +357,8 @@ pub(super) async fn prepare(run: &mut Run<'_>, attached: Attached) -> Result<(),
             "Ich konnte keine im Angebot genannte Firma einem unserer Lieferanten zuordnen. Die Bestellung braucht zuerst ihren Lieferanten; frag danach noch einmal.".to_owned(),
         );
         if run.granted.contains(&Kind::PartnerRegistration.catalog()) {
-            register::prepare_partner(run, Role::Supplier, None, None, Some(attached)).await?;
+            register::prepare_partner(run, Role::Supplier, None, None, None, Some(attached))
+                .await?;
         }
         return Ok(());
     };

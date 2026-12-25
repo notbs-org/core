@@ -309,6 +309,33 @@ impl Owners {
         }
     }
 
+    /// Whether the owner has this file for the caller now; the file itself is not read.
+    pub(super) async fn offers(
+        &self,
+        owner: Owner,
+        path: &str,
+        scope: Scope,
+        bearer: &HeaderValue,
+    ) -> bool {
+        let Some(target) = self.address(owner) else {
+            return false;
+        };
+        let Ok(request) = scoped(target, Request::get(path), Bytes::new(), scope, bearer) else {
+            return false;
+        };
+        let status = async {
+            let stream = TcpStream::connect(target).await.ok()?;
+            let (mut client, connection) = http1::Builder::new()
+                .handshake(TokioIo::new(stream))
+                .await
+                .ok()?;
+            let mut connection_task = JoinSet::new();
+            connection_task.spawn(connection);
+            Some(client.send_request(request).await.ok()?.status())
+        };
+        timeout(OWNER_TIMEOUT, status).await.ok().flatten() == Some(StatusCode::OK)
+    }
+
     /// How many rows an export would have; `None` when it is too large for one file. The owner
     /// answers without the file.
     pub(super) async fn rows(

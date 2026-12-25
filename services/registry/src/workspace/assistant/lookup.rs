@@ -9,7 +9,7 @@ use super::{
     Answer, Grounding, Step, Usage, amount, difference, export, invoices, latest, packages,
     partner,
     process::{Language, days, de_date, one_period},
-    records, stage, stock,
+    records, reliability, stage, stock,
     tools::{self, Outcome, compact},
     typed::{self, Offered},
 };
@@ -77,6 +77,10 @@ pub(in crate::workspace) enum Question {
     PartnerFile {
         code: String,
         reliability: bool,
+    },
+    /// The suppliers by how reliably they deliver, the best or the worst first.
+    SupplierReliability {
+        best: bool,
     },
     /// A list or record as a file, with the arguments of the tool.
     Export(Value),
@@ -1235,6 +1239,9 @@ pub(in crate::workspace) fn recognize(question: &str) -> Option<Lookup> {
         };
         return found(Question::PartnerFile { code, reliability }, language);
     }
+    if let Some((best, language)) = reliability::recognize(text) {
+        return found(Question::SupplierReliability { best }, language);
+    }
     if let Some((asked, english)) = export::recognize(text) {
         let language = if english {
             Language::English
@@ -1415,6 +1422,12 @@ pub(in crate::workspace) async fn answer(
                 return Ok(Err(Clarification::Unsupported));
             };
             (partner::answer(&table, &code, reliability, english), table)
+        }
+        Question::SupplierReliability { best } => {
+            let Some(table) = run.call(reliability::TOOL, json!({})).await? else {
+                return Ok(Err(Clarification::Unsupported));
+            };
+            (reliability::text(&table, best, english), table)
         }
         Question::OverdueOrders => {
             let Some(table) = run.call("overdue_orders", json!({})).await? else {

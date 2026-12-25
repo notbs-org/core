@@ -207,6 +207,9 @@ def where_used_checks(call):
         ("GRIPPER", "direct", {"value": "4", "unit": "EA"}),
         ("MACHINE-A", "indirect", {"value": "36", "unit": "EA"}),
         ("MACHINE-B", "indirect", {"value": "24", "unit": "EA"})], table["rows"]
+    # How many sit in the assembly itself, beside its whole need.
+    assert {r["sku"]: r.get("direct_quantity", {}).get("value") for r in table["rows"]} == {
+        "DRIVE": "8", "FRAME": "16", "GRIPPER": "4", "MACHINE-A": None, "MACHINE-B": None}, table["rows"]
     top_rows = expect(call, 200, "POST", "/v1/assistant/tools/bom_where_used",
                       {"sku": "SCREW-M8", "level": "top_level"})["rows"]
     assert [row["sku"] for row in top_rows] == ["MACHINE-A", "MACHINE-B"]
