@@ -964,8 +964,7 @@ async fn a_note_is_held_against_its_order_without_a_model() {
     let asked = "Auf meinem Zettel steht „SO-00000042, 3 NM-1000, 5 NM-2000“. Was davon stimmt?";
     let (body, model) = self::asked(asked, json!({}), vec![], &owner).await;
     assert_eq!(
-        body["answer"],
-        "Right: 3 pcs NM-1000. Not right: SO-00000042 has 4 pcs NM-2000, not 5.",
+        body["answer"], "Right: 3 pcs NM-1000. Not right: SO-00000042 has 4 pcs NM-2000, not 5.",
         "{body}"
     );
     assert_eq!(model.count(), 0);
