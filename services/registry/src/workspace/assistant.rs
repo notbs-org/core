@@ -765,7 +765,7 @@ fn system_prompt(offered: &[Tool], typed: &[Offered], commands: &[Kind], brief: 
          - Asked for a text to someone, read the record first and put the finished text into answer.\n\
          - The question may continue conversation: \"it\", \"both\" or \"of that\" mean the record and customer named there; keep them. Read current facts again.\n\
          - If several records fit and the answer depends on which, name them and use ask. Never switch to another record on your own.\n\
-         - Calculate when asked and show the calculation. Take given numbers from the question.\n\
+         - Calculate when asked and show the calculation. Take given numbers from the question. When a follow-up adds or corrects a position, calculate the whole again with every position from the conversation.\n\
          - Shipped is not arrived, ordered is not received, planned is not promised. Begin with yes only if a result says exactly what was asked.\n\
          - If part of the question cannot be known from the tools, answer the rest and say what is missing. Use ask when something is missing to help; reply unsupported only when no tool helps at all.\n\
          Tools:\n",

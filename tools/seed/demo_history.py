@@ -812,9 +812,9 @@ class History:
         abroad = self.ship(created["invoiced"], "invoiced", {sp[2]: 2, pt[3]: 30})
 
         invoice = self.invoice(created["paid"], "paid", [paid], payment_days=14)
-        self.pay(invoice, "paid", invoice["total"]["amount"], 2, f"{self.text['transfer']} {invoice['invoice_number']}")
+        self.pay(invoice, "paid", invoice["total"]["amount"], 0, f"{self.text['transfer']} {invoice['invoice_number']}")
         invoice = self.invoice(created["partly-paid"], "partly-paid", [partly])
-        self.pay(invoice, "partly-paid", cents(Decimal(invoice["total"]["amount"]) * Decimal("0.3")), 1,
+        self.pay(invoice, "partly-paid", cents(Decimal(invoice["total"]["amount"]) * Decimal("0.3")), 0,
                  f"{self.text['down_payment']} {invoice['invoice_number']}")
         self.pay(invoice, "partly-paid-2", cents(Decimal(invoice["total"]["amount"]) * Decimal("0.2")), 0,
                  f"{self.text['instalment']} {invoice['invoice_number']}")

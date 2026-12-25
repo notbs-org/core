@@ -474,6 +474,20 @@ impl Assignment {
             .collect()
     }
 
+    /// Every value with the attribute it belongs to, as a person writes it: `400 V`.
+    pub(super) fn written(&self) -> impl Iterator<Item = (Uuid, String)> {
+        self.values.iter().map(|slot| {
+            let value = match &slot.nominal {
+                Nominal::Text { value } | Nominal::Enum { value } => value.clone(),
+                Nominal::Integer { value } => value.to_string(),
+                Nominal::Boolean { value } => value.to_string(),
+                Nominal::Decimal { value, unit } => format!("{value} {unit}"),
+                Nominal::MultiSelect { values } => values.join(", "),
+            };
+            (slot.attribute_id, value)
+        })
+    }
+
     pub(super) fn has_multi_select(&self) -> bool {
         self.values
             .iter()

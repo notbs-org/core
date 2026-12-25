@@ -79,21 +79,20 @@ struct Patch {
 impl Patch {
     /// The facts after the row, or `None` when the row sets none and none are stored.
     fn over(&self, stored: Option<&Facts>) -> Result<Option<Facts>, String> {
-        let Some(kind) = self.kind.or(stored.map(|stored| stored.kind)) else {
-            let sets = [
-                matches!(self.sales_price, Cell::Set(_)),
-                matches!(self.purchase_price, Cell::Set(_)),
-                matches!(self.preferred_supplier, Cell::Set(_)),
-                matches!(self.supplier_article_number, Cell::Set(_)),
-                matches!(self.minimum_stock, Cell::Set(_)),
-                matches!(self.vat_percent, Cell::Set(_)),
-            ];
-            if sets.contains(&true) {
-                return Err(
-                    "Set the kind to import prices, a supplier, a minimum stock or a VAT rate"
-                        .to_owned(),
-                );
-            }
+        let sets = [
+            matches!(self.sales_price, Cell::Set(_)),
+            matches!(self.purchase_price, Cell::Set(_)),
+            matches!(self.preferred_supplier, Cell::Set(_)),
+            matches!(self.supplier_article_number, Cell::Set(_)),
+            matches!(self.minimum_stock, Cell::Set(_)),
+            matches!(self.vat_percent, Cell::Set(_)),
+        ];
+        // A plain list with prices and no kind is a list of goods.
+        let Some(kind) = self
+            .kind
+            .or(stored.map(|stored| stored.kind))
+            .or(sets.contains(&true).then_some(Kind::Goods))
+        else {
             return Ok(None);
         };
         let stored_supplier = stored.and_then(|stored| stored.preferred_supplier.as_ref());
@@ -235,11 +234,12 @@ fn wanted(
             .and_then(|per| Quantity::parse(&per, &self::unit(unit, units)?).ok())
             .filter(|per| per.value.is_positive());
         let currency = row.get(currency).or(row.get("currency"));
-        (currency.map(str::to_uppercase), per)
+        // The books are kept in EUR; another currency is said in the file.
+        (currency.unwrap_or("EUR").to_uppercase(), per)
     };
     let sales = quoted(["currency", "price_per", "unit"]);
     let purchase = quoted(["purchase_currency", "purchase_price_per", "purchase_unit"]);
-    let mut price = |column: &str, (currency, per): &(Option<String>, Option<Quantity>)| match row
+    let mut price = |column: &str, (currency, per): &(String, Option<Quantity>)| match row
         .get(column)
     {
         None => Cell::Keep,
@@ -253,7 +253,7 @@ fn wanted(
                 return Cell::Keep;
             };
             let price = (|| {
-                let currency: Currency = currency.as_deref()?.parse().ok()?;
+                let currency: Currency = currency.parse().ok()?;
                 let amount = decimal(amount)?.parse().ok()?;
                 UnitPrice::new(amount, currency, per.clone())
                     .ok()
@@ -850,23 +850,12 @@ mod tests {
             ("lead_time_days", "400"),
         ])
         .unwrap_err();
-        // SKU, kind, price without currency, unknown supplier, lead time.
-        assert_eq!(errors.len(), 5, "{errors:?}");
-        assert_eq!(
-            facts_of(
-                &[
-                    ("sku", "P-1"),
-                    ("name", "Gear"),
-                    ("currency", "EUR"),
-                    ("sales_price", "1")
-                ],
-                None
-            ),
-            Err(
-                "Set the kind to import prices, a supplier, a minimum stock or a VAT rate"
-                    .to_owned()
-            )
-        );
+        // SKU, kind, unknown supplier, lead time; a price without a currency is in EUR.
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        // A list with prices and no kind is a list of goods.
+        let plain = [("sku", "P-1"), ("name", "Gear"), ("sales_price", "1")];
+        let facts = facts_of(&plain, None).unwrap().unwrap();
+        assert_eq!(facts.kind, Kind::Goods);
         let errors = wanted_of(&[
             ("sku", "P-1"),
             ("name", "Gear"),

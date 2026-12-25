@@ -648,6 +648,8 @@ fn dates(text: &str) -> Vec<Date> {
     let mut index = 0;
     while index < words.len() {
         let word = &words[index];
+        let before = found.len();
+        let at = index;
         if let Some(date) = dotted(word).or_else(|| iso(word).filter(|_| word.len() == 10)) {
             found.push(date);
         } else if let (Ok(day), Some(month), Some(year)) = (
@@ -667,9 +669,49 @@ fn dates(text: &str) -> Vec<Date> {
             found.push(date);
             index += 2;
         }
+        if found.len() > before
+            && let Some(first) = shared(&words[..at], found[before])
+        {
+            found.insert(before, first);
+        }
         index += 1;
     }
     found
+}
+
+/// The first date of "15. und 20. Februar 2027", "vom 15.02. bis zum 20.02.2027" or
+/// "28 January and 3 February 2027", which leaves out what it shares with the `second`.
+fn shared(before: &[String], second: Date) -> Option<Date> {
+    const JOINED: &[&str] = &["und", "bis", "and", "to", "until"];
+    const PASSED: &[&str] = &["", "dem", "den", "der", "zum", "the"];
+    let mut words = before.iter().map(String::as_str).rev();
+    let mut word = words.by_ref().find(|word| !PASSED.contains(word))?;
+    if !JOINED.contains(&word) {
+        return None;
+    }
+    word = words.next()?;
+    let mut month = second.month();
+    if let Some((_, named)) = MONTHS.iter().find(|(name, _)| *name == word) {
+        month = *named;
+        word = words.next()?;
+    } else if let Some((day, number)) = word.split_once('.') {
+        month = Month::try_from(number.parse::<u8>().ok()?).ok()?;
+        word = day;
+    }
+    Date::from_calendar_date(second.year(), month, word.parse().ok()?).ok()
+}
+
+/// "zwischen dem 15. und dem 20.02.": a day is named that is no whole date.
+fn half_named(question: &str, dates: &[Date]) -> bool {
+    let days = question
+        .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+        .filter(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|part| {
+            let day = part.split(['.', '-']).next().unwrap_or_default();
+            day.len() <= 2
+        })
+        .count();
+    days > dates.len()
 }
 
 fn dotted(word: &str) -> Option<Date> {
@@ -738,14 +780,20 @@ pub(in crate::workspace) fn days_asked(question: &str) -> Option<(Vec<Date>, Lan
     Some((dates(question), language))
 }
 
-/// The calendar days between the dates asked, taking "this date" from the last answer.
+/// The calendar days between the dates asked, taking "this date" from the last answer. A date
+/// the question names only in part is asked for, never taken from another record.
 pub(in crate::workspace) fn answer_days(
+    question: &str,
     asked: &[Date],
     noted: &Noted,
     language: Language,
 ) -> Answer {
-    let remembered = &noted.dates;
-    let (from, to, recalled) = match (asked, remembered.as_slice()) {
+    let remembered: &[Date] = if half_named(question, asked) {
+        &[]
+    } else {
+        &noted.dates
+    };
+    let (from, to, recalled) = match (asked, remembered) {
         ([first, second, ..], _) => (*first, *second, false),
         ([only], [last, ..]) => (*last, *only, true),
         ([], [first, second, ..]) => (*first, *second, true),
@@ -1596,17 +1644,52 @@ mod tests {
     }
 
     #[test]
-    fn counts_days_from_the_last_answer() {
-        let (asked, language) =
-            days_asked("Wie viele Tage liegen zwischen diesem Termin und dem 15. Februar 2027?")
+    fn a_date_named_in_part_shares_month_and_year_and_never_comes_from_another_record() {
+        let noted = Noted {
+            dates: dates("SO-00000011 kommt am 19.01.2027."),
+            ..Noted::default()
+        };
+        for (question, says) in [
+            (
+                "Wie viele Tage liegen zwischen dem 15. und 20. Februar 2027?",
+                "5 Kalendertage",
+            ),
+            (
+                "Wie viele Tage liegen zwischen dem 15.02. und dem 20.02.2027?",
+                "5 Kalendertage",
+            ),
+            (
+                "Wie viele Tage sind es vom 28. Januar bis zum 3. Februar 2027?",
+                "6 Kalendertage",
+            ),
+            (
+                "Wie viele Tage liegen zwischen dem 15. und dem 20.2.?",
+                "Nenne mir beide Daten",
+            ),
+            (
+                "Wie viele Tage liegen zwischen dem 15. Februar und Ostern?",
+                "Nenne mir beide Daten",
+            ),
+        ] {
+            let (asked, language) = days_asked(question).unwrap();
+            let answer = answer_days(question, &asked, &noted, language)
+                .answer
                 .unwrap();
+            assert!(answer.contains(says), "{question}: {answer}");
+        }
+    }
+
+    #[test]
+    fn counts_days_from_the_last_answer() {
+        let question = "Wie viele Tage liegen zwischen diesem Termin und dem 15. Februar 2027?";
+        let (asked, language) = days_asked(question).unwrap();
         let noted = Noted {
             dates: dates(
                 "PO-00000030 von Kalquarn kommt laut Lieferantenbestätigung am 18.02.2027; bestellt war der 30.12.2026.",
             ),
             ..Noted::default()
         };
-        let answer = answer_days(&asked, &noted, language);
+        let answer = answer_days(question, &asked, &noted, language);
         assert_eq!(
             answer.answer.as_deref(),
             Some(

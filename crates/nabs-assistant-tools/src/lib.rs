@@ -346,6 +346,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Reference" => "Vergleich",
         "Suggestion" => "Vorschlag",
         "Tags" => "Tags",
+        "Attributes" => "Merkmale",
         "Fact" => "Angabe",
         "What" => "Was",
         "Year" => "Jahr",

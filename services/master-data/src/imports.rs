@@ -115,6 +115,15 @@ impl Kind {
                 (self == Self::Articles && vat.contains(&heading.trim_end_matches(['%', '_'])))
                     .then_some("vat_percent")
             })
+            // As people head the columns of their own lists.
+            .or_else(|| match heading.trim_matches(['.', '_']) {
+                _ if self != Self::Articles => None,
+                "artikelnr" | "artikel_nr" => Some("sku"),
+                "preis" | "price" | "vk" | "vk_preis" | "vk_netto" => Some("sales_price"),
+                "ek" | "ek_preis" | "ek_netto" => Some("purchase_price"),
+                "einheit" => Some("unit"),
+                _ => None,
+            })
     }
 
     /// `sku` makes an Article file, `code` a partner file.

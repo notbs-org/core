@@ -529,7 +529,7 @@ async fn answer_goal(
             if warehouse.is_some() {
                 return Err(StatusCode::BAD_REQUEST);
             }
-            let answer = assistant::answer_days(&dates, &noted, language);
+            let answer = assistant::answer_days(&cleaned, &dates, &noted, language);
             return Ok(answered(Source::Deterministic, answer, language));
         }
         if goal.document_id.is_none()
