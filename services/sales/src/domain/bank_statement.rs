@@ -25,6 +25,8 @@ pub(crate) struct Incoming {
     pub numbers: BTreeSet<String>,
     /// The numbers with the lines of the text apart, and joined.
     pub readings: [BTreeSet<String>; 2],
+    /// The sales orders the text names.
+    pub orders: BTreeSet<String>,
     pub doubt: Option<Doubt>,
 }
 
@@ -163,6 +165,11 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                         .flat_map(|texts| invoice_numbers(&texts.join(between)))
                         .collect::<BTreeSet<_>>()
                 });
+                let orders = [" ", ""]
+                    .iter()
+                    .flat_map(|between| texts.iter().map(move |texts| texts.join(between)))
+                    .flat_map(|text| order_numbers(&text))
+                    .collect();
                 let doubt = if earlier > 0 || repeated {
                     Some(Doubt::Repeated)
                 } else if !adds_up {
@@ -187,6 +194,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                     // Banks break long texts anywhere, also within a number.
                     numbers: readings.iter().flatten().cloned().collect(),
                     readings,
+                    orders,
                     doubt,
                 });
             }
@@ -331,7 +339,11 @@ fn goes_back(text: &str) -> bool {
 fn invoice_numbers(text: &str) -> Vec<String> {
     let text = text.to_ascii_uppercase();
     let further = text
+        .replace("SO-", "SO")
         .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+        .into_iter()
         .filter(|word| {
             text.contains("INV")
                 && word.len() == 8
@@ -350,6 +362,25 @@ fn invoice_numbers(text: &str) -> Vec<String> {
             Some(format!("INV-{number:08}"))
         })
         .chain(further)
+        .collect()
+}
+
+/// `SO-00000006`, also as people type it: `so-6` or `SO00000006`.
+fn order_numbers(text: &str) -> Vec<String> {
+    let text = text.to_ascii_uppercase();
+    text.match_indices("SO")
+        .filter(|(at, _)| !text[..*at].ends_with(|ch: char| ch.is_alphanumeric()))
+        .filter_map(|(at, _)| {
+            let rest = &text[at + 2..];
+            let digits = rest.trim_start_matches('-');
+            let end = digits
+                .find(|ch: char| !ch.is_ascii_digit())
+                .unwrap_or(digits.len());
+            // `SO 6` may be any text; the hyphen or all eight digits make it a number.
+            (rest.starts_with('-') || end == 8)
+                .then(|| digits[..end].parse::<u64>().ok())?
+                .map(|number| format!("SO-{number:08}"))
+        })
         .collect()
 }
 
@@ -546,6 +577,17 @@ mod tests {
             ["INV-00000003", "INV-00000004"]
         );
         assert!(numbers("Kunde 00000003").is_empty());
+        let orders = |text: &str| Vec::from_iter(of(text).orders);
+        assert_eq!(
+            orders("Anzahlung SO-00000021, so-7"),
+            ["SO-00000007", "SO-00000021"]
+        );
+        assert!(orders("Also 12 Stück, so 5 wie besprochen, ISO-9001").is_empty());
+        assert_eq!(
+            numbers("INV-00000004 zu SO-00000021"),
+            ["INV-00000004"],
+            "an order number is no invoice number"
+        );
         assert_eq!(of("Storno INV-00000004").doubt, Some(Doubt::Reversal));
         assert_eq!(of("Gutschrift INV-00000004").doubt, Some(Doubt::Reversal));
         let both =

@@ -887,6 +887,26 @@ fn fitted_message(
 /// The last reply a request may still get: another read would leave it without an answer.
 const LAST_REPLY: &str = "No tool call is left. Reply with final (or propose for a requested command): say what tool_results show and what is missing.";
 
+/// The read of the first record the last answer named, as the model would ask for it.
+fn go_on_from(turns: &[Turn]) -> Option<String> {
+    let last = turns.iter().rev().find(|turn| !turn.answer.is_empty())?;
+    facts::named(&last.answer)
+        .into_iter()
+        .find_map(|(_, number)| {
+            let (tool, argument) = match number.split_once('-')?.0 {
+                "SO" => ("sales_order_by_number", "order_number"),
+                "PO" => ("purchase_order_by_number", "purchase_order_number"),
+                "INV" => ("invoice_payments", "invoice_number"),
+                _ => return None,
+            };
+            let arguments = serde_json::json!({ argument: number });
+            Some(
+                serde_json::json!({"action": "call_tool", "tool": tool, "arguments": arguments})
+                    .to_string(),
+            )
+        })
+}
+
 /// What a follow-up is about when the model answered or gave up without reading anything: the
 /// records the last answer named.
 fn read_first(turns: &[Turn]) -> Option<String> {
@@ -1214,7 +1234,23 @@ impl<P: ModelProvider> Assistant<P> {
                 }
                 Err(reason) => return Err(Stop::Clarify(reason)),
             };
-            let checked = reply::check(&text, &offered, &typed, &seen, steps.len());
+            let mut checked = reply::check(&text, &offered, &typed, &seen, steps.len());
+            // A follow-up answered or given up on from memory: read what it goes on from, so the
+            // model answers from the record.
+            if steps.is_empty()
+                && !pointed
+                && matches!(
+                    checked,
+                    Err(reply::Invalid::Evidence) | Ok(reply::Checked::Unsupported)
+                )
+                && facts::named(request.question).is_empty()
+                && usage.model_calls < admission.limits.max_model_calls
+                && let Some(call) = go_on_from(turns)
+                && let Ok(read) = reply::check(&call, &offered, &typed, &seen, 0)
+            {
+                pointed = true;
+                checked = Ok(read);
+            }
             let checked = match checked {
                 Ok(checked) => checked,
                 Err(error) => {
@@ -1461,7 +1497,8 @@ impl<P: ModelProvider> Assistant<P> {
                     let result = tables
                         .into_iter()
                         .rev()
-                        .find(|(step, _)| evidence.contains(step))
+                        // What was read stays visible also when the words around it are not proven.
+                        .find(|(step, _)| !verified || evidence.contains(step))
                         .map(|(_, table)| table);
                     let sources = focus(
                         cite(steps.iter().filter(|step| evidence.contains(&step.step))),

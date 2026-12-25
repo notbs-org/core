@@ -27,8 +27,8 @@ use axum::{
 use jiff::civil::Date;
 use mongodb::bson::DateTime;
 use nabs_booking_batch::{
-    Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings, document_path,
-    rate_key,
+    Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings, category_key,
+    document_path,
 };
 use nabs_owner_http::problem::Problem;
 use serde::{Deserialize, Serialize};
@@ -553,7 +553,8 @@ fn batch_date(date: &str) -> Result<BatchDate, StatusCode> {
     BatchDate::parse(date).ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-/// One row per VAT breakdown with its gross amount; one zero-rated row without a breakdown.
+/// One row per VAT breakdown with its gross amount, by rate or by the reason why there is no
+/// VAT; one zero-rated row without a breakdown.
 /// Some suppliers write the amounts of a credit note as negative ones: it is a credit either way.
 fn document(invoice: &Invoice) -> Result<Document, StatusCode> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
@@ -566,9 +567,8 @@ fn document(invoice: &Invoice) -> Result<Document, StatusCode> {
             .vat
             .iter()
             .map(|vat| {
-                let rate = vat
-                    .percent
-                    .map_or_else(|| "0".into(), |p| rate_key(&p.to_string()));
+                let percent = vat.percent.map_or_else(|| "0".into(), |p| p.to_string());
+                let rate = category_key(&vat.category, &percent);
                 let gross = cents(&vat.basis)
                     .zip(cents(&vat.amount))
                     .map(|(basis, amount)| basis + amount)

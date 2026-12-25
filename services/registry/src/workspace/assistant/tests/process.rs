@@ -995,6 +995,30 @@ async fn a_model_that_gives_up_first_reads_the_record_the_question_names() {
 }
 
 #[tokio::test]
+async fn a_follow_up_answered_from_memory_reads_the_record_it_goes_on_from() {
+    let owner = owners().await;
+    let model = scripted(vec![
+        tool("sales_order_by_number", &json!({"order_number": "42"})),
+        done("SO-00000042 is partly shipped.", &[1]),
+        done("Because a part is missing.", &[]),
+        done("SO-00000042 still lacks 4 pcs NM-2000.", &[1]),
+    ])
+    .await;
+    let config = config(&owner, Some(Setup::new().model(model.addr)));
+    let gateway = Gateway::start_with_config(&PROCESS, config, None).await;
+    let session = uuid::Uuid::from_u128(8).to_string();
+    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
+    let first = "Please tell me about order 42 as you see it, what do you think?";
+    gateway.send(TENANT, &say(first)).await;
+    let (_, body) = gateway.send(TENANT, &say("Why is that?")).await;
+    assert_eq!(
+        body["answer"], "SO-00000042 still lacks 4 pcs NM-2000.",
+        "{body}"
+    );
+    assert_eq!(body["steps"][0]["tool"], "sales_order_by_number", "{body}");
+}
+
+#[tokio::test]
 async fn a_business_number_in_place_of_an_id_is_corrected_once() {
     let owner = owners().await;
     let availability = |id: &str| tool("order_availability", &json!({"order_id": id}));

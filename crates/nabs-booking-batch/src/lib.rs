@@ -105,7 +105,7 @@ pub struct Settings {
     /// The customer or supplier account for every row ("Konto").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner_account: Option<String>,
-    /// Revenue or expense account per VAT rate ("Gegenkonto"), e.g. `{"19": "8400"}`; for sales
+    /// Revenue or expense account per VAT rate ("Gegenkonto"), e.g. `{"19": "8400"}`; for invoices
     /// without VAT also per reason: `eu_delivery`, `reverse_charge`, `export`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
@@ -119,11 +119,25 @@ fn digits(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
     lengths.contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Sales without VAT have an account of their own per reason instead of per rate.
+/// Invoices without VAT have an account of their own per reason instead of per rate.
 const TAX_FREE: [&str; 3] = ["eu_delivery", "reverse_charge", "export"];
 
 fn valid_rate(rate: &str) -> bool {
-    TAX_FREE.contains(&rate) || rate_key(rate) == rate && rate.len() <= 6
+    TAX_FREE.contains(&rate)
+        || rate_key(rate) == rate
+            && (1..=6).contains(&rate.len())
+            && rate.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+/// The key of a VAT breakdown by its category in EN 16931: the reason where a business abroad
+/// is billed without VAT, else the rate.
+pub fn category_key(category: &str, percent: &str) -> String {
+    match category {
+        "K" => "eu_delivery".to_owned(),
+        "AE" => "reverse_charge".to_owned(),
+        "G" => "export".to_owned(),
+        _ => rate_key(percent),
+    }
 }
 
 impl Settings {
@@ -571,12 +585,22 @@ mod tests {
             serde_json::json!({"client_number": "123456"}),
             serde_json::json!({"accounts": {"19.0": "8400"}}),
             serde_json::json!({"accounts": {"19": "84a0"}}),
+            serde_json::json!({"accounts": {"K": "3425"}}),
             serde_json::json!({"account_length": 9}),
         ];
         for value in bad {
             let settings: Settings = serde_json::from_value(value).unwrap();
             assert!(!settings.valid());
         }
+    }
+
+    #[test]
+    fn invoices_without_vat_go_by_their_reason() {
+        assert_eq!(category_key("K", "0.00"), "eu_delivery");
+        assert_eq!(category_key("AE", "0"), "reverse_charge");
+        assert_eq!(category_key("G", "0"), "export");
+        assert_eq!(category_key("E", "0.00"), "0");
+        assert_eq!(category_key("S", "19.00"), "19");
     }
 
     #[test]

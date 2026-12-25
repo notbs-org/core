@@ -105,16 +105,29 @@ impl SavedOrder {
             .iter()
             .filter(|command| matches!(command.kind, CommandKind::Change | CommandKind::Amend))
         {
+            let (key, text) = match &command.delivery_date {
+                Some((old, new)) => (
+                    "sales-order.date-changed",
+                    format!("Delivery date moved from {old} to {new}"),
+                ),
+                None => (
+                    "sales-order.changed",
+                    format!("Order changed (revision {})", command.revision),
+                ),
+            };
             let mut entry = Entry::new(
                 &order,
                 &format!("changed:{}", command.revision),
                 &command.recorded_at,
                 Source::User,
-                "sales-order.changed",
-                format!("Order changed (revision {})", command.revision),
+                key,
+                text,
             )
-            .by(Some(&command.actor), None)
+            .by(Some(&command.actor), command.actor_name.as_deref())
             .param("revision", command.revision.to_string());
+            if let Some((old, new)) = &command.delivery_date {
+                entry = entry.param("from", old).param("to", new);
+            }
             if kept.contains(&command.revision) {
                 entry = entry.attach(printed(command.revision));
             }

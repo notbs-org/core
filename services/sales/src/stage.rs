@@ -1152,7 +1152,16 @@ async fn cards(
             .iter()
             .filter(|saved| saved.invoice.order_id == order.draft.id)
             .collect();
-        if let Some(card) = derive(order, &mine, supply.as_ref(), today) {
+        if let Some(mut card) = derive(order, &mine, supply.as_ref(), today) {
+            // No warning is no all-clear when nobody could look at the parts.
+            if needs_supply(order) && supply.is_none() {
+                card.reasons.push(reason(
+                    Health::Ok,
+                    "sales-order.reason.date-unchecked",
+                    "Whether the delivery date holds could not be checked".to_owned(),
+                    &[],
+                ));
+            }
             cards.push(card);
         }
     }
