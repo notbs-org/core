@@ -612,7 +612,12 @@ def check_sales_values(sales):
     check_sales_quotations(sales)
     check_sales_calculation(sales)
     invoice = load(ROOT / "examples/sales/invoice-v1.json")
-    api_validator(sales, "IssueInvoice", path=path).validate(invoice["issue"])
+    issue = api_validator(sales, "IssueInvoice", path=path)
+    issue.validate(invoice["issue"])
+    for discount in (None, {"percent": "2.5", "days": 14}):
+        issue.validate({**invoice["issue"], "cash_discount": discount})
+    for discount in ({"percent": "0", "days": 14}, {"percent": "2.50", "days": 14}, {"percent": "2", "days": 0}):
+        assert not issue.is_valid({**invoice["issue"], "cash_discount": discount})
     api_validator(sales, "Invoice", path=path).validate(invoice["invoice"])
     api_validator(sales, "RecordPayment", path=path).validate(invoice["payment"])
     api_validator(sales, "CancelInvoice", path=path).validate(invoice["cancel"])

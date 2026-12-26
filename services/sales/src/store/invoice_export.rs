@@ -40,6 +40,16 @@ pub(crate) struct Exported {
         skip_serializing_if = "Option::is_none"
     )]
     pub credit_id: Option<Uuid>,
+    /// No document but the cash discount granted with this payment.
+    #[serde(
+        default,
+        with = "uuid::serde::hyphenated::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cash_discount_payment_id: Option<Uuid>,
+    /// The discount was taken back with its payment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversed: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -92,6 +102,16 @@ pub(crate) enum Saved {
     Created,
     /// A run with this ID exists already.
     Exists(Box<ExportRun>),
+}
+
+impl ExportRun {
+    /// The invoices, credit notes and cancellations, without the cash discounts.
+    pub(crate) fn papers(&self) -> usize {
+        let documents = self.documents.iter();
+        documents
+            .filter(|own| own.cash_discount_payment_id.is_none())
+            .count()
+    }
 }
 
 impl Store {

@@ -521,6 +521,7 @@ impl ToBill {
             service_line_ids: Vec::new(),
             vat_rates: Vec::new(),
             payment_days: None,
+            cash_discount: None,
         });
         let delivered = order
             .shipments

@@ -174,6 +174,7 @@ fn wanted(row: &Row, current: Option<&Partner>) -> Result<Wanted, Vec<String>> {
             currency: cell("currency").to_uppercase(),
             language: cell("language").to_lowercase(),
             vat_id: known("vat_id").map(|id| id.to_uppercase().replace([' ', '.', '-'], "")),
+            cash_discount: None,
         };
         if !profile.vat_id.as_deref().is_none_or(valid_vat_id) {
             errors.push("vat_id: country and number, like ATU12345678".to_owned());
@@ -332,6 +333,8 @@ async fn update(
                 currency: profile.currency,
                 language: Some(profile.language),
                 vat_id: Some(profile.vat_id),
+                // The file does not name it; what is agreed stays.
+                cash_discount: None,
             }),
         };
         send(&mut revision, Change::Details(details)).await?;
@@ -562,6 +565,7 @@ mod tests {
                     currency: profile.currency.clone(),
                     language: profile.language.clone(),
                     vat_id: None,
+                    cash_discount: None,
                 }),
             },
         )

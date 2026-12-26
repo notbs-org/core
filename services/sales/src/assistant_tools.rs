@@ -434,7 +434,7 @@ fn cells(entries: impl IntoIterator<Item = (&'static str, Option<Value>)>) -> Ma
 
 /// What came in; money that went back is below zero.
 fn paid(payment: &RecordPayment) -> Value {
-    let paid = Money::from_minor(payment.settles(), payment.amount.currency());
+    let paid = Money::from_minor(payment.received(), payment.amount.currency());
     amount(&paid.unwrap_or(payment.amount))
 }
 

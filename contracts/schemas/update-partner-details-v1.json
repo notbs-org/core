@@ -19,7 +19,8 @@
             "payment_days": { "$ref": "partner-profile-v1.json#/properties/payment_days" },
             "currency": { "$ref": "partner-profile-v1.json#/properties/currency" },
             "language": { "$ref": "partner-profile-v1.json#/properties/language" },
-            "vat_id": { "description": "Omitted keeps the stored VAT ID; null clears it.", "oneOf": [{ "$ref": "partner-profile-v1.json#/properties/vat_id" }, { "type": "null" }] }
+            "vat_id": { "description": "Omitted keeps the stored VAT ID; null clears it.", "oneOf": [{ "$ref": "partner-profile-v1.json#/properties/vat_id" }, { "type": "null" }] },
+            "cash_discount": { "description": "Omitted keeps the stored cash discount; null ends it.", "oneOf": [{ "$ref": "partner-profile-v1.json#/properties/cash_discount" }, { "type": "null" }] }
           }
         }
       ]

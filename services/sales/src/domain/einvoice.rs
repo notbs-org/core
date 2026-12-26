@@ -1,6 +1,7 @@
 //! EN 16931 Cross Industry Invoice, using the ZUGFeRD EN 16931 profile.
 use super::{
     Letterhead,
+    cash_discount::CashDiscount,
     invoice::{Correction, Invoice, InvoiceLine},
     parse_date,
     tax_case::TaxCase,
@@ -115,6 +116,18 @@ fn payment_means(seller: &Letterhead) -> Option<String> {
 "#,
         text(&bank.iban)?
     ))
+}
+
+/// The discount for paying early in the notation German e-invoices agreed on: two decimals and a
+/// line break at the end.
+fn cash_discount(own: &CashDiscount) -> String {
+    let hundredths = own.percent.units() * 10i128.pow(2 - u32::from(own.percent.scale().min(2)));
+    format!(
+        "<ram:Description>#SKONTO#TAGE={}#PROZENT={}.{:02}#\n</ram:Description>\n        ",
+        own.days,
+        hundredths / 100,
+        hundredths % 100
+    )
 }
 
 /// What the electronic invoice needs and master data lacks, so that it can be completed before
@@ -361,7 +374,12 @@ pub(crate) fn render(
         ),
         None => (
             format!(
-                "<ram:DueDateDateTime>{}</ram:DueDateDateTime>",
+                "{}<ram:DueDateDateTime>{}</ram:DueDateDateTime>",
+                invoice
+                    .cash_discount
+                    .as_ref()
+                    .map(cash_discount)
+                    .unwrap_or_default(),
                 date(&invoice.due_date)?
             ),
             String::new(),
@@ -413,6 +431,11 @@ fn issued_invoice_matches_the_validated_xml_fixture() {
         render(&invoice, Some((&cancellation).into()), &profile).unwrap(),
         include_str!("../../../../contracts/examples/sales/invoice-cancellation-en16931.xml")
     );
+    let terms = r##"{"percent": "2.5", "days": 14}"##;
+    let terms: super::cash_discount::Terms = serde_json::from_str(terms).unwrap();
+    invoice.cash_discount = terms.on(&invoice.total, parse_date("2026-12-17").unwrap());
+    let discounted = render(&invoice, None, &profile).unwrap();
+    assert!(discounted.contains("<ram:Description>#SKONTO#TAGE=14#PROZENT=2.50#\n</ram:Desc"));
     invoice.lines[0].name = "A&B <test>".into();
     assert!(
         render(&invoice, None, &profile)

@@ -307,6 +307,22 @@ impl Refusal {
         ))
     }
 
+    /// Granting the discount all the same is up to a person.
+    pub(crate) fn cash_discount_late() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-cash-discount-late"),
+                    "Cash discount expired",
+                )
+                .with_detail(
+                    "The payment came after the last day of the cash discount. Record it without \
+                     the discount, or grant the discount all the same.",
+                )
+                .into_response(),
+        ))
+    }
+
     /// The file is no bank statement Sales can read exactly.
     pub(crate) fn bank_statement(detail: &str) -> Self {
         Self::invalid(BANK_STATEMENT, "Bank statement not readable", detail)
@@ -448,11 +464,11 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/orders/{id}/invoices", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days or cash discount are out of range."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days or cash discount are out of range."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", CONFLICT, "sales-invoice-cancelled", "Invoice already cancelled",
      "The invoice was already cancelled. Reload it to see the cancellation document."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", INVALID, "sales-invoice-cancellation-invalid", "Reason missing",
@@ -464,7 +480,7 @@ const REASONS: &[Reason] = &[
      "The invoice is cancelled. Reload it."),
     ("POST", "/v1/sales/invoices/{id}/credits:preview", INVALID, "sales-invoice-credit-invalid", "Credit note not valid", CREDIT),
     ("POST", "/v1/sales/invoices/{id}/payments", CONFLICT, "sales-payment-exceeds-balance", "Payment not recorded",
-     "The payment is more than the open balance of the invoice, a refund is more than the customer gets back, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
+     "The payment is more than the open balance of the invoice, a refund is more than the customer gets back, it is short of the balance by more than the cash discount, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
      "A payment needs an amount in the invoice currency other than zero, a payment date no later than today and a reference."),
     ("POST", "/v1/sales/invoices/{id}/payments/{payment_id}/reversal", CONFLICT, "sales-payment-changed", "Payment not taken back",

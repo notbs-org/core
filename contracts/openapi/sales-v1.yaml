@@ -2300,6 +2300,7 @@ components:
               reason: { type: string }
               total: { $ref: '#/components/schemas/Money' }
         credited: { $ref: '#/components/schemas/Money', description: 'What the credit notes come to, with VAT; net and total stay those of the invoice. Absent when nothing is credited.' }
+        cash_discount: { $ref: '#/components/schemas/Invoice/properties/cash_discount', description: 'The discount for paying early that still settles the invoice, also after its last day: then only when a person grants it. After a credit note it is of what is left of the invoice. Absent when there is none or the invoice is paid.' }
         to_refund: { $ref: '#/components/schemas/Money', description: 'What the customer paid beyond what is left of the invoice after its credit notes. Recording it as a payment with refund settles it. Absent when there is nothing.' }
         cancellation: { $ref: '#/components/schemas/InvoiceCancellation', description: Only on a cancelled invoice; its remaining amount is zero. }
     CancelInvoice:
@@ -2431,20 +2432,20 @@ components:
         partner_account: {type: string, pattern: '^[0-9]{1,9}$', description: Customer (or supplier) account on every row.}
         accounts:
           type: object
-          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export.'
-          maxProperties: 10
-          propertyNames: {pattern: '^([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
+          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export. Granted cash discounts have accounts of their own with the prefix discount_, e.g. discount_19 or discount_eu_delivery.'
+          maxProperties: 20
+          propertyNames: {pattern: '^(discount_)?([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
           additionalProperties: {type: string, pattern: '^[0-9]{1,9}$'}
         tax_keys:
           type: object
-          description: 'Tax key per VAT rate. Replaces the defaults (19 → 3, 7 → 2 for customer invoices; 19 → 9, 7 → 8 for supplier invoices); {} sends none.'
-          maxProperties: 10
+          description: 'Tax key per VAT rate. Replaces the defaults (19 → 3, 7 → 2 for customer invoices; 19 → 9, 7 → 8 for supplier invoices); {} sends none. A cash discount takes the key of its rate unless it has its own.'
+          maxProperties: 20
           additionalProperties: {type: string, pattern: '^[0-9]{1,4}$'}
     InvoiceExportPreview:
       type: object
       required: [document_count, account_cases]
       properties:
-        document_count: {type: integer, minimum: 0}
+        document_count: {type: integer, minimum: 0, description: The documents without the cash discounts.}
         account_cases:
           type: array
           items:
@@ -2486,7 +2487,9 @@ components:
               document_number: {type: string}
               cancellation: {type: boolean, description: The document is the cancellation of this invoice.}
               credit_id: {$ref: '#/components/schemas/DirectoryUuid', description: The document is this credit note over a part of the invoice.}
-        invoice_count: {type: integer, minimum: 1}
+              cash_discount_payment_id: {$ref: '#/components/schemas/DirectoryUuid', description: 'No document but the cash discount granted with this payment of the invoice, on the day it was recorded.'}
+              reversed: {type: boolean, description: 'With cash_discount_payment_id: the discount was taken back with its payment, on the day of that.'}
+        invoice_count: {type: integer, minimum: 0, description: The documents without the cash discounts.}
     RecordPayment:
       type: object
       additionalProperties: false
@@ -2500,6 +2503,8 @@ components:
         payment_date: { type: string, format: date, description: No later than today where the company is and at most five years back. }
         reference: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
         refund: { type: boolean, default: false, description: 'The money went back to the customer, or was set off elsewhere; at most the to_refund of the invoice.' }
+        cash_discount: { type: boolean, default: false, description: 'Confirms that the customer deducted the cash discount: what the payment is short of the balance, at most the cash_discount of the invoice, is granted and the invoice is settled.' }
+        late_cash_discount: { type: boolean, default: false, description: 'Grants the cash discount although the payment came after its last day; without it such a payment is refused (409, sales-cash-discount-late). Only with cash_discount.' }
         second_payment: { type: boolean, default: false, description: 'Confirms that a second payment with the same amount, date and reference came in.' }
     BankStatement:
       type: object
@@ -2516,7 +2521,8 @@ components:
                 $ref: '#/components/schemas/RecordPayment'
                 description: >-
                   The command that records it. second_payment is true when the statement lists several
-                  payments with this amount, date and reference.
+                  payments with this amount, date and reference. cash_discount is true when it is
+                  clear and exactly the balance less the cash discount, paid in time.
               payer: { type: string, description: The name the bank states. }
               state:
                 type: string
@@ -2530,7 +2536,7 @@ components:
                   names. several: the text names several invoices. unnamed: it names none.
               doubt:
                 type: string
-                enum: [repeated, total, reversal, date, payer, number, together]
+                enum: [repeated, total, reversal, date, payer, number, together, cash_discount_late]
                 description: >-
                   Why a person should look at it. repeated: the file has the same entry or
                   the same reference of the bank with this amount before. total:
@@ -2539,6 +2545,8 @@ components:
                   future or more than five years ago and is refused. payer: somebody other than the
                   customer paid, and not exactly what is open. number: the text also names an invoice
                   that does not exist. together: with the entries before it, more than what is open.
+                  cash_discount_late: exactly the balance less the cash discount, but paid after its
+                  last day; a person decides whether to grant it with late_cash_discount.
               invoices:
                 type: array
                 description: The invoices the state is about; empty when the text names none.
@@ -2567,8 +2575,9 @@ components:
                 properties:
                   invoice: { $ref: '#/components/schemas/InvoiceItem' }
                   order_matches: { type: boolean, description: The text names the order this invoice bills. }
-                  amount_matches: { type: boolean, description: Exactly this amount is open on the invoice. }
+                  amount_matches: { type: boolean, description: 'Exactly this amount is open on the invoice, or that less the cash discount.' }
                   customer_matches: { type: boolean, description: The payer's name fits the customer. }
+                  cash_discount: { type: boolean, description: 'The amount is exactly what is open less the cash discount, and in time: record it with cash_discount. Absent otherwise.' }
     Payment:
       type: object
       required: [payment, recorded_by, recorded_at, remaining]
@@ -2578,6 +2587,13 @@ components:
         recorded_by_name: { $ref: '#/components/schemas/ActorName' }
         recorded_at: { type: string, format: date-time }
         remaining: { $ref: '#/components/schemas/Money' }
+        cash_discount:
+          description: The cash discount the payment was granted, with the VAT it reduces per rate and tax case. Absent when none was.
+          type: object
+          required: [amount, taxes]
+          properties:
+            amount: { $ref: '#/components/schemas/Money', description: With VAT. }
+            taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
     ReversePayment:
       type: object
       additionalProperties: false
@@ -2638,6 +2654,11 @@ components:
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
         expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
+        cash_discount:
+          description: "The cash discount this invoice grants, within the payment days, else 422. Omitted takes the customer's as ordered, unless it runs longer than the payment days; null grants none."
+          oneOf:
+            - { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount' }
+            - { type: 'null' }
         shipment_ids:
           description: The delivery notes to bill. With neither shipment_ids nor service_line_ids, the invoice bills every delivery note (at most 50, oldest first) and every service done that is not billed yet; with nothing left the command is refused (422).
           type: array
@@ -2680,6 +2701,15 @@ components:
         customer_reference: { $ref: '#/components/schemas/CustomerReference' }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
         due_date: { type: string, format: date, description: Issue date plus payment days. }
+        cash_discount:
+          description: What the customer may deduct when paying early, printed on the invoice. Absent when none is granted.
+          type: object
+          required: [percent, days, until, amount]
+          properties:
+            percent: { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount/properties/percent' }
+            days: { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount/properties/days' }
+            until: { type: string, format: date, description: The last day of payment for the discount. }
+            amount: { $ref: '#/components/schemas/Money', description: 'The discount in full, with VAT.' }
         final_invoice: { type: boolean, description: All goods and services on the order have now been billed. }
         delivery_notes:
           description: Empty for an invoice that bills services only.
@@ -2741,6 +2771,7 @@ components:
         prices_include_vat: { type: boolean }
         payment_days: { $ref: '#/components/schemas/Invoice/properties/payment_days' }
         due_date: { $ref: '#/components/schemas/Invoice/properties/due_date' }
+        cash_discount: { $ref: '#/components/schemas/Invoice/properties/cash_discount' }
         final_invoice: { $ref: '#/components/schemas/Invoice/properties/final_invoice' }
         lines: { $ref: '#/components/schemas/Invoice/properties/lines' }
         taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }

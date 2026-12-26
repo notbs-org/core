@@ -48,6 +48,8 @@ pub(crate) enum Doubt {
     Number,
     /// Together with the entries before it, more than what is open.
     Together,
+    /// Exactly what is open less the cash discount, but paid after its last day.
+    CashDiscountLate,
 }
 
 /// Why a file is not read as a bank statement.
@@ -189,6 +191,8 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                         payment_date: date.clone(),
                         reference,
                         refund: false,
+                        cash_discount: false,
+                        late_cash_discount: false,
                         second_payment: false,
                     },
                     payer,

@@ -440,6 +440,58 @@ def credit_notes(customer):
     return [invoice["invoice_number"], *(own["credit_number"] for own in item["credits"])]
 
 
+def cash_discounts(customer):
+    """The customer's cash discount goes from Master Data onto the invoice; a payment short by it settles
+    the invoice once a person confirms it, and late only when they say so."""
+    path, writer = f"/v1/partners/{customer['id']}", "synthetic-writer"
+    terms = {"percent": "2", "days": 14}
+    kept = {key: customer["profile"][key] for key in ("contact", "currency", "language") if key in customer["profile"]}
+
+    def agree(discount, days=30):
+        status, _, stored = master(path)
+        assert status == 200, (status, stored)
+        return master(f"{path}/update-details", {
+            "expected_revision": stored["revision"], "name": stored["name"],
+            "profile_details": {**kept, "payment_days": days, "cash_discount": discount}}, subject=writer)[0]
+
+    assert agree(terms, days=10) == 422, "a discount longer than the payment days"
+    assert agree(terms) == 204 and master(path)[2]["profile"]["cash_discount"] == terms
+    invoice = service_invoice(customer, ["1000", "500"], free="export")
+    assert agree(None, customer["profile"]["payment_days"]) == 204
+    assert "cash_discount" not in master(path)[2]["profile"]
+    granted = invoice["cash_discount"]
+    assert (granted["percent"], granted["days"], granted["amount"]) == ("2", 14, eur("33.80")), invoice
+    path = f"/v1/sales/invoices/{invoice['id']}"
+    assert "#SKONTO#TAGE=14#PROZENT=2.00#\n" in download(f"{path}/xml").decode()
+    assert open_item(invoice)["cash_discount"] == granted
+    # The bank statement: exactly the amount less the discount is clear, and the command confirms it.
+    entry = bank_statement(invoice["invoice_number"], "1656.20")
+    assert entry["state"] == "clear" and entry["payment"]["cash_discount"], entry
+    unsaid = {key: value for key, value in entry["payment"].items() if key != "cash_discount"}
+    more = {**entry["payment"], "command_id": str(uuid4()), "amount": eur("1656.19")}
+    assert sales(f"{path}/payments", more)[0] == 409, "short by more than the discount"
+    status, _, receipt = sales(f"{path}/payments", entry["payment"])
+    assert status == 200 and receipt["remaining"] == eur("0.00"), (status, receipt)
+    assert receipt["cash_discount"] == {"amount": eur("33.80"), "taxes": [
+        {"percent": "19", "taxable": eur("20.00"), "amount": eur("3.80")},
+        {"percent": "0", "tax_case": "export", "taxable": eur("10.00"), "amount": eur("0.00")}]}, receipt
+    assert sales(f"{path}/payments", unsaid)[0] == 409, "the same command without the discount"
+    item = open_item(invoice)
+    assert item["status"] == "paid" and "cash_discount" not in item, item
+    # Without a word the invoice takes the terms of the order; a shorter payment stays a part payment.
+    plain = service_invoice(customer, ["100"], cash_discount=None)
+    assert "cash_discount" not in plain, plain
+    late = service_invoice(customer, ["100"], cash_discount={"percent": "3", "days": 1})
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    pays = command(amount=eur("115.43"), payment_date=today.isoformat(), reference="Synthetic transfer 03")
+    assert sales(f"/v1/sales/invoices/{plain['id']}/payments", {**pays, "cash_discount": True})[0] == 409
+    assert sales(f"/v1/sales/invoices/{plain['id']}/payments", pays)[2]["remaining"] == eur("3.57")
+    status, _, receipt = sales(f"/v1/sales/invoices/{late['id']}/payments",
+                               {**pays, "command_id": str(uuid4()), "cash_discount": True})
+    assert status == 200 and receipt["cash_discount"]["amount"] == eur("3.57"), (status, receipt)
+    return invoice["invoice_number"]
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the machine builder scenario against a fresh, explicitly named test stack")
@@ -809,10 +861,12 @@ def main():
     assert status == 200 and quote_id in [q["id"] for q in offers["items"]], offers
     project_offer(customer)
     credited = credit_notes(customer)
+    discounted = cash_discounts(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     period = {"from": today, "to": today}
-    export = command(**period, overlap="repeat", settings={"partner_account": "10000", "accounts": {"19": "8400"}})
+    export = command(**period, overlap="repeat", settings={
+        "partner_account": "10000", "accounts": {"19": "8400", "discount_19": "8736"}})
     status, _, run = sales("/v1/sales/invoice-exports", export)
     assert status == 201 and invoice["invoice_number"] in [d["document_number"] for d in run["documents"]], run
     assert set(credited) <= {d["document_number"] for d in run["documents"]}, run
@@ -823,6 +877,9 @@ def main():
     assert {f"documents/{number}.pdf" for number in [invoice["invoice_number"], *credited]} <= set(names), names
     assert batch.startswith('"EXTF";700;21;"Buchungsstapel";13;'), batch[:80]
     assert ';"S";"EUR";;;"";10000;8400;"3";' in batch and f'"{invoice["invoice_number"]}"' in batch, batch
+    # The granted cash discount goes against its own account, with the VAT share of its rate.
+    assert [row for row in batch.splitlines() if row.startswith('23,80;"H";') and ";10000;8736;" in row
+            and discounted in row], batch
     spare_version = next(line["article_version"] for line in spare_po["lines"] if line["sku"] == SPARE)
     service_history(record, component, {"article_id": spare_version["article_id"],
                                         "version_id": spare_version["version_id"], "quantity": each(1)})

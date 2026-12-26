@@ -590,6 +590,7 @@ async fn record(
     {
         PaymentResult::Saved(payment) => Ok(Json(*payment)),
         PaymentResult::Repeated => Err(Refusal::payment_repeated()),
+        PaymentResult::DiscountLate => Err(Refusal::cash_discount_late()),
         PaymentResult::Conflict => Err(StatusCode::CONFLICT.into()),
         PaymentResult::Missing => Err(StatusCode::NOT_FOUND.into()),
     }

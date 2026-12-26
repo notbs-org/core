@@ -9,6 +9,7 @@ pub(crate) mod bank_match;
 pub(crate) mod bank_statement;
 pub(crate) mod calculation;
 pub(crate) mod calculation_document;
+pub(crate) mod cash_discount;
 mod change;
 pub(crate) mod credit;
 mod document;
@@ -26,6 +27,7 @@ mod validity;
 pub(crate) mod vat;
 mod version;
 
+use cash_discount::Terms;
 pub(crate) use change::{
     Actor, AmendOrder, CancelOrder, ChangeOrder, ReduceOrder, Rejected, price_new_lines,
 };
@@ -206,6 +208,8 @@ pub(crate) struct Profile {
     language: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cash_discount: Option<Terms>,
 }
 
 impl From<nabs_partner_catalog::Address> for Address {
@@ -271,6 +275,12 @@ impl Customer {
     /// Where the goods go.
     pub(crate) fn delivery_country(&self) -> &str {
         &self.profile.delivery_address.country
+    }
+
+    /// The discount for paying early, unless it runs longer than the payment days.
+    pub(crate) fn cash_discount(&self, payment_days: u16) -> Option<Terms> {
+        let terms = self.profile.cash_discount;
+        terms.filter(|terms| terms.valid(payment_days))
     }
 
     pub(crate) fn vat_id(&self) -> Option<&str> {
@@ -376,6 +386,7 @@ impl Prospect {
                 currency: profile.details.currency,
                 language: profile.details.language,
                 vat_id: profile.details.vat_id,
+                cash_discount: (profile.details.cash_discount.as_ref()).and_then(Terms::agreed),
             }),
         })
     }

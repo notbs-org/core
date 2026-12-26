@@ -17,7 +17,7 @@ pub(super) fn half_up(n: i128, d: i128) -> Option<i128> {
 }
 
 /// The VAT inside `gross` cents, at a rate that is not negative.
-fn included(gross: i128, percent: &Decimal) -> Option<i128> {
+pub(super) fn included(gross: i128, percent: &Decimal) -> Option<i128> {
     let hundred = 100 * 10i128.pow(u32::from(percent.scale()));
     half_up(
         gross.checked_mul(percent.units())?,

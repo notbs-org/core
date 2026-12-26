@@ -16,6 +16,7 @@ use mongodb::{
     error::{ErrorKind, WriteFailure},
     options::IndexOptions,
 };
+use nabs_values::Decimal;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -70,6 +71,25 @@ pub(crate) struct Profile {
     /// The VAT ID a tax-free delivery or a reverse charge within the EU needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cash_discount: Option<CashDiscount>,
+}
+
+/// Percent off an invoice paid within some days (Skonto).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CashDiscount {
+    percent: Decimal,
+    days: u16,
+}
+
+impl CashDiscount {
+    fn is_valid(&self, payment_days: u16) -> bool {
+        self.percent.is_positive()
+            && self.percent.scale() <= 2
+            && Decimal::new(100, 0).is_ok_and(|all| self.percent < all)
+            && (1..=payment_days).contains(&self.days)
+    }
 }
 
 /// Payment terms a partner gets unless agreed otherwise.
@@ -152,6 +172,7 @@ impl Profile {
                 &self.language,
             )
             && self.vat_id.as_deref().is_none_or(valid_vat_id)
+            && (self.cash_discount.as_ref()).is_none_or(|own| own.is_valid(self.payment_days))
     }
 }
 
@@ -688,10 +709,15 @@ struct ProfileDetails {
     /// it; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     vat_id: Option<Option<String>>,
+    /// Kept and cleared like the VAT ID.
+    #[serde(default, deserialize_with = "present")]
+    cash_discount: Option<Option<CashDiscount>>,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(input).map(Some)
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(input).map(Some)
 }
 
 enum Change {
@@ -722,6 +748,8 @@ pub(crate) async fn update_details(
                 .iter()
                 .flatten()
                 .all(|vat_id: &String| valid_vat_id(vat_id))
+                || !(profile.cash_discount.iter().flatten())
+                    .all(|own| own.is_valid(profile.payment_days))
         })
     {
         return problem(StatusCode::UNPROCESSABLE_ENTITY, "Invalid partner details");
@@ -824,6 +852,15 @@ impl Change {
                             }
                             None => {}
                         }
+                        match profile.cash_discount {
+                            Some(Some(own)) => {
+                                fields.insert("profile.cash_discount", bson::to_document(&own)?);
+                            }
+                            Some(None) => {
+                                cleared.insert("profile.cash_discount", "");
+                            }
+                            None => {}
+                        }
                         if !cleared.is_empty() {
                             update.insert("$unset", cleared);
                         }
@@ -848,6 +885,7 @@ impl Change {
                                 .language
                                 .unwrap_or_else(|| default_language(&addresses.billing.country)),
                             vat_id: profile.vat_id.flatten(),
+                            cash_discount: profile.cash_discount.flatten(),
                         };
                         fields.insert("profile", bson::to_document(&profile)?);
                         update.insert("$unset", doc! { "addresses": "" });

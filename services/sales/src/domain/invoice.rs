@@ -2,6 +2,7 @@
 //! from Sales. A service has no delivery note: its line is billed whole, once it is done.
 use super::{
     Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment,
+    cash_discount::{CashDiscount, Terms},
     credit::Credit,
     each, einvoice, offer,
     tax_case::{TaxCase, home},
@@ -32,6 +33,17 @@ pub(crate) struct Issue {
     #[serde(default)]
     pub vat_rates: Vec<Rate>,
     pub payment_days: Option<u16>,
+    /// The discount for paying early: absent is the customer's, `null` is none.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cash_discount: Option<Option<Terms>>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Option<Terms>>, D::Error> {
+    Option::<Terms>::deserialize(input).map(Some)
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -105,6 +117,8 @@ pub(crate) struct Invoice {
     pub customer_reference: Option<String>,
     pub payment_days: u16,
     pub due_date: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cash_discount: Option<CashDiscount>,
     pub final_invoice: bool,
     pub delivery_notes: Vec<Note>,
     pub lines: Vec<InvoiceLine>,
@@ -197,6 +211,8 @@ pub(crate) struct Preview {
     pub prices_include_vat: bool,
     pub payment_days: u16,
     pub due_date: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cash_discount: Option<CashDiscount>,
     pub final_invoice: bool,
     pub lines: Vec<InvoiceLine>,
     pub taxes: Vec<Tax>,
@@ -273,6 +289,7 @@ impl Preview {
             prices_include_vat: invoice.prices_include_vat,
             payment_days: invoice.payment_days,
             due_date: invoice.due_date,
+            cash_discount: invoice.cash_discount,
             final_invoice: invoice.final_invoice,
             lines: invoice.lines,
             taxes: invoice.taxes,
@@ -319,7 +336,7 @@ pub(crate) struct InvoiceLine {
     pub text: Option<FormattedText>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Tax {
     pub percent: Decimal,
     #[serde(default, skip_serializing_if = "TaxCase::is_domestic")]
@@ -581,6 +598,11 @@ impl Billing<'_> {
         let (net, vat, total) = sums(&lines, &taxes)?;
         let customer = self.offer.customer().clone().billed_as(self.customer_now);
         let payment_days = input.payment_days.unwrap_or(customer.profile.payment_days);
+        let terms = match input.cash_discount {
+            Some(Some(terms)) if !terms.valid(payment_days) => return None,
+            Some(own) => own,
+            None => customer.cash_discount(payment_days),
+        };
         Some(Invoice {
             id: input.command_id,
             invoice_number: String::new(),
@@ -596,6 +618,7 @@ impl Billing<'_> {
             due_date: today
                 .checked_add(Duration::days(payment_days.into()))?
                 .to_string(),
+            cash_discount: terms.and_then(|terms| terms.on(&total, today)),
             final_invoice,
             delivery_notes: notes,
             lines,
@@ -825,6 +848,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
             service_line_ids: lines.iter().copied().map(Uuid::from_u128).collect(),
             vat_rates: Vec::new(),
             payment_days: None,
+            cash_discount: None,
         };
         Billing {
             order_id: Uuid::from_u128(6),

@@ -106,7 +106,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner_account: Option<String>,
     /// Revenue or expense account per VAT rate ("Gegenkonto"), e.g. `{"19": "8400"}`; for invoices
-    /// without VAT also per reason: `eu_delivery`, `reverse_charge`, `export`.
+    /// without VAT also per reason: `eu_delivery`, `reverse_charge`, `export`. Granted cash
+    /// discounts have their own with the prefix [`DISCOUNT`], e.g. `discount_19`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
     /// Tax key per VAT rate ("BU-Schlüssel"). Replaces the defaults (3/2 outgoing, 9/8
@@ -122,7 +123,16 @@ fn digits(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
 /// Invoices without VAT have an account of their own per reason instead of per rate.
 const TAX_FREE: [&str; 3] = ["eu_delivery", "reverse_charge", "export"];
 
+/// Before the key of a rate or reason: a cash discount granted on it.
+pub const DISCOUNT: &str = "discount_";
+
+/// The rate or reason a key is about.
+fn base(key: &str) -> &str {
+    key.strip_prefix(DISCOUNT).unwrap_or(key)
+}
+
 fn valid_rate(rate: &str) -> bool {
+    let rate = base(rate);
     TAX_FREE.contains(&rate)
         || rate_key(rate) == rate
             && (1..=6).contains(&rate.len())
@@ -154,13 +164,13 @@ impl Settings {
                 .partner_account
                 .as_deref()
                 .is_none_or(|account| digits(account, 1..=9))
-            && self.accounts.len() <= 10
+            && self.accounts.len() <= 20
             && self
                 .accounts
                 .iter()
                 .all(|(rate, account)| valid_rate(rate) && digits(account, 1..=9))
             && self.tax_keys.as_ref().is_none_or(|keys| {
-                keys.len() <= 10
+                keys.len() <= 20
                     && keys
                         .iter()
                         .all(|(rate, key)| valid_rate(rate) && digits(key, 1..=4))
@@ -169,9 +179,12 @@ impl Settings {
 
     fn tax_key(&self, direction: Direction, rate: &str) -> String {
         match &self.tax_keys {
-            Some(keys) => keys.get(rate).cloned().unwrap_or_default(),
+            Some(keys) => {
+                let key = keys.get(rate).or_else(|| keys.get(base(rate)));
+                key.cloned().unwrap_or_default()
+            }
             None => direction
-                .default_tax_key(rate)
+                .default_tax_key(base(rate))
                 .unwrap_or_default()
                 .to_owned(),
         }
@@ -601,6 +614,10 @@ mod tests {
         assert!(batch.rows(&credit)[0].starts_with("59,50;\"S\";"));
         assert_eq!(Settings::default().tax_key(Direction::Incoming, "19"), "9");
         assert_eq!(
+            Settings::default().tax_key(Direction::Outgoing, "discount_19"),
+            "3"
+        );
+        assert_eq!(
             document_path("RE 2026/17", "pdf"),
             "documents/RE-2026-17.pdf"
         );
@@ -619,6 +636,7 @@ mod tests {
             serde_json::json!({"accounts": {"19.0": "8400"}}),
             serde_json::json!({"accounts": {"19": "84a0"}}),
             serde_json::json!({"accounts": {"K": "3425"}}),
+            serde_json::json!({"accounts": {"discount_": "8730"}}),
             serde_json::json!({"account_length": 9}),
         ];
         for value in bad {

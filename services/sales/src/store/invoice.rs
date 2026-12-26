@@ -7,6 +7,7 @@ use crate::domain::{
     Customer, Status,
     bank_match::{DAYS_APART, NamedOrder},
     bank_statement::Incoming,
+    cash_discount::{CashDiscount, Granted},
     credit::{Amounts, Credit, CreditInvoice, SavedCredit},
     invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
     parse_date,
@@ -83,6 +84,8 @@ pub(crate) enum PaymentResult {
     Conflict,
     /// The invoice already has this payment, recorded with another command.
     Repeated,
+    /// The payment came after the last day of the cash discount.
+    DiscountLate,
 }
 
 pub(crate) enum ReversalResult {
@@ -150,6 +153,7 @@ impl SavedInvoice {
             item.credits = self.credits.iter().map(|own| (&own.entry).into()).collect();
             item.credited = Some(self.cents(self.credited()));
         }
+        item.cash_discount = self.cash_discount();
         if balance < 0 {
             item.to_refund = Some(self.cents(-balance));
         }
@@ -167,9 +171,28 @@ impl SavedInvoice {
         totals.map(|total| total.minor_units()).sum()
     }
 
+    /// The discount for paying early on what the credit notes left, while it can still be taken.
+    fn cash_discount(&self) -> Option<CashDiscount> {
+        let left = self.invoice.total.minor_units() - self.credited();
+        let own = self.invoice.cash_discount.as_ref()?;
+        own.of(&self.cents(left))
+            .filter(|own| own.amount.minor_units() < self.balance())
+    }
+
+    /// What a payment short by the discount for paying early is granted.
+    fn granted(&self, input: &RecordPayment) -> Option<Granted> {
+        let short = self.balance() - input.amount.minor_units();
+        let agreed = self.cash_discount()?.amount.minor_units();
+        let credits = self.credits.iter();
+        (1..=agreed).contains(&short).then(|| {
+            let credited = credits.flat_map(|own| &own.entry.amounts.taxes);
+            Granted::split(&self.invoice, credited, self.cents(short))
+        })?
+    }
+
     /// What is left to pay in cents; below zero the customer gets money back.
     fn balance(&self) -> i128 {
-        let paid = self.payments.iter().map(|own| own.entry.payment.settles());
+        let paid = self.payments.iter().map(|own| own.entry.settles());
         self.invoice.total.minor_units() - self.credited() - paid.sum::<i128>()
     }
 
@@ -186,7 +209,7 @@ impl SavedInvoice {
         }
         for own in &mut self.payments {
             let own = &mut own.entry;
-            let paid = own.payment.settles();
+            let paid = own.settles();
             entries.push((at(&own.recorded_at), paid, &mut own.remaining));
         }
         entries.sort_by_key(|entry| entry.0);
@@ -374,13 +397,13 @@ async fn next_number(
 }
 
 /// Invoices issued, credited or cancelled from `from` until before `until`.
-fn issued_or_corrected(from: &str, until: &str) -> Document {
+fn issued_or_corrected(from: &str, until: &str) -> Vec<Document> {
     let within = doc! {"$gte":from,"$lt":until};
-    doc! {"$or":[
-        {"invoice.issued_at": within.clone()},
-        {"cancellation.cancelled_at": within.clone()},
-        {"credits.entry.issued_at": within},
-    ]}
+    vec![
+        doc! {"invoice.issued_at": within.clone()},
+        doc! {"cancellation.cancelled_at": within.clone()},
+        doc! {"credits.entry.issued_at": within},
+    ]
 }
 
 /// The VAT rates of the articles by SKU and the customer, as Master Data has them now.
@@ -690,7 +713,7 @@ impl Store {
         }
         let mut query = scoped(scope);
         let (from, until) = (from.to_string(), format!("{until}~"));
-        query.extend(issued_or_corrected(&from, &until));
+        query.insert("$or", issued_or_corrected(&from, &until));
         let mut cursor = self
             .invoices()
             .clone_with_type::<Amount>()
@@ -756,8 +779,18 @@ impl Store {
         if (saved.payments.iter()).any(|p| input.repeats(&p.entry.payment)) {
             return Ok(PaymentResult::Repeated);
         }
+        let late = |own: CashDiscount| !own.in_time(&input.payment_date);
+        if input.cash_discount
+            && !input.late_cash_discount
+            && saved.cash_discount().is_some_and(late)
+        {
+            return Ok(PaymentResult::DiscountLate);
+        }
+        let granted = input.cash_discount.then(|| saved.granted(&input)).flatten();
         // Money goes back only as far as the customer paid too much.
-        let settled = if input.refund {
+        let settled = if input.cash_discount {
+            granted.as_ref().map(|_| saved.cents(0))
+        } else if input.refund {
             let owed = saved.cents((-saved.balance()).max(0));
             input.apply(owed).map(|_| saved.cents(0))
         } else {
@@ -773,6 +806,7 @@ impl Store {
                 recorded_by_name: name.map(str::to_owned),
                 recorded_at: after_timestamp(now)?,
                 remaining,
+                cash_discount: granted,
             },
             message_id: Uuid::new_v4(),
             pending: true,
@@ -1241,7 +1275,7 @@ impl Store {
             .await
     }
 
-    /// Invoices issued, credited or cancelled from `from` to `to` (UTC dates), oldest first; `limit` + 1
+    /// Invoices issued, credited, cancelled or granted a cash discount from `from` to `to` (UTC dates), oldest first; `limit` + 1
     /// at most.
     pub(crate) async fn issued_between(
         &self,
@@ -1250,7 +1284,21 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<SavedInvoice>, Error> {
         let mut query = scoped(scope);
-        query.extend(issued_or_corrected(&from.to_string(), &format!("{to}~")));
+        let (from, until) = (from.to_string(), format!("{to}~"));
+        let mut found = issued_or_corrected(&from, &until);
+        // Granting a cash discount and taking it back changes what the invoice came to.
+        let discounts = [
+            ("payments", "entry.recorded_at"),
+            ("reversed_payments", "entry.recorded_at"),
+            ("reversed_payments", "reversed_at"),
+        ];
+        for (list, at) in discounts {
+            let within = doc! {"$gte":&from,"$lt":&until};
+            found.push(doc! {list:{"$elemMatch":{
+                at: within, "entry.cash_discount":{"$exists":true},
+            }}});
+        }
+        query.insert("$or", found);
         self.saved_invoices(
             query,
             doc! {"invoice.issued_at":1,"invoice.id":1},

@@ -641,7 +641,14 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
             format!("Zahlbar innerhalb von {days} Tagen{term}. Alle Beträge in {currency}{taxes}.")
         }
     };
-    for text in heading.terms.iter().chain([&payment]) {
+    let discount = offer.customer().cash_discount(days).map(|own| {
+        let (percent, days) = (language.percent(&own.percent), own.days);
+        match language {
+            Language::English => format!("{percent} cash discount for payment within {days} days."),
+            Language::German => format!("Bei Zahlung innerhalb von {days} Tagen {percent} Skonto."),
+        }
+    });
+    for text in heading.terms.iter().chain([&payment]).chain(&discount) {
         let bytes = fit(text, REGULAR, 9.0, RIGHT - LEFT);
         pages.text(REGULAR, 9.0, LEFT, y, &bytes);
         y -= 13.0;
@@ -903,6 +910,25 @@ pub(crate) fn render_invoice(
         }
     };
     pages.left(REGULAR, 9.0, LEFT, pages.y - 25.0, &terms);
+    let discount = invoice.cash_discount.as_ref();
+    if let Some(own) = discount.filter(|_| correction.is_none()) {
+        let (until, percent) = (language.date(&own.until), language.percent(&own.percent));
+        let amount = language.money(&own.amount);
+        let rest = invoice.total.minor_units() - own.amount.minor_units();
+        let rest = Money::from_minor(rest, own.amount.currency());
+        let rest = language.money(&rest.unwrap_or(invoice.total));
+        let text = match language {
+            Language::English => format!(
+                "We grant {percent} cash discount ({amount}) for payment by {until}, leaving {rest} to pay."
+            ),
+            Language::German => {
+                format!(
+                    "Bei Zahlung bis {until} gewähren wir {percent} Skonto ({amount}), zu zahlen sind dann {rest}."
+                )
+            }
+        };
+        pages.left(REGULAR, 9.0, LEFT, pages.y - 38.0, &text);
+    }
     pages.finish()
 }
 
