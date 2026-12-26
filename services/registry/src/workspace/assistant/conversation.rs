@@ -1490,7 +1490,7 @@ pub(super) async fn customer_reply(run: &mut Run<'_>, number: &str) -> Result<()
         .read(Tool::SalesOrderStage, json!({"order_id": order_id}))
         .await?;
     let severity = (outcome == Outcome::Found)
-        .then(|| text(&stage["item"]["severity"]))
+        .then(|| super::stage::severity(&stage["item"]))
         .flatten();
     let entered = text(&order["delivery_date"]);
     let fulfillment = text(&order["fulfillment"]["status"]).unwrap_or("not_shipped");
@@ -1526,6 +1526,10 @@ pub(super) async fn customer_reply(run: &mut Run<'_>, number: &str) -> Result<()
         Some("blocked") => ("blocked", "blockiert"),
         Some("at_risk") => ("at risk", "gefährdet"),
         Some("ok") => ("on track", "im Plan"),
+        Some(super::stage::UNCHECKED) => (
+            "without a known problem, but whether its date holds could not be checked",
+            "ohne bekanntes Problem, aber ob der Termin hält, war nicht prüfbar",
+        ),
         _ => {
             run.say(
                 format!("Basis: I could not read the stage of {number} from its order file, so the draft names no date. Check the order file before you promise one. Nothing is sent."),

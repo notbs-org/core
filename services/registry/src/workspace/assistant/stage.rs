@@ -155,10 +155,24 @@ fn next(step: &Value) -> Option<(String, String)> {
     Some((english, german))
 }
 
+pub(super) const UNCHECKED: &str = "unchecked";
+
+/// How the order stands; no warning is no all-clear when nobody could look at its parts.
+pub(super) fn severity(item: &Value) -> Option<&str> {
+    match text(&item["severity"]) {
+        Some("ok") if item["due_unchecked"] == true => Some(UNCHECKED),
+        severity => severity,
+    }
+}
+
 /// "Auftrag SO-00000001 ist blockiert: …. Nächster Schritt: …."
 /// Says the order's state and reasons; true when it named the next step.
 pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) -> bool {
-    let (english, german) = match text(&item["severity"]) {
+    let (english, german) = match severity(item) {
+        Some(UNCHECKED) => (
+            "without a known problem, but whether its delivery date holds could not be checked",
+            "ohne bekanntes Problem, aber ob der Liefertermin hält, war nicht prüfbar",
+        ),
         Some("blocked") => ("blocked", "blockiert"),
         Some("at_risk") => ("at risk", "gefährdet"),
         Some("ok") => ("on track", "im Plan"),
@@ -168,6 +182,8 @@ pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) -> bool {
         .as_array()
         .into_iter()
         .flatten()
+        // Already said with the state.
+        .filter(|title| text(&title["key"]) != Some("sales-order.reason.date-unchecked"))
         .filter_map(reason)
         .collect();
     if reasons.is_empty() {
@@ -320,5 +336,8 @@ mod tests {
             "Bestellung PO-00000022 kommt am 07.01.2027, nach dem Liefertermin 01.01.2027"
         );
         assert!(next(&Value::Null).is_none());
+        let unchecked = json!({"severity": "ok", "due_unchecked": true});
+        assert_eq!(severity(&unchecked), Some(UNCHECKED));
+        assert_eq!(severity(&json!({"severity": "ok"})), Some("ok"));
     }
 }
