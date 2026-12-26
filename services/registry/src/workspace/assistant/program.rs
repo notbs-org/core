@@ -106,43 +106,43 @@ impl Proposable {
             Kind::SalesOrderFromQuotation => (
                 "propose_order_from_quotation",
                 "The Sales order from an accepted quotation.",
-                json!({"quotation_number": text("For example SQ-00000012", 24)}),
+                json!({"quotation_number": text("The number as the person or a result gives it", 24)}),
                 &["quotation_number"],
             ),
             Kind::PurchaseOrderDrafts => (
                 "propose_purchase_orders",
                 "Draft purchase orders for the parts a confirmed Sales order still misses.",
-                json!({"order_number": text("For example SO-00000042", 24)}),
+                json!({"order_number": text("The number as the person or a result gives it", 24)}),
                 &["order_number"],
             ),
             Kind::GoodsReceipt => (
                 "propose_goods_receipt",
                 "Book the receipt of everything still open on an issued purchase order.",
-                json!({"purchase_order_number": text("For example PO-00000007", 24)}),
+                json!({"purchase_order_number": text("The number as the person or a result gives it", 24)}),
                 &["purchase_order_number"],
             ),
             Kind::Shipment => (
                 "propose_shipment",
                 "Ship what is reserved and ready for a confirmed Sales order.",
-                json!({"order_number": text("For example SO-00000042", 24)}),
+                json!({"order_number": text("The number as the person or a result gives it", 24)}),
                 &["order_number"],
             ),
             Kind::QuotationMail => (
                 "propose_quotation_mail",
                 "Send an issued quotation with its PDF to the customer's contact address.",
-                json!({"quotation_number": text("For example SQ-00000012", 24)}),
+                json!({"quotation_number": text("The number as the person or a result gives it", 24)}),
                 &["quotation_number"],
             ),
             Kind::InvoiceMail => (
                 "propose_invoice_mail",
                 "Send an issued invoice with its PDF to the customer's contact address.",
-                json!({"invoice_number": text("For example INV-00000012", 24)}),
+                json!({"invoice_number": text("The number as the person or a result gives it", 24)}),
                 &["invoice_number"],
             ),
             Kind::PurchaseOrderMail => (
                 "propose_purchase_order_mail",
                 "Send an issued purchase order with its PDF to the supplier's contact address.",
-                json!({"purchase_order_number": text("For example PO-00000007", 24)}),
+                json!({"purchase_order_number": text("The number as the person or a result gives it", 24)}),
                 &["purchase_order_number"],
             ),
             Kind::ServiceCase => (
@@ -167,14 +167,14 @@ impl Proposable {
             Kind::OrderDeliveryDate => (
                 "propose_order_delivery_date",
                 "Set a confirmed Sales order's delivery date to the first day everything can be there.",
-                json!({"order_number": text("For example SO-00000042", 24)}),
+                json!({"order_number": text("The number as the person or a result gives it", 24)}),
                 &["order_number"],
             ),
             Kind::OrderRemainderCancellation => (
                 "propose_cancel_open_rest",
                 "Cancel what is not yet delivered on a confirmed Sales order.",
                 json!({
-                    "order_number": text("For example SO-00000042", 24),
+                    "order_number": text("The number as the person or a result gives it", 24),
                     "reason": text("Why, in the person's words", 120),
                 }),
                 &["order_number", "reason"],
@@ -188,13 +188,13 @@ impl Proposable {
             Kind::AssemblyOrder => (
                 "propose_assembly_order",
                 "The assembly order for a confirmed Sales order.",
-                json!({"order_number": text("For example SO-00000042", 24)}),
+                json!({"order_number": text("The number as the person or a result gives it", 24)}),
                 &["order_number"],
             ),
             Kind::AssemblyCompletion => (
                 "propose_assembly_completion",
                 "Report the finished pieces of an assembly order.",
-                json!({"assembly_order_number": text("For example AO-00000003", 24)}),
+                json!({"assembly_order_number": text("The number as the person or a result gives it", 24)}),
                 &["assembly_order_number"],
             ),
             Kind::StockCorrection => (

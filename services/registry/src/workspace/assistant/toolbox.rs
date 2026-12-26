@@ -20,6 +20,9 @@ use nabs_model_adapter::v1::ToolOffer;
 use serde_json::{Map, Value, json};
 use tools::Context;
 
+/// No example: a model without a number to hand takes that one.
+const NUMBER: &str = "The number as the person or a result gives it";
+
 /// What the program works out from several records, as one tool each.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
@@ -46,7 +49,7 @@ impl Check {
     ];
 
     fn shape(self) -> (&'static str, &'static str, Value) {
-        let order = || text("For example SO-00000042");
+        let order = || text(NUMBER);
         match self {
             Self::Order => (
                 "check_order",
@@ -66,7 +69,7 @@ impl Check {
                 "check_quotation_delivery",
                 "When the goods of a quotation could be delivered.",
                 object(
-                    json!({"quotation_number": text("For example SQ-00000012")}),
+                    json!({"quotation_number": text(NUMBER)}),
                     &["quotation_number"],
                 ),
             ),
@@ -90,13 +93,14 @@ impl Check {
                 "The parts of an assembly order, what is missing and how many pieces can be \
                  finished now.",
                 object(
-                    json!({"assembly_order_number": text("For example AO-00000003")}),
+                    json!({"assembly_order_number": text(NUMBER)}),
                     &["assembly_order_number"],
                 ),
             ),
             Self::Bill => (
                 "check_what_to_bill",
-                "What of a customer's order can be invoiced now.",
+                "What of a customer's order can be invoiced now, with the net amount, VAT and total, \
+                 and its invoices so far with what is paid.",
                 object(json!({"order_number": order()}), &["order_number"]),
             ),
             Self::Reorder => (
@@ -425,13 +429,13 @@ impl Toolbox {
             Ok(done) => Ok(done),
             Err(StatusCode::FORBIDDEN) => Ok(wrong("The person may not read or do this.")),
             Err(StatusCode::NOT_FOUND) => Ok(wrong("There is no such record.")),
-            Err(StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST) => {
-                Ok(wrong("The service could not work with these arguments."))
-            }
+            Err(
+                StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST | StatusCode::CONFLICT,
+            ) => Ok(wrong("The service could not work with these arguments.")),
             // What was read before still stands; without anything there is nothing to say.
-            Err(StatusCode::SERVICE_UNAVAILABLE) if !desk.run.steps.is_empty() => Ok(wrong(
-                "This could not be read right now. Say so if it matters.",
-            )),
+            Err(status) if status != StatusCode::UNAUTHORIZED && !desk.run.steps.is_empty() => Ok(
+                wrong("This could not be read right now. Say so if it matters."),
+            ),
             Err(status) => Err(status),
         }
     }

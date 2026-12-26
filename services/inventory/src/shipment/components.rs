@@ -237,7 +237,7 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Which parts are in a delivered product, by its serial_number, each with its status: whether it was in it at delivery (bei Auslieferung), is in it now (heute verbaut), or both. Delivered was every row \"at delivery\"; delivered_quantity is the old quantity where it changed. within_serial_number names the part it sits in. details: firmware and other notes. No rows means no recorded parts.".into(),
+        description: "Parts of a delivered product, by its serial_number, each with its status: in it at delivery (bei Auslieferung), now (heute verbaut), or both. delivered_quantity is the old quantity where it changed; changed_on the day a part was put in or taken out (Tausch), not that of a later check. within_serial_number names the part it sits in. details: firmware and other notes.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
         parameters: vec![
@@ -253,6 +253,7 @@ pub(crate) fn spec() -> Spec {
             Column::new("version_id", "Version", ColumnType::Id),
             Column::new("quantity", "Quantity", ColumnType::Quantity),
             Column::new("delivered_quantity", "At delivery", ColumnType::Quantity),
+            Column::new("changed_on", "Changed on", ColumnType::Date),
             Column::new("instance_id", "Installed unit", ColumnType::Id),
             Column::new("serial_number", "Serial number", ColumnType::Text),
             Column::new("within_serial_number", "Inside", ColumnType::Text),
@@ -270,14 +271,24 @@ pub(crate) async fn read(
     let mut rows = vec![];
     // Two articles can carry the same serial number, so every part names its product.
     for (id, product, delivered) in super::instances::named(db, scope, &args).await? {
-        let was = flat(delivered.clone(), &product)?;
-        let is = flat(
-            super::changes::current(db, scope, &id, delivered)
-                .await?
-                .parts,
-            &product,
-        )?;
-        rows.extend(compared(was, is));
+        let was = flat(delivered, &product)?;
+        let mut is = was.clone();
+        let mut swapped = Vec::new();
+        for (day, parts) in super::changes::after_each(db, scope, &id).await? {
+            let next = flat(parts, &product)?;
+            swapped.push((day, differing(&is, &next)));
+            is = next;
+        }
+        let mut found = compared(was, is);
+        for row in &mut found {
+            let day = swapped
+                .iter()
+                .rfind(|(_, parts)| parts.iter().any(|part| same(part, row)));
+            if let Some((day, _)) = day {
+                row.insert("changed_on".into(), day.as_str().into());
+            }
+        }
+        rows.extend(found);
     }
     let total = rows.len() as u64;
     Ok(Table::new(spec, args, rows, total))
@@ -297,21 +308,42 @@ fn flat(parts: Vec<Component>, product: &str) -> Result<Vec<Map<String, Value>>,
     Ok(rows)
 }
 
+fn same(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    [
+        "article_id",
+        "version_id",
+        "serial_number",
+        "within_serial_number",
+    ]
+    .iter()
+    .all(|key| a.get(*key) == b.get(*key))
+}
+
+/// The parts one work put in, took out or changed in number.
+fn differing(
+    before: &[Map<String, Value>],
+    after: &[Map<String, Value>],
+) -> Vec<Map<String, Value>> {
+    let only = |these: &[Map<String, Value>], those: &[Map<String, Value>]| {
+        let kept = |row: &Map<String, Value>| {
+            those
+                .iter()
+                .any(|other| same(row, other) && row.get("quantity") == other.get("quantity"))
+        };
+        these
+            .iter()
+            .filter(|row| !kept(row))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    [only(before, after), only(after, before)].concat()
+}
+
 /// What is in the unit now, then what was taken out, so that nobody has to compare two answers.
 fn compared(
     mut was: Vec<Map<String, Value>>,
     is: Vec<Map<String, Value>>,
 ) -> Vec<Map<String, Value>> {
-    let same = |a: &Map<String, Value>, b: &Map<String, Value>| {
-        [
-            "article_id",
-            "version_id",
-            "serial_number",
-            "within_serial_number",
-        ]
-        .iter()
-        .all(|key| a.get(*key) == b.get(*key))
-    };
     let mut rows = Vec::new();
     for mut row in is {
         let state = match was.iter().position(|old| same(old, &row)) {
@@ -366,6 +398,11 @@ fn a_part_says_whether_it_is_still_in_the_unit() {
         ]
     );
     assert_eq!(rows[1]["delivered_quantity"], "4");
+    let swap = differing(
+        &[part("DR-0002", "1"), part("GR-1", "1")],
+        &[part("DR-9002", "1"), part("GR-1", "1")],
+    );
+    assert_eq!(swap, [part("DR-0002", "1"), part("DR-9002", "1")]);
 }
 
 fn row(

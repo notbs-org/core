@@ -210,6 +210,25 @@ pub(super) async fn current(
     ))
 }
 
+/// What was in a unit after each recorded work, oldest first, with the day it was done.
+pub(super) async fn after_each(
+    db: &Database,
+    scope: Scope,
+    id: &str,
+) -> Result<Vec<(String, Vec<Component>)>, Error> {
+    let entries: Vec<Entry> = db
+        .collection(CHANGES)
+        .find(filter(scope, id))
+        .sort(doc! {"change.revision": 1})
+        .await?
+        .try_collect()
+        .await?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| (day(&entry.change), entry.resulting))
+        .collect())
+}
+
 /// The last entry of each of these units.
 async fn latest(
     db: &Database,
@@ -333,16 +352,19 @@ pub(super) async fn work(
         .into_iter()
         .map(|entry| {
             let change = entry.change;
-            let day = change
-                .command
-                .performed_on
-                .unwrap_or_else(|| change.changed_at.chars().take(10).collect());
+            let day = day(&change);
             (
                 (entry.instance_id, change.revision),
                 (change.command.reason, day),
             )
         })
         .collect())
+}
+
+/// The day the work was done, as the person gave it or else as it was recorded.
+fn day(change: &InstanceChange) -> String {
+    let given = change.command.performed_on.clone();
+    given.unwrap_or_else(|| change.changed_at.chars().take(10).collect())
 }
 
 async fn unit(db: &Database, scope: Scope, id: &str) -> Result<Instance, StatusCode> {

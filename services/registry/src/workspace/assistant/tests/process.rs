@@ -294,6 +294,49 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
 }
 
 #[tokio::test]
+async fn what_can_be_billed_comes_with_its_amounts_and_the_invoices_so_far() {
+    let first = "00000000-0000-4000-8000-0000000000b1";
+    let second = "00000000-0000-4000-8000-0000000000b2";
+    let customer = "00000000-0000-4000-8000-0000000000c1";
+    let mut page = directory();
+    let order = &mut page["items"][0]["order"];
+    order["customer"]["id"] = json!(customer);
+    order["fulfillment"]["shipments"] = json!([{"shipment_id": first}, {"shipment_id": second}]);
+    order["billed_shipment_ids"] = json!([first]);
+    let euro = |amount: &str| json!({"amount": amount, "currency": "EUR"});
+    let preview = format!("/v1/sales/orders/{ORDER_ID}/invoices:preview");
+    let owner = owner(vec![
+        ("/v1/sales/order-directory/combined", 200, page),
+        (
+            Box::leak(preview.into_boxed_str()),
+            200,
+            json!({"net": euro("1000.00"), "vat": euro("190.00"), "total": euro("1190.00")}),
+        ),
+        (
+            "/v1/sales/invoices",
+            200,
+            json!({"items": [
+                {"invoice_number": "INV-00000009", "order_number": "SO-00000041",
+                 "total": euro("5.00"), "remaining": euro("5.00"), "status": "open"},
+                {"invoice_number": "INV-00000008", "order_number": "SO-00000042",
+                 "total": euro("595.00"), "remaining": euro("95.00"), "status": "partly_paid"},
+            ]}),
+        ),
+    ])
+    .await;
+    let gateway = start(&PROCESS, &owner).await;
+    let (_, body) = gateway.ask("Rechnung für Auftrag 42 erstellen").await;
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.ends_with(
+            "Diese Rechnung wäre 1.000,00 € netto plus 190,00 € USt., zusammen 1.190,00 € brutto. \
+             Bisher berechnet: INV-00000008 über 595,00 € (noch 95,00 € offen)."
+        ),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
 async fn an_invoice_is_written_on_the_order_the_answer_links() {
     let delivered = "00000000-0000-4000-8000-0000000000b1";
     let mut open = directory();

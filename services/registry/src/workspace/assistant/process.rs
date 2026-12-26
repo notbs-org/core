@@ -10,7 +10,7 @@ use super::{
 };
 use crate::workspace::{
     intent::{self, Catalog},
-    owner::Owners,
+    owner::{Owner, Owners},
 };
 use axum::http::{HeaderValue, StatusCode};
 use nabs_identity::Scope;
@@ -1593,7 +1593,83 @@ async fn left_to_bill(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode>
         ),
     };
     run.say(english, german);
+    if shipments + services > 0 {
+        next_invoice(run, order).await;
+    }
+    if billed {
+        invoices_so_far(run, number, order).await;
+    }
     Ok(())
+}
+
+/// The amounts of the invoice that would bill everything open, as Sales works them out. Without
+/// the right to issue one, or when it cannot be issued yet, nothing is said.
+async fn next_invoice(run: &mut Run<'_>, order: &Value) {
+    let Some(id) = text(&order["id"]) else {
+        return;
+    };
+    let body = json!({"command_id": Uuid::new_v4(), "expected_revision": order["revision"]});
+    let path = format!("/v1/sales/orders/{id}/invoices:preview");
+    let asked = run
+        .owners
+        .ask(Owner::Sales, &path, &body, run.scope, run.bearer);
+    let Ok(Some(invoice)) = asked.await else {
+        return;
+    };
+    let amount = |key: &str, language| super::amount::of_value(&invoice[key], language);
+    let (en, de) = (Language::English, Language::German);
+    run.say(
+        format!(
+            "That invoice would be {} net plus {} VAT, {} in total.",
+            amount("net", en),
+            amount("vat", en),
+            amount("total", en)
+        ),
+        format!(
+            "Diese Rechnung wäre {} netto plus {} USt., zusammen {} brutto.",
+            amount("net", de),
+            amount("vat", de),
+            amount("total", de)
+        ),
+    );
+}
+
+/// The invoices of an order with what is paid, from the customer's newest ones.
+async fn invoices_so_far(run: &mut Run<'_>, number: &str, order: &Value) {
+    let Some(customer) = text(&order["customer"]["id"]) else {
+        return;
+    };
+    let path = format!("/v1/sales/invoices?customer_id={customer}&limit=50");
+    let read = run.owners.get(Owner::Sales, &path, run.scope, run.bearer);
+    let Ok(Some(found)) = read.await else {
+        return;
+    };
+    let items = found["items"].as_array().map_or(&[][..], Vec::as_slice);
+    for item in items.iter().filter(|item| item["order_number"] == number) {
+        let Some(invoice) = text(&item["invoice_number"]) else {
+            continue;
+        };
+        let amount = |key: &str, language| super::amount::of_value(&item[key], language);
+        let (en, de) = (Language::English, Language::German);
+        let (state, zustand) = match text(&item["status"]) {
+            Some("cancelled") => ("cancelled".to_owned(), "storniert".to_owned()),
+            Some("paid") => ("paid".to_owned(), "bezahlt".to_owned()),
+            _ => (
+                format!("{} still to pay", amount("remaining", en)),
+                format!("noch {} offen", amount("remaining", de)),
+            ),
+        };
+        run.say(
+            format!(
+                "Billed so far: {invoice} over {} ({state}).",
+                amount("total", en)
+            ),
+            format!(
+                "Bisher berechnet: {invoice} über {} ({zustand}).",
+                amount("total", de)
+            ),
+        );
+    }
 }
 
 /// What order `number` still needs. With `dated` the answer starts with what is not ordered yet
