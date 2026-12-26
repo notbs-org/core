@@ -1121,8 +1121,8 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             _, free = replace(port, review["revision"], {"assistant": "free"})
             assert free["active"] == {"assistant": "free"}
             assert call(port, (200,), probe, method="POST")[1] == {"observation": "responded"}
-            assert ask(port, effort="deep")["reason"] == "model_disabled"
-            assert ask(port)["kind"] == "assistant_answer"
+            # Without a route of its own a deep question takes the usual one.
+            assert ask(port, effort="deep")["kind"] == "assistant_answer"
             assert len(seen_second) == 6 and len(requests_second) == 7
             assert model_status(port)["effective"]["budget"] == status["budget"] | {
                 "spent": "0.000960", "available": "0.008540", "demo_ceiling": "20.000000",
