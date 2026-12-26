@@ -55,8 +55,8 @@ const ALL: [&str; 4] = [
     "manufacturing.plan.read",
 ];
 // One call's reservation at the metered test price: every prompt here is longer than the
-// 1024 input tokens metered setups declare, so it reserves all of them, and 512 output tokens.
-const WORST: u64 = 2048 + 2 * 512;
+// 4096 input tokens metered setups declare, so it reserves all of them, and 512 output tokens.
+const WORST: u64 = 4096 + 2 * 512;
 
 fn metered_cost() -> Value {
     json!({"metered": {
@@ -132,7 +132,7 @@ impl Setup {
             limits: json!({}),
             cost: json!("free"),
             monthly: 1_000_000,
-            max_input_tokens: 4096,
+            max_input_tokens: 8192,
             public_demo: false,
             ledger: None,
             provision: true,
@@ -146,7 +146,7 @@ impl Setup {
     fn metered(mut self, monthly: u64, ledger: &Path) -> Self {
         self.cost = metered_cost();
         self.monthly = monthly;
-        self.max_input_tokens = 2048;
+        self.max_input_tokens = 4096;
         self.ledger = Some(ledger.join("ledger.json"));
         self
     }
@@ -414,12 +414,17 @@ async fn natural_language_request_selects_a_tool_runs_it_with_the_callers_scope_
     assert!(first.get("response_format").is_none());
     assert_eq!(first["messages"][0]["role"], "system");
     let system = first["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("article_search") && !system.contains("stock_below"));
+    assert!(!system.contains("article_search"));
+    let tools = first["tools"].to_string();
+    assert!(tools.contains("\"article_search\"") && !tools.contains("stock_below"));
     let second: Value = serde_json::from_str(&requests[1].body).unwrap();
     let said = |index: usize| second["messages"][index]["content"].as_str().unwrap();
     assert_eq!(said(1), QUESTION);
     assert_eq!(second["messages"][2]["role"], "assistant");
-    assert!(said(3).starts_with("<tool_response name=\"article_search\">"));
+    assert_eq!(second["messages"][3]["role"], "tool");
+    let call = &second["messages"][2]["tool_calls"][0];
+    assert_eq!(call["function"]["name"], "article_search");
+    assert_eq!(second["messages"][3]["tool_call_id"], call["id"]);
     assert!(said(3).contains("\"name\":\"Motor 24V\""));
 
     // Mock transport latency of the whole natural-language flow.
@@ -646,8 +651,8 @@ async fn the_model_only_sees_tools_the_caller_may_use() {
     .await;
     assert_eq!(reason(&body), "asked_back");
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
-    let system = request["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("partner_search") && !system.contains("article_search"));
+    let tools = request["tools"].to_string();
+    assert!(tools.contains("partner_search") && !tools.contains("article_search"));
     assert_eq!(owner.count(), 0);
 }
 
@@ -762,6 +767,9 @@ async fn every_way_open_models_write_a_call_is_understood() {
         r#"<think>Look it up: <tool_call></think><tool_call>
 {"name": "article_search", "arguments": "{\"query\": \"motor\", \"limit\": null}"}"#,
         r#"{"name": "article_search", "arguments": {"query": " motor "}}"#,
+        "{\"name\": \"article_search\", \"arguments\": {\"query\": \"motor\"}}\n</tool_call>",
+        "I look it up.\n{\"name\": \"article_search\", \"arguments\": {\"query\": \"motor\"}}",
+        "<function=article_search>\n<parameter=query>motor</parameter>\n</function>",
         "<tool_call>\n<function=article_search>\n<parameter=query>\nmotor\n</parameter>\n</function>\n</tool_call>",
     ] {
         let ((_, body), _, owner) = run(
@@ -826,6 +834,39 @@ async fn a_call_the_endpoint_took_out_of_the_text_is_understood() {
 }
 
 #[tokio::test]
+async fn an_endpoint_that_refuses_tools_gets_them_as_text() {
+    let refused = || Reply::json(400, &json!({"error": "tools are not supported"}));
+    let model = scripted(vec![
+        refused(),
+        tool("article_search", &json!({"query": "motor"})),
+        done("Motor 24V."),
+        done(ASKED_BACK),
+    ])
+    .await;
+    let owner = default_owner().await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let (_, body) = gateway.ask(QUESTION).await;
+    assert_eq!(body["answer"], "Motor 24V.", "{body}");
+    gateway.ask(QUESTION).await;
+    let requests = model.requests();
+    // Refused once, it is not tried again.
+    assert_eq!(requests.len(), 4);
+    let sent: Vec<Value> = requests
+        .iter()
+        .map(|request| serde_json::from_str(&request.body).unwrap())
+        .collect();
+    assert!(sent[0]["tools"].is_array());
+    assert!(
+        sent[1..]
+            .iter()
+            .all(|request| request.get("tools").is_none())
+    );
+    let said = |index: usize| sent[2]["messages"][index]["content"].as_str().unwrap();
+    assert!(said(0).contains("- article_search(query: text"));
+    assert!(said(2).starts_with("<tool_call>{") && said(3).starts_with("<tool_response>"));
+}
+
+#[tokio::test]
 async fn nothing_is_said_about_a_record_that_was_not_looked_up() {
     let owner = default_owner().await;
     let said = "No purchase price is recorded for it.";
@@ -845,7 +886,7 @@ async fn nothing_is_said_about_a_record_that_was_not_looked_up() {
 async fn correction_uses_the_original_request_budget_and_never_repeats_a_read() {
     for (limits, expected) in [
         (json!({"max_model_calls":1}), "model_invalid"),
-        (json!({"max_request_tokens":4608}), "model_budget"),
+        (json!({"max_request_tokens":8000}), "model_budget"),
         (json!({"model_calls_per_minute":1}), "model_busy"),
     ] {
         let ((_, body), model, owner) = run(
@@ -1238,9 +1279,9 @@ async fn cancelling_the_request_releases_the_slot_and_keeps_the_charge() {
 #[tokio::test]
 async fn request_and_session_token_limits_are_enforced() {
     // The first call used 3020 tokens; the second call's bound (its prompt bytes plus 512
-    // output tokens) does not fit the 5000 left.
+    // output tokens) does not fit what is left.
     let ((_, body), model, _) = run(
-        Setup::new().limits(json!({"max_request_tokens": 5000})),
+        Setup::new().limits(json!({"max_request_tokens": 8000})),
         vec![completion(
             &action("article_search", &json!({"query": "motor"})),
             Some((3000, 20)),
@@ -1255,7 +1296,7 @@ async fn request_and_session_token_limits_are_enforced() {
     let model = scripted(vec![unsupported(None), unsupported(None)]).await;
     let owner = default_owner().await;
     // Unreported usage keeps each call's whole reservation, which fits once.
-    let setup = Setup::new().limits(json!({"session_token_limit": 5000}));
+    let setup = Setup::new().limits(json!({"session_token_limit": 8000}));
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
     let session = |id: &str| json!({"text": QUESTION, "mode": "assistant_v1", "allow_model": true, "session_id": id});
     let one = Uuid::from_u128(5).to_string();

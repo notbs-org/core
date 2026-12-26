@@ -63,7 +63,7 @@ use nabs_assistant_tools::{Column, Table};
 use nabs_identity::Scope;
 use nabs_model_adapter::v1::{
     CallBudget, ChatMessage, ChatRole, FallbackReason, ModelAdapter, ModelError, ModelOutcome,
-    ModelOutput, ModelProvider, ModelRequest,
+    ModelOutput, ModelProvider, ModelRequest, Reply, ToolOffer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -942,15 +942,22 @@ impl<P: ModelProvider> Assistant<P> {
         };
         let deadline = Instant::now() + Duration::from_millis(self.admission.limits.deadline_ms);
         let messages = [(ChatRole::System, system), (ChatRole::User, user)]
-            .map(|(role, content)| ChatMessage { role, content });
+            .map(|(role, content)| ChatMessage::new(role, content));
         self.call(
             &self.standard,
             &messages,
+            &[],
             &request,
             deadline,
             &mut Usage::default(),
         )
         .await
+        .map(|reply| reply.text)
+        .and_then(|text| {
+            (!text.is_empty())
+                .then_some(text)
+                .ok_or(Clarification::ModelInvalid)
+        })
     }
 
     /// Admit and run one model call. Session and rate limits are reserved at their worst
@@ -960,12 +967,14 @@ impl<P: ModelProvider> Assistant<P> {
         &self,
         lane: &Lane<P>,
         messages: &[ChatMessage<'_>],
+        tools: &[ToolOffer],
         request: &Request<'_>,
         deadline: Instant,
         usage: &mut Usage,
-    ) -> Result<String, Clarification> {
+    ) -> Result<Reply, Clarification> {
         use Clarification::{ModelBudget, ModelDisabled, ModelInvalid, ModelTimedOut};
-        let input = messages.iter().map(|message| message.content.len()).sum();
+        let asked = ModelRequest::Converse { messages, tools };
+        let input = asked.size();
         // A prompt the adapter would reject locally must not consume any budget.
         if input > lane.budget.max_input_bytes {
             return Err(Clarification::AssistantLimit);
@@ -995,12 +1004,7 @@ impl<P: ModelProvider> Assistant<P> {
         // The request owns this future; dropping the handler cancels the exchange.
         let outcome = lane
             .adapter
-            .execute(
-                ModelRequest::Converse { messages },
-                lane.budget,
-                deadline,
-                pending(),
-            )
+            .execute(asked, lane.budget, deadline, pending())
             .await;
         let observation = match &outcome {
             Ok(ModelOutcome::Model(_)) => super::model::Observation::Responded,
@@ -1042,7 +1046,7 @@ impl<P: ModelProvider> Assistant<P> {
                     _ => usage.unreported_calls += 1,
                 }
                 match response.output {
-                    ModelOutput::Generation(text) => Ok(text),
+                    ModelOutput::Reply(reply) => Ok(reply),
                     _ => Err(ModelInvalid),
                 }
             }
@@ -1052,7 +1056,10 @@ impl<P: ModelProvider> Assistant<P> {
             }
             Ok(ModelOutcome::DeterministicFallback(FallbackReason::Disabled)) => Err(ModelDisabled),
             Err(ModelError::BudgetExceeded) => Err(ModelBudget),
-            Err(_) => Err(ModelInvalid),
+            Err(error) => {
+                tracing::warn!(?error, "the model's answer could not be used");
+                Err(ModelInvalid)
+            }
         };
         usage.charged_micro_eur = usage.charged_micro_eur.saturating_add(billed);
         result

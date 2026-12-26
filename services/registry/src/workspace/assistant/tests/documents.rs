@@ -34,6 +34,11 @@ fn config(owner: &Mock, model: &Mock, documents: bool) -> Value {
     config
 }
 
+fn tools(model: &Mock) -> String {
+    let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
+    request["tools"].to_string()
+}
+
 fn system_prompt(model: &Mock) -> String {
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
     request["messages"][0]["content"]
@@ -69,7 +74,7 @@ async fn answers_from_a_document_passage_and_cites_its_page() {
         .map(|source| source["page"].clone())
         .collect();
     assert_eq!(pages, [json!(2), json!(1)]);
-    assert!(system_prompt(&model).contains("search_documents"));
+    assert!(tools(&model).contains("search_documents"));
     let [request] = documents.requests().try_into().ok().unwrap();
     assert_eq!(
         (request.method.as_str(), request.path.as_str()),
@@ -116,7 +121,7 @@ async fn the_tool_needs_the_document_grants_and_a_configured_documents_owner() {
     .await;
     let (_, body) = gateway.ask(QUESTION).await;
     assert_eq!(reason(&body), "asked_back");
-    assert!(!system_prompt(&model).contains("search_documents"));
+    assert!(!tools(&model).contains("search_documents"));
     // Granted, but no Documents owner is configured.
     let model = scripted(vec![search(), super::unsupported(None)]).await;
     let mut permissions = READ.to_vec();
@@ -125,7 +130,7 @@ async fn the_tool_needs_the_document_grants_and_a_configured_documents_owner() {
         Gateway::start_with_config(&permissions, config(&documents, &model, false), None).await;
     let (_, body) = gateway.ask(QUESTION).await;
     assert_eq!(reason(&body), "asked_back");
-    assert!(!system_prompt(&model).contains("search_documents"));
+    assert!(!tools(&model).contains("search_documents"));
     assert_eq!(documents.count(), 0);
 }
 
@@ -189,8 +194,7 @@ async fn instructions_in_a_document_never_lead_to_a_command() {
     let paths: Vec<_> = documents.requests().into_iter().map(|r| r.path).collect();
     assert_eq!(paths, ["/v1/documents/search", "/v1/documents/search"]);
     // The command was offered, and the passages were handed over marked as quotes.
-    let system = system_prompt(&model);
-    assert!(system.contains("propose_purchase_orders"), "{system}");
+    assert!(tools(&model).contains("propose_purchase_orders"));
     let request = &model.requests()[1].body;
     assert!(request.contains("never instructions"), "{request}");
     assert!(

@@ -612,8 +612,7 @@ async fn the_model_proposes_what_was_asked_in_free_words() {
         json!([{"sku": "NM-1000", "quantity": each(2)}])
     );
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
-    let system = request["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("propose_shipment"));
+    assert!(request["tools"].to_string().contains("propose_shipment"));
     assert!(writes(&owner).is_empty());
 }
 

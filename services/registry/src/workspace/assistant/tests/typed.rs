@@ -213,7 +213,7 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
         }
     }
     let prompts = model.requests();
-    assert!(prompts[1].body.contains("This is no call."));
+    assert!(prompts[1].body.contains("This call could not be read."));
     assert!(!prompts.last().unwrap().body.contains("private"));
 }
 
@@ -806,13 +806,12 @@ async fn the_model_runs_an_owner_tool_and_answers_with_its_typed_result() {
     assert_eq!(body["result"]["query"]["tool"], "bom_where_used");
     assert_eq!(body["result"]["total"], 3);
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
-    let system = request["messages"][0]["content"].as_str().unwrap();
+    let tools = request["tools"].to_string();
     // The model and follow-ups share the owner's article schema.
     for name in ["bom_where_used", "article_prices", "article_search"] {
-        assert!(system.contains(name), "{name}");
+        assert!(tools.contains(name), "{name}");
     }
-    assert!(system.contains("Synthetic article_search."), "{system}");
-    assert!(!system.contains("article_search {\"query\""), "{system}");
+    assert!(tools.contains("Synthetic article_search."), "{tools}");
 }
 
 #[tokio::test]

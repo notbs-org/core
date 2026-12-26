@@ -1,6 +1,7 @@
 use std::{
     net::SocketAddr,
     num::{NonZeroU16, NonZeroU32},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -14,12 +15,12 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::timeout};
 
 use super::{
-    CallBudget, ChatRole, ModelDescriptor, ModelProvider, ModelRequest, ProviderError,
-    ProviderOutput, ProviderResponse, TokenUsage,
+    CallBudget, ModelDescriptor, ModelProvider, ModelRequest, ProviderError, ProviderOutput,
+    ProviderResponse, TokenUsage, ToolOffer,
 };
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -28,6 +29,7 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
 mod https;
+mod tools;
 pub use https::TrustedHttps;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub struct OpenAiProvider {
     endpoint_max_input_tokens: NonZeroU32,
     authorization: Option<HeaderValue>,
     capability: Capability,
+    /// The endpoint refused tools in the protocol's own fields; they are written as text.
+    tools_as_text: AtomicBool,
 }
 
 /// A profile is either a chat model or an embedding model, never both.
@@ -128,6 +132,7 @@ impl OpenAiProvider {
             endpoint_max_input_tokens,
             authorization,
             capability: Capability::Chat { json_mode: false },
+            tools_as_text: AtomicBool::new(false),
         })
     }
 
@@ -162,8 +167,10 @@ impl OpenAiProvider {
 
     fn chat_request(
         &self,
-        messages: &[Message<'_>],
+        messages: &[Value],
+        tools: &[Value],
         json_mode: bool,
+        input_bytes: usize,
         budget: CallBudget,
     ) -> Result<Request<Full<Bytes>>, ProviderError> {
         // Plain Chat Completions has no preflight input count or per-call input
@@ -171,17 +178,14 @@ impl OpenAiProvider {
         if budget.max_input_tokens < self.endpoint_max_input_tokens.get()
             || budget.max_output_tokens == 0
             || budget.max_output_bytes == 0
-            || messages
-                .iter()
-                .map(|message| message.content.len())
-                .sum::<usize>()
-                > budget.max_input_bytes.min(MAX_REQUEST_BYTES)
+            || input_bytes > budget.max_input_bytes.min(MAX_REQUEST_BYTES)
         {
             return Err(ProviderError::BudgetExceeded);
         }
         let body = serde_json::to_vec(&ChatRequest {
             model: &self.model,
             messages,
+            tools,
             max_completion_tokens: budget.max_output_tokens,
             stream: false,
             response_format: json_mode.then_some(ResponseFormat {
@@ -271,6 +275,10 @@ async fn exchange_http(
             status if status.is_redirection() || status.is_success() => {
                 return Err(ProviderError::MalformedResult);
             }
+            StatusCode::BAD_REQUEST
+            | StatusCode::NOT_FOUND
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::NOT_IMPLEMENTED => return Err(ProviderError::Rejected),
             _ => return Err(ProviderError::Unavailable),
         }
         let body = response.into_body();
@@ -321,64 +329,75 @@ impl ModelProvider for OpenAiProvider {
         request: ModelRequest<'_>,
         budget: CallBudget,
     ) -> Result<ProviderResponse, ProviderError> {
-        // Only a conversation may answer with a tool call; everywhere else it is no answer.
-        let conversing = matches!(request, ModelRequest::Converse { .. });
-        let http = match (request, self.capability) {
-            (ModelRequest::Generate { prompt }, Capability::Chat { json_mode }) => self
-                .chat_request(
-                    &[Message {
-                        role: "user",
-                        content: prompt,
-                    }],
-                    json_mode,
-                    budget,
-                )?,
-            (ModelRequest::Chat { system, user }, Capability::Chat { json_mode }) => self
-                .chat_request(
-                    &[
-                        Message {
-                            role: "system",
-                            content: system,
-                        },
-                        Message {
-                            role: "user",
-                            content: user,
-                        },
-                    ],
-                    json_mode,
-                    budget,
-                )?,
-            (ModelRequest::Converse { messages }, Capability::Chat { .. }) => {
-                let messages: Vec<Message<'_>> = messages
-                    .iter()
-                    .map(|message| Message {
-                        role: match message.role {
-                            ChatRole::System => "system",
-                            ChatRole::User => "user",
-                            ChatRole::Assistant => "assistant",
-                        },
-                        content: message.content,
-                    })
-                    .collect();
-                self.chat_request(&messages, false, budget)?
+        let size = request.size();
+        let user = |text| json!({"role": "user", "content": text});
+        let (messages, json_mode) = match (request, self.capability) {
+            (ModelRequest::Generate { prompt }, Capability::Chat { json_mode }) => {
+                (vec![user(prompt)], json_mode)
+            }
+            (
+                ModelRequest::Chat {
+                    system,
+                    user: question,
+                },
+                Capability::Chat { json_mode },
+            ) => (
+                vec![json!({"role": "system", "content": system}), user(question)],
+                json_mode,
+            ),
+            (ModelRequest::Converse { messages, tools }, Capability::Chat { .. }) => {
+                if !tools.is_empty() && !self.tools_as_text.load(Ordering::Relaxed) {
+                    let (messages, offers) = tools::native(messages, tools);
+                    let http = self.chat_request(&messages, &offers, false, size, budget)?;
+                    match self.answer(http).await {
+                        Err(ProviderError::Rejected) => {}
+                        body => return self.read(&body?, budget, Some(tools)),
+                    }
+                }
+                let messages = tools::as_text(messages, tools);
+                let http = self.chat_request(&messages, &[], false, size, budget)?;
+                let body = self.answer(http).await?;
+                // What was refused before was the tools, not the question.
+                if !tools.is_empty() {
+                    self.tools_as_text.store(true, Ordering::Relaxed);
+                }
+                return self.read(&body, budget, Some(tools));
             }
             (ModelRequest::Embed { text }, Capability::Embedding { .. }) => {
-                self.embedding_request(text, budget)?
+                let body = self.answer(self.embedding_request(text, budget)?).await?;
+                return self.read(&body, budget, None);
             }
             _ => return Err(ProviderError::UnsupportedCapability),
         };
-        let body = timeout(TRANSPORT_TIMEOUT, self.exchange(http))
+        let http = self.chat_request(&messages, &[], json_mode, size, budget)?;
+        let body = self.answer(http).await?;
+        self.read(&body, budget, None)
+    }
+}
+
+impl OpenAiProvider {
+    async fn answer(&self, request: Request<Full<Bytes>>) -> Result<Bytes, ProviderError> {
+        timeout(TRANSPORT_TIMEOUT, self.exchange(request))
             .await
-            .map_err(|_| ProviderError::TimedOut)??;
+            .map_err(|_| ProviderError::TimedOut)?
+    }
+
+    /// Reads an answer; `conversation` holds the tools the model could call in it.
+    fn read(
+        &self,
+        body: &[u8],
+        budget: CallBudget,
+        conversation: Option<&[ToolOffer]>,
+    ) -> Result<ProviderResponse, ProviderError> {
         let response = match self.capability {
             Capability::Chat { .. } => decode(
-                &body,
+                body,
                 self.endpoint_max_input_tokens.get(),
                 budget,
-                conversing,
+                conversation,
             )?,
             Capability::Embedding { dimensions } => {
-                decode_embedding(&body, dimensions, self.endpoint_max_input_tokens.get())?
+                decode_embedding(body, dimensions, self.endpoint_max_input_tokens.get())?
             }
         };
         if matches!(self.endpoint, Endpoint::Https(_)) && response.usage.is_none() {
@@ -417,7 +436,9 @@ fn transport_error(error: hyper::Error) -> ProviderError {
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [Message<'a>],
+    messages: &'a [Value],
+    #[serde(skip_serializing_if = "<[Value]>::is_empty")]
+    tools: &'a [Value],
     max_completion_tokens: u32,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -437,17 +458,11 @@ struct EmbeddingRequest<'a> {
     encoding_format: &'static str,
 }
 
-#[derive(Serialize)]
-struct Message<'a> {
-    role: &'static str,
-    content: &'a str,
-}
-
 fn decode(
     body: &[u8],
     endpoint_max_input_tokens: u32,
     budget: CallBudget,
-    conversing: bool,
+    conversation: Option<&[ToolOffer]>,
 ) -> Result<ProviderResponse, ProviderError> {
     let response: Value =
         serde_json::from_slice(body).map_err(|_| ProviderError::MalformedResult)?;
@@ -475,7 +490,8 @@ fn decode(
         .get("message")
         .ok_or(ProviderError::MalformedResult)?;
     if message.get("role").and_then(Value::as_str) != Some("assistant")
-        || !conversing
+        // Only a conversation may answer with a tool call; everywhere else it is no answer.
+        || conversation.is_none()
             && (!absent_or_null(message.get("tool_calls"))
                 || !absent_or_null(message.get("function_call")))
     {
@@ -490,26 +506,24 @@ fn decode(
         }
         (Some("length"), _) => return Err(ProviderError::BudgetExceeded),
         (Some("stop"), None | Some(Value::Null)) => {}
-        (Some("tool_calls" | "function_call"), None | Some(Value::Null)) if conversing => {}
+        (Some("tool_calls" | "function_call"), None | Some(Value::Null))
+            if conversation.is_some() => {}
         _ => return Err(ProviderError::MalformedResult),
     }
-    let content = if conversing {
-        said(message)
+    let output = if let Some(tools) = conversation {
+        ProviderOutput::Reply(tools::reply(message, tools))
     } else {
-        message
+        let content = message
             .get("content")
             .and_then(Value::as_str)
             .filter(|text| !text.trim().is_empty())
-            .ok_or(ProviderError::MalformedResult)?
-            .to_owned()
+            .ok_or(ProviderError::MalformedResult)?;
+        if content.len() > budget.max_output_bytes {
+            return Err(ProviderError::BudgetExceeded);
+        }
+        ProviderOutput::Generation(content.to_owned())
     };
-    if content.len() > budget.max_output_bytes {
-        return Err(ProviderError::BudgetExceeded);
-    }
-    Ok(ProviderResponse {
-        output: ProviderOutput::Generation(content),
-        usage,
-    })
+    Ok(ProviderResponse { output, usage })
 }
 
 fn decode_embedding(
@@ -563,31 +577,6 @@ fn decode_embedding(
 }
 
 /// Compatible servers (vLLM, LiteLLM) often send `null` or an empty list when no tool was called.
-/// What the model said in a conversation. Many endpoints read the calls in its text themselves
-/// and hand them over apart from it, or leave them in what it thought aloud; here they are part
-/// of the text again. Empty when it said nothing, which the caller can point out to it.
-fn said(message: &Value) -> String {
-    let text = |key| message.get(key).and_then(Value::as_str).unwrap_or_default();
-    let calls = message.get("tool_calls").and_then(Value::as_array);
-    let calls = calls
-        .into_iter()
-        .flatten()
-        .filter_map(|call| call.get("function"))
-        .chain(message.get("function_call").filter(|call| !call.is_null()));
-    let mut said = text("content").to_owned();
-    for call in calls {
-        said.push_str(&format!("<tool_call>{call}</tool_call>"));
-    }
-    if said.trim().is_empty() {
-        let thought = ["reasoning_content", "reasoning"].map(text);
-        let call = thought
-            .iter()
-            .find_map(|thought| Some(&thought[thought.rfind("<tool_call>")?..]));
-        said = call.unwrap_or_default().to_owned();
-    }
-    said
-}
-
 fn absent_or_null(value: Option<&Value>) -> bool {
     value.is_none_or(|value| value.is_null() || value.as_array().is_some_and(Vec::is_empty))
 }
