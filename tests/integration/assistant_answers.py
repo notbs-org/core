@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
-from model_protocol import tool_call, tool_results
+from model_protocol import said, tool_call, tool_names, tool_results
 from observer_registry import call, registry, setup
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "tools" / "seed"))
@@ -214,8 +214,8 @@ def model():
 
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            system, *talk = request["messages"]
-            assert "order_availability" in system["content"] and "late_purchase_orders" in system["content"]
+            _, *talk = request["messages"]
+            assert {"order_availability", "late_purchase_orders"} <= tool_names(request)
             assert not any(value in message["content"] for message in talk for value in (identity.TENANT, "Bearer"))
             prompts.append(talk)
             results = tool_results(talk)
@@ -225,8 +225,8 @@ def model():
                 order_id = results[0]["data"]["items"][0]["order"]["id"]
                 output = tool_call("order_purchase_orders", {"order_id": order_id})
             else:
-                output = MODEL_ANSWER
-            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": output},
+                output = said(MODEL_ANSWER)
+            body = json.dumps({"choices": [{"message": output,
                                             "finish_reason": "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

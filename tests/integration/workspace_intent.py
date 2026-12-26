@@ -17,7 +17,7 @@ from article_rows import with_search_keys
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
 from inventory_stock_threshold import inventory_http
-from model_protocol import tool_call, tool_results
+from model_protocol import said, tool_call, tool_names, tool_results, tools_size
 from observer_registry import TARGET, URL, call, master_data, registry, setup, submission
 
 
@@ -573,12 +573,13 @@ def model_provider(tls=None, *, assistant=False, connection_test=False, pause_fi
 
         def reply_to_assistant(self, request):
             system, *talk = request["messages"]
-            assert system["role"] == "system" and "article_search" in system["content"]
+            assert system["role"] == "system" and "article_search" in tool_names(request)
             assert talk[0]["role"] == "user" and "response_format" not in request
             assert not any(value in message["content"] for message in talk
                            for value in (identity.TENANT, identity.ORGANIZATION))
             # Each message costs a few tokens of its own.
-            ASSISTANT_PROMPT_BYTES.append(sum(len(m["content"].encode()) + 8 for m in request["messages"]))
+            ASSISTANT_PROMPT_BYTES.append(
+                tools_size(request) + sum(len(m["content"].encode()) + 8 for m in request["messages"]))
             seen.append(talk)
             if pause_first and len(seen) == 1:
                 entered, proceed = pause_first
@@ -587,11 +588,11 @@ def model_provider(tls=None, *, assistant=False, connection_test=False, pause_fi
             results = tool_results(talk)
             if results:
                 assert results[0]["data"]["rows"][0]["sku"] == "NM-1000"
-                output = ASSISTANT_ANSWER
+                output = said(ASSISTANT_ANSWER)
             else:
                 output = tool_call("article_search", {"text": ARTICLE_NAME})
             payload = {"choices": [{
-                "message": {"role": "assistant", "content": output}, "finish_reason": "stop",
+                "message": output, "finish_reason": "stop",
             }]}
             if report_usage:
                 payload["usage"] = {"prompt_tokens": 100, "completion_tokens": 20}
