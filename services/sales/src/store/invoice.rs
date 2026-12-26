@@ -130,6 +130,8 @@ pub(crate) enum ResultOfIssue {
     CustomerVatId,
     /// The final invoice has nothing to deduct the rest of a progress invoice from.
     ProgressLeft,
+    /// Not the total the person confirmed, but this one.
+    TotalChanged(Money),
     Missing,
 }
 
@@ -1289,6 +1291,9 @@ impl Store {
         if order.progress_left(&invoice).is_some() {
             return Ok(ResultOfIssue::ProgressLeft);
         }
+        if !input.confirms(&invoice) {
+            return Ok(ResultOfIssue::TotalChanged(invoice.total));
+        }
         let number = next_number(numbers, scope, session).await?;
         invoice.invoice_number = format!("INV-{number:08}");
         invoice.issued_by_name = name.map(str::to_owned);
@@ -1308,6 +1313,9 @@ impl Store {
             .iter()
             .map(Uuid::to_string)
             .collect();
+        if order.direct.is_some() {
+            self.billed_again(session, scope, &invoice).await?;
+        }
         // Concurrent issues and reductions contend on the same order. A transaction retry
         // re-reads both the billed set and the current order before allocating a number.
         self.orders

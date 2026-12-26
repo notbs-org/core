@@ -531,6 +531,7 @@ impl ToBill {
     fn of(order: &SavedOrder, scope: Scope) -> Result<Option<Self>, Error> {
         use crate::domain::invoice::Issue;
         let input = order.billable(&Issue {
+            expected_total: None,
             command_id: Uuid::nil(),
             expected_revision: order.current().revision(),
             shipment_ids: Vec::new(),

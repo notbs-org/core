@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use nabs_owner_http::problem::Problem;
+use nabs_values::Money;
 
 /// Where the stable codes live: the problem `type` is this followed by the code.
 const PROBLEMS: &str = "https://notbs.org/problems/";
@@ -327,6 +328,25 @@ impl Refusal {
         )
     }
 
+    /// Prices, rates or terms changed since the preview; `total` is what it would be now.
+    pub(crate) fn invoice_total_changed(total: &Money) -> Self {
+        let status = StatusCode::CONFLICT;
+        let body = serde_json::json!({
+            "type": format!("{PROBLEMS}{INVOICE_TOTAL_CHANGED}"),
+            "title": "Invoice total changed",
+            "status": status.as_u16(),
+            "detail": format!(
+                "The invoice now comes to {} {}, not to expected_total. Nothing was issued; look \
+                 at the preview again.",
+                total.amount(),
+                total.currency().as_str(),
+            ),
+            "total": total,
+        });
+        let kind = [(header::CONTENT_TYPE, "application/problem+json")];
+        Self(Box::new((status, kind, Json(body)).into_response()))
+    }
+
     /// Its periods are counted from the first day.
     pub(crate) fn recurring_schedule_fixed() -> Self {
         Self::invalid(
@@ -458,6 +478,7 @@ const SELLER_INCOMPLETE: &str = "sales-invoice-seller-incomplete";
 const DIRECT_GOODS: &str = "sales-direct-invoice-goods";
 const RECURRING_SCHEDULE_FIXED: &str = "sales-recurring-invoice-schedule-fixed";
 const RECURRING_PERIOD_BILLED: &str = "sales-recurring-invoice-period-billed";
+const INVOICE_TOTAL_CHANGED: &str = "sales-invoice-total-changed";
 const RECURRING_NOT_DUE: &str = "sales-recurring-invoice-not-due";
 const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
@@ -667,6 +688,7 @@ mod tests {
             LINE_ARTICLE_UNKNOWN,
             LINE_PRICE_BASIS,
             DIRECT_GOODS,
+            INVOICE_TOTAL_CHANGED,
             RECURRING_SCHEDULE_FIXED,
             RECURRING_PERIOD_BILLED,
             RECURRING_NOT_DUE,

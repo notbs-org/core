@@ -670,6 +670,7 @@ async fn issue(
         ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND.into()),
         ResultOfIssue::CustomerVatId => Err(Refusal::customer_vat_id_missing()),
         ResultOfIssue::ProgressLeft => Err(Refusal::progress_left()),
+        ResultOfIssue::TotalChanged(total) => Err(Refusal::invoice_total_changed(&total)),
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY.into()),
     }
 }

@@ -176,6 +176,9 @@ pub(crate) struct LastInvoice {
     #[serde(with = "uuid::serde::hyphenated")]
     pub id: Uuid,
     pub invoice_number: String,
+    /// The order it bills: billed again after a cancellation, the new invoice takes its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
 }
 
 /// Who did a step, and when.
@@ -339,6 +342,7 @@ pub(crate) mod tests {
         assert!(own.keeps_periods(&later));
         for number in ["INV-00000001", "INV-00000002"] {
             own.advance(LastInvoice {
+                order_id: None,
                 id: Uuid::from_u128(9),
                 invoice_number: number.into(),
             });

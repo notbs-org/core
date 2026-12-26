@@ -26,6 +26,7 @@ use axum::{
     routing::post,
 };
 use nabs_identity::NamedScope;
+use nabs_values::Money;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
@@ -63,6 +64,8 @@ struct DirectInvoice {
     cash_discount: Option<Option<Terms>>,
     #[serde(default)]
     vat_rates: Vec<Rate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_total: Option<Money>,
 }
 
 impl DirectInvoice {
@@ -70,7 +73,7 @@ impl DirectInvoice {
         let request = serde_json::to_string(&self).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let terms = (self.payment_days, self.cash_discount, self.vat_rates);
         Ok(Bill {
-            input: Bill::issue(self.command_id, terms),
+            input: Bill::issue(self.command_id, terms, self.expected_total),
             request,
             offer: self.offer,
             service_period: self.service_period,
@@ -96,6 +99,7 @@ impl Bill {
     pub(crate) fn issue(
         command_id: Uuid,
         (payment_days, cash_discount, vat_rates): Conditions,
+        expected_total: Option<Money>,
     ) -> Issue {
         Issue {
             command_id,
@@ -107,6 +111,7 @@ impl Bill {
             payment_days,
             cash_discount,
             progress: None,
+            expected_total,
         }
     }
 
@@ -200,6 +205,9 @@ impl Bill {
         }
         if needs_vat_id && ready.invoice.customer.vat_id().is_none() {
             return Err(Refusal::customer_vat_id_missing());
+        }
+        if !ready.direct.input.confirms(&ready.invoice) {
+            return Err(Refusal::invoice_total_changed(&ready.invoice.total));
         }
         let issuing = (ready.issuing.revision, ready.issuing.now);
         let result = app.orders.issue_direct(by, &ready.direct, issuing).await;

@@ -149,6 +149,11 @@ fn orders_to_bill() -> Spec {
             Column::new("delivered_since", "Delivered since", ColumnType::Date),
             Column::new("more_to_deliver", "More to deliver", ColumnType::Text),
             Column::new("recurring_invoice", "Recurring invoice", ColumnType::Text),
+            Column::new(
+                "recurring_invoice_id",
+                "Recurring invoice ID",
+                ColumnType::Id,
+            ),
             Column::new("order_id", "Order ID", ColumnType::Id),
         ],
     }
@@ -684,6 +689,7 @@ async fn sales_table(
                         own.next_period.map(|next| next.from.into()),
                     ),
                     ("recurring_invoice", Some(own.terms.title.into())),
+                    ("recurring_invoice_id", Some(own.id.to_string().into())),
                 ])
             }));
             rows.sort_by_cached_key(|row| row.get("delivered_since").map(Value::to_string));

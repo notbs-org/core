@@ -46,6 +46,9 @@ pub(crate) struct Issue {
     /// Bill a part of the order before the delivery instead of delivery notes and services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
+    /// What the customer pays as the preview said it; another total is not issued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_total: Option<Money>,
 }
 
 pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
@@ -76,6 +79,12 @@ impl Issue {
             .iter()
             .find(|rate| rate.line_id == line_id)
             .map(|rate| (rate.percent, rate.tax_case))
+    }
+
+    /// Whether this is the total the person confirmed.
+    pub fn confirms(&self, invoice: &Invoice) -> bool {
+        self.expected_total
+            .is_none_or(|expected| expected == invoice.total)
     }
 
     pub fn valid(&self) -> bool {
@@ -950,6 +959,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
     let vat = HashMap::new();
     let bill = |notes: &[u128], lines: &[u128], billed: (&[String], &[String]), done| {
         let input = Issue {
+            expected_total: None,
             command_id: Uuid::from_u128(7),
             expected_revision: 2,
             shipment_ids: notes.iter().copied().map(Uuid::from_u128).collect(),
