@@ -138,7 +138,8 @@ pub(crate) fn matched(
     incoming
         .into_iter()
         .map(|mut entry| {
-            let (mut state, invoices) = state(&entry, &recorded_on, &by_number, &mut by_hand);
+            let (mut state, invoices) =
+                state(&entry, orders, &recorded_on, &by_number, &mut by_hand);
             let doubt = match (state, &invoices[..]) {
                 (State::Recorded | State::ProbablyRecorded, _) => None,
                 (State::Clear, [item]) => entry
@@ -222,6 +223,7 @@ fn doubt(
 
 fn state<'a>(
     entry: &Incoming,
+    orders: &[NamedOrder],
     recorded_on: &HashMap<Uuid, &'a Item>,
     by_number: &HashMap<&str, &'a Item>,
     by_hand: &mut [ByHand<'a>],
@@ -235,8 +237,15 @@ fn state<'a>(
         .iter()
         .filter_map(|number| by_number.get(number.as_str()).copied())
         .collect();
+    // A payment typed in for another order is not this one, whoever paid it.
+    let billed: Vec<Uuid> = orders
+        .iter()
+        .filter(|order| named.is_empty() && entry.orders.contains(&order.order_number))
+        .map(|order| order.order_id)
+        .collect();
     let same = by_hand.iter_mut().find(|typed| {
         !typed.explains_an_entry
+            && (billed.is_empty() || billed.contains(&typed.invoice.order_id))
             && alike(payment, typed.payment)
             && if named.is_empty() {
                 typed
@@ -438,8 +447,15 @@ mod tests {
         assert_eq!(unknown[0].unknown_orders, ["SO-00000021"]);
         let mut own = invoice(2, "Mill", "300.00", &[]);
         own.item.order_id = order.order_id;
+        // The same customer paid the same amount for another order.
+        let typed = RecordPayment {
+            command_id: Uuid::from_u128(77),
+            ..entries().remove(0).payment
+        };
+        let paid = invoice(3, "Mill", "0.00", &[typed]);
         let [others] = known;
-        let found = matched(entries(), &[others, own], &[order], today());
+        let found = matched(entries(), &[others, own, paid], &[order], today());
+        assert_eq!(found[0].state, State::Unnamed);
         let proposal = found[0].proposal.as_ref().unwrap();
         assert_eq!(proposal.invoice.invoice_number, "INV-00000002");
         assert!(proposal.order_matches && !proposal.amount_matches);

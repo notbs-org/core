@@ -321,6 +321,8 @@ impl ModelProvider for OpenAiProvider {
         request: ModelRequest<'_>,
         budget: CallBudget,
     ) -> Result<ProviderResponse, ProviderError> {
+        // Only a conversation may answer with a tool call; everywhere else it is no answer.
+        let conversing = matches!(request, ModelRequest::Converse { .. });
         let http = match (request, self.capability) {
             (ModelRequest::Generate { prompt }, Capability::Chat { json_mode }) => self
                 .chat_request(
@@ -369,7 +371,12 @@ impl ModelProvider for OpenAiProvider {
             .await
             .map_err(|_| ProviderError::TimedOut)??;
         let response = match self.capability {
-            Capability::Chat { .. } => decode(&body, self.endpoint_max_input_tokens.get(), budget)?,
+            Capability::Chat { .. } => decode(
+                &body,
+                self.endpoint_max_input_tokens.get(),
+                budget,
+                conversing,
+            )?,
             Capability::Embedding { dimensions } => {
                 decode_embedding(&body, dimensions, self.endpoint_max_input_tokens.get())?
             }
@@ -440,6 +447,7 @@ fn decode(
     body: &[u8],
     endpoint_max_input_tokens: u32,
     budget: CallBudget,
+    conversing: bool,
 ) -> Result<ProviderResponse, ProviderError> {
     let response: Value =
         serde_json::from_slice(body).map_err(|_| ProviderError::MalformedResult)?;
@@ -467,8 +475,9 @@ fn decode(
         .get("message")
         .ok_or(ProviderError::MalformedResult)?;
     if message.get("role").and_then(Value::as_str) != Some("assistant")
-        || !absent_or_null(message.get("tool_calls"))
-        || !absent_or_null(message.get("function_call"))
+        || !conversing
+            && (!absent_or_null(message.get("tool_calls"))
+                || !absent_or_null(message.get("function_call")))
     {
         return Err(ProviderError::MalformedResult);
     }
@@ -481,18 +490,24 @@ fn decode(
         }
         (Some("length"), _) => return Err(ProviderError::BudgetExceeded),
         (Some("stop"), None | Some(Value::Null)) => {}
+        (Some("tool_calls" | "function_call"), None | Some(Value::Null)) if conversing => {}
         _ => return Err(ProviderError::MalformedResult),
     }
-    let content = message
-        .get("content")
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .ok_or(ProviderError::MalformedResult)?;
+    let content = if conversing {
+        said(message)
+    } else {
+        message
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .ok_or(ProviderError::MalformedResult)?
+            .to_owned()
+    };
     if content.len() > budget.max_output_bytes {
         return Err(ProviderError::BudgetExceeded);
     }
     Ok(ProviderResponse {
-        output: ProviderOutput::Generation(content.to_owned()),
+        output: ProviderOutput::Generation(content),
         usage,
     })
 }
@@ -548,6 +563,31 @@ fn decode_embedding(
 }
 
 /// Compatible servers (vLLM, LiteLLM) often send `null` or an empty list when no tool was called.
+/// What the model said in a conversation. Many endpoints read the calls in its text themselves
+/// and hand them over apart from it, or leave them in what it thought aloud; here they are part
+/// of the text again. Empty when it said nothing, which the caller can point out to it.
+fn said(message: &Value) -> String {
+    let text = |key| message.get(key).and_then(Value::as_str).unwrap_or_default();
+    let calls = message.get("tool_calls").and_then(Value::as_array);
+    let calls = calls
+        .into_iter()
+        .flatten()
+        .filter_map(|call| call.get("function"))
+        .chain(message.get("function_call").filter(|call| !call.is_null()));
+    let mut said = text("content").to_owned();
+    for call in calls {
+        said.push_str(&format!("<tool_call>{call}</tool_call>"));
+    }
+    if said.trim().is_empty() {
+        let thought = ["reasoning_content", "reasoning"].map(text);
+        let call = thought
+            .iter()
+            .find_map(|thought| Some(&thought[thought.rfind("<tool_call>")?..]));
+        said = call.unwrap_or_default().to_owned();
+    }
+    said
+}
+
 fn absent_or_null(value: Option<&Value>) -> bool {
     value.is_none_or(|value| value.is_null() || value.as_array().is_some_and(Vec::is_empty))
 }

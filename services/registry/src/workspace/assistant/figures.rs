@@ -149,6 +149,13 @@ pub(super) fn unsupported(
     missing
 }
 
+/// Whether a text names a record or an article by its number.
+pub(super) fn names_record(text: &str) -> bool {
+    written(text)
+        .iter()
+        .any(|(word, forms)| word.contains('-') && matches!(forms[..], [Figure::Name(_)]))
+}
+
 /// Record numbers of an earlier turn that the answer carries over to a question about something
 /// else: the question names its own subject, no earlier turn names both, and nothing read for
 /// this question names the number.

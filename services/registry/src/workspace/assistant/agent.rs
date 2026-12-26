@@ -16,11 +16,13 @@ use super::{
 use nabs_assistant_tools::Table;
 use nabs_model_adapter::v1::{ChatMessage, ChatRole, ModelProvider};
 use serde_json::{Map, Value};
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 use time::OffsetDateTime;
 use tokio::time::{Instant, timeout_at};
 
 const MAX_ANSWER_CHARS: usize = 4000;
+/// So often a model is told that its reply could not be read.
+const UNREADABLE: u8 = 2;
 
 const RULES: &str = r#"You are the assistant of Not Another Business System, the program a company runs its sales, purchasing, stock, assembly, service and invoices with. You talk with a colleague. Think along like an experienced clerk: find out what is meant, look it up, answer, and say what to do next.
 
@@ -84,9 +86,9 @@ fn parse(reply: &str, toolbox: &Toolbox) -> Result<Vec<Option<Call>>, String> {
             json_call(call).or_else(|| tagged_call(call, toolbox))
         })
         .collect();
-    // Some models leave the tags out.
-    if calls.is_empty() && reply.starts_with('{') {
-        calls.extend(json_call(reply).map(Some));
+    // Some models leave the tags out, and some endpoints take them away.
+    if calls.is_empty() {
+        calls.extend(bare_calls(reply).into_iter().map(Some));
     }
     if calls.is_empty() {
         return Err(reply.replace("**", ""));
@@ -94,8 +96,31 @@ fn parse(reply: &str, toolbox: &Toolbox) -> Result<Vec<Option<Call>>, String> {
     Ok(calls)
 }
 
+/// Calls without tags: JSON objects one after the other or in a list, also as a code block.
+fn bare_calls(reply: &str) -> Vec<Call> {
+    let text = reply.trim_start_matches("```json").trim_matches('`').trim();
+    if !text.starts_with(['{', '[']) {
+        return Vec::new();
+    }
+    let found: Result<Vec<Value>, _> = serde_json::Deserializer::from_str(text)
+        .into_iter()
+        .collect();
+    let found = found.unwrap_or_default().into_iter();
+    let calls: Option<Vec<Call>> = found
+        .flat_map(|value| match value {
+            Value::Array(list) => list,
+            one => vec![one],
+        })
+        .map(|value| call(serde_json::from_value(value).ok()?))
+        .collect();
+    calls.unwrap_or_default()
+}
+
 fn json_call(text: &str) -> Option<Call> {
-    let mut call: Map<String, Value> = serde_json::from_str(text).ok()?;
+    call(serde_json::from_str(text).ok()?)
+}
+
+fn call(mut call: Map<String, Value>) -> Option<Call> {
     let Some(Value::String(name)) = call.remove("name") else {
         return None;
     };
@@ -173,6 +198,23 @@ impl Said {
             .collect();
         self.text = written.join("\n");
     }
+}
+
+/// The conversation with one message per turn: some chat templates refuse two in a row from the
+/// same side.
+fn in_turns(said: &[Said]) -> Vec<(ChatRole, Cow<'_, str>)> {
+    let mut turns: Vec<(ChatRole, Cow<'_, str>)> = Vec::new();
+    for said in said {
+        match turns.last_mut() {
+            Some((role, text)) if *role == said.role => {
+                let text = text.to_mut();
+                text.push_str("\n\n");
+                text.push_str(&said.text);
+            }
+            _ => turns.push((said.role, Cow::Borrowed(&said.text))),
+        }
+    }
+    turns
 }
 
 /// Makes the conversation fit into `room` bytes: earlier turns go first, then the lists in
@@ -260,6 +302,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
         ));
 
         let mut checked = false;
+        let mut unreadable = 0;
         let mut done: Vec<Call> = Vec::new();
         while usage.model_calls < limits.max_model_calls {
             let last = usage.model_calls + 1 == limits.max_model_calls
@@ -281,11 +324,12 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     AssistantLimit,
                 );
             }
-            let messages: Vec<ChatMessage<'_>> = said
+            let spoken = in_turns(&said);
+            let messages: Vec<ChatMessage<'_>> = spoken
                 .iter()
-                .map(|said| ChatMessage {
-                    role: said.role,
-                    content: &said.text,
+                .map(|(role, text)| ChatMessage {
+                    role: *role,
+                    content: text,
                 })
                 .collect();
             let reply = match self
@@ -303,8 +347,8 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                 Err(answer) => {
                     let steps = &desk.run.steps;
                     // Neither words nor a call: said once, never shown.
-                    if answer.is_empty() || answer.starts_with('{') {
-                        if checked || last {
+                    if answer.is_empty() || answer.starts_with(['{', '[', '`']) {
+                        if unreadable == UNREADABLE || last {
                             return partial(
                                 tables,
                                 desk.run.steps,
@@ -313,11 +357,13 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                                 ModelInvalid,
                             );
                         }
-                        checked = true;
-                        said.push(Said::new(ChatRole::Assistant, reply));
+                        unreadable += 1;
+                        // An endpoint may have taken the tags for its own and dropped the call.
                         said.push(Said::new(
                             ChatRole::User,
-                            "Reply with the answer in words, or with a tool call between the tags."
+                            "Your reply did not arrive. Reply with the answer in words, or with \
+                             the tool call as plain JSON without any tags: {\"name\": \"...\", \
+                             \"arguments\": {...}}"
                                 .into(),
                         ));
                         continue;
@@ -332,8 +378,12 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                         said.push(Said::new(ChatRole::User, objection));
                         continue;
                     }
-                    // Made up: the simple way answers instead.
-                    if steps.is_empty() && !wrong.is_empty() {
+                    // Made up, or said about a record that was not looked up: the simple way
+                    // answers instead.
+                    let states = !answer.trim_end().ends_with('?');
+                    if steps.is_empty()
+                        && (!wrong.is_empty() || states && figures::names_record(request.question))
+                    {
                         return Err(Stop::Clarify(ModelInvalid));
                     }
                     return Ok(finish(
@@ -470,11 +520,20 @@ fn finish(
     request: &Request<'_>,
 ) -> Answer {
     let steps = run.steps;
-    let answer: String = answer
+    let looked_up =
+        !steps.is_empty() || !request.question.contains('?') || answer.trim_end().ends_with('?');
+    let mut answer: String = answer
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .take(MAX_ANSWER_CHARS)
         .collect();
+    if !looked_up {
+        answer.push_str(super::SIMPLE_ANSWER);
+        answer.push_str(match request.language {
+            Language::German => "Dafür habe ich nichts in euren Daten nachgesehen.)",
+            Language::English => "I looked nothing up in your data for this.)",
+        });
+    }
     // The table the answer names records of; without a name, the only one there is.
     let alone = tables.len() == 1;
     let result = tables
