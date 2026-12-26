@@ -16,6 +16,7 @@ from decimal import Decimal
 from urllib.parse import urlencode
 from uuid import NAMESPACE_URL, uuid5
 
+from demo_functions import no_assembly
 from demo_history import History, HistoryError, cents, e_invoice, eventually
 
 PROFILE = "bookstore"
@@ -380,20 +381,11 @@ class Bookstore:
             self.procurement.call("POST", f"{path}/payment", {
                 "expected_revision": invoice["revision"], "paid_on": history.day(0)})
 
-    def no_assembly(self):
-        """Switched off by hand, as a trader would: only then the Workspace hides manufacturing."""
-        if "manufacturing" not in self.clients:
-            return
-        path = "/v1/manufacturing/settings"
-        _, saved = self.clients["manufacturing"].call("GET", path)
-        if saved["revision"] == 0:
-            self.clients["manufacturing"].call("PUT", path, {"expected_revision": 0, "assembly": False})
-
     def run(self, data, warehouse):
         for item in data["articles"]:
             self.set_commercial(item)
         self.classes()
-        self.no_assembly()
+        no_assembly(self.clients)
         if self.inventory is not None and warehouse:
             shelves = self.shelves(warehouse)
             self.shelve(warehouse, shelves)

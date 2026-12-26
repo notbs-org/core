@@ -1,6 +1,6 @@
 """The demo installation: the German and the English machine-builder company, each with its months of
 history, loaded through the public APIs of Master Data, Sales, Inventory and Procurement into two empty
-companies, then loaded again."""
+companies, then loaded again; and the small IT service provider, which sells only services."""
 import json
 import os
 import subprocess
@@ -8,7 +8,8 @@ import sys
 import time
 from urllib.parse import quote, urlencode
 
-from identity_fixture import DEMO_SEED_SUBJECT, DEMO_TENANT, ORGANIZATION, OTHER_ORGANIZATION, token
+from identity_fixture import (DEMO_SEED_SUBJECT, DEMO_TENANT, EXTERNAL_ORGANIZATION, ORGANIZATION,
+                              OTHER_ORGANIZATION, token)
 from machine_builder import SEED
 from order_purchasing import INVENTORY, PROCUREMENT
 from sales_drafts import MANUFACTURING, ORIGIN as SALES
@@ -19,6 +20,8 @@ import seed_master_data  # noqa: E402
 
 # The German company is the installation's own; the English one is the second.
 COMPANIES = dict(zip(seed_master_data.DEMO_COMPANIES, (ORGANIZATION, OTHER_ORGANIZATION)))
+SERVICES = "it-services"
+ORGANIZATIONS = {**COMPANIES, SERVICES: EXTERNAL_ORGANIZATION}
 
 
 def run_seed(profile):
@@ -27,7 +30,7 @@ def run_seed(profile):
         [sys.executable, str(SEED), "--base-url", MASTER_DATA, "--inventory-url", INVENTORY,
          "--sales-url", SALES, "--procurement-url", PROCUREMENT, "--manufacturing-url", MANUFACTURING,
          "--tenant", DEMO_TENANT,
-         "--organization", COMPANIES[profile], "--profile", profile, "--into-empty-company", "--json"],
+         "--organization", ORGANIZATIONS[profile], "--profile", profile, "--into-empty-company", "--json"],
         env={**os.environ, "NABS_SEED_TOKEN": bearer}, capture_output=True, text=True, timeout=1800,
         check=False)
     assert result.returncode == 0, result.stderr[-3000:]
@@ -37,7 +40,7 @@ def run_seed(profile):
 def reader(profile):
     def read(origin, path):
         status, _, body = request(path, bearer=token(subject=DEMO_SEED_SUBJECT),
-                                  scope=(DEMO_TENANT, COMPANIES[profile]), origin=origin)
+                                  scope=(DEMO_TENANT, ORGANIZATIONS[profile]), origin=origin)
         assert status == 200, (path, status, body)
         return body
     return read
@@ -172,6 +175,30 @@ def check(profile, summary):
     return read(MASTER_DATA, "/v1/company-profile")["legal_name"]
 
 
+def service_provider():
+    """Hours and flat rates only: nothing to ship or to reorder, and every invoice comes from work done."""
+    summary = run_seed(SERVICES)
+    history, read = summary["it_services"], reader(SERVICES)
+    assert summary["service"] == summary["articles"] == 7 and "stock_booked" not in summary, summary
+    errors = {key: value for key, value in history.items() if key.endswith("_error")}
+    assert not errors, errors
+    orders = {row["order"]["customer"]["code"]: row["order"]["id"]
+              for row in read(SALES, "/v1/sales/order-directory/combined?limit=50")["items"]}
+    website = read(SALES, f"/v1/sales/orders/{orders['K-10001']}/costs")
+    assert (website["net"]["amount"], website["planned"]["hours"]["value"]) == ("1500.00", "16"), website
+    waiting = [row["order"]["id"] for row in read(SALES, "/v1/sales/order-directory/combined?to_bill=true")["items"]]
+    assert waiting == [orders["K-10003"]], waiting
+    invoices = read(SALES, "/v1/sales/invoices?limit=50")["items"]
+    assert sorted(item["status"] for item in invoices) == ["open", "open", "paid"], invoices
+    states = sorted(item["state"] for item in read(SALES, "/v1/sales/recurring-invoices")["items"])
+    assert states == ["active", "due"], states
+    assert read(PROCUREMENT, "/v1/procurement/supplier-invoices/attention-today")["overdue"] == 1
+    assert not read(PROCUREMENT, "/v1/procurement/reorder-proposal")["articles"]
+    assert read(MANUFACTURING, "/v1/manufacturing/settings")["assembly"] is False
+    assert run_seed(SERVICES)["state"] == "already_loaded"
+    print(f"{SERVICES} loaded in {summary['seconds']} s; a second run changed nothing")
+
+
 def main():
     for origin in (MASTER_DATA, SALES, PROCUREMENT, INVENTORY):
         wait_until_ready(origin)
@@ -185,6 +212,7 @@ def main():
               f"(history {summary['history']['seconds']} s): {summary['history']['sales_orders']} orders, "
               f"{summary['history']['purchase_orders']} purchase orders; a second run changed nothing")
     assert len(set(names.values())) == 2, names
+    service_provider()
     # German names in the German company, so a German search finds them.
     status, _, found = request("/v1/articles:search", json.dumps({"query": "Servoantrieb", "limit": 5}).encode(),
                                bearer=token(subject=DEMO_SEED_SUBJECT), scope=(DEMO_TENANT, ORGANIZATION))

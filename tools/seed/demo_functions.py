@@ -128,6 +128,8 @@ WORKED = (("partly-shipped", 6, 210), ("partly-shipped", 5, 465), ("received", 5
 # A person's own days: the orders and minutes of each working day, today's first.
 OWN_DAYS = ((("partly-shipped", 90),), (("received", 240), ("at-risk", 210)), (("partly-shipped", 450),),
             (("waiting", 120), ("partly-shipped", 330)), (("received", 435),), (("at-risk", 180), ("waiting", 285)))
+# A company without these orders: the one its people work on, so that the calculated project keeps its hours.
+OWN_ORDER = {"it-services": "consulting"}
 # Material markup and reserve in percent, so every calculation has its own margin.
 MARKUPS = {"offered": ("18", "5"), "accepted": ("30", "5"), "declined": ("8", "0"), "expired": ("12", "3"),
            "in_work": ("25", "10")}
@@ -142,6 +144,16 @@ def each(value):
 
 def eur(amount, unit="EA"):
     return {"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": unit}}
+
+
+def no_assembly(clients):
+    """Switched off by hand, as a trader would: only then the Workspace hides manufacturing."""
+    if "manufacturing" not in clients:
+        return
+    path = "/v1/manufacturing/settings"
+    _, saved = clients["manufacturing"].call("GET", path)
+    if saved["revision"] == 0:
+        clients["manufacturing"].call("PUT", path, {"expected_revision": 0, "assembly": False})
 
 
 def own_week(registry, profile, person, today):
@@ -159,7 +171,7 @@ def own_week(registry, profile, person, today):
             status, _ = registry.call("POST", "/v1/workspace/working-time", {
                 "id": str(uuid5(NAMESPACE_URL, f"{seed}/own-time/{person}/{day}/{order}")),
                 "day": day.isoformat(), "minutes": minutes,
-                "subject": {"kind": "sales_order", "id": str(uuid5(NAMESPACE_URL, f"{seed}/order/{order}"))}},
+                "subject": {"kind": "sales_order", "id": str(uuid5(NAMESPACE_URL, f"{seed}/order/{OWN_ORDER.get(profile, order)}"))}},
                 expect=(200, 201, 403))
             if status == 403:
                 return False
