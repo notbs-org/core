@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.31.0
+  version: 4.32.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -113,7 +113,7 @@ paths:
         '400': {description: 'Invalid scope, ID or command shape'}
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
-        '409': {description: 'sales-invoice-command-in-use: the ID belongs to another invoice or order'}
+        '409': {description: 'sales-invoice-command-in-use: the ID belongs to another invoice or order; sales-invoice-total-changed'}
         '413': {description: Command body over 128 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: 'sales-direct-invoice-goods, sales-invoice-seller-incomplete, sales-invoice-customer-vat-id-missing, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
@@ -269,7 +269,7 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such recurring invoice}
-        '409': {description: 'sales-recurring-invoice-period-billed (also when it was changed meanwhile) or sales-recurring-invoice-not-due'}
+        '409': {description: 'sales-recurring-invoice-period-billed (also when it was changed at the same moment), sales-recurring-invoice-changed, sales-recurring-invoice-not-due or sales-invoice-total-changed'}
         '413': {description: Command body over 128 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: 'sales-direct-invoice-goods, sales-invoice-seller-incomplete, sales-invoice-customer-vat-id-missing, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
@@ -859,7 +859,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing permission in this scope }
         '404': { description: No such order }
-        '409': { description: Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. Problem sales-progress-left when the final invoice cannot deduct all progress invoices. }
+        '409': { description: 'Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. Problem sales-progress-left when the final invoice cannot deduct all progress invoices, sales-invoice-total-changed when expected_total is another.' }
         '413': { description: Command body over 16 KiB }
         '415': { description: Unsupported command media type }
         '422': { description: 'Invalid terms, VAT, amounts or delivery selection, or company data an invoice needs are missing' }
@@ -2353,7 +2353,7 @@ paths:
         count; amount is what the lines come to as the order prices them (with VAT where its prices
         include it) and more_to_deliver says whether the order is only partly delivered. For a
         caller with sales.invoice.read it also lists the recurring invoices that are due, with their
-        title in recurring_invoice, the first day of the period in delivered_since and no order.
+        title in recurring_invoice and its ID in recurring_invoice_id, the first day of the period in delivered_since and no order.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -2867,6 +2867,7 @@ components:
       required: [command_id, expected_revision]
       properties:
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        expected_total: { $ref: '#/components/schemas/Money', description: 'The total of the preview the person confirmed. When prices, VAT or terms changed since then, nothing is issued: 409 sales-invoice-total-changed, whose total is the present one. The preview ignores it.' }
         expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
         cash_discount:
@@ -2947,6 +2948,7 @@ components:
         payment_days: { $ref: '#/components/schemas/IssueInvoice/properties/payment_days' }
         cash_discount: { $ref: '#/components/schemas/IssueInvoice/properties/cash_discount' }
         vat_rates: { $ref: '#/components/schemas/IssueInvoice/properties/vat_rates' }
+        expected_total: { $ref: '#/components/schemas/IssueInvoice/properties/expected_total' }
     IssueRecurringInvoice:
       type: object
       additionalProperties: false
@@ -2954,9 +2956,11 @@ components:
       properties:
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
         period_from: { type: string, format: date, description: The first day of the period to bill; next_period.from as it was read. }
+        expected_revision: { type: integer, minimum: 1, maximum: 4294967295, description: 'The recurring invoice as the person saw it; changed since then, 409 sales-recurring-invoice-changed.' }
         payment_days: { $ref: '#/components/schemas/IssueInvoice/properties/payment_days' }
         cash_discount: { $ref: '#/components/schemas/IssueInvoice/properties/cash_discount' }
         vat_rates: { $ref: '#/components/schemas/IssueInvoice/properties/vat_rates' }
+        expected_total: { $ref: '#/components/schemas/IssueInvoice/properties/expected_total' }
     CreateRecurringInvoice:
       type: object
       additionalProperties: false
@@ -3008,6 +3012,7 @@ components:
           properties:
             id: { $ref: '#/components/schemas/DirectoryUuid' }
             invoice_number: { type: string }
+            order_id: { type: string, format: uuid, description: The order it bills. Billed again after a cancellation, the new invoice takes its place here. }
         offer: { $ref: '#/components/schemas/ServiceOffer', description: As entered; absent in lists. }
         created: { $ref: '#/components/schemas/RecurringStep' }
         changed: { $ref: '#/components/schemas/RecurringStep', description: The last change by a person; absent before the first. }

@@ -168,6 +168,7 @@ impl Store {
             billed.advance(LastInvoice {
                 id: invoice.id,
                 invoice_number: invoice.invoice_number.clone(),
+                order_id: Some(invoice.order_id.to_string()),
             });
             let saved = self
                 .replace_recurring(Some(session), scope, own.revision, &billed)
@@ -221,7 +222,7 @@ mod tests {
                 request: "{}".into(),
                 service_period,
             },
-            input: crate::direct::Bill::issue(command_id, (None, None, Vec::new())),
+            input: crate::direct::Bill::issue(command_id, (None, None, Vec::new()), None),
             traceparent: None,
             article_vat: HashMap::new(),
             recurring: None,

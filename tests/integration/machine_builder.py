@@ -607,6 +607,8 @@ def direct_invoices(customer):
     assert sales(path, body, subject=SHIPPER)[0] == 403
     # Cancelled, the order can be billed again and still names the period.
     assert sales(f"{path}/{invoice['id']}/cancellation", command(reason="Synthetic"))[0] == 201
+    status, problem = bill(order, expected_total=eur("1.00"))
+    assert status == 409 and problem["type"].endswith("/sales-invoice-total-changed"), (status, problem)
     status, again = bill(order)
     assert status == 201 and again["service_period"] == period, (status, again)
 
@@ -639,10 +641,31 @@ def direct_invoices(customer):
     assert invoice["service_period"] == first, invoice
     assert sales(f"{path}/invoices", (issue, other)[won])[::2] == (200, invoice)
     own = sales(path)[2]
-    assert own["last_invoice"] == {"id": invoice["id"], "invoice_number": invoice["invoice_number"]}, own
+    assert own["last_invoice"] == {"id": invoice["id"], "invoice_number": invoice["invoice_number"],
+                                   "order_id": invoice["order_id"]}, own
+    # Cancelled and billed again, the new invoice is the last one; the period stays billed.
+    assert sales(f"/v1/sales/invoices/{invoice['id']}/cancellation", command(reason="Synthetic"))[0] == 201
+    status, again = bill(sales(f"{ORDERS}/{invoice['order_id']}")[2])
+    assert status == 201 and again["service_period"] == first, (status, again)
+    billed, own = own, sales(path)[2]
+    assert own["last_invoice"]["invoice_number"] == again["invoice_number"], own
+    assert (own["billed_periods"], own["next_period"]) == (1, billed["next_period"]), own
+    # Repriced after the preview: neither the old page nor the old total is issued.
+    terms = {key: draft[key] for key in ("title", "interval", "starts_on")}
+    dearer = {**draft["offer"], "lines": [flat("80")]}
+    status, _, own = sales(path, {**terms, "offer": dearer, "expected_revision": own["revision"]}, method="PUT")
+    assert status == 200, (status, own)
+    stale = command(period_from=own["next_period"]["from"], expected_total=eur("58.31"))
+    status, _, problem = sales(f"{path}/invoices", stale)
+    assert status == 409 and problem["type"].endswith("/sales-invoice-total-changed"), (status, problem)
+    assert problem["total"] == eur("95.20") and sales(path)[2]["revision"] == own["revision"], problem
+    status, _, problem = sales(f"{path}/invoices", {
+        **stale, "expected_total": eur("95.20"), "expected_revision": own["revision"] - 1})
+    assert status == 409 and problem["type"].endswith("/sales-recurring-invoice-changed"), (status, problem)
     following = own["next_period"]
     assert following["from"] == (date.fromisoformat(first["to"]) + timedelta(days=1)).isoformat(), own
-    status, _, second = sales(f"{path}/invoices", command(period_from=following["from"]))
+    status, _, second = sales(f"{path}/invoices", command(
+        period_from=following["from"], expected_total=eur("95.20"), expected_revision=own["revision"]))
     assert status == 201 and second["service_period"] == following, (status, second)
     xml = download(f"/v1/sales/invoices/{second['id']}/xml").decode()
     assert all(day in xml for day in dates(following)), xml
@@ -652,7 +675,7 @@ def direct_invoices(customer):
     assert status == 409 and problem["type"].endswith("/sales-recurring-invoice-not-due"), (status, problem)
     # The schedule is fixed now; the end is not.
     change = {**{key: draft[key] for key in ("title", "interval", "starts_on", "offer")},
-              "expected_revision": own["revision"]}
+              "offer": dearer, "expected_revision": own["revision"]}
     status, _, problem = sales(path, {**change, "interval": "year"}, method="PUT")
     assert status == 422 and problem["type"].endswith("/sales-recurring-invoice-schedule-fixed"), (status, problem)
     status, _, ended = sales(path, {**change, "ends_on": following["to"]}, method="PUT")

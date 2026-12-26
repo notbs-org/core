@@ -1,7 +1,7 @@
 //! The recurring invoices of a company. What is due is read from the next period; nothing runs
 //! in the background.
 use super::{Insert, Store, duplicate_key, newest_first, older, scoped};
-use crate::domain::recurring::Recurring;
+use crate::domain::{invoice::Invoice, recurring::Recurring};
 use futures_util::TryStreamExt;
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
@@ -71,6 +71,35 @@ impl Store {
             .find_one(filter(scope, id))
             .await?;
         Ok(found.map(|saved| saved.recurring))
+    }
+
+    /// An order of a recurring invoice billed again after a cancellation: this is now the invoice
+    /// of its last period.
+    pub(super) async fn billed_again(
+        &self,
+        session: &mut ClientSession,
+        scope: Scope,
+        invoice: &Invoice,
+    ) -> Result<(), Error> {
+        let mut own = scoped(scope);
+        own.insert(
+            "recurring.last_invoice.order_id",
+            invoice.order_id.to_string(),
+        );
+        self.recurring_invoices()
+            .update_one(
+                own,
+                doc! {
+                    "$set": {
+                        "recurring.last_invoice.id": invoice.id.to_string(),
+                        "recurring.last_invoice.invoice_number": &invoice.invoice_number,
+                    },
+                    "$inc": {"recurring.revision": 1},
+                },
+            )
+            .session(session)
+            .await?;
+        Ok(())
     }
 
     /// A page, newest first, the cursor of the next one and how many there are; with `due` only

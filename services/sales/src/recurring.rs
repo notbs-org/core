@@ -328,6 +328,9 @@ struct IssuePeriod {
     #[serde(with = "uuid::serde::hyphenated")]
     command_id: Uuid,
     period_from: String,
+    /// The recurring invoice as the person saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_revision: Option<u32>,
     #[serde(default)]
     payment_days: Option<u16>,
     #[serde(
@@ -338,6 +341,8 @@ struct IssuePeriod {
     cash_discount: Option<Option<CashDiscount>>,
     #[serde(default)]
     vat_rates: Vec<Rate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_total: Option<Money>,
 }
 
 impl IssuePeriod {
@@ -351,6 +356,10 @@ impl IssuePeriod {
         if own.has_billed(&self.period_from) {
             return Err(Refusal::recurring_period_billed());
         }
+        let changed = |expected| expected != own.revision;
+        if self.expected_revision.is_some_and(changed) {
+            return Err(Refusal::recurring_changed());
+        }
         let next = own.next_period.clone();
         // Periods are billed one after the other, none before it starts.
         if own.state(today) != State::Due
@@ -360,7 +369,7 @@ impl IssuePeriod {
         }
         let terms = (self.payment_days, self.cash_discount, self.vat_rates);
         Ok(Bill {
-            input: Bill::issue(self.command_id, terms),
+            input: Bill::issue(self.command_id, terms, self.expected_total),
             request,
             offer: own.terms.offer.clone(),
             service_period: next,
@@ -456,6 +465,9 @@ mod tests {
         assert_eq!(first.service_period.unwrap().to, "2027-01-31");
         // Overdue periods one after the other.
         assert!(bill(&own, "2027-02-01", "2027-03-01").is_none());
+        let mut input: IssuePeriod = from_value(example["issue"].clone()).unwrap();
+        input.expected_revision = Some(own.revision + 1);
+        assert!(input.bill(own.clone(), "2027-03-01").is_err());
         own.advance(from_value(example["recurring"]["last_invoice"].clone()).unwrap());
         assert!(bill(&own, "2027-01-01", "2027-03-01").is_none());
         assert!(bill(&own, "2027-02-01", "2027-03-01").is_some());
