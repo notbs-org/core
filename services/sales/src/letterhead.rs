@@ -3,7 +3,7 @@
 //! Sales reads the current profile with the caller's own credentials and keeps one copy per
 //! profile revision. The issued document records only the revision, so every print renders the
 //! letterhead it was issued with, even after the profile changed or while Master Data is down.
-use crate::domain::Letterhead;
+use crate::domain::{Address, Customer, Letterhead};
 use crate::store::Store;
 use axum::http::{HeaderMap, StatusCode, header};
 use nabs_identity::Scope;
@@ -39,12 +39,8 @@ pub(crate) async fn current(
 struct Company {
     #[serde(default)]
     prices_include_vat: bool,
-    address: CompanyAddress,
-}
-
-#[derive(Deserialize)]
-struct CompanyAddress {
-    country: String,
+    legal_name: String,
+    address: Address,
 }
 
 /// Whether the company's sales prices include VAT now; net without a profile.
@@ -61,7 +57,16 @@ pub(crate) async fn country(
     headers: &HeaderMap,
     scope: Scope,
 ) -> Result<Option<String>, StatusCode> {
-    Ok((company(headers, scope).await?).map(|company| company.address.country))
+    Ok((company(headers, scope).await?).map(|company| company.address.country().to_owned()))
+}
+
+/// The company as the customer of its own project; `None` without a profile.
+pub(crate) async fn own_customer(
+    headers: &HeaderMap,
+    scope: Scope,
+) -> Result<Option<Customer>, StatusCode> {
+    let company = company(headers, scope).await?;
+    Ok(company.map(|own| Customer::itself(scope.organization, own.legal_name, own.address)))
 }
 
 async fn company(headers: &HeaderMap, scope: Scope) -> Result<Option<Company>, StatusCode> {

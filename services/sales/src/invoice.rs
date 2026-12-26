@@ -6,6 +6,7 @@ use crate::{
         invoice::{Cancel, Cancellation, Invoice, Issue, Preview, seller_missing},
         local,
         payment::{Item, Payment, RecordPayment, ReversePayment, Reversed},
+        small_business,
     },
     letterhead, named_scope,
     quotation::{pdf_headers, printed},
@@ -658,7 +659,11 @@ async fn issue(
                 order,
                 &input,
                 (issuing.revision, issuing.now),
-                (&article_vat, customer.as_ref()),
+                (
+                    &article_vat,
+                    customer.as_ref(),
+                    small_business(issuing.seller.as_ref()),
+                ),
             )
             .await
             .map_err(storage)?
@@ -703,7 +708,8 @@ async fn preview(
         catalog::customer_now(&headers, caller, customer),
         issuing(&app, &headers, caller),
     )?;
-    let master_data = (&article_vat, customer.as_ref());
+    let small = small_business(issuing.seller.as_ref());
+    let master_data = (&article_vat, customer.as_ref(), small);
     match saved_invoice::preview(&saved, caller, &input, master_data, issuing.now)
         .map_err(storage)?
     {

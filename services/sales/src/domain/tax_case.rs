@@ -1,6 +1,7 @@
 //! Why a line of an invoice is taxed or tax-free. Within Germany a line has its VAT rate; goods
 //! to a business in another EU country, services to one and goods leaving the EU are invoiced
-//! without VAT, each with its own reason on the invoice.
+//! without VAT, each with its own reason on the invoice. A small business (§ 19 UStG) bills
+//! everything without VAT.
 use super::{Customer, Letterhead};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,8 @@ pub(crate) enum TaxCase {
     ReverseCharge,
     /// Goods to a country outside the EU.
     Export,
+    /// Sold by a small business: exempt under § 19 UStG, whatever the article's rate.
+    SmallBusiness,
 }
 
 const EU: [&str; 27] = [
@@ -70,6 +73,7 @@ impl TaxCase {
             Self::EuDelivery => Some("eu_delivery"),
             Self::ReverseCharge => Some("reverse_charge"),
             Self::Export => Some("export"),
+            Self::SmallBusiness => Some("small_business"),
         }
     }
 
@@ -86,13 +90,17 @@ impl TaxCase {
                 "Steuerschuldnerschaft des Leistungsempfängers",
             )),
             Self::Export => Some(("VAT-exempt export", "Steuerfreie Ausfuhrlieferung")),
+            Self::SmallBusiness => Some((
+                "VAT-exempt: small business under section 19 of the German VAT Act (UStG)",
+                "Steuerfrei nach § 19 UStG (Kleinunternehmer)",
+            )),
         }
     }
 
-    /// The code of the reason in an e-invoice.
+    /// The code of the reason in an e-invoice; a small business has only the reason.
     pub(crate) fn reason_code(self) -> Option<&'static str> {
         match self {
-            Self::Domestic => None,
+            Self::Domestic | Self::SmallBusiness => None,
             Self::EuDelivery => Some("VATEX-EU-IC"),
             Self::ReverseCharge => Some("VATEX-EU-AE"),
             Self::Export => Some("VATEX-EU-G"),

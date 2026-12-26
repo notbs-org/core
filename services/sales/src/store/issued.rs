@@ -71,7 +71,7 @@ impl Paper<'_> {
     }
 
     /// The bytes; `None` when the record has no such paper, such as a draft.
-    fn render(&self, letterhead: Option<&Letterhead>) -> Option<Vec<u8>> {
+    pub(super) fn render(&self, letterhead: Option<&Letterhead>) -> Option<Vec<u8>> {
         match self {
             Self::Quotation {
                 version,

@@ -1725,7 +1725,8 @@ paths:
       description: >-
         Requires sales.order.change. Corrects what a draft or confirmed order says, also after
         shipping: the customer's own order number, the place of delivery and the prices of lines
-        that no valid invoice bills (cancel the invoice first). Quantities stay. The revision
+        that no valid invoice bills (cancel the invoice first). Quantities stay, except the hours
+        of a service sold by the hour that is not done yet. The revision
         increases by one and a confirmed order gets a new order confirmation; delivery notes and
         invoices already issued keep their content. On a confirmed order a pending
         `sales.event.order.changed.v1` event is stored atomically. Repeating the same command ID
@@ -1807,6 +1808,38 @@ paths:
         '415': { description: Unsupported command media type }
         '422': { description: 'The order is a draft or cancelled, a line is unknown, below what shipped or not reduced, nothing is open, or every line would go (cancel the order instead)' }
         '503': { description: Storage unavailable }
+  /v1/sales/internal-orders:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: createInternalOrder
+      description: >-
+        Requires sales.order.draft.create and sales.order.confirm. Creates a confirmed order of the
+        company for itself, such as a development project: one piece of work without a price. It
+        collects working time, purchases and their costs like any order, is done once its work is
+        marked done, and can be cancelled but never billed. Its lines and prices do not change.
+        Repeating the command returns the saved order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [command_id, title]
+              properties:
+                command_id: { $ref: '#/components/schemas/DirectoryUuid' }
+                title: { type: string, minLength: 1, maxLength: 120, description: What the work is about. }
+      responses:
+        '201': { $ref: '#/components/responses/Order' }
+        '400': { description: 'Invalid scope, ID or command shape' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '409': { description: The command ID names another order }
+        '415': { description: Unsupported command media type }
+        '422': { description: 'The title is not valid, or the company profile is missing (sales-company-profile-missing)' }
+        '503': { description: Storage or company profile unavailable }
   /v1/sales/orders/{id}/service-lines/{line_id}/done:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2648,9 +2681,9 @@ components:
         partner_account: {type: string, pattern: '^[0-9]{1,9}$', description: Customer (or supplier) account on every row.}
         accounts:
           type: object
-          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export. Granted cash discounts have accounts of their own with the prefix discount_, and progress invoices, until an invoice over the delivery deducts them, with progress_, e.g. discount_19 or progress_eu_delivery.'
+          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export, small_business. Granted cash discounts have accounts of their own with the prefix discount_, and progress invoices, until an invoice over the delivery deducts them, with progress_, e.g. discount_19 or progress_eu_delivery.'
           maxProperties: 30
-          propertyNames: {pattern: '^(discount_|progress_)?([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
+          propertyNames: {pattern: '^(discount_|progress_)?([0-9.]{1,6}|eu_delivery|reverse_charge|export|small_business)$'}
           additionalProperties: {type: string, pattern: '^[0-9]{1,9}$'}
         tax_keys:
           type: object
@@ -2849,9 +2882,10 @@ components:
         Why a line is taxed as it is. domestic: with its VAT rate. The others are billed at 0 % and
         the invoice names the reason: eu_delivery (goods to a business in another EU country),
         reverse_charge (a service to one; the customer owes the VAT), export (goods to a country
-        outside the EU). Absent means domestic.
+        outside the EU), small_business (the company profile says small_business: every domestic line is
+        billed this way by itself). Absent means domestic.
       type: string
-      enum: [domestic, eu_delivery, reverse_charge, export]
+      enum: [domestic, eu_delivery, reverse_charge, export, small_business]
     DeliveryAbroad:
       type: object
       required: [abroad, within_eu, vat_id_missing, goods, services]
@@ -3908,6 +3942,7 @@ components:
           minimum: 1
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time, description: Time of the last change }
+        internal: { type: boolean, description: 'An order of the company for itself, see createInternalOrder. It is never billed. Absent means false.' }
         delivery_date: { $ref: '#/components/schemas/DeliveryDate' }
         customer_reference: { $ref: '#/components/schemas/CustomerReference' }
         source_quotation: { $ref: '#/components/schemas/QuotationSource' }
@@ -4210,6 +4245,17 @@ components:
               id: { $ref: '#/components/schemas/DirectoryUuid' }
               unit_price: { $ref: '#/components/schemas/QuotationUnitPrice' }
               discount_percent: { $ref: '#/components/schemas/DiscountPercent', description: Omitted, the line has no discount. }
+        hours:
+          description: The hours to be billed of services sold by the hour that are not done yet, such as the hours worked. The price per hour stays.
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, quantity]
+            properties:
+              id: { $ref: '#/components/schemas/DirectoryUuid' }
+              quantity: { $ref: '#/components/schemas/LineQuantity' }
     ReduceOrder:
       type: object
       additionalProperties: false

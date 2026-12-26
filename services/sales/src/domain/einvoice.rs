@@ -48,6 +48,7 @@ fn category(rate: Decimal, case: TaxCase) -> &'static str {
         TaxCase::EuDelivery => "K",
         TaxCase::ReverseCharge => "AE",
         TaxCase::Export => "G",
+        TaxCase::SmallBusiness => "E",
         TaxCase::Domestic if rate == Decimal::ZERO => "Z",
         TaxCase::Domestic => "S",
     }
@@ -75,6 +76,15 @@ fn description(line: &InvoiceLine) -> Option<String> {
     };
     let covers = text(&covers.split_whitespace().collect::<Vec<_>>().join(" "))?;
     Some(format!("<ram:Description>{covers}</ram:Description>"))
+}
+
+/// Without a VAT ID the tax number also identifies the seller (EN 16931, BR-CO-26).
+fn identifier(seller: &Letterhead) -> Option<String> {
+    let own = seller.tax_number.as_deref();
+    match own.filter(|_| seller.vat_id.is_none()) {
+        Some(number) => Some(format!("<ram:ID>{}</ram:ID>\n        ", text(number)?)),
+        None => Some(String::new()),
+    }
 }
 
 /// The numbers the tax authorities know the seller by.
@@ -388,7 +398,7 @@ pub(crate) fn render(
     xml.push_str(&format!(
         r#"    <ram:ApplicableHeaderTradeAgreement>
       <ram:SellerTradeParty>
-        <ram:Name>{}</ram:Name>
+        {}<ram:Name>{}</ram:Name>
         {}{}
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
@@ -401,6 +411,7 @@ pub(crate) fn render(
     <ram:ApplicableHeaderTradeSettlement>{pay}
       <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
 {means}"#,
+        identifier(seller)?,
         text(&seller.legal_name)?,
         address(&from.street, &from.postal_code, &from.city, &from.country)?,
         registrations(seller)?,
@@ -408,13 +419,15 @@ pub(crate) fn render(
         address(&to.street, &to.postal_code, &to.city, &to.country)?
     ));
     for tax in &invoice.taxes {
-        let (reason, code) = match tax.tax_case.reason().zip(tax.tax_case.reason_code()) {
-            Some(((reason, _), code)) => (
-                format!("\n        <ram:ExemptionReason>{reason}</ram:ExemptionReason>"),
-                format!("\n        <ram:ExemptionReasonCode>{code}</ram:ExemptionReasonCode>"),
-            ),
-            None => Default::default(),
-        };
+        let reason = tax
+            .tax_case
+            .reason()
+            .map_or_else(String::new, |(reason, _)| {
+                format!("\n        <ram:ExemptionReason>{reason}</ram:ExemptionReason>")
+            });
+        let code = tax.tax_case.reason_code().map_or_else(String::new, |code| {
+            format!("\n        <ram:ExemptionReasonCode>{code}</ram:ExemptionReasonCode>")
+        });
         xml.push_str(&format!(
             r#"      <ram:ApplicableTradeTax>
         <ram:CalculatedAmount>{}</ram:CalculatedAmount>

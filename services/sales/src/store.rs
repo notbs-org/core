@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub(crate) mod calculation;
 pub(crate) mod direct;
 pub(crate) mod directory;
+mod internal;
 pub(crate) mod invoice;
 pub(crate) mod invoice_export;
 pub(crate) mod issued;
@@ -559,7 +560,7 @@ impl ToBill {
             order,
             scope,
             &input,
-            (&rates, None),
+            (&rates, None, false),
             OffsetDateTime::now_utc(),
         )?
         else {

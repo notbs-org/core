@@ -3489,6 +3489,10 @@ components:
           description: The sales prices of the company's articles include VAT, as in a shop. Purchase prices are always net. Changing it converts no price; existing prices are then read the other way. Quotations and orders keep what applied when they were created. Absent means false.
           type: boolean
           default: false
+        small_business:
+          description: The company bills everything without VAT as a small business (section 19 of the German VAT Act, UStG); its quotations, order confirmations and invoices name the exemption. Not together with prices_include_vat. Documents issued before keep their VAT. Absent means false.
+          type: boolean
+          default: false
     LogoReference:
       type: object
       additionalProperties: false

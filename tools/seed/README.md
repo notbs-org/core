@@ -38,6 +38,22 @@ purchase order. As for the machine builders, records carry the day of the run; o
 take (confirmed delivery dates, payment and due dates) lie in the past or future, so no customer
 invoice is overdue yet.
 
+## The IT service provider
+
+`it-services` is a fourth, small company (Falkenwerk IT Services), loaded by [`it_services.py`](it_services.py):
+seven services, sold by the hour (`H`) or at a flat rate (`LS`), net prices, six customers and a hosting provider.
+It has no goods, no stock and no bills of materials. With `--manufacturing-url` own assembly is switched off, with
+`--registry-url` working time and the bank statement are switched on and the warehouse off. Its short history:
+
+- **Fixed price:** a website sold through a quotation with its calculation (16 hours planned), in work, with 18.5
+  hours recorded, so the order's costs show the difference.
+- **By the hour:** consulting done, recorded and not billed yet; the development on the same order goes on.
+- **Invoices:** a workshop done and paid; remote support due on the day of the run, so overdue from the next day
+  (customer invoices cannot be back-dated); the hosting provider's invoice, approved and ten days overdue.
+- **Recurring invoices:** managed hosting, billed for this month, and website care, due.
+- **Its own project:** an internal order for a customer portal, with hours and never billed.
+- **Quotations:** one open.
+
 ## What each machine-builder company contains
 
 With Master Data only: the company profile, 56 customers, 26 suppliers and 4 partners that are both,
@@ -110,7 +126,7 @@ a mailbox (IMAP), so the seed has none.
 
 ## Something for every newer function
 
-[`demo_functions.py`](demo_functions.py) adds to each company, the bookstore included:
+[`demo_functions.py`](demo_functions.py) adds to each machine builder and to the bookstore:
 
 - **Articles:** one kept by the piece and bought in cartons (1 carton = 12 pieces), below its minimum stock, so
   the reorder proposal shows whole cartons; a service sold as a flat rate; sales texts.
@@ -147,7 +163,8 @@ Last, [`demo_tags.py`](demo_tags.py) gives each company a small tag vocabulary w
 records with it: the machine builders' spare parts ("Ersatzteil", "Sicherheitsteil", "Schnelldreher"),
 key customers and framework suppliers, a quotation from a trade fair, urgent orders and purchase orders,
 the series machines' bills of materials and a document; the bookstore's new releases, bestsellers, gift
-ideas and its reading-club customers.
+ideas and its reading-club customers; the IT service provider's work by the hour,
+at a fixed price and monthly, and its key customers.
 
 ## Pictures
 

@@ -99,6 +99,9 @@ pub(crate) struct Details {
     /// The sales prices of the articles include VAT. Purchase prices are always net.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prices_include_vat: bool,
+    /// The company bills without VAT (§ 19 UStG); its invoices name the exemption.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    small_business: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -258,6 +261,9 @@ impl Details {
     fn normalized(mut self) -> Result<Self, &'static str> {
         if !text(&self.legal_name) || !self.address.is_valid() {
             return Err("A company profile needs a legal name and a valid address");
+        }
+        if self.small_business && self.prices_include_vat {
+            return Err("A small business bills without VAT, so its prices cannot include it");
         }
         if self.contact_lines.len() > MAX_CONTACT_LINES
             || !self.contact_lines.iter().all(|line| text(line))
@@ -756,8 +762,14 @@ mod tests {
         );
         let mut body = details();
         body["prices_include_vat"] = json!(true);
-        let gross: Details = serde_json::from_value(body).unwrap();
+        let gross: Details = serde_json::from_value(body.clone()).unwrap();
         assert!(gross.normalized().unwrap().prices_include_vat);
+        body["small_business"] = json!(true);
+        let both: Details = serde_json::from_value(body.clone()).unwrap();
+        assert!(both.normalized().is_err());
+        body["prices_include_vat"] = json!(false);
+        let small: Details = serde_json::from_value(body.clone()).unwrap();
+        assert!(small.normalized().unwrap().small_business);
     }
 
     #[test]

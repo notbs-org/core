@@ -3398,7 +3398,7 @@ components:
     Functions:
       type: object
       additionalProperties: false
-      required: [revision, working_time, bank_statement, works_alone]
+      required: [revision, working_time, bank_statement, works_alone, warehouse]
       properties:
         revision:
           type: integer
@@ -3413,6 +3413,9 @@ components:
         works_alone:
           type: boolean
           description: Nobody else is to be invited, so the first setup does not ask for it.
+        warehouse:
+          type: boolean
+          description: The company keeps goods in stock. On until somebody switches it off; then the Workspace hides the warehouse, and nothing is deleted.
     FunctionsChange:
       type: object
       additionalProperties: false
@@ -3428,6 +3431,9 @@ components:
         works_alone:
           type: boolean
           default: false
+        warehouse:
+          type: boolean
+          default: true
     WorkingTimeOn:
       type: object
       additionalProperties: false

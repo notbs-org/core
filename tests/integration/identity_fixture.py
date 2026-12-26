@@ -583,6 +583,7 @@ def initialize():
         DEMO_SEED_SUBJECT: {"actor_id": "5b0c1e6a-0d47-4f0e-9c3a-61f2d8a4b704", "grants": [
             {"tenant_id": DEMO_TENANT, "organization_id": ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS},
             {"tenant_id": DEMO_TENANT, "organization_id": OTHER_ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS},
+            {"tenant_id": DEMO_TENANT, "organization_id": EXTERNAL_ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS},
             {"tenant_id": BOOKSTORE_TENANT, "organization_id": ORGANIZATION, "permissions": DEMO_SEED_PERMISSIONS}]},
         **{subject: {"actor_id": actor, "grants": [
             {"tenant_id": BOOKSTORE_TENANT, "organization_id": ORGANIZATION, "permissions": permissions}]}

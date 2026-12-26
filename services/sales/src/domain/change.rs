@@ -5,7 +5,8 @@
 //! the totals are computed again. Once something shipped, only the open rest can be cancelled:
 //! a line shrinks down to what shipped, never below.
 use super::{
-    Cancellation, DeliveryPlace, Draft, Line, LineInput, MAX_LINES, Product, Shipment, Status,
+    Cancellation, DeliveryPlace, Draft, HOURS, Line, LineInput, MAX_LINES, Product, Shipment,
+    Status,
     offer::{self, OfferError},
     parse_date,
     shipment::{ServiceDone, shipped},
@@ -52,7 +53,8 @@ pub(crate) struct ChangeLine {
 }
 
 /// Corrects what an order says without touching what is delivered: the customer's order number,
-/// where the goods go, and the prices of lines no valid invoice bills. Also after shipping.
+/// where the goods go, the prices of lines no valid invoice bills and the hours of services not
+/// done yet. Also after shipping.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AmendOrder {
@@ -65,6 +67,16 @@ pub(crate) struct AmendOrder {
     pub delivery_address: Option<DeliveryPlace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prices: Vec<LinePrice>,
+    /// The hours to be billed of services sold by the hour, such as the ones worked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hours: Vec<LineHours>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LineHours {
+    pub id: Uuid,
+    pub quantity: Quantity,
 }
 
 /// A line's price and discount after the correction; without `discount_percent` it has none.
@@ -90,7 +102,12 @@ impl AmendOrder {
             && self.expected_revision > 0
             && (self.customer_reference.is_some()
                 || self.delivery_address.is_some()
-                || !self.prices.is_empty())
+                || !self.prices.is_empty()
+                || !self.hours.is_empty())
+            && self.hours.len() <= MAX_LINES
+            && self.hours.iter().enumerate().all(|(index, own)| {
+                !own.id.is_nil() && self.hours[..index].iter().all(|other| other.id != own.id)
+            })
             && self.prices.len() <= MAX_LINES
             && self.prices.iter().enumerate().all(|(index, price)| {
                 !price.id.is_nil()
@@ -376,6 +393,9 @@ impl Draft {
         if self.status == Status::Cancelled {
             return Err(Rejected::State);
         }
+        if self.internal && !amend.prices.is_empty() {
+            return Err(Rejected::Invalid);
+        }
         let mut order = self.clone();
         if let Some(reference) = &amend.customer_reference {
             if !reference.is_empty() && !valid_reference(reference) {
@@ -383,7 +403,7 @@ impl Draft {
             }
             order.customer_reference = Some(reference.clone()).filter(|text| !text.is_empty());
         }
-        if !amend.prices.is_empty() {
+        if !(amend.prices.is_empty() && amend.hours.is_empty()) {
             let mut lines = self.offer.lines().to_vec();
             for price in &amend.prices {
                 let line = lines
@@ -399,6 +419,22 @@ impl Draft {
                 }
                 *line = line
                     .repriced(price.unit_price.clone(), price.discount_percent)
+                    .map_err(|_| Rejected::Invalid)?;
+            }
+            for own in &amend.hours {
+                let line = lines
+                    .iter_mut()
+                    .find(|line| line.id == own.id)
+                    .ok_or(Rejected::Invalid)?;
+                if billed(own.id)
+                    || line.quantity().unit.as_str() != HOURS
+                    || own.quantity.unit != line.quantity().unit
+                    || !valid_line_quantity(&own.quantity)
+                {
+                    return Err(Rejected::Invalid);
+                }
+                *line = line
+                    .with_quantity(own.quantity.clone())
                     .map_err(|_| Rejected::Invalid)?;
             }
             order.offer = self
@@ -451,6 +487,9 @@ impl Draft {
             order.delivery_date = Some(date.clone());
         }
         if let Some(lines) = &change.lines {
+            if self.internal {
+                return Err(Rejected::Invalid);
+            }
             order.offer = self
                 .offer
                 .with_lines(self.lines_after(lines, priced, current)?)
@@ -586,6 +625,21 @@ mod tests {
         )
     }
 
+    /// A service at 95 EUR an hour.
+    fn hours(value: &str) -> Line {
+        let hourly: UnitPrice = serde_json::from_value(
+            json!({"amount": "95", "currency": "EUR", "per": {"value": "1", "unit": "H"}}),
+        )
+        .unwrap();
+        let service = Product::article(
+            "SRV-1000".into(),
+            "Commissioning".into(),
+            Some(hourly),
+            true,
+        );
+        Line::priced(service, Quantity::parse(value, "H").unwrap()).unwrap()
+    }
+
     fn change(value: serde_json::Value) -> ChangeOrder {
         serde_json::from_value(value).unwrap()
     }
@@ -698,19 +752,6 @@ mod tests {
     #[test]
     fn a_service_line_marked_done_stays_and_an_open_one_goes_with_the_rest() {
         let order = order().confirmed("2026-12-14T10:00:00Z".into(), Uuid::from_u128(4));
-        let hourly: UnitPrice = serde_json::from_value(
-            json!({"amount": "95", "currency": "EUR", "per": {"value": "1", "unit": "H"}}),
-        )
-        .unwrap();
-        let service = Product::article(
-            "SRV-1000".into(),
-            "Commissioning".into(),
-            Some(hourly),
-            true,
-        );
-        let hours = |value: &str| {
-            Line::priced(service.clone(), Quantity::parse(value, "H").unwrap()).unwrap()
-        };
         let mut lines = order.offer.lines().to_vec();
         lines.push(hours("2.5"));
         lines.push(hours("4"));
@@ -753,6 +794,53 @@ mod tests {
                 .reduced(&named, &shipments, &done, actor(), "t".into())
                 .err(),
             Some(Rejected::Invalid)
+        );
+    }
+
+    #[test]
+    fn a_service_by_the_hour_is_billed_with_the_hours_worked_and_nothing_else_is() {
+        let order = order();
+        let mut lines = order.offer.lines().to_vec();
+        lines.push(hours("8"));
+        let mut order = order;
+        order.offer = order.offer.with_lines(lines).unwrap();
+        let last = order.offer.lines().last().unwrap().clone();
+        let goods = order.offer.lines()[0].id;
+        let amend = |id: Uuid, value: &str, unit: &str| -> AmendOrder {
+            serde_json::from_value(json!({
+                "command_id": Uuid::from_u128(5), "expected_revision": 2,
+                "hours": [{"id": id, "quantity": {"value": value, "unit": unit}}],
+            }))
+            .unwrap()
+        };
+        let input = amend(last.id, "13.25", "H");
+        assert!(input.well_formed());
+        let worked = order.amended(&input, |_| false, "t".into()).unwrap();
+        let line = worked.offer.lines().last().unwrap();
+        assert_eq!(line.quantity().to_string(), "13.25 H");
+        assert_eq!(line.id, last.id);
+        assert!(
+            worked.offer.total_amount().minor_units() > order.offer.total_amount().minor_units()
+        );
+        assert!(order.amended(&input, |_| true, "t".into()).is_err());
+        for (id, value, unit) in [
+            (goods, "13", "H"),
+            (goods, "13", "EA"),
+            (last.id, "0", "H"),
+            (last.id, "2", "LS"),
+        ] {
+            let input = amend(id, value, unit);
+            assert!(order.amended(&input, |_| false, "t".into()).is_err());
+        }
+        order.internal = true;
+        let input = change(
+            json!({"command_id": Uuid::from_u128(5), "expected_revision": 2,
+                                  "lines": [{"id": last.id, "quantity": {"value": "8", "unit": "H"}}]}),
+        );
+        assert!(
+            order
+                .changed(&input, &[], parse_date("2026-12-01").unwrap(), "t".into())
+                .is_err()
         );
     }
 
@@ -976,6 +1064,7 @@ mod tests {
                 unit_price: price(amount),
                 discount_percent: None,
             }],
+            hours: Vec::new(),
         };
         let after = |amend: &AmendOrder| order.amended(amend, |id| id == billed, String::new());
         let input = amend(open, "12.5");

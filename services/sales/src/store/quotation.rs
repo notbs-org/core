@@ -912,7 +912,7 @@ impl Store {
             Some(revision) => Ok(self
                 .letterhead(scope, revision)
                 .await?
-                .map(|letterhead| letterhead.address.country)),
+                .map(|letterhead| letterhead.address.country.clone())),
             None => Ok(None),
         }
     }

@@ -437,8 +437,9 @@ fn issued_or_corrected(from: &str, until: &str) -> Vec<Document> {
     ]
 }
 
-/// The VAT rates of the articles by SKU and the customer, as Master Data has them now.
-type Now<'a> = (&'a HashMap<String, Decimal>, Option<&'a Customer>);
+/// The VAT rates of the articles by SKU, the customer and whether the company is a small
+/// business, as Master Data has them now.
+type Now<'a> = (&'a HashMap<String, Decimal>, Option<&'a Customer>, bool);
 
 /// The company profile revision a document prints and the moment on the company's clocks.
 pub(super) type Issuing = (Option<u32>, OffsetDateTime);
@@ -449,7 +450,7 @@ fn bill(
     scope: Scope,
     (id, billable): (Uuid, &Issue),
     (profile, now): Issuing,
-    (article_vat, customer_now): Now<'_>,
+    (article_vat, customer_now, small_business): Now<'_>,
 ) -> Result<ResultOfIssue, Error> {
     let draft = order.current();
     let Some(order_number) = order.document_number() else {
@@ -457,6 +458,9 @@ fn bill(
     };
     let any =
         |billed: &[String], ids: &[Uuid]| ids.iter().any(|id| billed.contains(&id.to_string()));
+    if draft.is_internal() {
+        return Ok(ResultOfIssue::Invalid);
+    }
     if draft.status() != Status::Confirmed
         || draft.revision() != billable.expected_revision
         || any(&order.billed_shipments, &billable.shipment_ids)
@@ -476,6 +480,7 @@ fn bill(
         article_vat,
         customer_now,
         customer_reference: draft.customer_reference(),
+        small_business,
     };
     let issued_at = after_timestamp(now)?;
     Ok(billing

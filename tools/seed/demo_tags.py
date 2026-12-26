@@ -7,7 +7,7 @@ orders, bills of materials and documents. Adding a tag twice changes nothing, so
 
 from urllib.parse import quote, urlencode
 
-# (name, color) per language; the machine builders share their story, the bookstore has its own.
+# (name, color) per language; the machine builders share their story, the others have their own.
 VOCABULARY = {
     "de": [("Ersatzteil", "blue"), ("Sicherheitsteil", "red"), ("Schnelldreher", "green"),
            ("Stammkunde", "violet"), ("Rahmenvertrag", "teal"), ("Eilig", "orange"),
@@ -17,6 +17,8 @@ VOCABULARY = {
            ("Trade fair", "amber"), ("Series machine", "gray")],
     "bookstore": [("Neuerscheinung", "green"), ("Bestseller", "amber"), ("Geschenkidee", "pink"),
                   ("Lesekreis", "violet"), ("Eilig", "orange")],
+    "it-services": [("Nach Stunden", "blue"), ("Festpreis", "green"), ("Monatlich", "teal"),
+                    ("Stammkunde", "violet")],
 }
 SAFETY_WORDS = ("sicherheit", "safety", "not-halt", "emergency", "lichtgitter", "light curtain")
 
@@ -51,7 +53,7 @@ def tag(clients, data, partner_ids, profile):
     """Tags the loaded company's records; returns how many records got tags."""
     master = clients["master"]
     shop = profile == "bookstore"
-    language = "bookstore" if shop else ("de" if profile.endswith("-de") else "en")
+    language = profile if profile in VOCABULARY else "de" if profile.endswith("-de") else "en"
     words = VOCABULARY[language]
     for name, color in words:
         master.call("PUT", f"/v1/tags/{quote(name, safe='')}", {"color": color}, expect=(200, 403))
@@ -67,6 +69,12 @@ def tag(clients, data, partner_ids, profile):
         count += _tag(master, "/v1/articles:tag",
                       _article_ids(master, ["BUCH-1005", "SW-2002", "GS-3001"]), gift)
         count += _tag(master, "/v1/partners:tag", [partner_ids.get(c) for c in customers[:2]], club)
+    elif profile == "it-services":
+        hourly, fixed, monthly, key = names
+        for name, skus in ((hourly, ("DL-1001", "DL-1002", "DL-1003")), (fixed, ("DL-1004", "DL-1007")),
+                           (monthly, ("DL-1005", "DL-1006"))):
+            count += _tag(master, "/v1/articles:tag", _article_ids(master, skus), name)
+        return count + _tag(master, "/v1/partners:tag", [partner_ids.get(c) for c in customers[:2]], key)
     else:
         spare, safety, fast, key, framework, urgent, fair, series = names
         spares = [a["sku"] for a in articles if a["kind"] == "spare_part"]
@@ -93,7 +101,7 @@ def tag(clients, data, partner_ids, profile):
         purchases = _first(clients["procurement"], "/v1/procurement/order-purchase-orders?limit=2",
                            "items", "purchase_order_id")
         count += _tag(clients["procurement"], "/v1/procurement/order-purchase-orders:tag", purchases, urgent)
-    if "documents" in clients and not shop:
+    if "documents" in clients and language in ("de", "en"):
         documents = _first(clients["documents"], "/v1/documents?limit=2", "items", "document_id")
         count += _tag(clients["documents"], "/v1/documents:tag", documents, framework)
     return count

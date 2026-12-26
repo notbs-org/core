@@ -43,6 +43,8 @@ def plan(data, profile, words=None):
     if profile == "bookstore":
         named = {a["sku"]: BOOKSTORE.get(a["sku"], f"book-{a['sku'].lower()}") for a in data["articles"]}
         return {sku: picture for sku, picture in named.items() if (IMAGES / f"{picture}.png").exists()}
+    if profile == "it-services":
+        return {}  # services have nothing to show
     chosen, seen = {}, {}
     families = [family["name"] for family in (words or {}).get("machines", [])]
     for article in data["articles"]:

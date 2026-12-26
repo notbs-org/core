@@ -27,6 +27,7 @@ reports "already_loaded" without changing anything when this profile is complete
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_HALF_UP, Decimal
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -71,12 +72,16 @@ PROFILES = {
     },
     # The bookstore (tools/seed/bookstore.py): books, stationery and shelves, no machines.
     "bookstore": {"seed": 633_004, "language": "de"},
+    # The IT service provider (tools/seed/it_services.py): hours and flat rates, no goods.
+    "it-services": {"seed": 633_005, "language": "de"},
     "small-shop": {
         "seed": 633_002,
         "partners": {"customer": (10053, 9), "supplier": (20024, 5), "both": (30004, 1)},
         "articles": {"machine": (1039, 4), "spare_part": (2151, 26), "bought_in_part": (3381, 50)},
     },
 }
+# Companies whose data is written out in a module of their own instead of generated.
+OWN_MODULES = {"bookstore": "bookstore", "it-services": "it_services"}
 # The letterhead of each company: invented names, addresses, register entries and bank accounts.
 COMPANIES = {
     "machine-builder": {
@@ -177,9 +182,8 @@ def load_words(german=False):
 
 def generate(profile_name, words=None):
     """Return the deterministic partners and Articles of a profile."""
-    if profile_name == "bookstore":
-        import bookstore
-        data = bookstore.data()
+    if profile_name in OWN_MODULES:
+        data = import_module(OWN_MODULES[profile_name]).data()
         validate(data)
         return data
     profile = PROFILES[profile_name]
@@ -395,7 +399,7 @@ def seed(client, data, workers=4):
             kept["logo"] = {key: kept["logo"][key] for key in ("document_id", "version")}
         client.call("PUT", "/v1/company-profile", {
             **kept, "expected_revision": profile["revision"], "prices_include_vat": True})
-    for unit in (UNIT, "H"):
+    for unit in (UNIT, "H", *data.get("units", ())):
         status, _ = client.call("POST", "/v1/units:register", {"code": unit}, expect=(201, 409))
         stats["units_created"] += status == 201
 
@@ -458,10 +462,10 @@ def flow(profile_name, data):
     About a third of the spare and bought-in parts are in stock; machines are not, so an order
     for one needs a purchase. The first quotation offers a machine with spare parts and
     commissioning, the second only parts in stock, so it can be shipped at once."""
-    if profile_name == "bookstore":
-        import bookstore
-        return {"stock": {sku: count for sku, (count, _) in bookstore.stock().items()},
-                "quotations": [{"id": bookstore.quotation_id()}]}
+    if profile_name in OWN_MODULES:
+        own = import_module(OWN_MODULES[profile_name])
+        return {"stock": {sku: count for sku, (count, _) in own.stock().items()},
+                "quotations": [{"id": own.quotation_id()}]}
     rng = random.Random(PROFILES[profile_name]["seed"] + 1)
     stock = {}
     for article in data["articles"]:
@@ -612,7 +616,7 @@ def main(argv=None):
                 ids = stats.pop("partner_ids")
                 summary.update(stats)
                 shop = args.profile == "bookstore"
-                if "inventory" in clients:
+                if "inventory" in clients and plan["stock"]:
                     summary["stock_booked"] = book_stock(clients["inventory"], plan["stock"],
                                                          PROFILES[args.profile].get("language") == "de",
                                                          ("LADEN", "Laden") if shop else None)
@@ -623,6 +627,9 @@ def main(argv=None):
                         rows = clients["inventory"].call("GET", "/v1/inventory/warehouses?limit=1")[1]["rows"]
                         warehouse = rows[0]["id"] if rows else None
                     summary["shop"] = bookstore.Bookstore(clients, ids).run(data, warehouse)
+                elif args.profile == "it-services":
+                    import it_services
+                    summary["it_services"] = it_services.ItServices(clients, ids).run(data)
                 elif "sales" in clients:
                     summary["quotations_issued"] = open_quotations(clients["sales"], plan, ids)
                 if history is not None:
@@ -640,7 +647,7 @@ def main(argv=None):
                 try:
                     summary["images"] = demo_images.attach(
                         clients["master"], data, args.profile,
-                        None if shop else load_words(PROFILES[args.profile].get("language") == "de"))
+                        None if args.profile in OWN_MODULES else load_words(PROFILES[args.profile].get("language") == "de"))
                 except SeedError as error:
                     # Pictures are a nicety: an unavailable image store does not stop the demo.
                     summary["images_error"] = str(error)

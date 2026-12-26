@@ -1,6 +1,35 @@
 //! The sender's letterhead: a revision of the Master Data company profile as Sales keeps it, so
 //! every document issued with that revision prints the same header and footer.
-pub(crate) use nabs_letter::Letterhead;
+use serde::{Deserialize, Serialize};
+use std::ops::{Deref, DerefMut};
+
+/// What prints, and whether the company was a small business (§ 19 UStG) in that revision.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Letterhead {
+    #[serde(flatten)]
+    printed: nabs_letter::Letterhead,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub small_business: bool,
+}
+
+impl Deref for Letterhead {
+    type Target = nabs_letter::Letterhead;
+
+    fn deref(&self) -> &Self::Target {
+        &self.printed
+    }
+}
+
+impl DerefMut for Letterhead {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.printed
+    }
+}
+
+/// Whether a document of this sender is written by a small business.
+pub(crate) fn small_business(sender: Option<&Letterhead>) -> bool {
+    sender.is_some_and(|sender| sender.small_business)
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
