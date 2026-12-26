@@ -36,10 +36,11 @@ pub enum ModelRequest<'a> {
         system: &'a str,
         user: &'a str,
     },
-    /// A conversation of several messages, the system instruction first. Returns generated text
-    /// as the model wrote it, never forced into JSON.
+    /// A conversation of several messages, the system instruction first, in which the model may
+    /// call the tools. Returns a [`Reply`], never forced into JSON.
     Converse {
         messages: &'a [ChatMessage<'a>],
+        tools: &'a [ToolOffer],
     },
     Propose {
         prompt: &'a str,
@@ -62,6 +63,58 @@ pub enum ChatRole {
 pub struct ChatMessage<'a> {
     pub role: ChatRole,
     pub content: &'a str,
+    /// The tools the assistant called in this message.
+    pub calls: &'a [ToolCall],
+    /// The results of the calls in the message before, one each and in their order.
+    pub results: &'a [String],
+}
+
+impl<'a> ChatMessage<'a> {
+    pub const fn new(role: ChatRole, content: &'a str) -> Self {
+        Self {
+            role,
+            content,
+            calls: &[],
+            results: &[],
+        }
+    }
+}
+
+/// A tool the model may call, with the JSON schema of its arguments.
+pub struct ToolOffer {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+
+impl ToolOffer {
+    /// About what the tool adds to the input, in bytes.
+    pub fn size(&self) -> usize {
+        self.name.len() + self.description.len() + self.parameters.to_string().len()
+    }
+}
+
+/// A call the model wrote. The caller checks the name and the arguments.
+#[derive(Clone, PartialEq)]
+pub struct ToolCall {
+    pub name: String,
+    /// `None` when nobody can read them.
+    pub arguments: Option<Map<String, Value>>,
+}
+
+impl ToolCall {
+    fn size(&self) -> usize {
+        self.name.len()
+            + self.arguments.as_ref().map_or(0, |arguments| {
+                Value::from(arguments.clone()).to_string().len()
+            })
+    }
+}
+
+/// What the model said in a conversation, or the tools it calls. Neither when it said nothing.
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<ToolCall>,
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +139,7 @@ pub struct ModelResponse {
 
 pub enum ModelOutput {
     Generation(String),
+    Reply(Reply),
     Proposal(UntrustedProposal),
     Embedding(Vec<f32>),
 }
@@ -106,6 +160,7 @@ pub struct ProviderResponse {
 
 pub enum ProviderOutput {
     Generation(String),
+    Reply(Reply),
     ProposalJson(String),
     Embedding(Vec<f32>),
 }
@@ -138,6 +193,8 @@ pub enum ModelOutcome {
 pub enum ProviderError {
     UnsupportedCapability,
     Unavailable,
+    /// The endpoint did not accept the request as it was written.
+    Rejected,
     TimedOut,
     BudgetExceeded,
     /// Reported counts exceeded the endpoint's declared bounds; metering still
@@ -210,7 +267,7 @@ impl<P: ModelProvider> ModelAdapter<P> {
         }
         let response = match response {
             Ok(Ok(response)) => response,
-            Ok(Err(ProviderError::Unavailable)) => {
+            Ok(Err(ProviderError::Unavailable | ProviderError::Rejected)) => {
                 return Ok(ModelOutcome::DeterministicFallback(
                     FallbackReason::Unavailable,
                 ));
@@ -236,6 +293,24 @@ impl<P: ModelProvider> ModelAdapter<P> {
 }
 
 impl ModelRequest<'_> {
+    /// The input in bytes, as far as the caller gives it.
+    pub fn size(&self) -> usize {
+        match *self {
+            Self::Generate { prompt } => prompt.len(),
+            Self::Chat { system, user } => system.len().saturating_add(user.len()),
+            Self::Converse { messages, tools } => {
+                let said = messages.iter().map(|message| {
+                    message.content.len()
+                        + message.calls.iter().map(ToolCall::size).sum::<usize>()
+                        + message.results.iter().map(String::len).sum::<usize>()
+                });
+                said.sum::<usize>() + tools.iter().map(ToolOffer::size).sum::<usize>()
+            }
+            Self::Propose { prompt, operation } => prompt.len().saturating_add(operation.len()),
+            Self::Embed { text } => text.len(),
+        }
+    }
+
     fn check(
         &self,
         descriptor: &ModelDescriptor<'_>,
@@ -247,22 +322,12 @@ impl ModelRequest<'_> {
                 if system.trim().is_empty() {
                     return Err(ModelError::InvalidRequest);
                 }
-                if system.len().saturating_add(user.len()) > budget.max_input_bytes
-                    || budget.max_output_bytes == 0
-                {
-                    return Err(ModelError::BudgetExceeded);
-                }
                 (user, None)
             }
-            Self::Converse { messages } if descriptor.generation => {
-                let Some(last) = messages.last() else {
-                    return Err(ModelError::InvalidRequest);
-                };
-                let bytes: usize = messages.iter().map(|message| message.content.len()).sum();
-                if bytes > budget.max_input_bytes || budget.max_output_bytes == 0 {
-                    return Err(ModelError::BudgetExceeded);
-                }
-                (last.content, None)
+            Self::Converse { messages, .. } if descriptor.generation => {
+                let last = messages.last().ok_or(ModelError::InvalidRequest)?;
+                let result = last.results.last().map(String::as_str);
+                (result.unwrap_or(last.content), None)
             }
             Self::Propose { prompt, operation } if descriptor.structured_proposals => {
                 (prompt, Some(operation))
@@ -281,9 +346,7 @@ impl ModelRequest<'_> {
             }
             _ => return Err(ModelError::UnsupportedCapability),
         };
-        if input.len().saturating_add(operation.map_or(0, str::len)) > budget.max_input_bytes
-            || budget.max_output_bytes == 0
-        {
+        if self.size() > budget.max_input_bytes || budget.max_output_bytes == 0 {
             return Err(ModelError::BudgetExceeded);
         }
         if input.trim().is_empty() || operation.is_some_and(|name| name.trim().is_empty()) {
@@ -302,6 +365,9 @@ impl ProviderResponse {
     ) -> Result<ModelResponse, ModelError> {
         let output_bytes = match &self.output {
             ProviderOutput::Generation(text) | ProviderOutput::ProposalJson(text) => text.len(),
+            ProviderOutput::Reply(reply) => {
+                reply.text.len() + reply.calls.iter().map(ToolCall::size).sum::<usize>()
+            }
             ProviderOutput::Embedding(values) => size_of_val(values.as_slice()),
         };
         if output_bytes > budget.max_output_bytes
@@ -314,11 +380,12 @@ impl ProviderResponse {
         }
         let output = match (request, self.output) {
             (
-                ModelRequest::Generate { .. }
-                | ModelRequest::Chat { .. }
-                | ModelRequest::Converse { .. },
+                ModelRequest::Generate { .. } | ModelRequest::Chat { .. },
                 ProviderOutput::Generation(text),
             ) => ModelOutput::Generation(text),
+            (ModelRequest::Converse { .. }, ProviderOutput::Reply(reply)) => {
+                ModelOutput::Reply(reply)
+            }
             (ModelRequest::Propose { operation, .. }, ProviderOutput::ProposalJson(json)) => {
                 // Serde also accepts positional arrays for structs; v1 requires named fields.
                 if !json.trim_start().starts_with('{') {

@@ -308,7 +308,8 @@ pub fn present(columns: &mut Vec<Column>, german: bool) {
     let keys: Vec<String> = columns.iter().map(|column| column.key.clone()).collect();
     let named = |record: &str| {
         keys.iter().any(|key| {
-            *key == format!("{record}_number")
+            *key == record
+                || *key == format!("{record}_number")
                 || *key == format!("{record}_code")
                 || (record == "article" && key == "sku")
                 || (record == "instance" && key == "serial_number")

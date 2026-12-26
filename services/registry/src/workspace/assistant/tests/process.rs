@@ -552,14 +552,14 @@ async fn the_model_phrases_free_questions_with_the_same_tools_and_cites_what_it_
     assert_eq!(sources[1]["api"], AVAILABILITY);
     assert_eq!(body["steps"][0]["sources"][0]["label"], "SO-00000042");
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
-    let system = request["messages"][0]["content"].as_str().unwrap();
+    let tools = request["tools"].to_string();
     for name in [
         "sales_order_by_number",
         "order_availability",
         "late_purchase_orders",
         "article_stock",
     ] {
-        assert!(system.contains(name), "{name}");
+        assert!(tools.contains(name), "{name}");
     }
     assert_eq!(paths(&owner), [DIRECTORY, AVAILABILITY]);
 

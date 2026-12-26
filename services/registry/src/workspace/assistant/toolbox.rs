@@ -16,6 +16,7 @@ use crate::workspace::{
 };
 use axum::http::StatusCode;
 use nabs_assistant_tools::{Table, input_schema};
+use nabs_model_adapter::v1::ToolOffer;
 use serde_json::{Map, Value, json};
 use tools::Context;
 
@@ -239,65 +240,45 @@ impl Entry {
         }
     }
 
-    /// One line for the model: `name(argument: kind, other?: a|b "what it is"): purpose`.
-    /// Where the context is small, only the first statement and the arguments' names stay.
-    fn line(&self, brief: bool) -> String {
-        let schema = self.schema();
-        let required = |name: &str| {
-            schema["required"]
-                .as_array()
-                .is_some_and(|names| names.iter().any(|required| required == name))
-        };
-        let arguments: Vec<String> = schema["properties"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, schema)| {
-                let mark = if required(name) { "" } else { "?" };
-                let mut line = format!("{name}{mark}: {}", kind(schema));
-                if let Some(what) = schema["description"].as_str().filter(|_| !brief) {
-                    line.push_str(&format!(" \"{what}\""));
-                }
-                line
-            })
-            .collect();
-        let purpose = self.purpose();
-        let purpose = if brief {
-            [". ", ": ", "; "]
-                .iter()
-                .fold(purpose, |text, end| text.split(end).next().unwrap_or(text))
-        } else {
-            purpose
-        };
-        format!("- {}({}): {purpose}", self.name(), arguments.join(", "))
+    /// The tool as the model gets it. Where the context is small, only the first statement and
+    /// the arguments' names stay.
+    fn offer(&self, brief: bool) -> ToolOffer {
+        let mut description = self.purpose();
+        if brief {
+            for end in [". ", ": ", "; "] {
+                description = description.split(end).next().unwrap_or(description);
+            }
+        }
+        ToolOffer {
+            name: self.name().to_owned(),
+            description: description.to_owned(),
+            parameters: essence(&self.schema(), brief),
+        }
     }
 }
 
-fn kind(schema: &Value) -> String {
-    if let Some(choices) = schema["enum"].as_array() {
-        let choices: Vec<&str> = choices.iter().filter_map(Value::as_str).collect();
-        return choices.join("|");
-    }
-    match schema["type"].as_str() {
-        Some("array") => {
-            let items = &schema["items"];
-            match items["properties"].as_object() {
-                Some(properties) => {
-                    let of: Vec<String> = properties
-                        .iter()
-                        .map(|(name, schema)| format!("{name}: {}", kind(schema)))
-                        .collect();
-                    format!("[{{{}}}]", of.join(", "))
-                }
-                None => format!("[{}]", kind(items)),
-            }
+/// What the model needs of a schema. Lengths, patterns and defaults only cost room; the program
+/// checks them and says so when something does not fit.
+fn essence(schema: &Value, brief: bool) -> Value {
+    let mut kept = Map::new();
+    for key in ["type", "enum", "format", "required", "description"] {
+        if let Some(value) = schema.get(key)
+            && !(value == &json!([]) || brief && key == "description")
+        {
+            kept.insert(key.into(), value.clone());
         }
-        Some("string") if schema["format"] == "date" => "YYYY-MM-DD".into(),
-        Some("string") => "text".into(),
-        Some("integer") => "whole number".into(),
-        Some("boolean") => "true|false".into(),
-        _ => "value".into(),
     }
+    if let Some(items) = schema.get("items") {
+        kept.insert("items".into(), essence(items, brief));
+    }
+    if let Some(properties) = schema["properties"].as_object() {
+        let properties: Map<String, Value> = properties
+            .iter()
+            .map(|(name, schema)| (name.clone(), essence(schema, brief)))
+            .collect();
+        kept.insert("properties".into(), properties.into());
+    }
+    kept.into()
 }
 
 /// What a model often gets slightly wrong and nobody can mean otherwise: a number as text, one
@@ -378,14 +359,8 @@ impl Toolbox {
         Self(tools)
     }
 
-    pub(super) fn describe(&self, brief: bool) -> String {
-        let lines: Vec<String> = self.0.iter().map(|tool| tool.line(brief)).collect();
-        lines.join("\n")
-    }
-
-    /// The schema of a tool, for arguments that arrive as text.
-    pub(super) fn schema(&self, name: &str) -> Option<Value> {
-        self.find(name).map(Entry::schema)
+    pub(super) fn offers(&self, brief: bool) -> Vec<ToolOffer> {
+        self.0.iter().map(|tool| tool.offer(brief)).collect()
     }
 
     fn find(&self, name: &str) -> Option<&Entry> {

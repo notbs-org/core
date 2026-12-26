@@ -547,22 +547,19 @@ impl Drop for PendingCharge {
 
 /// Chat template overhead of one call, in tokens.
 const TEMPLATE_TOKENS: u64 = 64;
-/// What the template adds to each message.
+/// What the template adds to each message and tool.
 const MESSAGE_TOKENS: u64 = 8;
 
 /// The most input tokens this request can use. Assistant chats are bounded by their own
 /// size, since their configured context can be large; the fast route's fixed small budget
 /// keeps reserving it whole.
 fn input_bound(request: &ModelRequest<'_>, budget: CallBudget) -> u32 {
-    let (bytes, messages) = match request {
-        ModelRequest::Chat { system, user } => (system.len() + user.len(), 0),
-        ModelRequest::Converse { messages } => (
-            messages.iter().map(|message| message.content.len()).sum(),
-            messages.len() as u64,
-        ),
+    let messages = match request {
+        ModelRequest::Chat { .. } => 0,
+        ModelRequest::Converse { messages, tools } => (messages.len() + tools.len()) as u64,
         _ => return budget.max_input_tokens,
     };
-    let bound = u64::try_from(bytes)
+    let bound = u64::try_from(request.size())
         .unwrap_or(u64::MAX)
         .saturating_add(TEMPLATE_TOKENS)
         .saturating_add(messages * MESSAGE_TOKENS);

@@ -31,7 +31,7 @@ from uuid import uuid4
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
 from fixture_s3 import fixture_s3
-from model_protocol import tool_call, tool_results
+from model_protocol import said, tool_call, tool_results
 from observer_registry import call, registry, setup
 
 TARGET = Path(os.getenv("CARGO_TARGET_DIR", Path(__file__).resolve().parents[2] / "target")).resolve()
@@ -174,9 +174,8 @@ def model():
                 passages = results[0]["data"]["passages"]
                 best = passages[0]
                 torque = best["snippet"].split("torque: ")[1].split(" ")[0]
-                output = f"SM-48 has a max. torque of {torque} Nm (data sheet, page {best['page']})."
-            reply(self, 200, {"choices": [{"message": {"role": "assistant",
-                                                       "content": output},
+                output = said(f"SM-48 has a max. torque of {torque} Nm (data sheet, page {best['page']}).")
+            reply(self, 200, {"choices": [{"message": output,
                                            "finish_reason": "stop"}]})
 
     with serve(Model) as port:

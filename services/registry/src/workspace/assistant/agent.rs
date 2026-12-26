@@ -3,8 +3,7 @@
 //! trusted with: rights (every read uses the person's own), figures (each must come from a
 //! result) and changes (only prepared, the person confirms).
 //!
-//! Tools are called in plain text between tags, the form open models are trained on, so any
-//! chat endpoint serves, whether or not its gateway knows about tools.
+//! How a tool call travels is the model adapter's business.
 use super::{
     Answer, Assistant, Clarification, Grounding, Request, Stop, Usage, cite, conversation, facts,
     figures, focus, partial,
@@ -14,9 +13,11 @@ use super::{
     typed, unproven,
 };
 use nabs_assistant_tools::Table;
-use nabs_model_adapter::v1::{ChatMessage, ChatRole, ModelProvider};
-use serde_json::{Map, Value};
-use std::{borrow::Cow, time::Duration};
+use nabs_model_adapter::v1::{
+    ChatMessage, ChatRole, ModelProvider, ModelRequest, ToolCall, ToolOffer,
+};
+use serde_json::Value;
+use std::time::Duration;
 use time::OffsetDateTime;
 use tokio::time::{Instant, timeout_at};
 
@@ -27,14 +28,13 @@ const UNREADABLE: u8 = 2;
 const RULES: &str = r#"You are the assistant of Not Another Business System, the program a company runs its sales, purchasing, stock, assembly, service and invoices with. You talk with a colleague. Think along like an experienced clerk: find out what is meant, look it up, answer, and say what to do next.
 
 Tools
-To use a tool, reply only with
-<tool_call>{"name": "...", "arguments": {...}}</tool_call>
-Use several at once when none needs the result of another. You then get their results. Once you know enough, reply with the answer itself.
+Call several tools at once when none needs the result of another. Once you know enough, reply with the answer itself.
 
 How you work
 - What you say about the company comes only from tool results. Look it up again for a follow-up question: what was said earlier may have changed. Never invent or estimate a figure, a name or a reason. What needs no company data you answer directly.
 - Never ask for what you can look up. A name, a part of it or a number is enough. If nothing is found, try a shorter or different word or another tool before you say so.
 - "It", "he", "both", "the first one" mean what the conversation is about. If several records fit and the answer depends on which, name them and ask which one.
+- "We" and "the company" is the person's own company. It issued the invoices to customers; a customer or a supplier is always another company.
 - Calculate only with the tools calculate and days, and say how the result comes about.
 - You change nothing yourself. Tools named propose_ prepare a change that the person sees and confirms. Use one only when the person wants that change, one at a time, with what they said. Never say that something was done, sent or booked.
 - If something cannot be done or known here, say so in one sentence and offer what helps instead. If only a part is known, answer that part and say what is missing.
@@ -47,10 +47,10 @@ How you answer
 - Plain text without Markdown. No tool names, field names, IDs or English status words: say it the way people in a company do."#;
 
 /// Last in the instruction, where small models still heed it.
-const FIRST_LOOK: &str = r#"Whatever the question says about the company, your first reply is a tool call and nothing else, for example
-<tool_call>{"name": "orders_at_risk", "arguments": {}}</tool_call>"#;
+const FIRST_LOOK: &str = "Whatever the question says about the company, first call the tool that \
+                          looks it up, without a word before it.";
 
-fn system(toolbox: &Toolbox, language: Language, brief: bool) -> String {
+fn system(language: Language) -> String {
     let today = OffsetDateTime::now_utc().date();
     let speak = match language {
         Language::German => {
@@ -61,105 +61,19 @@ fn system(toolbox: &Toolbox, language: Language, brief: bool) -> String {
         }
     };
     format!(
-        "{RULES}\n{speak}\n\nToday is {}, {today}.\n\nThe tools (? marks what may be left out)\n{}\n\n\
-         {FIRST_LOOK}",
-        today.weekday(),
-        toolbox.describe(brief)
+        "{RULES}\n{speak}\n\nToday is {}, {today}.\n\n{FIRST_LOOK}",
+        today.weekday()
     )
-}
-
-#[derive(Debug, PartialEq)]
-struct Call {
-    name: String,
-    arguments: Map<String, Value>,
-}
-
-/// The calls in a reply, or the reply's own words when it has none. A call nobody can read is
-/// `None`. Thinking aloud is no part of the reply.
-fn parse(reply: &str, toolbox: &Toolbox) -> Result<Vec<Option<Call>>, String> {
-    let reply = reply.rsplit("</think>").next().unwrap_or(reply).trim();
-    let mut calls: Vec<Option<Call>> = reply
-        .split("<tool_call>")
-        .skip(1)
-        .map(|rest| {
-            let call = rest.split("</tool_call>").next().unwrap_or(rest).trim();
-            json_call(call).or_else(|| tagged_call(call, toolbox))
-        })
-        .collect();
-    // Some models leave the tags out, and some endpoints take them away.
-    if calls.is_empty() {
-        calls.extend(bare_calls(reply).into_iter().map(Some));
-    }
-    if calls.is_empty() {
-        return Err(reply.replace("**", ""));
-    }
-    Ok(calls)
-}
-
-/// Calls without tags: JSON objects one after the other or in a list, also as a code block.
-fn bare_calls(reply: &str) -> Vec<Call> {
-    let text = reply.trim_start_matches("```json").trim_matches('`').trim();
-    if !text.starts_with(['{', '[']) {
-        return Vec::new();
-    }
-    let found: Result<Vec<Value>, _> = serde_json::Deserializer::from_str(text)
-        .into_iter()
-        .collect();
-    let found = found.unwrap_or_default().into_iter();
-    let calls: Option<Vec<Call>> = found
-        .flat_map(|value| match value {
-            Value::Array(list) => list,
-            one => vec![one],
-        })
-        .map(|value| call(serde_json::from_value(value).ok()?))
-        .collect();
-    calls.unwrap_or_default()
-}
-
-fn json_call(text: &str) -> Option<Call> {
-    call(serde_json::from_str(text).ok()?)
-}
-
-fn call(mut call: Map<String, Value>) -> Option<Call> {
-    let Some(Value::String(name)) = call.remove("name") else {
-        return None;
-    };
-    let arguments = match call.remove("arguments") {
-        Some(Value::Object(arguments)) => arguments,
-        Some(Value::String(text)) => serde_json::from_str(&text).ok()?,
-        None | Some(Value::Null) => Map::new(),
-        Some(_) => return None,
-    };
-    Some(Call { name, arguments })
-}
-
-/// `<function=name><parameter=key>value</parameter></function>`, as newer open models write it.
-fn tagged_call(text: &str, toolbox: &Toolbox) -> Option<Call> {
-    let (name, body) = text.strip_prefix("<function=")?.split_once('>')?;
-    let schema = toolbox.schema(name)?;
-    let mut arguments = Map::new();
-    for part in body.split("<parameter=").skip(1) {
-        let (key, value) = part.split_once('>')?;
-        let value = value.split("</parameter>").next()?.trim();
-        let value = if schema["properties"][key]["type"] == "string" {
-            value.into()
-        } else {
-            serde_json::from_str(value).unwrap_or_else(|_| value.into())
-        };
-        arguments.insert(key.to_owned(), value);
-    }
-    Some(Call {
-        name: name.to_owned(),
-        arguments,
-    })
 }
 
 /// One message of the conversation with the model.
 struct Said {
     role: ChatRole,
     text: String,
+    calls: Vec<ToolCall>,
     /// The results in it, so that older ones can be shortened when room gets tight.
-    results: Vec<(String, Value)>,
+    results: Vec<Value>,
+    written: Vec<String>,
 }
 
 impl Said {
@@ -167,15 +81,23 @@ impl Said {
         Self {
             role,
             text,
+            calls: Vec::new(),
             results: Vec::new(),
+            written: Vec::new(),
         }
     }
 
-    fn results(results: Vec<(String, Value)>) -> Self {
+    fn calls(calls: Vec<ToolCall>) -> Self {
+        Self {
+            calls,
+            ..Self::new(ChatRole::Assistant, String::new())
+        }
+    }
+
+    fn results(results: Vec<Value>) -> Self {
         let mut said = Self {
-            role: ChatRole::User,
-            text: String::new(),
             results,
+            ..Self::new(ChatRole::User, String::new())
         };
         said.write(None);
         said
@@ -183,44 +105,56 @@ impl Said {
 
     /// Writes the results out, with lists cut to `items` entries.
     fn write(&mut self, items: Option<usize>) {
-        let written: Vec<String> = self
+        self.written = self
             .results
             .iter()
-            .map(|(name, result)| {
+            .map(|result| {
                 let result = match items {
                     Some(items) => tools::narrow(result, items).0.to_string(),
                     None => result.to_string(),
                 };
                 // Text in a result can neither end it nor look like a call.
-                let result = result.replace('<', "\\u003c");
-                format!("<tool_response name=\"{name}\">\n{result}\n</tool_response>")
+                result.replace('<', "\\u003c")
             })
             .collect();
-        self.text = written.join("\n");
+    }
+
+    fn message(&self) -> ChatMessage<'_> {
+        ChatMessage {
+            role: self.role,
+            content: &self.text,
+            calls: &self.calls,
+            results: &self.written,
+        }
     }
 }
 
-/// The conversation with one message per turn: some chat templates refuse two in a row from the
-/// same side.
-fn in_turns(said: &[Said]) -> Vec<(ChatRole, Cow<'_, str>)> {
-    let mut turns: Vec<(ChatRole, Cow<'_, str>)> = Vec::new();
-    for said in said {
-        match turns.last_mut() {
-            Some((role, text)) if *role == said.role => {
-                let text = text.to_mut();
-                text.push_str("\n\n");
-                text.push_str(&said.text);
+/// Says something to the model. Some chat templates refuse two messages in a row from the same
+/// side, so it joins the last one if that was no reply.
+fn tell(said: &mut Vec<Said>, text: String) {
+    match said.last_mut() {
+        Some(last) if last.role == ChatRole::User => {
+            if !last.text.is_empty() {
+                last.text.push_str("\n\n");
             }
-            _ => turns.push((said.role, Cow::Borrowed(&said.text))),
+            last.text.push_str(&text);
         }
+        _ => said.push(Said::new(ChatRole::User, text)),
     }
-    turns
 }
 
 /// Makes the conversation fit into `room` bytes: earlier turns go first, then the lists in
 /// results are shortened, the oldest first. The system text and the question stay.
 fn fit(said: &mut Vec<Said>, question: &mut usize, room: usize) -> bool {
-    let size = |said: &[Said]| said.iter().map(|said| said.text.len()).sum::<usize>();
+    let size = |said: &[Said]| {
+        let messages: Vec<ChatMessage<'_>> = said.iter().map(Said::message).collect();
+        let messages = &messages;
+        ModelRequest::Converse {
+            messages,
+            tools: &[],
+        }
+        .size()
+    };
     while size(said) > room && *question > 2 {
         said.drain(1..3);
         *question -= 2;
@@ -286,11 +220,13 @@ impl<P: ModelProvider + Sync> Assistant<P> {
         let mut tables: Vec<(u8, Table)> = Vec::new();
 
         let room = lane.budget.max_input_bytes;
-        let mut instruction = system(&toolbox, request.language, false);
-        if instruction.len() > room / 2 {
-            instruction = system(&toolbox, request.language, true);
+        let size = |tools: &[ToolOffer]| tools.iter().map(ToolOffer::size).sum::<usize>();
+        let mut tools = toolbox.offers(false);
+        if size(&tools) > room / 2 {
+            tools = toolbox.offers(true);
         }
-        let mut said = vec![Said::new(ChatRole::System, instruction)];
+        let room = room.saturating_sub(size(&tools));
+        let mut said = vec![Said::new(ChatRole::System, system(request.language))];
         for turn in turns.iter().filter(|turn| !turn.answer.is_empty()) {
             said.push(Said::new(ChatRole::User, turn.question.clone()));
             said.push(Said::new(ChatRole::Assistant, turn.answer.clone()));
@@ -303,17 +239,17 @@ impl<P: ModelProvider + Sync> Assistant<P> {
 
         let mut checked = false;
         let mut unreadable = 0;
-        let mut done: Vec<Call> = Vec::new();
+        let mut done: Vec<ToolCall> = Vec::new();
         while usage.model_calls < limits.max_model_calls {
             let last = usage.model_calls + 1 == limits.max_model_calls
                 || usage.tool_calls >= limits.max_tool_calls;
             if last && !desk.run.steps.is_empty() {
-                said.push(Said::new(
-                    ChatRole::User,
+                tell(
+                    &mut said,
                     "No tool can be used any more. Answer now with what you know and say what is \
                      missing."
                         .into(),
-                ));
+                );
             }
             if !fit(&mut said, &mut question, room) {
                 return partial(
@@ -324,16 +260,9 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     AssistantLimit,
                 );
             }
-            let spoken = in_turns(&said);
-            let messages: Vec<ChatMessage<'_>> = spoken
-                .iter()
-                .map(|(role, text)| ChatMessage {
-                    role: *role,
-                    content: text,
-                })
-                .collect();
+            let messages: Vec<ChatMessage<'_>> = said.iter().map(Said::message).collect();
             let reply = match self
-                .call(lane, &messages, &request, deadline, &mut usage)
+                .call(lane, &messages, &tools, &request, deadline, &mut usage)
                 .await
             {
                 Ok(reply) => reply,
@@ -342,94 +271,89 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     return partial(tables, desk.run.steps, usage, request.language, reason);
                 }
             };
-            let calls = match parse(&reply, &toolbox) {
-                Ok(calls) => calls,
-                Err(answer) => {
-                    let steps = &desk.run.steps;
-                    // Neither words nor a call: said once, never shown.
-                    if answer.is_empty() || answer.starts_with(['{', '[', '`']) {
-                        if unreadable == UNREADABLE || last {
-                            return partial(
-                                tables,
-                                desk.run.steps,
-                                usage,
-                                request.language,
-                                ModelInvalid,
-                            );
-                        }
-                        unreadable += 1;
-                        // An endpoint may have taken the tags for its own and dropped the call.
-                        said.push(Said::new(
-                            ChatRole::User,
-                            "Your reply did not arrive. Reply with the answer in words, or with \
-                             the tool call as plain JSON without any tags: {\"name\": \"...\", \
-                             \"arguments\": {...}}"
-                                .into(),
-                        ));
-                        continue;
+            let calls = reply.calls;
+            if calls.is_empty() {
+                let answer = reply.text.replace("**", "");
+                let steps = &desk.run.steps;
+                // Neither words nor a call: said once, never shown.
+                if answer.is_empty() || answer.starts_with(['{', '[', '`']) {
+                    tracing::warn!(
+                        bytes = answer.len(),
+                        call = usage.model_calls,
+                        "the model's reply was empty or could not be read"
+                    );
+                    if unreadable == UNREADABLE || last {
+                        return partial(
+                            tables,
+                            desk.run.steps,
+                            usage,
+                            request.language,
+                            ModelInvalid,
+                        );
                     }
-                    let wrong = figures::unsupported(&answer, request.question, turns, None, steps);
-                    if !checked
-                        && !last
-                        && let Some(objection) = objection(&answer, &wrong, steps.is_empty())
-                    {
-                        checked = true;
-                        said.push(Said::new(ChatRole::Assistant, answer));
-                        said.push(Said::new(ChatRole::User, objection));
-                        continue;
-                    }
-                    // Made up, or said about a record that was not looked up: the simple way
-                    // answers instead.
-                    let states = !answer.trim_end().ends_with('?');
-                    if steps.is_empty()
-                        && (!wrong.is_empty() || states && figures::names_record(request.question))
-                    {
-                        return Err(Stop::Clarify(ModelInvalid));
-                    }
-                    return Ok(finish(
-                        answer,
-                        wrong.is_empty(),
-                        desk.run,
-                        tables,
-                        usage,
-                        &request,
-                    ));
+                    unreadable += 1;
+                    tell(
+                        &mut said,
+                        "Your reply was empty or could not be read. Call a tool, or answer \
+                             in words."
+                            .into(),
+                    );
+                    continue;
                 }
-            };
+                let wrong = figures::unsupported(&answer, request.question, turns, None, steps);
+                if !checked
+                    && !last
+                    && let Some(objection) = objection(&answer, &wrong, steps.is_empty())
+                {
+                    checked = true;
+                    said.push(Said::new(ChatRole::Assistant, answer));
+                    tell(&mut said, objection);
+                    continue;
+                }
+                // Made up, or said about a record that was not looked up: the simple way
+                // answers instead.
+                let states = !answer.trim_end().ends_with('?');
+                if steps.is_empty()
+                    && (!wrong.is_empty() || states && figures::names_record(request.question))
+                {
+                    return Err(Stop::Clarify(ModelInvalid));
+                }
+                return Ok(finish(
+                    answer,
+                    wrong.is_empty(),
+                    desk.run,
+                    tables,
+                    usage,
+                    &request,
+                ));
+            }
             if last {
                 break;
             }
-            said.push(Said::new(ChatRole::Assistant, reply));
+            said.push(Said::calls(calls.clone()));
             let mut results = Vec::new();
             let more = calls.len() > 1;
             for call in calls {
-                let Some(call) = call else {
+                let Some(arguments) = call.arguments.clone() else {
                     results.push(problem(
-                        "",
-                        "This is no call. Write {\"name\": \"...\", \"arguments\": {...}} between the tags.",
+                        "This call could not be read. Its arguments are one JSON object.",
                     ));
                     continue;
                 };
                 if done.contains(&call) {
                     results.push(problem(
-                        &call.name,
                         "You have this result already, see above. Use it, or ask for something else.",
                     ));
                     continue;
                 }
                 if usage.tool_calls >= limits.max_tool_calls {
-                    results.push(problem(&call.name, "No tool can be used any more."));
+                    results.push(problem("No tool can be used any more."));
                     continue;
                 }
                 usage.tool_calls += 1;
                 let outcome = timeout_at(
                     deadline,
-                    toolbox.call(
-                        &call.name,
-                        call.arguments.clone(),
-                        &mut desk,
-                        request.progress,
-                    ),
+                    toolbox.call(&call.name, arguments, &mut desk, request.progress),
                 )
                 .await
                 .map_err(|_| Stop::Clarify(ModelTimedOut))?
@@ -440,7 +364,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                             let step = u8::try_from(desk.run.steps.len()).unwrap_or(u8::MAX);
                             tables.push((step, *table));
                         }
-                        results.push((call.name.clone(), result));
+                        results.push(result);
                     }
                     Done::Prepared => {
                         if more {
@@ -470,8 +394,8 @@ impl<P: ModelProvider + Sync> Assistant<P> {
     }
 }
 
-fn problem(name: &str, why: &str) -> (String, Value) {
-    (name.to_owned(), serde_json::json!({"error": why}))
+fn problem(why: &str) -> Value {
+    serde_json::json!({"error": why})
 }
 
 /// The question with what the program knows about it: the table on the person's screen, and a
@@ -505,8 +429,7 @@ fn objection(answer: &str, wrong: &[String], nothing_read: bool) -> Option<Strin
     }
     (nothing_read && !answer.trim_end().ends_with('?')).then(|| {
         "Nothing was looked up for this answer. If it says anything about the company, its \
-         records or what can be done here, reply now only with the <tool_call> that looks it \
-         up. Otherwise give the same answer again, without mentioning this."
+         records or what can be done here, call the tool that looks it up now. Otherwise give the same answer again, without mentioning this."
             .to_owned()
     })
 }
