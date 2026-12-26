@@ -274,6 +274,26 @@ fn nothing_found(
     )
 }
 
+/// No article goes by this: a delivered product with this serial number, or that there is
+/// neither.
+async fn no_article(
+    workspace: &Workspace,
+    grants: &Grants,
+    bearer: &HeaderValue,
+    text: &str,
+    evidence: String,
+    language: assistant::Language,
+) -> Json<ResultBody> {
+    let product =
+        assistant::delivered_product(text, &workspace.owners, grants.scope, bearer, language);
+    let searched = match product.await {
+        Ok(Some(answer)) => return answered(Source::Deterministic, answer, language),
+        Ok(None) => assistant::Searched::Numbers,
+        Err(()) => assistant::Searched::Articles,
+    };
+    nothing_found(searched, text, evidence, language)
+}
+
 impl Goal {
     /// The conversation key; nil without one, so nothing is remembered.
     fn session(&self) -> Result<Uuid, StatusCode> {
@@ -909,12 +929,7 @@ async fn simple_goal(
             .search_articles(text, ArticleRanking::ExactSkuFirst, grants.scope, bearer)
             .await?;
         if assistant_mode && result.2 {
-            return Ok(nothing_found(
-                assistant::Searched::Articles,
-                text,
-                result.0,
-                language,
-            ));
+            return Ok(no_article(workspace, grants, bearer, text, result.0, language).await);
         }
         return Ok(Json(ranked_result(result)));
     }
@@ -947,11 +962,18 @@ async fn simple_goal(
             handoff: Box::new(handoff),
         }));
     }
+    let sku = match &intent {
+        Intent::Sku(sku) if assistant_mode => Some(sku.clone()),
+        _ => None,
+    };
     let Some(read) = workspace.owners.read(intent, warehouse) else {
         return Ok(clarify(Clarification::Warehouse));
     };
     let observation = read.observe(grants.scope, bearer).await?;
     let evidence = read.evidence;
+    if let (Observation::Missing(Missing::Article), Some(sku)) = (&observation, sku) {
+        return Ok(no_article(workspace, grants, bearer, &sku, evidence, language).await);
+    }
     Ok(Json(match observation {
         Observation::Answer(data) => ResultBody::Answer {
             source,

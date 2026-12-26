@@ -108,6 +108,27 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
             }
             (200, json!({"matches": matches, "truncated": false}))
         }
+        "/v1/articles:search" if seen.body.contains("PS-2026") => {
+            (200, json!({"matches": [], "truncated": false}))
+        }
+        "/v1/articles:find-by-sku?sku=PS-2026-0002"
+        | "/v1/articles:find-by-sku?sku=PS-2026-0099" => (404, Value::Null),
+        "/v1/inventory/instances?serial_number=PS-2026-0002" => (
+            200,
+            json!({"items": [{"instance_id": ORDER_ID, "serial_number": "PS-2026-0002",
+                "sku": "NM-1000", "shipment_id": ORDER_ID, "sales_order_id": ORDER_ID,
+                "shipped_at": "2026-12-20T09:00:00Z"}], "total": 1}),
+        ),
+        "/v1/inventory/instances?serial_number=PS-2026-0099" => {
+            (200, json!({"items": [], "total": 0}))
+        }
+        "/v1/sales/invoices/by-number/INV-00000099" => (404, Value::Null),
+        "/v1/sales/invoices/00000000-0000-4000-8000-000000000101/payments" => (
+            200,
+            json!({"item": {"customer": "Synthetic Works", "issued_at": "2026-12-06T09:00:00Z",
+                "due_date": "2026-12-20", "total": eur("595.00"), "remaining": eur("95.00"),
+                "status": "overdue"}, "payments": []}),
+        ),
         "/v1/articles:search" => (
             200,
             json!({"matches": [{"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM"}],
@@ -1037,6 +1058,36 @@ async fn a_purchase_order_is_mailed_to_the_supplier_only_after_confirmation() {
         body["answer"],
         "Du darfst keine Bestellungen per E-Mail senden; es fehlt documents.mail.send."
     );
+}
+
+#[tokio::test]
+async fn a_lone_invoice_or_serial_number_opens_its_record() {
+    let owner = owners(Arc::default()).await;
+    let gateway = Gateway::start_with_config(&WRITERS, config(&owner, None), None).await;
+    for (question, says, link) in [
+        (
+            "INV-00000012",
+            "EUR 95.00 is open and overdue since 2026-12-20",
+            Some("/v1/sales/invoices/00000000-0000-4000-8000-000000000101"),
+        ),
+        ("INV-00000099", "There is no invoice INV-00000099", None),
+        (
+            "PS-2026-0002",
+            "is a delivered NM-1000",
+            Some("/v1/inventory/instances/00000000-0000-4000-8000-0000000000c1"),
+        ),
+        (
+            "PS-2026-0099",
+            "no delivered product with this serial number",
+            None,
+        ),
+    ] {
+        let (_, body) = gateway.ask(question).await;
+        let answer = body["answer"].as_str().unwrap_or_default();
+        assert!(answer.contains(says), "{question}: {body}");
+        assert_eq!(body["sources"][0]["api"].as_str(), link, "{body}");
+    }
+    assert!(writes(&owner).is_empty());
 }
 
 #[tokio::test]

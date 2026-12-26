@@ -1981,12 +1981,15 @@ enum AttachmentRef {
         kind: String,
         id: Uuid,
         /// `pdf` (default), `xml` (a sales-invoice's EN 16931 XML), `cancellation` and
-        /// `cancellation-xml` (the document that cancels a sales-invoice) or `delivery-note` (of
+        /// `cancellation-xml` (the document that cancels a sales-invoice), `credit` and
+        /// `credit-xml` (a credit note over a part of it, with `credit_id`) or `delivery-note` (of
         /// a sales-order's shipment, with `shipment_id`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         print: Option<PrintKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shipment_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credit_id: Option<Uuid>,
     },
 }
 
@@ -1997,6 +2000,8 @@ enum PrintKind {
     Xml,
     Cancellation,
     CancellationXml,
+    Credit,
+    CreditXml,
     DeliveryNote,
 }
 
@@ -2005,7 +2010,18 @@ fn print_of(
     kind: &str,
     print: Option<PrintKind>,
     shipment: Option<Uuid>,
+    credit: Option<Uuid>,
 ) -> Result<Print, &'static str> {
+    if let Some(credit) = credit {
+        return match print {
+            _ if kind != "sales-invoice" || credit.is_nil() || shipment.is_some() => {
+                Err("A credit note needs a sales-invoice and the credit_id of its credit note")
+            }
+            Some(PrintKind::Credit) => Ok(Print::Credit(credit)),
+            Some(PrintKind::CreditXml) => Ok(Print::CreditXml(credit)),
+            _ => Err("credit_id is only used with print credit or credit-xml"),
+        };
+    }
     match (print.unwrap_or(PrintKind::Pdf), shipment) {
         (PrintKind::Pdf, None) => Ok(Print::Pdf),
         (PrintKind::Xml, None) if kind == "sales-invoice" => Ok(Print::InvoiceXml),
@@ -2021,6 +2037,9 @@ fn print_of(
         }
         (PrintKind::DeliveryNote, _) => {
             Err("A delivery note needs a sales-order and the shipment_id of its shipment")
+        }
+        (PrintKind::Credit | PrintKind::CreditXml, None) => {
+            Err("A credit note needs a sales-invoice and the credit_id of its credit note")
         }
         (_, Some(_)) => Err("shipment_id is only used with print delivery-note"),
     }
@@ -2460,13 +2479,14 @@ async fn attachment(
             id,
             print,
             shipment_id,
+            credit_id,
         } => {
             let entity = Entity {
                 kind: kind.clone(),
                 id: *id,
             };
             entity.validate().map_err(invalid)?;
-            let print = print_of(kind, *print, *shipment_id).map_err(invalid)?;
+            let print = print_of(kind, *print, *shipment_id, *credit_id).map_err(invalid)?;
             if !app.owners.knows(kind) {
                 return Err(invalid("No owner is configured for this record kind"));
             }
@@ -2621,8 +2641,9 @@ Content-Type: text/plain; charset=utf-8\r\n\r\n2 St\xc3\xbcck | SPR-2003 | Zahnr
                 kind,
                 print,
                 shipment_id,
+                credit_id,
                 ..
-            } => print_of(&kind, print, shipment_id),
+            } => print_of(&kind, print, shipment_id, credit_id),
             AttachmentRef::Version { .. } => Err("version"),
         };
         assert_eq!(
@@ -2636,6 +2657,24 @@ Content-Type: text/plain; charset=utf-8\r\n\r\n2 St\xc3\xbcck | SPR-2003 | Zahnr
         assert_eq!(
             print(serde_json::json!({"kind": "sales-invoice", "id": id, "print": "cancellation"})),
             Ok(Print::Cancellation)
+        );
+        let credit = |kind: &str, what: &str| {
+            print(serde_json::json!({"kind": kind, "id": id, "print": what,
+                "credit_id": shipment}))
+        };
+        assert_eq!(
+            credit("sales-invoice", "credit"),
+            Ok(Print::Credit(shipment))
+        );
+        assert_eq!(
+            credit("sales-invoice", "credit-xml"),
+            Ok(Print::CreditXml(shipment))
+        );
+        assert!(credit("sales-order", "credit").is_err());
+        assert!(credit("sales-invoice", "pdf").is_err());
+        assert!(
+            print(serde_json::json!({"kind": "sales-invoice", "id": id, "print": "credit"}))
+                .is_err()
         );
         assert!(
             print(serde_json::json!({"kind": "sales-order", "id": id, "print": "cancellation"}))

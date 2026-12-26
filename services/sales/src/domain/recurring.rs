@@ -224,6 +224,21 @@ impl Recurring {
         }
     }
 
+    /// How many periods have started by today and are not billed.
+    pub(crate) fn due_periods(&self, today: &str) -> u32 {
+        let due = (self.billed_periods..)
+            .take(999)
+            .map_while(|billed| self.terms.next_period(billed))
+            .take_while(|period| period.from.as_str() <= today);
+        u32::try_from(due.count()).unwrap_or(999)
+    }
+
+    /// The last day that is billed; `None` before the first invoice.
+    pub(crate) fn billed_until(&self) -> Option<String> {
+        let last = self.terms.period(self.billed_periods.checked_sub(1)?)?;
+        Some(last.to)
+    }
+
     /// Whether the period that starts on this day comes before the next one to bill.
     pub(crate) fn has_billed(&self, from: &str) -> bool {
         self.terms
@@ -337,6 +352,10 @@ pub(crate) mod tests {
         };
         assert_eq!(own.state("2026-12-31"), State::Active);
         assert_eq!(own.state("2027-01-01"), State::Due);
+        assert_eq!(own.due_periods("2026-12-31"), 0);
+        assert_eq!(own.due_periods("2027-02-01"), 2);
+        assert_eq!(own.due_periods("2027-05-01"), 2, "none after the end");
+        assert_eq!(own.billed_until(), None);
         let mut later = own.terms.clone();
         later.starts_on = "2027-01-15".into();
         assert!(own.keeps_periods(&later));
@@ -350,6 +369,8 @@ pub(crate) mod tests {
         }
         assert_eq!((own.billed_periods, own.revision), (2, 3));
         assert_eq!(own.state("2030-01-01"), State::Ended);
+        assert_eq!(own.due_periods("2030-01-01"), 0);
+        assert_eq!(own.billed_until().unwrap(), "2027-02-28");
         assert!(own.has_billed("2027-02-01") && !own.has_billed("2027-03-01"));
         assert_eq!(own.last_invoice.unwrap().invoice_number, "INV-00000002");
     }

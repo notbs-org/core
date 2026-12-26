@@ -472,7 +472,7 @@ pub(super) fn purchase_order_number(text: &str) -> Option<String> {
     number(text, "PO-")
 }
 
-fn invoice_number(text: &str) -> Option<String> {
+pub(super) fn invoice_number(text: &str) -> Option<String> {
     number(text, "INV-")
 }
 

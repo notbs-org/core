@@ -124,6 +124,8 @@ pub(super) enum Question {
     Reorder,
     /// When a purchase order, by its business number, arrives: confirmed or expected.
     PurchaseOrderDate(String),
+    /// How a customer invoice, by its business number, stands.
+    InvoiceStanding(String),
     /// What a Sales order still needs and when it can be delivered, in one answer.
     OrderStatusAndDate(String),
     /// The sales price of an article by SKU and how much of it is free, in one answer.
@@ -178,6 +180,7 @@ impl Recognized {
             | Question::Invoice(_) => Tool::SalesOrderByNumber,
             Question::Assembly(..) => Tool::AssemblyOrders,
             Question::PurchaseOrderDate(_) => Tool::PurchaseOrderByNumber,
+            Question::InvoiceStanding(_) => Tool::InvoiceByNumber,
             Question::LatePurchaseOrders | Question::LateBySupplier => Tool::LatePurchaseOrders,
             Question::ArticleStock(_) | Question::ArticlePriceAndStock(..) => Tool::ArticleStock,
             Question::DeliveryDate(..) | Question::QuotationDeliveryDate(_) => Tool::DeliveryDate,
@@ -779,6 +782,8 @@ fn named_record(lower: &str) -> Option<Recognized> {
         "auftrag",
         "kundenauftrag",
         "bestellung",
+        "rechnung",
+        "invoice",
         "status",
         "stand",
         "zeig",
@@ -803,6 +808,12 @@ fn named_record(lower: &str) -> Option<Recognized> {
     }
     let question = if let Some(number) = purchase_order_number(word) {
         Question::PurchaseOrderDate(number)
+    } else if word.starts_with("inv-")
+        || before
+            .last()
+            .is_some_and(|word| matches!(*word, "rechnung" | "invoice"))
+    {
+        Question::InvoiceStanding(super::actions::invoice_number(word)?)
     } else if word.starts_with("so-") || before.last().is_some_and(|word| ORDER.contains(word)) {
         Question::OrderMissing(order_number(word)?)
     } else {
@@ -1299,6 +1310,7 @@ pub(super) async fn work_out(
             delivery::order_on_day(&mut run, &number, day).await?;
         }
         Question::PurchaseOrderDate(number) => purchase_order_arrival(&mut run, &number).await?,
+        Question::InvoiceStanding(number) => super::numbered::invoice(&mut run, &number).await?,
         Question::Invoice(number) => left_to_bill(&mut run, &number).await?,
         Question::Order(super::conversation::About::Reply, number) => {
             super::conversation::customer_reply(&mut run, &number).await?;
@@ -2491,7 +2503,14 @@ mod tests {
             question("PO-00000030"),
             Some(Question::PurchaseOrderDate("PO-00000030".into()))
         );
-        for text in ["42", "purchase order 42", "Bestellung 42", "INV-00000004"] {
+        for text in ["INV-00000004", "Status Rechnung 4", "Was ist mit INV-4?"] {
+            assert_eq!(
+                question(text),
+                Some(Question::InvoiceStanding("INV-00000004".into())),
+                "{text}"
+            );
+        }
+        for text in ["42", "purchase order 42", "Bestellung 42"] {
             assert_eq!(question(text), None, "{text}");
         }
     }

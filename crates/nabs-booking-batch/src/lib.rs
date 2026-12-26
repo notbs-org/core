@@ -413,6 +413,29 @@ impl Batch<'_> {
         .join(";")
     }
 
+    /// The partner's name. A company that names accounts reads there which one is missing; one
+    /// that names none leaves them all to the advisor.
+    fn booking_text(&self, key: &str, partner: &str) -> String {
+        let accounts = &self.settings.accounts;
+        if accounts.is_empty() || accounts.contains_key(key) {
+            return partner.to_owned();
+        }
+        let what = match base(key) {
+            "eu_delivery" => "EU-Lieferung".to_owned(),
+            "reverse_charge" => "Kunde schuldet USt.".to_owned(),
+            "export" => "Ausfuhr".to_owned(),
+            rate => format!("{} % USt.", rate.replace('.', ",")),
+        };
+        let kind = if key.starts_with(DISCOUNT) {
+            "Skonto "
+        } else if key.starts_with(PROGRESS) {
+            "Abschlag "
+        } else {
+            ""
+        };
+        format!("KONTO FEHLT ({kind}{what}) {partner}")
+    }
+
     /// The rows of one document: one per VAT rate with a non-zero amount.
     fn rows(&self, document: &Document) -> Vec<String> {
         let settings = self.settings;
@@ -442,7 +465,7 @@ impl Batch<'_> {
                         12,
                     ),
                     String::new(),
-                    text(&document.partner, MAX_TEXT),
+                    text(&self.booking_text(rate, &document.partner), MAX_TEXT),
                 ]
                 .join(";")
             })
@@ -572,7 +595,11 @@ mod tests {
         );
         assert_eq!(
             lines[3],
-            "1,07;\"S\";\"EUR\";;;\"\";10000;;\"2\";0511;\"INV-00000001\";\"051226\";;\"Müller Maschinen GmbH; Werk 2\""
+            "1,07;\"S\";\"EUR\";;;\"\";10000;;\"2\";0511;\"INV-00000001\";\"051226\";;\"KONTO FEHLT (7 % USt.) Müller Maschinen GmbH; Werk 2\""
+        );
+        assert_eq!(
+            batch.booking_text("discount_19", "A"),
+            "KONTO FEHLT (Skonto 19 % USt.) A"
         );
         assert_eq!(
             lines.len(),

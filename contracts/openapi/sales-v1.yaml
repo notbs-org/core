@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.32.0
+  version: 4.33.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -403,7 +403,8 @@ paths:
       description: >-
         Requires sales.invoice.export and sales.invoice.read. What an export of this period would
         hold and which accounts its booking batch asks for; nothing is stored. An account that
-        settings.accounts lacks stays empty on the rows of the documents listed for its key.
+        settings.accounts lacks stays empty on the rows of the documents listed for its key; once
+        the company names any account, the booking text of these rows says which one is missing.
       parameters:
         - {name: from, in: query, required: true, schema: {type: string, format: date}}
         - {name: to, in: query, required: true, schema: {type: string, format: date}}
@@ -2985,7 +2986,7 @@ components:
         ends_on: { $ref: '#/components/schemas/CreateRecurringInvoice/properties/ends_on' }
     RecurringInvoice:
       type: object
-      required: [id, revision, state, title, customer, interval, starts_on, prices_include_vat, total, billed_periods, created]
+      required: [id, revision, state, title, customer, interval, starts_on, prices_include_vat, total, billed_periods, due_periods, created]
       properties:
         id: { $ref: '#/components/schemas/DirectoryUuid' }
         revision: { type: integer, minimum: 1, description: Also moves on with every invoice issued. }
@@ -3005,6 +3006,8 @@ components:
         prices_include_vat: { type: boolean, description: Kept from the day it was created. }
         total: { $ref: '#/components/schemas/Money', description: 'The lines when last saved, with VAT only when prices_include_vat; the preview of a period tells its exact amounts.' }
         billed_periods: { type: integer, minimum: 0 }
+        billed_until: { type: string, format: date, description: The last day of the last billed period; absent before the first invoice. }
+        due_periods: { type: integer, minimum: 0, maximum: 999, description: Periods that have started by today and are not billed. }
         next_period: { $ref: '#/components/schemas/ServicePeriod', description: The next one to bill; absent once ended. }
         last_invoice:
           type: object
@@ -3140,6 +3143,15 @@ components:
         service_period: { $ref: '#/components/schemas/ServicePeriod' }
         progress: { $ref: '#/components/schemas/Invoice/properties/progress' }
         deductions: { $ref: '#/components/schemas/Invoice/properties/deductions' }
+        earlier_final:
+          type: object
+          additionalProperties: false
+          required: [invoice_id, invoice_number, issued_at]
+          description: 'The last final invoice of the order that is not cancelled, when this one is final again: it bills what came after it. Absent otherwise.'
+          properties:
+            invoice_id: { type: string, format: uuid }
+            invoice_number: { type: string }
+            issued_at: { type: string, format: date-time }
         progress_left: { $ref: '#/components/schemas/Money', description: 'What earlier progress invoices billed, before VAT, and this final invoice has nothing at the same VAT rate and tax case to deduct it from. While it is there, issuing is refused: credit it on the progress invoice first. Absent otherwise.' }
         lines: { $ref: '#/components/schemas/Invoice/properties/lines' }
         taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
