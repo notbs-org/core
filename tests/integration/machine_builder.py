@@ -221,7 +221,7 @@ def service_history(record, component, replacement):
     def installed():
         status, _, table = inventory(read, record, subject=SHIPPER)
         assert status == 200, table
-        return [{key: value for key, value in row.items() if key not in ("product", "sku", "name")}
+        return [{key: value for key, value in row.items() if key not in ("product", "sku", "name", "changed_on")}
                 for row in table["rows"]]
 
     before = inventory(path, subject=technician)[2]

@@ -149,6 +149,70 @@ pub(super) fn unsupported(
     missing
 }
 
+/// The answer with the company names as the records write them: "Womenta Metallbearbeitung KG"
+/// becomes "Wenmenta Metallbearbeitung KG" when only that was read.
+pub(super) fn named_right(answer: &str, question: &str, steps: &[Step]) -> String {
+    fn collect<'a>(value: &'a Value, names: &mut HashSet<&'a str>) {
+        match value {
+            Value::String(text) if text.len() <= 120 => {
+                names.insert(text);
+            }
+            Value::Array(list) => list.iter().for_each(|item| collect(item, names)),
+            Value::Object(map) => map.values().for_each(|item| collect(item, names)),
+            _ => {}
+        }
+    }
+    let mut names = HashSet::new();
+    steps
+        .iter()
+        .for_each(|step| collect(&step.data, &mut names));
+    let mut answer = answer.to_owned();
+    for name in &names {
+        let Some((first, rest)) = name.split_once(' ') else {
+            continue;
+        };
+        if first.chars().count() < 5 || !first.chars().all(char::is_alphabetic) || rest.len() < 5 {
+            continue;
+        }
+        let rest = format!(" {rest}");
+        let mut from = 0;
+        while let Some(at) = answer[from..].find(&rest).map(|at| from + at) {
+            let start = answer[..at]
+                .rfind(|c: char| !c.is_alphabetic())
+                .map_or(0, |before| {
+                    before + answer[before..].chars().next().map_or(1, char::len_utf8)
+                });
+            let said = answer[start..at].to_owned();
+            from = at + rest.len();
+            if said != first
+                && near(&said, first)
+                && !question.contains(&said)
+                && !names.iter().any(|name| name.contains(&said))
+            {
+                answer.replace_range(start..at, first);
+                from = start + first.len() + rest.len();
+            }
+        }
+    }
+    answer
+}
+
+/// At most two letters apart.
+fn near(a: &str, b: &str) -> bool {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, letter) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, other) in b.iter().enumerate() {
+            let changed = diagonal + usize::from(letter != *other);
+            diagonal = row[j + 1];
+            row[j + 1] = changed.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()] <= 2
+}
+
 /// Whether a text names a record or an article by its number.
 pub(super) fn names_record(text: &str) -> bool {
     written(text)
@@ -325,14 +389,76 @@ fn denies(answer: &str) -> bool {
 
 /// Every word with a digit, with the values it can stand for.
 fn written(text: &str) -> Vec<(String, Vec<Figure>)> {
-    text.split(|c: char| c.is_whitespace() || "()[]{}\"'“”„‚‘’;!?/|–—=<>*`".contains(c))
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || "()[]{}\"'“”„‚‘’;!?/|–—=<>*`".contains(c))
         .map(|word| {
             word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
                 .trim_end_matches('-')
         })
-        .filter(|word| word.chars().any(|c| c.is_ascii_digit()))
-        .map(|word| (word.to_owned(), forms(word)))
-        .collect()
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        if let Some((length, date)) = spoken(&words[at..]) {
+            found.push((words[at..at + length].join(" "), vec![date]));
+            at += length;
+            continue;
+        }
+        if words[at].chars().any(|c| c.is_ascii_digit()) {
+            found.push((words[at].to_owned(), forms(words[at])));
+        }
+        at += 1;
+    }
+    found
+}
+
+/// "7. Januar 2027", "7 January" or "January 7, 2027" at the start of these words: how many
+/// of them, and the date.
+fn spoken(words: &[&str]) -> Option<(usize, Figure)> {
+    const MONTHS: [&[&str]; 12] = [
+        &["januar", "january", "jan"],
+        &["februar", "february", "feb"],
+        &["märz", "march", "mar"],
+        &["april", "apr"],
+        &["mai", "may"],
+        &["juni", "june", "jun"],
+        &["juli", "july", "jul"],
+        &["august", "aug"],
+        &["september", "sept", "sep"],
+        &["oktober", "october", "okt", "oct"],
+        &["november", "nov"],
+        &["dezember", "december", "dez", "dec"],
+    ];
+    let month = |word: &str| {
+        let word = word.to_lowercase();
+        (1_u8..)
+            .zip(MONTHS)
+            .find_map(|(month, names)| names.contains(&word.as_str()).then_some(month))
+    };
+    let day = |word: &str| {
+        let bare = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let ending = &word[bare.len()..];
+        matches!(ending, "" | "st" | "nd" | "rd" | "th")
+            .then(|| bare.parse::<u8>().ok())
+            .flatten()
+    };
+    let (first, second) = (words.first()?, words.get(1)?);
+    let (day, month) = match month(second) {
+        Some(month) => (day(first)?, month),
+        None => (day(second)?, month(first)?),
+    };
+    let month = Month::try_from(month).ok()?;
+    let year = words
+        .get(2)
+        .filter(|year| year.len() == 4)
+        .and_then(|year| year.parse().ok());
+    // 2024 has a 29 February.
+    let date = Date::from_calendar_date(year.unwrap_or(2024), month, day).ok()?;
+    Some(match year {
+        Some(_) => (3, Figure::Date(date)),
+        None => (2, Figure::Day(month.into(), day)),
+    })
 }
 
 fn forms(word: &str) -> Vec<Figure> {
@@ -445,6 +571,37 @@ mod tests {
             sources: Vec::new(),
         };
         unsupported(answer, question, &[], Some(&[1]), &[step])
+    }
+
+    #[test]
+    fn a_company_keeps_the_name_it_has_in_the_records() {
+        let step = Step {
+            step: 1,
+            tool: "orders_to_bill".to_owned(),
+            arguments: json!({}),
+            evidence: String::new(),
+            outcome: super::super::Outcome::Found,
+            data: json!({"rows": [{"customer": "Wenmenta Metallbearbeitung KG"},
+                {"customer": "Zarmora Metallbearbeitung GmbH"}]}),
+            data_truncated: false,
+            sources: Vec::new(),
+        };
+        let steps = [step];
+        assert_eq!(
+            named_right("Für Womenta Metallbearbeitung KG: 100 €.", "", &steps),
+            "Für Wenmenta Metallbearbeitung KG: 100 €."
+        );
+        for (answer, question) in [
+            (
+                "Zarmora Metallbearbeitung GmbH und Wenmenta Metallbearbeitung KG",
+                "",
+            ),
+            // Another company, and one the person named that way.
+            ("Lumlith Metallbearbeitung KG", ""),
+            ("Womenta Metallbearbeitung KG gibt es nicht.", "Womenta?"),
+        ] {
+            assert_eq!(named_right(answer, question, &steps), answer);
+        }
     }
 
     #[test]
@@ -565,11 +722,17 @@ mod tests {
         for answer in [
             "SO-00000001 kostet 292.928,00 € und kommt am 27.12.2026.",
             "SO-00000001: 292.928 EUR, due 2026-12-27, created 1.12.2026.",
+            "Am 27. Dezember 2026, also dem 27. Dezember.",
+            "Due 27 December 2026; December 27, 2026 is fixed.",
             "Bis 27.12. liefern wir 1x MCH-1007; 8 Stunden (SRV-5002) kommen dazu, also 2 Positionen.",
             "Die Motorspindel hat 7,5 kW und 18.000 1/min.",
         ] {
             assert_eq!(missing(answer, "", order.clone()), [""; 0], "{answer}");
         }
+        assert_eq!(
+            missing("Er kommt am 28. Dezember 2026.", "", order.clone()),
+            ["28 Dezember 2026"]
+        );
         assert_eq!(
             missing("Er kostet 292.982,00 € am 28.12.2026.", "", order),
             ["292.982,00", "28.12.2026"]

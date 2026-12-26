@@ -886,7 +886,7 @@ async fn nothing_is_said_about_a_record_that_was_not_looked_up() {
 async fn correction_uses_the_original_request_budget_and_never_repeats_a_read() {
     for (limits, expected) in [
         (json!({"max_model_calls":1}), "model_invalid"),
-        (json!({"max_request_tokens":8000}), "model_budget"),
+        (json!({"max_request_tokens":9000}), "model_budget"),
         (json!({"model_calls_per_minute":1}), "model_busy"),
     ] {
         let ((_, body), model, owner) = run(
@@ -982,6 +982,26 @@ async fn an_answer_with_a_figure_absent_from_the_evidence_is_withheld() {
     assert_eq!(
         body["steps"][0]["data"]["matches"][0]["sku"],
         "NM2-AUT-00002"
+    );
+}
+
+#[tokio::test]
+async fn a_record_number_nobody_named_is_not_looked_up() {
+    let model = scripted(vec![
+        tool(
+            "sales_order_by_number",
+            &json!({"order_number": "SO-00000042"}),
+        ),
+        done("Which order do you mean?"),
+    ])
+    .await;
+    let owner = default_owner().await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let (_, body) = gateway.ask("What is still missing for this order?").await;
+    assert_eq!(owner.count(), 0, "{body}");
+    assert!(
+        body.to_string().contains("Which order do you mean?"),
+        "{body}"
     );
 }
 
@@ -1281,7 +1301,7 @@ async fn request_and_session_token_limits_are_enforced() {
     // The first call used 3020 tokens; the second call's bound (its prompt bytes plus 512
     // output tokens) does not fit what is left.
     let ((_, body), model, _) = run(
-        Setup::new().limits(json!({"max_request_tokens": 8000})),
+        Setup::new().limits(json!({"max_request_tokens": 9000})),
         vec![completion(
             &action("article_search", &json!({"query": "motor"})),
             Some((3000, 20)),
@@ -1296,7 +1316,7 @@ async fn request_and_session_token_limits_are_enforced() {
     let model = scripted(vec![unsupported(None), unsupported(None)]).await;
     let owner = default_owner().await;
     // Unreported usage keeps each call's whole reservation, which fits once.
-    let setup = Setup::new().limits(json!({"session_token_limit": 8000}));
+    let setup = Setup::new().limits(json!({"session_token_limit": 9000}));
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
     let session = |id: &str| json!({"text": QUESTION, "mode": "assistant_v1", "allow_model": true, "session_id": id});
     let one = Uuid::from_u128(5).to_string();

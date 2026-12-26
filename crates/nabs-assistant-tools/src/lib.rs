@@ -308,7 +308,8 @@ pub fn present(columns: &mut Vec<Column>, german: bool) {
     let keys: Vec<String> = columns.iter().map(|column| column.key.clone()).collect();
     let named = |record: &str| {
         keys.iter().any(|key| {
-            *key == record
+            // A recurring invoice shows its title, and only its ID opens it.
+            (*key == record && record != "recurring_invoice")
                 || *key == format!("{record}_number")
                 || *key == format!("{record}_code")
                 || (record == "article" && key == "sku")
@@ -390,6 +391,7 @@ pub fn german(label: &str) -> Option<&'static str> {
         "Delivery date" => "Liefertermin",
         "Documents (ZIP)" => "Belege (ZIP)",
         "Due" => "Fällig",
+        "Changed on" => "Geändert am",
         "Done on" => "Erledigt am",
         "Due date" => "Fälligkeit",
         "Export ID" => "Export-ID",
@@ -854,5 +856,15 @@ mod tests {
         ];
         present(&mut columns, false);
         assert_eq!(columns, [Column::new("sku", "SKU", ColumnType::Text)]);
+    }
+
+    #[test]
+    fn a_recurring_invoice_keeps_the_id_that_opens_it() {
+        let mut columns = vec![
+            Column::new("recurring_invoice", "Recurring invoice", ColumnType::Text),
+            Column::new("recurring_invoice_id", "ID", ColumnType::Id),
+        ];
+        present(&mut columns, true);
+        assert_eq!(columns.len(), 2);
     }
 }

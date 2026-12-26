@@ -77,8 +77,11 @@ pub(super) async fn serve(handler: impl Fn(&Seen) -> Reply + Send + Sync + 'stat
                 let Some(request) = read(&mut socket).await else {
                     return;
                 };
-                // Tool discovery is not an owner read; tests list only the reads themselves.
-                if request.path != nabs_assistant_tools::CATALOG_PATH {
+                // Tool discovery and the own company's name are no owner reads; tests list only the reads themselves.
+                if request.path != nabs_assistant_tools::CATALOG_PATH
+                    && (request.method.as_str(), request.path.as_str())
+                        != ("GET", "/v1/company-profile")
+                {
                     recorded.lock().unwrap().push(request.clone());
                 }
                 let reply = handler(&request);

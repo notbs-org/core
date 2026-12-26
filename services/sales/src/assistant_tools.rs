@@ -202,7 +202,7 @@ fn invoice_payments() -> Spec {
             Param::new(
                 "invoice_number",
                 ParamType::Text,
-                "Invoice number, for example INV-00000012, or just 12",
+                "Invoice number as the person or a result gives it, or just its digits",
             )
             .required()
             .maximum(40),
@@ -295,7 +295,7 @@ fn calculation_tools() -> [Spec; 3] {
         Param::new(
             "quotation_number",
             ParamType::Text,
-            "The quotation, for example SQ-00000012",
+            "The quotation number as the person or a result gives it",
         )
         .maximum(32)
         .required()
@@ -384,7 +384,7 @@ fn version_changes_tool() -> Spec {
             Param::new(
                 "quotation_number",
                 ParamType::Text,
-                "The quotation, for example SQ-00000012",
+                "The quotation number as the person or a result gives it",
             )
             .maximum(32)
             .required(),
