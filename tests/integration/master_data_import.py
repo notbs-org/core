@@ -203,6 +203,7 @@ def main():
     assert commercial.get("purchase_price") is None and commercial.get("preferred_supplier") is None, commercial
     round_trip(run, customer, supplier, part)
     merged_partner(run)
+    merged_supplier(run, supplier, part)
     print("Master Data import checks passed")
 
 
@@ -228,6 +229,22 @@ def export(path, body=None, **options):
         "X-Nabs-Tenant": TENANT, "X-Nabs-Organization": ORGANIZATION})
     with urlopen(request_, timeout=60) as response:
         return response.read(), int(response.headers["Nabs-Rows"])
+
+
+def merged_supplier(run, supplier, part):
+    """Articles follow a supplier merged into another one, and its old code still names it."""
+    rows = [["SKU", "Name", "Supplier code", "Lead time days"], [part, "Synthetic linear guide", supplier, 14]]
+    _, check = upload(xlsx(rows), XLSX)
+    assert apply(check["id"])[0] == 200
+    duplicate = partner(supplier)[0]
+    body = {"code": f"KEEP-{run}", "name": "Beispiel Antriebe", "roles": ["supplier"]}
+    kept = request("/v1/partners:register", json.dumps(body).encode())[2]
+    pair = {"duplicate_id": duplicate["id"], "kept_id": kept["id"]}
+    assert request("/v1/partners:merge", json.dumps(pair).encode())[0] == 200
+    article = request(f"/v1/articles:find-by-sku?sku={part}")[2]
+    assert article["commercial"]["preferred_supplier"] == {"partner_id": kept["id"], "lead_time_days": 14}, article
+    _, check = upload(xlsx(rows), XLSX)
+    assert statuses(check["check"]) == {2: "unchanged"}, check
 
 
 def round_trip(run, customer, supplier, part):

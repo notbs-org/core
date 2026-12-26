@@ -1623,9 +1623,10 @@ paths:
       description: >
         Requires master-data.partner.merge. Merges a duplicate customer or supplier into the partner a person
         keeps: its tags (up to 20) and its commercial roles move over and it is marked merged_into the kept partner,
-        which then lists it under merged. A merged partner stays readable by ID, so orders and documents in other services keep their
-        reference, but it leaves listPartners, searchPartners and the duplicate candidates. Repeating the merge
-        answers 200 with replayed true; a partner merged itself cannot be kept (422).
+        which then lists it under merged. Articles with the duplicate as preferred supplier now name the kept partner. A
+        merged partner stays readable by ID, so orders and documents in other services keep their reference, but it
+        leaves listPartners, searchPartners and the duplicate candidates. Repeating the merge answers 200 with
+        replayed true; a partner merged itself cannot be kept (422).
       requestBody:
         required: true
         content:

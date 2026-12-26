@@ -5,7 +5,8 @@
 //! replacement, so documents that name it stay readable and point to its successor; its tags
 //! and pictures move over. A duplicate partner is marked as merged into the kept one, leaves
 //! the lists and searches, and its tags move over; the kept partner lists what was merged
-//! into it. Repeating a merge answers the same.
+//! into it and is the preferred supplier of the duplicate's Articles. Repeating a merge
+//! answers the same.
 use crate::{
     article_images, article_management, article_substitution,
     domain::Scope,
@@ -378,6 +379,18 @@ async fn partners(
                 ));
             }
         }
+        // Purchasing takes the supplier from the Article: nobody orders from the duplicate again.
+        let supplier = "commercial.preferred_supplier.partner_id";
+        let mut filter = Store::scope_selector(scope);
+        filter.insert(supplier, duplicate.id.to_string());
+        store
+            .articles()
+            .update_many(
+                filter,
+                doc! { "$set": { supplier: kept.id.to_string() }, "$inc": { "revision": 1 } },
+            )
+            .await
+            .map_err(|error| unavailable("merge_partners", error))?;
         let mut filter = Store::scoped_id(scope, duplicate.id);
         filter.insert("revision", revision);
         filter.insert("merged_into", doc! { "$exists": false });
