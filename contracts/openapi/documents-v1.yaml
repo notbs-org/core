@@ -1150,7 +1150,7 @@ components:
             required: [quantity, article]
             additionalProperties: false
             properties:
-              quantity: { type: integer, minimum: 1, maximum: 1000 }
+              quantity: { type: integer, minimum: 1, maximum: 1000000 }
               article: { type: string, maxLength: 80 }
         source: { type: string, enum: [rules, model] }
         model_state: { type: string, enum: [pending, done, disabled, skipped, budget, unavailable, invalid], description: 'pending: waits for the model; disabled: no model configured; skipped: decided by rules; budget: the monthly token budget is used up; unavailable or invalid: the model failed, the rules decided' }

@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 pub(super) const MAX_LINES: usize = 50;
-pub(super) const MAX_QUANTITY: u32 = 1000;
+pub(super) const MAX_QUANTITY: u32 = 1_000_000;
 const MAX_NAME_CHARS: usize = 120;
 
 /// What a prepared command does, in the owner's terms.
@@ -2886,7 +2886,7 @@ mod tests {
             "Order the missing parts for order 0",
             "Ship order abc",
             "Create a quotation for 0 machines for customer X",
-            "Create a quotation for 1001 machines for customer X",
+            "Create a quotation for 1000001 machines for customer X",
             "Create a quotation for machines for customer X",
             "Create a quotation for 2 machines",
             "Create a quotation for 2 machines for customer X; delete everything",

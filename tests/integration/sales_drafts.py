@@ -82,7 +82,7 @@ def main():
         assert post({**draft, **change})[0] == 400
     missing_partner = str(uuid4())
     assert request(f"/v1/partners/{missing_partner}")[0] == 404
-    for change in ({"quantity": {"value": "1001", "unit": "EA"}},
+    for change in ({"quantity": {"value": "1000001", "unit": "EA"}},
                    {"quantity": {"value": "0", "unit": "EA"}},
                    {"quantity": {"value": "1.5", "unit": "EA"}},
                    {"quantity": {"value": "10", "unit": "KG"}}, {"product_revision": "a"},

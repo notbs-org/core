@@ -720,7 +720,7 @@ struct Raw {
     lines: serde_json::Value,
 }
 
-/// Requested lines whose quantity is a whole number from 1 to 1000 and whose article is written
+/// Requested lines whose quantity is a whole number from 1 to 1,000,000 and whose article is written
 /// in the mail; each article once.
 fn checked_lines(raw: &serde_json::Value, mail: &str) -> Vec<RequestedLine> {
     let lower = mail.to_lowercase();
@@ -729,7 +729,7 @@ fn checked_lines(raw: &serde_json::Value, mail: &str) -> Vec<RequestedLine> {
         let (Some(quantity), Some(article)) = (
             line["quantity"]
                 .as_u64()
-                .filter(|quantity| (1..=1000).contains(quantity)),
+                .filter(|quantity| (1..=1_000_000).contains(quantity)),
             line["article"].as_str(),
         ) else {
             continue;

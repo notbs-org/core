@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use time::{Date, Month, OffsetDateTime, Weekday};
 use uuid::Uuid;
 
-const MAX_QUANTITY: u32 = 1000;
+const MAX_QUANTITY: u32 = 1_000_000;
 
 /// Questions about pieces of an article or a quotation: the prefix, the suffix and the language.
 const QUESTION: &[Shape] = &[
@@ -1042,7 +1042,7 @@ mod tests {
             "Wann können wir Auftrag 42 liefern",
             "When can we deliver NM-1000",
             "When can we deliver 0 NM-1000",
-            "When can we deliver 1001 NM-1000",
+            "When can we deliver 1000001 NM-1000",
             "When can we deliver quotation x",
         ] {
             assert_eq!(asked(other), None, "{other}");

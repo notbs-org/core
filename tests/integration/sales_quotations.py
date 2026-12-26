@@ -430,7 +430,7 @@ def convert_multi_line(path, accepted):
     assert sales(order_path + "/change", {**change, "expected_revision": 1})[0] == 409
     assert sales(order_path + "/change", {**change, "delivery_date": "2000-01-01"})[0] == 422
     assert sales(order_path + "/change", {**change, "lines": [{"id": str(uuid4()), "quantity": each("1")}]})[0] == 422
-    assert sales(order_path + "/change", {**change, "lines": [{"id": first, "quantity": each("1001")}]})[0] == 422
+    assert sales(order_path + "/change", {**change, "lines": [{"id": first, "quantity": each("1000001")}]})[0] == 422
     assert sales(order_path + "/change", {**change, "lines": [{"id": first}]})[0] == 400
     observer = token(subject="synthetic-sales-observer")
     assert sales(order_path + "/change", change, bearer=observer)[0] == 403

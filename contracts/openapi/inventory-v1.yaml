@@ -3814,7 +3814,7 @@ components:
     ExecutionRevision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])' }
     ExecutionPieces: { type: string, pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
     ExecutionBalance: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
-    Quantity: { type: string, pattern: '^(?:0|[1-9][0-9]{0,2}|1000)(?![\s\S])' }
+    Quantity: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
     Reservation:
       type: object
       required: [order_id, line_id, warehouse_id, sku, product_revision, unit, requested, reserved, outstanding, source_event_id]
@@ -3832,8 +3832,8 @@ components:
           allOf: [{ $ref: '#/components/schemas/Quantity' }]
         reserved: { $ref: '#/components/schemas/Quantity' }
         outstanding: { $ref: '#/components/schemas/Quantity' }
-        ordered: { description: 'What the line ordered: requested plus shipped.', type: string, pattern: '^(?:0|[1-9][0-9]{0,3})(?![\s\S])' }
-        shipped: { description: 'What has shipped for the line so far.', type: string, pattern: '^(?:0|[1-9][0-9]{0,3})(?![\s\S])' }
+        ordered: { description: 'What the line ordered: requested plus shipped.', type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
+        shipped: { description: 'What has shipped for the line so far.', type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
         source_event_id: { type: string, format: uuid }
     Id: { $ref: '#/components/schemas/CanonicalId' }
     KgQuantity: { $ref: './manufacturing-v1.yaml#/components/schemas/KgQuantity' }

@@ -591,8 +591,8 @@ def check_sales_values(sales):
     order = api_validator(sales, "Order", path=path)
     draft.validate(example["create_draft"])
     order.validate(example["order"])
-    for quantity in ("3", 3, {"value": "0", "unit": "EA"}, {"value": "1001", "unit": "EA"},
-                     {"value": "1.5", "unit": "EA"}, {"value": "3", "unit": "KG"},
+    for quantity in ("3", 3, {"value": "0", "unit": "EA"}, {"value": "1000001", "unit": "EA"},
+                     {"value": "1.5", "unit": "EA"}, {"value": "1001", "unit": "LS"}, {"value": "3", "unit": "KG"},
                      {"value": "03", "unit": "EA"}):
         assert not draft.is_valid({**example["create_draft"], "quantity": quantity})
     legacy = {key: value for key, value in example["create_draft"].items() if key != "quantity"}
