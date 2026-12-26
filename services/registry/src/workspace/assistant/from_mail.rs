@@ -75,11 +75,9 @@ pub(super) fn wanted_lines(text: &str) -> Vec<(u32, String)> {
         let mut index = 0;
         while index < words.len() {
             let count = words[index].trim_end_matches(['x', 'X']);
-            let Some(quantity) = count
-                .parse::<u32>()
-                .ok()
-                .filter(|quantity| (1..=1000).contains(quantity) && quantity.to_string() == count)
-            else {
+            let Some(quantity) = count.parse::<u32>().ok().filter(|quantity| {
+                (1..=actions::MAX_QUANTITY).contains(quantity) && quantity.to_string() == count
+            }) else {
                 index += 1;
                 continue;
             };
@@ -224,7 +222,8 @@ fn model_lines(mail: &Value) -> Vec<(u32, String)> {
     for line in mail["analysis"]["lines"].as_array().into_iter().flatten() {
         let quantity = line["quantity"]
             .as_u64()
-            .filter(|quantity| (1..=1000).contains(quantity));
+            .and_then(|quantity| u32::try_from(quantity).ok())
+            .filter(|quantity| (1..=actions::MAX_QUANTITY).contains(quantity));
         let article = line["article"]
             .as_str()
             .map(str::trim)
@@ -233,7 +232,7 @@ fn model_lines(mail: &Value) -> Vec<(u32, String)> {
             && !found.iter().any(|(_, known)| known == article)
             && found.len() < MAX_LINES
         {
-            found.push((quantity as u32, article.to_owned()));
+            found.push((quantity, article.to_owned()));
         }
     }
     found
@@ -391,11 +390,11 @@ mod tests {
 
     #[test]
     fn reads_quantities_and_article_numbers() {
-        let text = "Guten Tag,\nbitte ein Angebot über 5 x NM-1000 und 20 Stück BR-220.\n\
+        let text = "Guten Tag,\nbitte ein Angebot über 5000 x NM-1000 und 20 Stück BR-220.\n\
                     Außerdem 2x NM-1000, Lieferung bis 2027.\n> 9 x OLD-1 aus der alten Mail";
         assert_eq!(
             wanted_lines(text),
-            vec![(5, "NM-1000".to_owned()), (20, "BR-220".to_owned())]
+            vec![(5000, "NM-1000".to_owned()), (20, "BR-220".to_owned())]
         );
         assert!(wanted_lines("Wir brauchen 3 Motoren bis KW 12.").is_empty());
     }
@@ -403,12 +402,12 @@ mod tests {
     #[test]
     fn takes_the_models_lines_when_they_are_well_formed() {
         let mail = serde_json::json!({"analysis": {"lines": [
-            {"quantity": 5, "article": "NM-1000"}, {"quantity": 2, "article": " Motor groß "},
+            {"quantity": 5000, "article": "NM-1000"}, {"quantity": 2, "article": " Motor groß "},
             {"quantity": 0, "article": "BR-220"}, {"quantity": 3}, {"quantity": 4, "article": "NM-1000"}
         ]}});
         assert_eq!(
             model_lines(&mail),
-            vec![(5, "NM-1000".to_owned()), (2, "Motor groß".to_owned())]
+            vec![(5000, "NM-1000".to_owned()), (2, "Motor groß".to_owned())]
         );
         assert!(model_lines(&serde_json::json!({"analysis": {}})).is_empty());
     }

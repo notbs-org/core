@@ -60,8 +60,10 @@ pub(crate) const EACH: &str = "EA";
 pub(crate) const HOURS: &str = "H";
 /// Services at a fixed price are sold as whole flat rates (UN/ECE lump sum).
 const FLAT_RATE: &str = "LS";
-/// Sales rule: one line has at most 1000 EA, 1000 H or 1000 LS.
-const MAX_EACH: i128 = 1000;
+/// Sales rule: one line has at most 1,000,000 EA, as Inventory and Procurement count them.
+const MAX_EACH: i128 = 1_000_000;
+/// Sales rule: one line has at most 1000 H or 1000 LS.
+const MAX_SERVICE: i128 = 1000;
 
 /// What Sales accepts on the wire: whole `EA`, hours (`H`, two decimals) or whole flat rates
 /// (`LS`) priced in `EUR`.
@@ -73,14 +75,19 @@ fn sales_values() -> Result<ValueContext, ValueError> {
         .with_currency(Currency::EUR)
 }
 
-/// Sales rule for an order or quotation line: 1 to 1000 whole EA or LS, or more than 0 and up
-/// to 1000 H.
+/// Sales rule for an order or quotation line: 1 to 1,000,000 whole EA, 1 to 1000 whole LS, or
+/// more than 0 and up to 1000 H.
 pub(crate) fn valid_line_quantity(quantity: &Quantity) -> bool {
+    let most = if quantity.unit.as_str() == EACH {
+        MAX_EACH
+    } else {
+        MAX_SERVICE
+    };
     sales_values().is_ok_and(|values| values.check_positive(quantity).is_ok())
-        && Decimal::new(MAX_EACH, 0).is_ok_and(|max| quantity.value <= max)
+        && Decimal::new(most, 0).is_ok_and(|max| quantity.value <= max)
 }
 
-/// Sales rule for what Inventory reserves and ships: 1 to 1000 whole EA.
+/// Sales rule for what Inventory reserves and ships: 1 to 1,000,000 whole EA.
 pub(crate) fn valid_pieces(quantity: &Quantity) -> bool {
     quantity.unit.as_str() == EACH && valid_line_quantity(quantity)
 }
@@ -1105,11 +1112,11 @@ mod tests {
     }
 
     #[test]
-    fn line_quantity_is_one_to_a_thousand_whole_each() {
-        for valid in ["1", "10", "1000"] {
+    fn line_quantity_is_one_to_a_million_whole_each() {
+        for valid in ["1", "10", "1001", "1000000"] {
             assert!(valid_line_quantity(&each(valid).unwrap()), "{valid}");
         }
-        for (value, unit) in [("0", "EA"), ("1001", "EA"), ("1.5", "EA"), ("-1", "EA")] {
+        for (value, unit) in [("0", "EA"), ("1000001", "EA"), ("1.5", "EA"), ("-1", "EA")] {
             let quantity = Quantity::parse(value, unit).unwrap();
             assert!(!valid_line_quantity(&quantity), "{value} {unit}");
         }

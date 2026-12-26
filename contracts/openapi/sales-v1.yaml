@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.29.0
-  description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
+  version: 4.30.0
+  description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
 paths:
@@ -1503,7 +1503,7 @@ paths:
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
         '413': { description: 'Command body over 128 KiB' }
         '415': { description: Unsupported command media type }
-        '422': { description: 'The order is cancelled or something has shipped, the delivery date is in the past, a kept line ID is unknown or repeated, a quantity is outside 1–1000 EA, more than 50 lines, or an unknown article' }
+        '422': { description: 'The order is cancelled or something has shipped, the delivery date is in the past, a kept line ID is unknown or repeated, a quantity is outside 1–1000000 EA, more than 50 lines, or an unknown article' }
         '503': { description: 'Storage or catalog unavailable' }
   /v1/sales/orders/{id}/details:
     parameters:
@@ -3498,14 +3498,14 @@ components:
         quantity: { $ref: '#/components/schemas/LineQuantity' }
     LineQuantity:
       description: >-
-        Sales rule for one line: whole EA from 1 through 1000 for goods; for a Master Data service
+        Sales rule for one line: whole EA from 1 through 1000000 for goods; for a Master Data service
         hours (H) above 0 through 1000 with at most two decimals, e.g. 2.5 H, or whole flat rates
         (LS) from 1 through 1000. Without an own price on the line, the unit is the one of the
         article's sales price.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       oneOf:
         - properties:
-            value: { pattern: '^(?:[1-9][0-9]{0,2}|1000)(?![\s\S])' }
+            value: { pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
             unit: { const: EA }
         - properties:
             value: { pattern: '^(?:1000|[1-9][0-9]{0,2}(?:\.[0-9]{1,2})?|0\.(?:[1-9][0-9]?|0[1-9]))(?![\s\S])' }
@@ -3623,10 +3623,10 @@ components:
                     from: { $ref: '#/components/schemas/LineQuantity' }
                     to: { $ref: '#/components/schemas/ShippedQuantity' }
     ShippedQuantity:
-      description: Whole EA, from 0 through 1000.
+      description: Whole EA, from 0 through 1000000.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       properties:
-        value: { pattern: '^(?:0|[1-9][0-9]{0,2}|1000)(?![\s\S])' }
+        value: { pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
         unit: { const: EA }
     Fulfillment:
       description: >-

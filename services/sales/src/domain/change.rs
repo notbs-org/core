@@ -822,7 +822,7 @@ mod tests {
             (json!([]), 0),
             (json!([line(Uuid::from_u128(99), "1")]), 0),
             (json!([line(kept, "1"), line(kept, "2")]), 0),
-            (json!([line(kept, "1001")]), 0),
+            (json!([line(kept, "1000001")]), 0),
             (json!([line(kept, "1")]), 1),
         ] {
             let command = change(json!({

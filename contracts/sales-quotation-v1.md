@@ -39,7 +39,7 @@ may also be new, with a name and a number only; issuing needs the address
   article.
 - `title`, optional: replaces the article's name. A free line has no `sku`, but a `title`, its own
   `unit_price` and `H` or `LS`; it is delivered and billed like a service article.
-- `quantity`: whole `EA` from 1 to 1000 for goods (`{"value": "3", "unit": "EA"}`); for a service
+- `quantity`: whole `EA` from 1 to 1000000 for goods (`{"value": "3", "unit": "EA"}`); for a service
   article hours (`H`, up to 1000 with at most two decimals, e.g. `"1.5"`) or whole flat rates (`LS`).
 - `unit_price`, optional: EUR per whole `EA`, `H` or `LS`, e.g. per 100 EA. Omitted, the catalog
   price is used; an article without a sales price needs it (`422` `sales-line-price-missing`).

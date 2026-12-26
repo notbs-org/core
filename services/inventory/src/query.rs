@@ -1,5 +1,5 @@
 use crate::values::count_unit;
-use crate::{line_key, preview, stock_threshold};
+use crate::{line_key, order_receipt::MAX_PIECES, preview, stock_threshold};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
@@ -88,7 +88,11 @@ fn view(order_id: Uuid, line_id: Uuid, row: &Document) -> Option<Reservation> {
     if stock.get_str("unit") != Ok(count_unit()) {
         return None;
     }
-    let count = |name| row.get_i32(name).ok().filter(|n| (0..=1000).contains(n));
+    let count = |name| {
+        row.get_i32(name)
+            .ok()
+            .filter(|n| (0..=MAX_PIECES).contains(n))
+    };
     let quantity = |name| count(name).map(|n| n.to_string());
     let shipped = match row.get("shipped") {
         None => 0,

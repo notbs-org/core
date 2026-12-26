@@ -417,7 +417,8 @@ const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 
 const QUOTATION_LINES: &str = "The customer, an article, a quantity or the requested delivery \
     date cannot be quoted. The customer must be an active customer, every quantity more than 0 \
-    and at most 1000 (whole EA or LS, hours to the hundredth), and the delivery date today or later.";
+    and at most 1000000 whole EA, 1000 hours to the hundredth or 1000 whole LS, and the delivery \
+    date today or later.";
 const DECISION: &str = "Only an issued quotation that is still valid can be accepted or \
     declined, at its current revision. Reload the quotation to see its status.";
 

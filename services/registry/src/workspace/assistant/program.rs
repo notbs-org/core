@@ -554,7 +554,7 @@ mod tests {
         for lines in [
             json!([]),
             json!([{"article": "SPR-2001", "quantity": 0}]),
-            json!([{"article": "SPR-2001", "quantity": 1001}]),
+            json!([{"article": "SPR-2001", "quantity": 1_000_001}]),
             json!([{"article": "SPR-2001", "quantity": 1, "price": "0.01"}]),
             json!("SPR-2001"),
         ] {

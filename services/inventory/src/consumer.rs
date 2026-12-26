@@ -1,4 +1,4 @@
-use crate::order_receipt::ArticleVersion;
+use crate::order_receipt::{ArticleVersion, MAX_PIECES};
 use crate::preview::{self, Rule, Warehouses};
 use crate::quarantine;
 use crate::sales_order;
@@ -131,7 +131,7 @@ fn valid_lines(lines: &[OrderLine]) -> bool {
                     .article_version
                     .as_ref()
                     .is_none_or(|version| line.product_revision.is_none() && version.valid())
-                && counted(&line.quantity, 1000).is_some()
+                && counted(&line.quantity, MAX_PIECES).is_some()
                 && lines[..index]
                     .iter()
                     .all(|other| other.line_id != line.line_id)
@@ -309,7 +309,7 @@ fn fact_lines(lines: &[OrderLine]) -> Option<Vec<FactLine>> {
                 sku: line.sku.clone(),
                 product_revision: line.product_revision.clone(),
                 article_version: line.article_version.clone(),
-                requested: counted(&line.quantity, 1000)?,
+                requested: counted(&line.quantity, MAX_PIECES)?,
             })
         })
         .collect()
@@ -903,7 +903,10 @@ mod tests {
                 serde_json::json!([line.clone(), line.clone()]),
             ),
             ("/payload/lines/0/quantity/value", serde_json::json!("0.5")),
-            ("/payload/lines/0/quantity/value", serde_json::json!("1001")),
+            (
+                "/payload/lines/0/quantity/value",
+                serde_json::json!("1000001"),
+            ),
             ("/payload/lines/0/quantity/unit", serde_json::json!("KG")),
             ("/payload/lines/0/quantity/unit", serde_json::json!("H")),
             ("/payload/lines/0/sku", serde_json::json!("not valid")),
