@@ -607,7 +607,7 @@ def direct_invoices(customer):
     assert sales(path, body, subject=SHIPPER)[0] == 403
     # Cancelled, the order can be billed again and still names the period.
     assert sales(f"{path}/{invoice['id']}/cancellation", command(reason="Synthetic"))[0] == 201
-    status, problem = bill(order, expected_total=eur("1"))
+    status, problem = bill(order, expected_total=eur("1.00"))
     assert status == 409 and problem["type"].endswith("/sales-invoice-total-changed"), (status, problem)
     status, again = bill(order)
     assert status == 201 and again["service_period"] == period, (status, again)
