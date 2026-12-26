@@ -487,13 +487,12 @@ async fn late_purchase_orders_are_grouped_by_the_supplier_to_call() {
 }
 
 #[tokio::test]
-async fn a_german_reader_gets_german_stages_and_a_sentence_for_an_unproven_answer() {
+async fn a_german_reader_gets_a_sentence_for_an_unproven_answer() {
     let owner = owners("0").await;
     let model = scripted(vec![
         tool("sales_order_by_number", &json!({"order_number": "15"})),
-        tool("sales_order_stage", &json!({"order_id": ORDER_ID})),
-        done("Der Auftrag SO-00000015 hat 777 Teile.", &[2]),
-        done("Es sind 777 Teile.", &[2]),
+        done("Der Auftrag SO-00000015 hat 777 Teile."),
+        done("Es sind 777 Teile."),
     ])
     .await;
     let setup = Setup::new();
@@ -513,12 +512,4 @@ async fn a_german_reader_gets_german_stages_and_a_sentence_for_an_unproven_answe
             && !said.contains("777"),
         "{said}"
     );
-    let read = &body["steps"][1]["data"];
-    assert_eq!(read["item"]["stage"], "Versand", "{read}");
-    assert_eq!(
-        read["item"]["next_step"]["text"],
-        "liefern; alle Teile sind da"
-    );
-    let shown = &model.requests()[2].body;
-    assert!(!shown.contains("Ship the order"), "{shown}");
 }

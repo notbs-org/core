@@ -529,10 +529,7 @@ async fn the_model_phrases_free_questions_with_the_same_tools_and_cites_what_it_
     let model = scripted(vec![
         tool("sales_order_by_number", &json!({"order_number": "42"})),
         tool("order_availability", &json!({"order_id": ORDER_ID})),
-        done(
-            "NM-2000 still waits for 4 EA; nothing is ordered yet.",
-            &[2],
-        ),
+        done("NM-2000 still waits for 4 EA; nothing is ordered yet."),
     ])
     .await;
     let setup = Setup::new();
@@ -550,13 +547,9 @@ async fn the_model_phrases_free_questions_with_the_same_tools_and_cites_what_it_
         body["answer"],
         "NM-2000 still waits for 4 EA; nothing is ordered yet."
     );
-    // Only the cited step is a source of the answer.
-    assert_eq!(
-        body["sources"],
-        json!([{"service": "procurement", "resource": "sales_order_availability",
-                "id": ORDER_ID, "api": AVAILABILITY, "ui": format!("/sales/orders/{ORDER_ID}"),
-                "basis": "current_fact"}])
-    );
+    let sources = body["sources"].as_array().unwrap();
+    assert_eq!(sources[1]["resource"], "sales_order_availability");
+    assert_eq!(sources[1]["api"], AVAILABILITY);
     assert_eq!(body["steps"][0]["sources"][0]["label"], "SO-00000042");
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
     let system = request["messages"][0]["content"].as_str().unwrap();
@@ -577,7 +570,7 @@ async fn the_model_phrases_free_questions_with_the_same_tools_and_cites_what_it_
             &json!({"order_id": "00000000-0000-4000-8000-0000000000c9"}),
         )
     };
-    let model = scripted(vec![invented(), invented()]).await;
+    let model = scripted(vec![invented(), super::unsupported(None)]).await;
     let gateway = Gateway::start_with_config(
         &PROCESS,
         config(&owner, Some(setup.model(model.addr))),
@@ -585,7 +578,7 @@ async fn the_model_phrases_free_questions_with_the_same_tools_and_cites_what_it_
     )
     .await;
     let (_, body) = gateway.ask("Where do we stand with order 42?").await;
-    assert_eq!(reason(&body), "model_invalid");
+    assert_eq!(reason(&body), "asked_back");
 }
 
 #[tokio::test]
@@ -961,61 +954,32 @@ const HEARD: &str = "Jemand rief wegen SO-00000042 an und war verärgert. Was sa
 #[tokio::test]
 async fn a_note_is_held_against_its_order_without_a_model() {
     let owner = owners().await;
+    let gateway = Gateway::start_with_config(&PROCESS, config(&owner, None), None).await;
     let asked = "Auf meinem Zettel steht „SO-00000042, 3 NM-1000, 5 NM-2000“. Was davon stimmt?";
-    let (body, model) = self::asked(asked, json!({}), vec![], &owner).await;
+    let (_, body) = gateway.ask(asked).await;
     assert_eq!(
         body["answer"], "Right: 3 pcs NM-1000. Not right: SO-00000042 has 4 pcs NM-2000, not 5.",
         "{body}"
     );
-    assert_eq!(model.count(), 0);
 }
 
 #[tokio::test]
-async fn a_model_that_gives_up_first_reads_the_record_the_question_names() {
+async fn an_order_is_checked_with_one_call() {
     let owner = owners().await;
     let (body, model) = asked(
         HEARD,
         json!({}),
         vec![
-            super::unsupported(None),
-            tool("sales_order_by_number", &json!({"order_number": "42"})),
-            done("SO-00000042 gibt es.", &[1]),
+            tool("check_order", &json!({"order_number": 42})),
+            done("SO-00000042 is partly shipped, 4 pcs NM-2000 are missing."),
         ],
         &owner,
     )
     .await;
-    assert_eq!(body["answer"], "SO-00000042 gibt es.", "{body}");
-    let hint = &model.requests()[1].body;
-    assert!(hint.contains("The question names SO-00000042"), "{hint}");
-    // Asked once only; a second refusal stands.
-    let refusals = vec![super::unsupported(None), super::unsupported(None)];
-    let (body, model) = asked(HEARD, json!({}), refusals, &owner).await;
-    assert_eq!(reason(&body), "unsupported");
-    assert_eq!(model.count(), 2);
-}
-
-#[tokio::test]
-async fn a_follow_up_answered_from_memory_reads_the_record_it_goes_on_from() {
-    let owner = owners().await;
-    let model = scripted(vec![
-        tool("sales_order_by_number", &json!({"order_number": "42"})),
-        done("SO-00000042 is partly shipped.", &[1]),
-        done("Because a part is missing.", &[]),
-        done("SO-00000042 still lacks 4 pcs NM-2000.", &[1]),
-    ])
-    .await;
-    let config = config(&owner, Some(Setup::new().model(model.addr)));
-    let gateway = Gateway::start_with_config(&PROCESS, config, None).await;
-    let session = uuid::Uuid::from_u128(8).to_string();
-    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
-    let first = "Please tell me about order 42 as you see it, what do you think?";
-    gateway.send(TENANT, &say(first)).await;
-    let (_, body) = gateway.send(TENANT, &say("Why is that?")).await;
-    assert_eq!(
-        body["answer"], "SO-00000042 still lacks 4 pcs NM-2000.",
-        "{body}"
-    );
-    assert_eq!(body["steps"][0]["tool"], "sales_order_by_number", "{body}");
+    assert_eq!(body["grounding"], "verified", "{body}");
+    assert_eq!(body["steps"][0]["tool"], "check_order", "{body}");
+    assert_eq!(body["sources"][0]["label"], "SO-00000042", "{body}");
+    assert!(model.requests()[1].body.contains("NM-2000"));
 }
 
 #[tokio::test]
@@ -1029,7 +993,7 @@ async fn a_business_number_in_place_of_an_id_is_corrected_once() {
             availability("SO-00000042"),
             tool("sales_order_by_number", &json!({"order_number": "42"})),
             availability(ORDER_ID),
-            done("Es fehlen 4 EA NM-2000.", &[2]),
+            done("Es fehlen 4 EA NM-2000."),
         ],
         &owner,
     )
@@ -1038,7 +1002,7 @@ async fn a_business_number_in_place_of_an_id_is_corrected_once() {
     assert!(
         model.requests()[1]
             .body
-            .contains("An ID may only come from")
+            .contains("An ID must come from an earlier result")
     );
     // Nothing was read with the invented ID.
     assert_eq!(paths(&owner), [DIRECTORY, AVAILABILITY]);
@@ -1057,10 +1021,10 @@ async fn orders_already_read_are_told_when_the_model_does_not_finish() {
     assert_eq!(body["sources"][0]["label"], "SO-00000042");
     // The last reply was asked for an answer, not for another read.
     let requests = model.requests();
-    assert!(!requests[0].body.contains("No tool call is left"));
-    assert!(requests[1].body.contains("No tool call is left"));
+    assert!(!requests[0].body.contains("No tool can be used any more"));
+    assert!(requests[1].body.contains("No tool can be used any more"));
 
-    let slow = done("Late.", &[1]).after(std::time::Duration::from_secs(5));
+    let slow = done("Late.").after(std::time::Duration::from_secs(5));
     let limits = json!({"deadline_ms": 1500});
     let (body, _) = asked(question, limits, vec![read(), slow], &owner).await;
     assert_eq!(body["answer"], facts, "{body}");
@@ -1079,10 +1043,7 @@ async fn the_model_is_told_of_a_misread_number_and_of_a_settled_order() {
                 "purchase_order_by_number",
                 &json!({"purchase_order_number": "P0-00000007"}),
             ),
-            done(
-                "P0-00000007 ist ein Lesefehler: gemeint ist PO-00000007.",
-                &[1],
-            ),
+            done("P0-00000007 ist ein Lesefehler: gemeint ist PO-00000007."),
         ],
         &owner,
     )

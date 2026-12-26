@@ -25,8 +25,8 @@ const REMEMBER: Duration = Duration::from_secs(60 * 60);
 const MAX_CONVERSATIONS: usize = 1000;
 const MAX_DATES: usize = 8;
 /// The turns a model gets to read, and how much of each question and answer.
-const MAX_TURNS: usize = 4;
-const MAX_TURN_CHARS: usize = 700;
+const MAX_TURNS: usize = 8;
+const MAX_TURN_CHARS: usize = 1500;
 /// Orders an answer named without saying which one is meant.
 const MAX_OPEN_ORDERS: usize = 5;
 

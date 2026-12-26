@@ -41,7 +41,7 @@ const PERIODS: [&str; 5] = [
 fn top_customers() -> Spec {
     Spec {
         name: "top_customers".into(),
-        description: "Ranking only, not a customer directory. The customers with the highest order value in a period: the net total \
+        description: "The customers with the highest order value in a period: the net total \
                       of their confirmed orders (cancelled orders do not count), by the date \
                       each order was confirmed. Without a period: this year."
             .into(),

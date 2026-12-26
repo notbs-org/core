@@ -47,7 +47,7 @@ async fn fast_and_assistant_requests_draw_on_one_cap_and_an_exhausted_cap_stops_
     .await;
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
     assert_eq!(kind(&legacy(&gateway).await.1), "answer");
-    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "unsupported");
+    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "asked_back");
     assert_eq!(model.count(), 2);
 
     // The cap is exactly used up: both routes are refused before the provider is reached.
@@ -72,7 +72,7 @@ async fn the_assistant_alone_exhausting_the_cap_also_stops_fast_routing() {
     let owner = default_owner().await;
     let model = scripted(vec![unsupported(None), fast_reply(None)]).await;
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
-    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "unsupported");
+    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "asked_back");
     assert_eq!(reason(&legacy(&gateway).await.1), "model_budget");
     assert_eq!(model.count(), 1);
     fs::remove_dir_all(directory).unwrap();
@@ -280,7 +280,7 @@ async fn a_lost_ledger_disables_every_paid_route_but_not_deterministic_search() 
     let owner = default_owner().await;
     let model = scripted(vec![unsupported(None), fast_reply(None)]).await;
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
-    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "unsupported");
+    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "asked_back");
     gateway.stop().await;
 
     // Deleting the file, or mounting an empty volume, must not reset the cap.
@@ -332,7 +332,7 @@ async fn a_second_registry_cannot_share_a_ledger_and_a_provisioned_restart_works
     assert_eq!(reason(&second.ask(QUESTION).await.1), "model_disabled");
     assert_eq!(model.count(), 0);
     second.stop().await;
-    assert_eq!(reason(&first.ask(QUESTION).await.1), "unsupported");
+    assert_eq!(reason(&first.ask(QUESTION).await.1), "asked_back");
     first.stop().await;
     assert_eq!(build_error(&setup), (Ok(()), Some(Ok(()))));
     fs::remove_dir_all(directory).unwrap();
@@ -346,7 +346,7 @@ async fn a_storage_failure_stops_paid_calls_before_the_provider_is_reached() {
     let owner = default_owner().await;
     let model = scripted(vec![unsupported(None), fast_reply(None)]).await;
     let gateway = Gateway::start(&setup, Some(&model), &owner).await;
-    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "unsupported");
+    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "asked_back");
     // The durable write can no longer happen: neither route may reach the provider.
     let ledger = directory.join("ledger.json");
     fs::remove_file(&ledger).unwrap();

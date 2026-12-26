@@ -18,8 +18,6 @@ const MAX_ARTICLES: usize = 10;
 /// Products named when the person has to choose.
 const MAX_NAMED: usize = 8;
 
-pub(super) const DESCRIPTION: &str = r#"propose_service_case {"customer": name, "product": serial number or product name, "problem": text, "contact": who reported it, "assignee": who looks after it, "due_on": YYYY-MM-DD}: open a service case when a customer reports a fault or needs service on a delivered product; problem and customer or product are needed, leave out what was not said, no search before it."#;
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Reported {
     pub(super) customer: Option<Party>,

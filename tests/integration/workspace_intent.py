@@ -17,6 +17,7 @@ from article_rows import with_search_keys
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
 from inventory_stock_threshold import inventory_http
+from model_protocol import tool_call, tool_results
 from observer_registry import TARGET, URL, call, master_data, registry, setup, submission
 
 
@@ -571,26 +572,26 @@ def model_provider(tls=None, *, assistant=False, connection_test=False, pause_fi
             self.reply_json(payload)
 
         def reply_to_assistant(self, request):
-            system, user = request["messages"]
+            system, *talk = request["messages"]
             assert system["role"] == "system" and "article_search" in system["content"]
-            assert user["role"] == "user"
-            assert request["response_format"] == {"type": "json_object"}
-            assert not any(value in user["content"] for value in (identity.TENANT, identity.ORGANIZATION))
-            prompt = json.loads(user["content"])
-            ASSISTANT_PROMPT_BYTES.append(len(system["content"].encode()) + len(user["content"].encode()))
-            seen.append(prompt)
+            assert talk[0]["role"] == "user" and "response_format" not in request
+            assert not any(value in message["content"] for message in talk
+                           for value in (identity.TENANT, identity.ORGANIZATION))
+            # Each message costs a few tokens of its own.
+            ASSISTANT_PROMPT_BYTES.append(sum(len(m["content"].encode()) + 8 for m in request["messages"]))
+            seen.append(talk)
             if pause_first and len(seen) == 1:
                 entered, proceed = pause_first
                 entered.set()
                 assert proceed.wait(timeout=10), "assistant concurrency fixture did not release its first call"
-            results = prompt["tool_results"]
+            results = tool_results(talk)
             if results:
                 assert results[0]["data"]["rows"][0]["sku"] == "NM-1000"
-                output = {"action": "final", "answer": ASSISTANT_ANSWER, "evidence": [1]}
+                output = ASSISTANT_ANSWER
             else:
-                output = {"action": "call_tool", "tool": "article_search", "arguments": {"text": ARTICLE_NAME}}
+                output = tool_call("article_search", {"text": ARTICLE_NAME})
             payload = {"choices": [{
-                "message": {"role": "assistant", "content": json.dumps(output)}, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": output}, "finish_reason": "stop",
             }]}
             if report_usage:
                 payload["usage"] = {"prompt_tokens": 100, "completion_tokens": 20}
@@ -1120,8 +1121,8 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             _, free = replace(port, review["revision"], {"assistant": "free"})
             assert free["active"] == {"assistant": "free"}
             assert call(port, (200,), probe, method="POST")[1] == {"observation": "responded"}
-            assert ask(port, effort="deep")["reason"] == "model_disabled"
-            assert ask(port)["kind"] == "assistant_answer"
+            # Without a route of its own a deep question takes the usual one.
+            assert ask(port, effort="deep")["kind"] == "assistant_answer"
             assert len(seen_second) == 6 and len(requests_second) == 7
             assert model_status(port)["effective"]["budget"] == status["budget"] | {
                 "spent": "0.000960", "available": "0.008540", "demo_ceiling": "20.000000",

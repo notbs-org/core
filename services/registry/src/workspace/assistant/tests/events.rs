@@ -52,7 +52,7 @@ async fn only_permitted_tools_emit_closed_steps_before_the_normal_answer() {
     let owner = default_owner().await;
     let model = scripted(vec![
         tool("article_search", &json!({"query":"motor"})),
-        done("Article NM2-AUT-00002 is Motor 24V.", &[1]),
+        done("Article NM2-AUT-00002 is Motor 24V."),
     ])
     .await;
     let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
@@ -74,7 +74,7 @@ async fn only_permitted_tools_emit_closed_steps_before_the_normal_answer() {
         frames[1],
         (
             "step".into(),
-            json!({"id":"1","kind":"search_articles","state":"done","count":1})
+            json!({"id":"1","kind":"search_articles","state":"done"})
         )
     );
     assert_eq!(frames[2].0, "result");

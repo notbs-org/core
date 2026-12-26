@@ -188,11 +188,11 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
         ),
     ];
     let mut script = vec![super::completion(
-        r#"{"action":"article_search","tool":"article_search","arguments":{"query":""}}"#,
+        "<tool_call>oops</tool_call>",
         Some((20, 10)),
     )];
     for (_, name, args, answer) in &cases {
-        script.extend([tool(name, args), done(answer, &[1])]);
+        script.extend([tool(name, args), done(answer)]);
     }
     let model = scripted(script).await;
     let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
@@ -201,7 +201,7 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["answer"], answer, "{body}");
         assert_eq!(body["usage"]["model_calls"], if i == 0 { 3 } else { 2 });
-        assert_eq!(body["usage"]["tool_calls"], 1);
+        assert_eq!(body["usage"]["tool_calls"], 1, "{body}");
         assert_eq!(body["steps"][0]["tool"], name);
         assert_eq!(body["steps"][0]["arguments"], args);
         assert_eq!(owner.count(), i + 1);
@@ -213,8 +213,7 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
         }
     }
     let prompts = model.requests();
-    assert!(prompts[1].body.contains("Correct your last response"));
-    assert!(prompts[1].body.contains("call_tool"));
+    assert!(prompts[1].body.contains("This is no call."));
     assert!(!prompts.last().unwrap().body.contains("private"));
 }
 
@@ -282,26 +281,23 @@ async fn open_quotations_use_sales_even_when_purchasing_has_an_empty_list() {
 }
 
 #[tokio::test]
-async fn an_invalid_typed_argument_cannot_spend_a_second_retry_or_leak_into_the_hint() {
+async fn an_argument_that_does_not_fit_is_named_and_never_read_with() {
     let owner = owners().await;
-    for args in [
-        json!({"limit":51}),
-        json!({"query":"private-marker"}),
-        json!({"text":""}),
-        json!({"direction":"down"}),
+    for (args, hint) in [
+        (json!({"limit": 51}), "limit does not fit"),
+        (json!({"nonsense": "x"}), "has no argument nonsense"),
+        (json!({"direction": "down"}), "direction does not fit"),
     ] {
         let model = scripted(vec![
             tool("article_search", &args),
-            tool("article_search", &args),
-            done("None", &[1]),
+            super::unsupported(None),
         ])
         .await;
         let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
         let (_, body) = gateway.ask("Zeige mir einige Artikel.").await;
-        assert_eq!(super::reason(&body), "model_invalid");
-        assert!(body["message"].as_str().unwrap().contains("Suchkriterien"));
-        assert_eq!(model.count(), 2);
-        assert!(!model.requests()[1].body.contains("private-marker"));
+        assert_eq!(super::reason(&body), "asked_back", "{body}");
+        let told = &model.requests()[1].body;
+        assert!(told.contains(hint), "{told}");
     }
     assert_eq!(owner.count(), 0);
 }
@@ -323,21 +319,16 @@ async fn one_failed_read_keeps_what_was_read_before_it() {
     .await;
     let search = || tool("article_search", &json!({"limit": 1}));
     let parts = || tool("bom_components", &json!({"sku": "NM-1"}));
-    // Asked again, the model answers from the first result; if it fails twice, the rows stand.
-    for (second, expected) in [
-        (done("NM-1 Motor.", &[1]), "NM-1 Motor."),
-        (parts(), "I could not finish answering the question."),
-    ] {
-        let model = scripted(vec![search(), parts(), second]).await;
-        let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
-        let (status, body) = gateway.ask("Which article is NM-1 made of?").await;
-        assert_eq!(status, 200, "{body}");
-        assert!(
-            body["answer"].as_str().unwrap().starts_with(expected),
-            "{body}"
-        );
-        assert_eq!(model.count(), 3);
-    }
+    // The model is told and answers from what it has.
+    let model = scripted(vec![search(), parts(), done("NM-1 Motor.")]).await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let (_, body) = gateway.ask("Which article is NM-1 made of?").await;
+    assert_eq!(body["answer"], "NM-1 Motor.", "{body}");
+    assert!(
+        model.requests()[2]
+            .body
+            .contains("could not be read right now")
+    );
     // With nothing read before it, a failed read stays a failure.
     let model = scripted(vec![parts()]).await;
     let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
@@ -587,7 +578,7 @@ async fn attention_today_is_also_a_typed_model_tool() {
     let source = owner(vec![(COUNTS, 200, json!({"overdue": 2, "unconfirmed": 3}))]).await;
     let model = scripted(vec![
         tool("attention_today", &json!({})),
-        done("2 purchase orders are overdue.", &[1]),
+        done("2 purchase orders are overdue."),
     ])
     .await;
     let mut config = config(&source);
@@ -799,7 +790,7 @@ async fn the_model_runs_an_owner_tool_and_answers_with_its_typed_result() {
     let owner = owners().await;
     let model = scripted(vec![
         tool("bom_where_used", &json!({"sku": "NM2-AUT-00003"})),
-        done("Three machines contain NM2-AUT-00003.", &[1]),
+        done("Three machines contain NM2-AUT-00003."),
     ])
     .await;
     let setup = Setup::new();
@@ -822,10 +813,6 @@ async fn the_model_runs_an_owner_tool_and_answers_with_its_typed_result() {
     }
     assert!(system.contains("Synthetic article_search."), "{system}");
     assert!(!system.contains("article_search {\"query\""), "{system}");
-    // The model's result is the conversation's last result: the follow-up needs no model.
-    let stocked = ask(&gateway, "nur die mit Bestand", Some(SESSION)).await;
-    assert_eq!(stocked["source"], "deterministic", "{stocked}");
-    assert_eq!(stocked["result"]["total"], 2);
 }
 
 #[tokio::test]

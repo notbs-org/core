@@ -184,11 +184,8 @@ pub(super) async fn model(script: Vec<Reply>) -> Mock {
 }
 
 pub(super) fn action(tool: &str, arguments: &Value) -> String {
-    json!({"action": "call_tool", "tool": tool, "arguments": arguments}).to_string()
-}
-
-pub(super) fn finish(answer: &str, evidence: &[u8]) -> String {
-    json!({"action": "final", "answer": answer, "evidence": evidence}).to_string()
+    let call = json!({"name": tool, "arguments": arguments});
+    format!("<tool_call>\n{call}\n</tool_call>")
 }
 
 /// POST to the gateway on a fresh connection; returns the status and parsed JSON body.

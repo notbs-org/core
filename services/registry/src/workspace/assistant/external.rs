@@ -211,7 +211,6 @@ fn refused(status: StatusCode, source: &Source) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::assistant::Kind;
     use nabs_assistant_tools::{ParamType, input_schema};
 
     fn owners() -> Owners {
@@ -248,13 +247,7 @@ mod tests {
             assert!(!tool.permissions.is_empty() && !tool.purpose.is_empty());
             assert!(!names.is_empty() && !tool.purpose.contains("}: "));
         }
-        for kind in Kind::ALL {
-            let command = kind
-                .description()
-                .split_once(' ')
-                .map_or("", |(name, _)| name);
-            assert!(!names.contains(&command), "{command}");
-        }
+        assert!(!names.iter().any(|name| name.starts_with("propose_")));
         // Reads that only prepare a command stay the assistant's.
         assert!(!names.contains(&Tool::PurchaseProposal.name()));
         // Without a right there is no tool.

@@ -23,12 +23,14 @@ deployment or wire format of its own. AI is off by default.
 The provider talks to `POST /v1/chat/completions` (non-streaming) and `POST /v1/embeddings`:
 
 - `ModelRequest::Chat { system, user }` and plain text generation; `with_json_mode` adds
-  `response_format: {"type":"json_object"}`. Tool calls are rejected.
+  `response_format: {"type":"json_object"}`. `ModelRequest::Converse { messages }` sends a whole
+  conversation and always gets words back, never JSON mode. The provider's own tool calls are
+  rejected: Registry's assistant calls its tools in the text.
 - `into_embedding(dimensions)` returns an embedding provider; the response must be one finite vector
   of that dimension. The adapter stores and searches nothing.
 - Plain HTTP only to a literal loopback address. HTTPS needs a pinned IP, DNS name, CA trust anchor
-  and bearer token. No DNS lookups, proxies or redirects. Request body ≤ 64 KiB, response ≤ 256 KiB,
-  30 s transport ceiling.
+  and bearer token. No DNS lookups, proxies or redirects. Request body ≤ 1 MiB, response ≤ 256 KiB,
+  60 s transport ceiling.
 - The operator must verify the endpoint's maximum input tokens and that it honors
   `max_completion_tokens`; reported usage above the bounds is rejected.
 - Credentials, transport errors and provider error bodies never appear in errors or logs.

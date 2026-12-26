@@ -107,7 +107,7 @@ impl Language {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Question {
+pub(super) enum Question {
     /// What a Sales order, by its business number, still needs before it can ship.
     OrderMissing(String),
     LatePurchaseOrders,
@@ -1253,8 +1253,28 @@ pub(in crate::workspace) async fn answer(
     scope: Scope,
     bearer: &HeaderValue,
 ) -> Result<Answer, StatusCode> {
-    let mut run = Run::new(owners, granted, &[], scope, bearer, recognized.language);
-    match recognized.question {
+    work_out(
+        recognized.question,
+        owners,
+        granted,
+        scope,
+        bearer,
+        recognized.language,
+    )
+    .await
+}
+
+/// The answer to one exact question, however it was asked.
+pub(super) async fn work_out(
+    question: Question,
+    owners: &Owners,
+    granted: &[Catalog],
+    scope: Scope,
+    bearer: &HeaderValue,
+    language: Language,
+) -> Result<Answer, StatusCode> {
+    let mut run = Run::new(owners, granted, &[], scope, bearer, language);
+    match question {
         Question::OrderMissing(number) => {
             order_missing(&mut run, &number, false).await?;
         }

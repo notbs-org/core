@@ -169,24 +169,6 @@ pub(super) const EXPORTABLE: &[Exportable] = &[
     },
 ];
 
-/// Whether a question may want a file at all.
-pub(super) fn asked(question: &str) -> bool {
-    let question = question.to_lowercase();
-    [
-        "export",
-        "excel",
-        "csv",
-        "xlsx",
-        "datei",
-        "file",
-        "download",
-        "herunter",
-        "runterlad",
-    ]
-    .iter()
-    .any(|word| question.contains(word))
-}
-
 pub(super) fn exportable(table: &str) -> Option<&'static Exportable> {
     EXPORTABLE.iter().find(|known| known.table == table)
 }

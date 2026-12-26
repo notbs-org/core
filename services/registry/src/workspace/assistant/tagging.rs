@@ -103,7 +103,7 @@ pub(super) fn recognize(original: &str, lower: &str) -> Option<(Command, Languag
 }
 
 /// A tag as owners keep it: without the leading #, 1 to 40 characters, no comma.
-fn nabs_tag(text: &str) -> Option<String> {
+pub(super) fn nabs_tag(text: &str) -> Option<String> {
     let tag = text.trim().trim_start_matches('#').trim();
     let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
     ((1..=40).contains(&tag.chars().count())

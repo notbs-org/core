@@ -155,44 +155,6 @@ fn next(step: &Value) -> Option<(String, String)> {
     Some((english, german))
 }
 
-fn stage(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "sales-order.stage.received" => "Auftrag eingegangen",
-        "sales-order.stage.procurement" => "Beschaffung",
-        "sales-order.stage.shipment" => "Versand",
-        "sales-order.stage.invoicing" => "Rechnungsstellung",
-        "sales-order.stage.payment" => "Zahlung",
-        "sales-order.stage.done" => "Erledigt",
-        _ => return None,
-    })
-}
-
-/// The stage of one order as a German reader sees it, so that a model does not repeat the
-/// owner's English words: the names of the stages, the reasons and the next step.
-pub(super) fn in_german(read: &mut Value) {
-    for known in read["stages"].as_array_mut().into_iter().flatten() {
-        if let Some(name) = text(&known["key"]).and_then(stage) {
-            known["text"] = name.into();
-        }
-    }
-    let Some(item) = read.get_mut("item").filter(|item| item.is_object()) else {
-        return;
-    };
-    if let Some(name) =
-        text(&item["stage"]).and_then(|id| stage(&format!("sales-order.stage.{id}")))
-    {
-        item["stage"] = name.into();
-    }
-    for told in item["reasons"].as_array_mut().into_iter().flatten() {
-        if let Some((_, german)) = reason(told) {
-            told["text"] = german.into();
-        }
-    }
-    if let Some((_, german)) = next(&item["next_step"]) {
-        item["next_step"]["text"] = german.into();
-    }
-}
-
 /// "Auftrag SO-00000001 ist blockiert: …. Nächster Schritt: …."
 /// Says the order's state and reasons; true when it named the next step.
 pub(super) fn say(run: &mut Run<'_>, number: &str, item: &Value) -> bool {
@@ -358,21 +320,5 @@ mod tests {
             "Bestellung PO-00000022 kommt am 07.01.2027, nach dem Liefertermin 01.01.2027"
         );
         assert!(next(&Value::Null).is_none());
-        let mut read = json!({
-            "stages": [{"id": "shipment", "key": "sales-order.stage.shipment", "text": "Shipment"}],
-            "item": {"stage": "shipment", "reasons": [missing], "next_step": {
-                "key": "sales-order.next.ship", "params": {}, "text": "Ship the order"}},
-        });
-        in_german(&mut read);
-        assert_eq!(read["stages"][0]["text"], "Versand");
-        assert_eq!(read["item"]["stage"], "Versand");
-        assert_eq!(
-            read["item"]["reasons"][0]["text"],
-            "1 Teil ist weder am Lager noch bestellt"
-        );
-        assert_eq!(
-            read["item"]["next_step"]["text"],
-            "liefern; alle Teile sind da"
-        );
     }
 }

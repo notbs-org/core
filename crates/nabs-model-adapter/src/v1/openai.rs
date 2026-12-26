@@ -18,13 +18,14 @@ use serde_json::Value;
 use tokio::{net::TcpStream, time::timeout};
 
 use super::{
-    CallBudget, ModelDescriptor, ModelProvider, ModelRequest, ProviderError, ProviderOutput,
-    ProviderResponse, TokenUsage,
+    CallBudget, ChatRole, ModelDescriptor, ModelProvider, ModelRequest, ProviderError,
+    ProviderOutput, ProviderResponse, TokenUsage,
 };
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
-const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Above any caller's own deadline for one answer; a caller's deadline ends a call earlier.
+const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
 mod https;
 pub use https::TrustedHttps;
@@ -345,6 +346,20 @@ impl ModelProvider for OpenAiProvider {
                     json_mode,
                     budget,
                 )?,
+            (ModelRequest::Converse { messages }, Capability::Chat { .. }) => {
+                let messages: Vec<Message<'_>> = messages
+                    .iter()
+                    .map(|message| Message {
+                        role: match message.role {
+                            ChatRole::System => "system",
+                            ChatRole::User => "user",
+                            ChatRole::Assistant => "assistant",
+                        },
+                        content: message.content,
+                    })
+                    .collect();
+                self.chat_request(&messages, false, budget)?
+            }
             (ModelRequest::Embed { text }, Capability::Embedding { .. }) => {
                 self.embedding_request(text, budget)?
             }

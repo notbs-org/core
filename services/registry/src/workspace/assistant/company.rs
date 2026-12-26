@@ -39,7 +39,7 @@ pub(super) struct Address {
 }
 
 impl Address {
-    fn parse(line: &str) -> Option<Self> {
+    pub(super) fn parse(line: &str) -> Option<Self> {
         let (street, place) = line.rsplit_once(',')?;
         let (postal_code, city) = place.trim().split_once(' ')?;
         let printable = |part: &str| {
