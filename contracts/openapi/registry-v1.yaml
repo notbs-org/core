@@ -3903,6 +3903,7 @@ components:
         description: registry.working-time.record
       - enum:
         - sales-invoices
+        - recurring-invoices
         description: sales.invoice.read
       - enum:
         - purchase-orders.sales-stock
