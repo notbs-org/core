@@ -134,9 +134,10 @@ fn open_quotations() -> Spec {
 fn orders_to_bill() -> Spec {
     Spec {
         name: "orders_to_bill".into(),
-        description: "Sales orders that can be billed now (abrechnen, noch nicht berechnet): \
-                      something was delivered or a service done that no invoice bills yet, \
-                      also of partly delivered orders. Longest waiting first, up to 50."
+        description: "What can be billed now (abrechnen, noch nicht berechnet): sales orders of \
+                      which something was delivered or a service done that no invoice bills yet, \
+                      also partly delivered ones, and recurring invoices (Abos, Lizenzen, \
+                      Wartung) that are due. Longest waiting first, up to 50."
             .into(),
         permission: READ.into(),
         kind: "order".into(),
@@ -147,6 +148,7 @@ fn orders_to_bill() -> Spec {
             Column::new("amount", "To bill", ColumnType::Money),
             Column::new("delivered_since", "Delivered since", ColumnType::Date),
             Column::new("more_to_deliver", "More to deliver", ColumnType::Text),
+            Column::new("recurring_invoice", "Recurring invoice", ColumnType::Text),
             Column::new("order_id", "Order ID", ColumnType::Id),
         ],
     }
@@ -616,7 +618,7 @@ async fn calculation_rows(
 
 async fn sales_table(
     app: &Sales,
-    scope: nabs_identity::Scope,
+    (scope, invoices): (nabs_identity::Scope, bool),
     spec: &Spec,
     arguments: Map<String, Value>,
     now: OffsetDateTime,
@@ -646,12 +648,12 @@ async fn sales_table(
         }
         (rows, count)
     } else if spec.name == "orders_to_bill" {
-        let (items, count) = app
+        let (items, mut count) = app
             .orders
             .orders_to_bill(scope)
             .await
             .map_err(crate::storage)?;
-        let rows = items
+        let mut rows: Vec<_> = items
             .into_iter()
             .map(|item| {
                 cells([
@@ -664,6 +666,29 @@ async fn sales_table(
                 ])
             })
             .collect();
+        if invoices {
+            let now = app.orders.company_now(scope).await;
+            let today = now.map_err(crate::storage)?.date().to_string();
+            let (due, _, more) = app
+                .orders
+                .recurring_page(scope, None, 50, Some(&today))
+                .await
+                .map_err(crate::storage)?;
+            count += more;
+            rows.extend(due.into_iter().map(|own| {
+                cells([
+                    ("customer", Some(own.customer.name.into())),
+                    ("amount", Some(amount(&own.total))),
+                    (
+                        "delivered_since",
+                        own.next_period.map(|next| next.from.into()),
+                    ),
+                    ("recurring_invoice", Some(own.terms.title.into())),
+                ])
+            }));
+            rows.sort_by_cached_key(|row| row.get("delivered_since").map(Value::to_string));
+            rows.truncate(50);
+        }
         (rows, count)
     } else if spec.name == "overdue_orders" {
         let (items, count) = app
@@ -842,9 +867,17 @@ async fn run(
     }
     let by_revenue = spec.name == BY_REVENUE;
     if spec.name != "top_customers" && !by_revenue {
+        // Recurring invoices only for callers who may read invoices.
+        let invoices = crate::scope(&app.auth, &headers, VIEW).is_ok();
         return tokio::time::timeout(
             Duration::from_secs(5),
-            sales_table(&app, scope, &spec, arguments, OffsetDateTime::now_utc()),
+            sales_table(
+                &app,
+                (scope, invoices),
+                &spec,
+                arguments,
+                OffsetDateTime::now_utc(),
+            ),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?

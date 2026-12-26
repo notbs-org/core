@@ -7,6 +7,7 @@ use super::{
     document::Language,
     each, einvoice, offer,
     progress::{Deduction, OpenProgress, Progress, deduct},
+    recurring::Period,
     tax_case::{TaxCase, home},
     vat,
 };
@@ -47,7 +48,9 @@ pub(crate) struct Issue {
     pub progress: Option<Progress>,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Option<Terms>>, D::Error> {
+pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<Terms>>, D::Error> {
     Option::<Terms>::deserialize(input).map(Some)
 }
 
@@ -129,6 +132,12 @@ pub(crate) struct Invoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cash_discount: Option<CashDiscount>,
     pub final_invoice: bool,
+    /// Issued without an order of the customer; the one it names was made for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    /// When the services billed are rendered; then the days they were marked done say nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_period: Option<Period>,
     /// A progress invoice, and what it was to bill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
@@ -233,6 +242,8 @@ pub(crate) struct Preview {
     pub cash_discount: Option<CashDiscount>,
     pub final_invoice: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_period: Option<Period>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
     pub lines: Vec<InvoiceLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -322,6 +333,7 @@ impl Preview {
             due_date: invoice.due_date,
             cash_discount: invoice.cash_discount,
             final_invoice: invoice.final_invoice,
+            service_period: invoice.service_period,
             progress: invoice.progress,
             lines: invoice.lines,
             deductions: invoice.deductions,
@@ -607,6 +619,8 @@ impl Billing<'_> {
                 .to_string(),
             cash_discount: terms.and_then(|terms| terms.on(&total, today)),
             final_invoice: all && input.progress.is_none(),
+            direct: false,
+            service_period: None,
             progress: input.progress.clone(),
             delivery_notes: notes,
             lines,

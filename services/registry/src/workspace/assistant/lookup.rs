@@ -2258,7 +2258,7 @@ fn days_overdue(row: &Map<String, Value>, english: bool) -> String {
     }
 }
 
-/// The count and the order waiting longest for its invoice.
+/// The count and the order or recurring invoice waiting longest.
 fn orders_to_bill_text(table: &Table, english: bool) -> String {
     bounded_summary(
         table,
@@ -2267,13 +2267,18 @@ fn orders_to_bill_text(table: &Table, english: bool) -> String {
             "Everything delivered is billed.",
             "Alles, was geliefert ist, ist auch berechnet.",
         ),
-        (
-            "Orders you can bill now",
-            "Aufträge, die du abrechnen kannst",
-        ),
+        ("You can bill now", "Das kannst du abrechnen"),
         ("Waiting longest", "Am längsten wartet"),
         |row| {
             let since = text_of(row, "delivered_since");
+            if let Some(title) = row.get("recurring_invoice").and_then(Value::as_str) {
+                let due = pick(
+                    english,
+                    format!("due since {since}"),
+                    format!("fällig seit {}", de_date(&since)),
+                );
+                return format!("{title} ({}, {due})", text_of(row, "customer"));
+            }
             let partly = row.get("more_to_deliver").and_then(Value::as_str) == Some("true");
             let details = pick(
                 english,

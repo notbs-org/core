@@ -562,6 +562,105 @@ def progress_invoices(customer):
     return taken["invoice_number"]
 
 
+def direct_invoices(customer):
+    """Services billed without an order, once and every month; the order behind an invoice makes itself."""
+    def flat(amount):
+        return {"title": "Synthetic licence", "quantity": {"value": "1", "unit": "LS"}, "unit_price": {
+            "amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "LS"}}}
+
+    def dates(period):
+        return [period[end].replace("-", "") for end in ("from", "to")]
+
+    path = "/v1/sales/invoices"
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    period = {"from": (today - timedelta(days=3)).isoformat(), "to": today.isoformat()}
+    offer = {"customer_id": customer["id"], "lines": [flat("100"), {"sku": SERVICE, "quantity": hours("1.5")}],
+             "customer_reference": "4500012345"}
+    body = command(offer=offer, service_period=period, payment_days=10)
+    status, _, preview = sales(f"{path}:preview", body)
+    assert status == 200 and preview["service_period"] == period, (status, preview)
+    assert sales(f"{path}/{body['command_id']}")[0] == 404, "a preview writes nothing"
+    # The preview names the lines the invoice will have, so one of them can take another rate.
+    body["vat_rates"] = [{"line_id": preview["lines"][0]["line_id"], "percent": "7"}]
+    status, _, invoice = sales(path, body)
+    assert status == 201 and invoice["direct"] and invoice["service_period"] == period, (status, invoice)
+    assert [line["vat_percent"] for line in invoice["lines"]] == ["7", "19"], invoice
+    assert (invoice["id"], invoice["net"]) == (body["command_id"], preview["net"]), invoice
+    assert sales(path, body)[::2] == (200, invoice), "the same command again"
+    status, _, problem = sales(path, {**body, "payment_days": 11})
+    assert status == 409 and problem["type"].endswith("/sales-invoice-command-in-use"), (status, problem)
+    status, _, order = sales(f"{ORDERS}/{invoice['order_id']}")
+    assert status == 200 and order["status"] == "confirmed", (status, order)
+    assert order["order_number"] == invoice["order_number"], order
+    paper = document(f"{path}/{invoice['id']}")
+    german = " - ".join(date.fromisoformat(period[end]).strftime("%d.%m.%Y") for end in ("from", "to"))
+    assert printed(f"Leistungszeitraum: {german}") in paper or printed(
+        f"Service period: {period['from']} - {period['to']}") in paper, "no service period"
+    assert printed(invoice["order_number"]) not in paper, "the customer never saw this order"
+    xml = download(f"{path}/{invoice['id']}/xml").decode()
+    billing = xml.split("<ram:BillingSpecifiedPeriod>")[1].split("</ram:BillingSpecifiedPeriod>")[0]
+    assert all(day in billing for day in dates(period)), billing
+    goods = command(offer={**offer, "lines": [{"sku": SPARE, "quantity": each(1)}]})
+    status, _, problem = sales(path, goods)
+    assert status == 422 and problem["type"].endswith("/sales-direct-invoice-goods"), (status, problem)
+    assert problem["sku"] == SPARE and sales(f"{ORDERS}/{goods['command_id']}")[0] == 404, problem
+    assert sales(path, body, subject=SHIPPER)[0] == 403
+    # Cancelled, the order can be billed again and still names the period.
+    assert sales(f"{path}/{invoice['id']}/cancellation", command(reason="Synthetic"))[0] == 201
+    status, again = bill(order)
+    assert status == 201 and again["service_period"] == period, (status, again)
+
+    # Every month since 62 days ago: two or three periods are due, billed one after the other.
+    recurring = "/v1/sales/recurring-invoices"
+    draft = {"id": str(uuid4()), "title": "Synthetic licence", "interval": "month",
+             "starts_on": (today - timedelta(days=62)).isoformat(),
+             "offer": {"customer_id": customer["id"], "lines": [flat("49")]}}
+    status, _, own = sales(recurring, draft)
+    assert status == 201 and (own["state"], own["total"]) == ("due", eur("49.00")), (status, own)
+    assert sales(recurring, draft)[0] == 200
+    assert sales(recurring, {**draft, "title": "Other"})[0] == 409
+    path = f"{recurring}/{own['id']}"
+    first = own["next_period"]
+    listed = sales(f"{recurring}?due=true")[2]
+    assert own["id"] in [item["id"] for item in listed["items"]] and listed["total"] >= 1, listed
+    status, _, table = sales("/v1/assistant/tools/orders_to_bill", {})
+    assert status == 200 and "Synthetic licence" in [row.get("recurring_invoice") for row in table["rows"]], table
+    issue = command(period_from=first["from"])
+    status, _, preview = sales(f"{path}/invoices:preview", issue)
+    assert status == 200 and preview["total"] == eur("58.31"), (status, preview)
+    # Two people click at the same time: one invoice.
+    other = command(period_from=first["from"])
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda body: sales(f"{path}/invoices", body), (issue, other)))
+    assert sorted(status for status, _, _ in answers) == [201, 409], answers
+    won = 0 if answers[0][0] == 201 else 1
+    invoice, refused = answers[won][2], answers[1 - won][2]
+    assert refused["type"].endswith("/sales-recurring-invoice-period-billed"), refused
+    assert invoice["service_period"] == first, invoice
+    assert sales(f"{path}/invoices", (issue, other)[won])[::2] == (200, invoice)
+    own = sales(path)[2]
+    assert own["last_invoice"] == {"id": invoice["id"], "invoice_number": invoice["invoice_number"]}, own
+    following = own["next_period"]
+    assert following["from"] == (date.fromisoformat(first["to"]) + timedelta(days=1)).isoformat(), own
+    status, _, second = sales(f"{path}/invoices", command(period_from=following["from"]))
+    assert status == 201 and second["service_period"] == following, (status, second)
+    xml = download(f"/v1/sales/invoices/{second['id']}/xml").decode()
+    assert all(day in xml for day in dates(following)), xml
+    own = sales(path)[2]
+    ahead = (today + timedelta(days=400)).isoformat()
+    status, _, problem = sales(f"{path}/invoices", command(period_from=ahead))
+    assert status == 409 and problem["type"].endswith("/sales-recurring-invoice-not-due"), (status, problem)
+    # The schedule is fixed now; the end is not.
+    change = {**{key: draft[key] for key in ("title", "interval", "starts_on", "offer")},
+              "expected_revision": own["revision"]}
+    status, _, problem = sales(path, {**change, "interval": "year"}, method="PUT")
+    assert status == 422 and problem["type"].endswith("/sales-recurring-invoice-schedule-fixed"), (status, problem)
+    status, _, ended = sales(path, {**change, "ends_on": following["to"]}, method="PUT")
+    assert status == 200 and ended["state"] == "ended" and "next_period" not in ended, (status, ended)
+    assert sales(path, {**change, "title": "Late"}, method="PUT")[0] == 409, "an old revision"
+    assert own["id"] not in [item["id"] for item in sales(f"{recurring}?due=true")[2]["items"]]
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the machine builder scenario against a fresh, explicitly named test stack")
@@ -933,6 +1032,7 @@ def main():
     credited = credit_notes(customer)
     discounted = cash_discounts(customer)
     advance = progress_invoices(customer)
+    direct_invoices(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     period = {"from": today, "to": today}

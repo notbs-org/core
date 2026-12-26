@@ -42,6 +42,7 @@ TEXTS = {
         "catalog": "Catalogue of drives and gearboxes",
         "catalog_lines": ["Servo drives, geared motors and planetary gearboxes", "Selection by power and ratio"],
         "instalment": "Instalment", "credit": "Scratches on the parts, price reduction agreed",
+        "support": "Remote support", "maintenance": "Maintenance contract", "licence": "Software licence, 5 users",
         "customer_order": "Customer purchase order", "customer_order_lines": [
             "Our order number {number}", "Please confirm the delivery date", "Synthetic demo document"],
         "order_drawing": "Customer drawing", "order_drawing_lines": [
@@ -73,6 +74,7 @@ TEXTS = {
         "catalog_lines": ["Servoantriebe, Getriebemotoren und Planetengetriebe",
                           "Auswahl nach Leistung und Übersetzung"],
         "instalment": "Teilzahlung", "credit": "Kratzer an den Teilen, Preisnachlass vereinbart",
+        "support": "Fernwartung", "maintenance": "Wartungsvertrag", "licence": "Softwarelizenz, 5 Nutzer",
         "customer_order": "Bestellung des Kunden", "customer_order_lines": [
             "Unsere Bestellnummer {number}", "Bitte bestätigen Sie den Liefertermin", "Synthetisches Demo-Dokument"],
         "order_drawing": "Kundenzeichnung", "order_drawing_lines": [
@@ -1038,9 +1040,9 @@ class History:
                     "expected_revision": invoice["revision"], "reason": self.text["dispute"]})
 
     # -- bookkeeping -----------------------------------------------------------------------------
-    def billing(self, orders):
-        """What happens around an invoice: a progress invoice for a machine that is not delivered yet
-        and a credit note over a part of an invoice."""
+    def billing(self, roles, orders):
+        """What happens around an invoice: a progress invoice for a machine that is not delivered yet,
+        a credit note over a part of an invoice, an invoice without an order and two recurring ones."""
         order = self.sales_order(orders["waiting"]["id"])
         self.sales.call("POST", f"/v1/sales/orders/{order['id']}/invoices", {
             "command_id": self.uuid("invoice", "progress"), "expected_revision": order["revision"],
@@ -1054,6 +1056,27 @@ class History:
                        "amount": {"amount": cents(Decimal(line["amount"]["amount"]) / 10), "currency": "EUR"}}]},
             expect=(201,))
         self.count("credit_notes")
+
+        def offer(customer, text, value, unit, amount):
+            return {"customer_id": self.ids[roles["customers"][customer]], "lines": [{
+                "title": self.text[text], "quantity": {"value": value, "unit": unit},
+                "unit_price": {"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": unit}}}]}
+
+        self.sales.call("POST", "/v1/sales/invoices", {
+            "command_id": self.uuid("invoice", "direct"), "offer": offer(8, "support", "1.5", "H", "110"),
+            "service_period": {"from": self.day(-1), "to": self.day(0)}, "payment_days": 21}, expect=(200, 201))
+        self.count("direct_invoices")
+        # The maintenance contract is due now; the licence of this month is billed.
+        month = self.today.replace(day=1).isoformat()
+        for key, customer, amount, interval, start in (("maintenance", 9, "1800", "year", self.day(-2)),
+                                                       ("licence", 10, "49", "month", month)):
+            own = {"id": self.uuid("recurring-invoice", key), "title": self.text[key], "interval": interval,
+                   "starts_on": start, "offer": offer(customer, key, "1", "LS", amount)}
+            self.sales.call("POST", "/v1/sales/recurring-invoices", own, expect=(200, 201))
+            self.count("recurring_invoices")
+        self.sales.call("POST", f"/v1/sales/recurring-invoices/{own['id']}/invoices", {
+            "command_id": self.uuid("invoice", "licence"), "period_from": month, "payment_days": 10},
+            expect=(200, 201))
 
     def exports(self):
         """One export run of this month's customer invoices and one of the supplier invoices, as
@@ -1193,7 +1216,7 @@ class History:
         for name, step in (("projects", lambda: self.projects(roles)),
                            ("supplier_invoices", self.supplier_invoices),
                            ("stock_count", lambda: self.stock_count(roles["minimum_above"][0])),
-                           ("billing", lambda: self.billing(orders)),
+                           ("billing", lambda: self.billing(roles, orders)),
                            ("exports", self.exports),
                            ("functions", lambda: self.functions(roles))):
             try:

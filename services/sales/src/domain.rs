@@ -16,6 +16,7 @@ mod document;
 pub(crate) mod einvoice;
 pub(crate) mod invoice;
 pub(crate) mod progress;
+pub(crate) mod recurring;
 #[cfg(test)]
 pub(crate) use shipment::tests::shipment as shipment_fixture;
 mod letterhead;
@@ -965,6 +966,21 @@ impl Draft {
             customer_reference: None,
             reductions: Vec::new(),
         }
+    }
+
+    /// The order behind an invoice issued without one. Its ID and those of its lines come from
+    /// the command, so that a preview names the lines the invoice will have.
+    pub(crate) fn direct(
+        command: Uuid,
+        offer: Offer,
+        created_at: String,
+        customer_reference: Option<String>,
+    ) -> Self {
+        let line = |index: usize| Uuid::new_v5(&command, index.to_string().as_bytes());
+        let ids: Vec<Uuid> = (0..offer.lines().len()).map(line).collect();
+        let mut order = Self::from_offer(command, offer.with_line_ids(ids), created_at);
+        order.customer_reference = customer_reference;
+        order
     }
 
     /// An order draft with every line, price, discount and total of the accepted offer.

@@ -1,0 +1,48 @@
+{
+  "direct": {
+    "command_id": "00000000-0000-4000-8000-000000000801",
+    "offer": {
+      "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
+      "lines": [{
+        "title": "Remote support", "quantity": {"value": "1.5", "unit": "H"},
+        "unit_price": {"amount": "120", "currency": "EUR", "per": {"value": "1", "unit": "H"}}
+      }],
+      "customer_reference": "4500012345"
+    },
+    "service_period": {"from": "2027-01-04", "to": "2027-01-05"},
+    "payment_days": 14
+  },
+  "create": {
+    "id": "00000000-0000-4000-8000-000000000802",
+    "title": "Software licence",
+    "offer": {
+      "customer_id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10",
+      "lines": [{
+        "title": "Software licence, 5 users", "quantity": {"value": "1", "unit": "LS"},
+        "unit_price": {"amount": "49", "currency": "EUR", "per": {"value": "1", "unit": "LS"}}
+      }]
+    },
+    "interval": "month",
+    "starts_on": "2027-01-01",
+    "ends_on": null
+  },
+  "recurring": {
+    "id": "00000000-0000-4000-8000-000000000802",
+    "revision": 2,
+    "state": "active",
+    "title": "Software licence",
+    "customer": {"id": "1a6f4c0e-2b1f-4f55-9c64-6a8f6d3c2b10", "code": "CUS-SYNTH", "name": "Synthetic Customer"},
+    "interval": "month",
+    "starts_on": "2027-01-01",
+    "prices_include_vat": false,
+    "total": {"amount": "49.00", "currency": "EUR"},
+    "billed_periods": 1,
+    "next_period": {"from": "2027-02-01", "to": "2027-02-28"},
+    "last_invoice": {"id": "00000000-0000-4000-8000-000000000803", "invoice_number": "INV-00000002"},
+    "created": {"at": "2026-12-28T09:00:00Z", "by": "00000000-0000-4000-8000-000000000501"}
+  },
+  "issue": {
+    "command_id": "00000000-0000-4000-8000-000000000803",
+    "period_from": "2027-01-01"
+  }
+}

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Sales
-  version: 4.30.0
+  version: 4.31.0
   description: Scoped quotations and orders with up to 50 lines in exact values (whole EA quantities for goods and hours (H, two decimals) or whole flat rates (LS) for Master Data services, EUR unit prices per a whole number of EA (the price basis, e.g. per 100 EA), H or LS, line and document discounts, EUR line nets, subtotal and total). An accepted quotation converts into an order with all its lines. Malformed values are rejected with 400; a well-formed quantity outside 1–1000000 EA is rejected with 422. A line can carry a text in a small Markdown subset (FormattedText); it is copied from quotation to order to invoice and printed under the article name. Pages of quotations and orders leave the texts out; read the record for them. Orders can be changed or cancelled until something ships; Inventory's shipments show on the order as shipped and open quantities with a printable delivery note; each confirmation, change and cancellation of a confirmed order publishes an order event with every goods line; service lines are never reserved or shipped; they are marked done in Sales and can then be invoiced. Confirmation commits the commercial snapshot and a pending order event, not an inventory reservation. Refusals (409, 422) of quotation, order, invoice and payment commands are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example sales-quotation-expired) and whose detail says in English what to change.
 security:
   - AccessToken: []
@@ -91,6 +91,215 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '503': {description: Storage unavailable}
+    post:
+      operationId: issueSalesDirectInvoice
+      description: >-
+        Invoices services (H, LS) without an order made before. The order behind the invoice is
+        created, confirmed, marked done and billed in one step, or nothing is; payments, credit
+        notes, exports and revenue work as for every invoice. Goods need an order and a delivery:
+        422 `sales-direct-invoice-goods` names the `sku`. The invoice and its order take their ID
+        from command_id, so repeating the identical command returns the same invoice (200).
+        After a cancellation the order can be billed again and keeps its service_period. Requires
+        sales.invoice.issue, sales.order.read, sales.order.draft.create, sales.order.confirm and
+        sales.order.service-done, and reading the customer, the articles and the company profile.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueDirectInvoice'}
+      responses:
+        '201': {$ref: '#/components/responses/Invoice'}
+        '200': {$ref: '#/components/responses/Invoice'}
+        '400': {description: 'Invalid scope, ID or command shape'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '409': {description: 'sales-invoice-command-in-use: the ID belongs to another invoice or order'}
+        '413': {description: Command body over 128 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'sales-direct-invoice-goods, sales-invoice-seller-incomplete, sales-invoice-customer-vat-id-missing, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
+        '503': {description: 'Storage, company profile, customer or article data unavailable'}
+  /v1/sales/invoices:preview:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: previewSalesDirectInvoice
+      description: >-
+        What issuing the same body now would invoice. Nothing is written and command_id is not
+        looked up, but with the same command_id the lines have the line_id that vat_rates names
+        when issuing. Same permissions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueDirectInvoice'}
+      responses:
+        '200':
+          description: The amounts of the invoice
+          content: {application/json: {schema: {$ref: '#/components/schemas/InvoicePreview'}}}
+        '400': {description: 'Invalid scope, ID or command shape'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '413': {description: Command body over 128 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'sales-direct-invoice-goods, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
+        '503': {description: 'Storage, company profile, customer or article data unavailable'}
+  /v1/sales/recurring-invoices:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: listSalesRecurringInvoices
+      description: >-
+        Requires sales.invoice.read. Subscriptions, licences and maintenance contracts, newest
+        first. due is decided when read, by the date of the company's time zone; nothing is issued
+        or sent by itself. Items leave out offer.
+      parameters:
+        - {name: after, in: query, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 25}}
+        - {name: due, in: query, description: Only those whose next period has started., schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: Recurring invoices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_after, total]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/RecurringInvoice'}}
+                  next_after: {type: [string, 'null'], format: uuid}
+                  total: {type: integer, minimum: 0, description: How many the filter matches.}
+        '400': {description: Invalid scope or query}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '503': {description: Storage unavailable}
+    post:
+      operationId: createSalesRecurringInvoice
+      description: >-
+        Saves what is billed every period; no invoice is issued. Goods are refused as on a direct
+        invoice. Repeating the identical command returns it (200). Requires
+        sales.invoice.issue, sales.order.read, sales.order.draft.create, sales.order.confirm and
+        sales.order.service-done.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateRecurringInvoice'}
+      responses:
+        '201':
+          description: Saved
+          content: {application/json: {schema: {$ref: '#/components/schemas/RecurringInvoice'}}}
+        '200':
+          description: The same command before
+          content: {application/json: {schema: {$ref: '#/components/schemas/RecurringInvoice'}}}
+        '400': {description: 'Invalid scope, ID or command shape'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '409': {description: 'sales-recurring-invoice-id-in-use'}
+        '413': {description: Command body over 128 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'sales-direct-invoice-goods, the sales-line and sales-customer problems of an order draft, or sales-recurring-invoice-invalid'}
+        '503': {description: 'Storage, company profile, customer or article data unavailable'}
+  /v1/sales/recurring-invoices/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    get:
+      operationId: getSalesRecurringInvoice
+      description: Requires sales.invoice.read.
+      responses:
+        '200':
+          description: The recurring invoice
+          content: {application/json: {schema: {$ref: '#/components/schemas/RecurringInvoice'}}}
+        '400': {description: Invalid scope or ID}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such recurring invoice}
+        '503': {description: Storage unavailable}
+    put:
+      operationId: changeSalesRecurringInvoice
+      description: >-
+        Replaces title, offer, interval, start and end; what is billed stays as it is. Set ends_on
+        to end it, before starts_on if it was never wanted; nothing is deleted. Once a period is
+        billed, interval and starts_on no longer change (422
+        `sales-recurring-invoice-schedule-fixed`). Same permissions as creating it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeRecurringInvoice'}
+      responses:
+        '200':
+          description: Saved
+          content: {application/json: {schema: {$ref: '#/components/schemas/RecurringInvoice'}}}
+        '400': {description: 'Invalid scope, ID or command shape'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such recurring invoice}
+        '409': {description: 'sales-recurring-invoice-changed: changed or billed meanwhile'}
+        '413': {description: Command body over 128 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'sales-recurring-invoice-schedule-fixed, sales-direct-invoice-goods, the sales-line and sales-customer problems of an order draft, or sales-recurring-invoice-invalid'}
+        '503': {description: 'Storage, company profile, customer or article data unavailable'}
+  /v1/sales/recurring-invoices/{id}/invoices:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    post:
+      operationId: issueSalesRecurringInvoice
+      description: >-
+        Issues the direct invoice of the next period, with the period as its service_period, and
+        moves on to the following one. period_from names the period, so that a double click or an
+        old page never bills one twice; overdue periods are issued one after the other. Lines
+        without a price of their own take the catalogue price of the day. When the invoice of a
+        period is cancelled, the recurring invoice does not go back: the order behind the invoice
+        can be billed again and keeps the period. Same permissions as a direct invoice.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueRecurringInvoice'}
+      responses:
+        '201': {$ref: '#/components/responses/Invoice'}
+        '200': {$ref: '#/components/responses/Invoice'}
+        '400': {description: 'Invalid scope, ID or command shape'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such recurring invoice}
+        '409': {description: 'sales-recurring-invoice-period-billed (also when it was changed meanwhile) or sales-recurring-invoice-not-due'}
+        '413': {description: Command body over 128 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'sales-direct-invoice-goods, sales-invoice-seller-incomplete, sales-invoice-customer-vat-id-missing, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
+        '503': {description: 'Storage, company profile, customer or article data unavailable'}
+  /v1/sales/recurring-invoices/{id}/invoices:preview:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    post:
+      operationId: previewSalesRecurringInvoice
+      description: What issuing the same body now would invoice. Nothing is written. Same permissions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueRecurringInvoice'}
+      responses:
+        '200':
+          description: The amounts of the invoice
+          content: {application/json: {schema: {$ref: '#/components/schemas/InvoicePreview'}}}
+        '400': {description: 'Invalid scope, ID or command shape'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such recurring invoice}
+        '409': {description: 'sales-recurring-invoice-period-billed or sales-recurring-invoice-not-due'}
+        '413': {description: Command body over 128 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'sales-direct-invoice-goods, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
+        '503': {description: 'Storage, company profile, customer or article data unavailable'}
   /v1/sales/invoices/export:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2142,7 +2351,9 @@ paths:
         orders_to_bill (sales.order.read) takes no arguments and lists up to 50 orders with something
         delivered or a service done that no invoice bills yet, longest waiting first, with the full
         count; amount is what the lines come to as the order prices them (with VAT where its prices
-        include it) and more_to_deliver says whether the order is only partly delivered.
+        include it) and more_to_deliver says whether the order is only partly delivered. For a
+        caller with sales.invoice.read it also lists the recurring invoices that are due, with their
+        title in recurring_invoice, the first day of the period in delivered_since and no order.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -2703,6 +2914,110 @@ components:
               line_id: { $ref: '#/components/schemas/DirectoryUuid' }
               percent: { $ref: '#/components/schemas/Percent' }
               tax_case: { $ref: '#/components/schemas/TaxCase', description: 'Anything but domestic needs percent 0, else 422.' }
+    ServicePeriod:
+      description: The first and last day on which the services are rendered.
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date, description: Not before from. }
+    ServiceOffer:
+      description: The services to bill, as an order draft takes them. Goods (EA, product revisions) are refused.
+      type: object
+      additionalProperties: false
+      required: [customer_id, lines]
+      properties:
+        customer_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/QuotationLineInput' }
+        discount_percent: { $ref: '#/components/schemas/DiscountPercent' }
+        customer_reference: { $ref: '#/components/schemas/CustomerReference' }
+    IssueDirectInvoice:
+      type: object
+      additionalProperties: false
+      required: [command_id, offer]
+      properties:
+        command_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        offer: { $ref: '#/components/schemas/ServiceOffer' }
+        service_period: { $ref: '#/components/schemas/ServicePeriod' }
+        payment_days: { $ref: '#/components/schemas/IssueInvoice/properties/payment_days' }
+        cash_discount: { $ref: '#/components/schemas/IssueInvoice/properties/cash_discount' }
+        vat_rates: { $ref: '#/components/schemas/IssueInvoice/properties/vat_rates' }
+    IssueRecurringInvoice:
+      type: object
+      additionalProperties: false
+      required: [command_id, period_from]
+      properties:
+        command_id: { $ref: '#/components/schemas/DirectoryUuid' }
+        period_from: { type: string, format: date, description: The first day of the period to bill; next_period.from as it was read. }
+        payment_days: { $ref: '#/components/schemas/IssueInvoice/properties/payment_days' }
+        cash_discount: { $ref: '#/components/schemas/IssueInvoice/properties/cash_discount' }
+        vat_rates: { $ref: '#/components/schemas/IssueInvoice/properties/vat_rates' }
+    CreateRecurringInvoice:
+      type: object
+      additionalProperties: false
+      required: [id, title, offer, interval, starts_on]
+      properties:
+        id: { $ref: '#/components/schemas/DirectoryUuid' }
+        title: { $ref: '#/components/schemas/LineTitle', description: What it is called in lists; not printed. }
+        offer: { $ref: '#/components/schemas/ServiceOffer' }
+        interval: { type: string, enum: [month, quarter, year] }
+        starts_on: { type: string, format: date, description: 'The first day of the first period. Every period is counted from here; in a month without that day it starts on the last one (31 January, 28 February, 31 March).' }
+        ends_on: { type: [string, 'null'], format: date, description: Periods that start after this day are not billed. The last one is billed whole. }
+    ChangeRecurringInvoice:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, title, offer, interval, starts_on]
+      properties:
+        expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
+        title: { $ref: '#/components/schemas/CreateRecurringInvoice/properties/title' }
+        offer: { $ref: '#/components/schemas/ServiceOffer' }
+        interval: { $ref: '#/components/schemas/CreateRecurringInvoice/properties/interval' }
+        starts_on: { $ref: '#/components/schemas/CreateRecurringInvoice/properties/starts_on' }
+        ends_on: { $ref: '#/components/schemas/CreateRecurringInvoice/properties/ends_on' }
+    RecurringInvoice:
+      type: object
+      required: [id, revision, state, title, customer, interval, starts_on, prices_include_vat, total, billed_periods, created]
+      properties:
+        id: { $ref: '#/components/schemas/DirectoryUuid' }
+        revision: { type: integer, minimum: 1, description: Also moves on with every invoice issued. }
+        state: { type: string, enum: [active, due, ended], description: 'due: the next period has started. ended: no period is left to bill.' }
+        title: { $ref: '#/components/schemas/LineTitle' }
+        customer:
+          description: As it was when the lines were last saved; the invoice names the customer as Master Data has it then.
+          type: object
+          required: [id, code, name]
+          properties:
+            id: { $ref: '#/components/schemas/DirectoryUuid' }
+            code: { type: string }
+            name: { type: string }
+        interval: { $ref: '#/components/schemas/CreateRecurringInvoice/properties/interval' }
+        starts_on: { type: string, format: date }
+        ends_on: { type: string, format: date }
+        prices_include_vat: { type: boolean, description: Kept from the day it was created. }
+        total: { $ref: '#/components/schemas/Money', description: 'The lines when last saved, with VAT only when prices_include_vat; the preview of a period tells its exact amounts.' }
+        billed_periods: { type: integer, minimum: 0 }
+        next_period: { $ref: '#/components/schemas/ServicePeriod', description: The next one to bill; absent once ended. }
+        last_invoice:
+          type: object
+          required: [id, invoice_number]
+          properties:
+            id: { $ref: '#/components/schemas/DirectoryUuid' }
+            invoice_number: { type: string }
+        offer: { $ref: '#/components/schemas/ServiceOffer', description: As entered; absent in lists. }
+        created: { $ref: '#/components/schemas/RecurringStep' }
+        changed: { $ref: '#/components/schemas/RecurringStep', description: The last change by a person; absent before the first. }
+    RecurringStep:
+      type: object
+      required: [at, by]
+      properties:
+        at: { type: string, format: date-time }
+        by: { $ref: '#/components/schemas/DirectoryUuid' }
+        by_name: { $ref: '#/components/schemas/ActorName' }
     Invoice:
       type: object
       required: [id, invoice_number, order_id, order_number, issued_at, issued_by, letterhead_revision, customer, payment_days, due_date, final_invoice, delivery_notes, lines, taxes, net, vat, total]
@@ -2729,6 +3044,8 @@ components:
             until: { type: string, format: date, description: The last day of payment for the discount. }
             amount: { $ref: '#/components/schemas/Money', description: 'The discount in full, with VAT.' }
         final_invoice: { type: boolean, description: All goods and services on the order have now been billed. }
+        direct: { type: boolean, description: 'Issued without an order of the customer; the order it names was made for it and is not printed. Absent means false.' }
+        service_period: { $ref: '#/components/schemas/ServicePeriod', description: 'On the PDF and in the e-invoice (BG-14) instead of the day the services were done. Absent without one.' }
         progress:
           description: 'Only on a progress invoice: what it was to bill. It has one line per VAT rate and tax case, whose line_id is the first order line of that rate and case, and no delivery notes.'
           type: object
@@ -2815,6 +3132,7 @@ components:
         due_date: { $ref: '#/components/schemas/Invoice/properties/due_date' }
         cash_discount: { $ref: '#/components/schemas/Invoice/properties/cash_discount' }
         final_invoice: { $ref: '#/components/schemas/Invoice/properties/final_invoice' }
+        service_period: { $ref: '#/components/schemas/ServicePeriod' }
         progress: { $ref: '#/components/schemas/Invoice/properties/progress' }
         deductions: { $ref: '#/components/schemas/Invoice/properties/deductions' }
         progress_left: { $ref: '#/components/schemas/Money', description: 'What earlier progress invoices billed, before VAT, and this final invoice has nothing at the same VAT rate and tax case to deduct it from. While it is there, issuing is refused: credit it on the progress invoice first. Absent otherwise.' }

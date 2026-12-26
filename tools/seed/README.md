@@ -90,7 +90,8 @@ With Procurement as well (`demo_history.py`):
   instalment) and open, due on different days (payment terms of 30 and 7 days, and due at once); one
   export run of the month's invoices. A progress invoice over 30 % of an order whose machine is not
   delivered yet, a credit note over a part of an invoice, and a shipped order of a customer with a cash
-  discount (2 % within 10 days) that is ready to be billed.
+  discount (2 % within 10 days) that is ready to be billed. One invoice over remote support without an
+  order, a yearly maintenance contract whose invoice is due, and a monthly software licence billed once.
 - **Supplier invoices:** six synthetic e-invoices (CII and UBL) for received purchase orders: matched, with
   a higher price (a deviation), approved, disputed, paid, and approved but overdue; one export run.
 - **Documents** (with `--documents-url`): drawings, an operating manual, data sheets, a catalogue of

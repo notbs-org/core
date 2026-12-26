@@ -309,6 +309,9 @@ pub(crate) fn render(
     if last.is_none() && invoice.progress.is_none() {
         return None;
     }
+    // A service period stands alone: no single day says when the service was rendered.
+    let agreed = invoice.service_period.as_ref();
+    let last = last.filter(|_| agreed.is_none());
     let event = match last {
         Some(day) => format!(
             r#"
@@ -319,7 +322,10 @@ pub(crate) fn render(
         ),
         None => String::new(),
     };
-    let period = match days.min().or(issued).zip(last.or(issued)) {
+    let period = match agreed
+        .map(|own| (own.from.as_str(), own.to.as_str()))
+        .or_else(|| days.min().or(issued).zip(last.or(issued)))
+    {
         Some((start, end)) => format!(
             r#"      <ram:BillingSpecifiedPeriod>
         <ram:StartDateTime>{}</ram:StartDateTime>

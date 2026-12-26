@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Registry
-  version: 1.4.0
+  version: 1.5.0
   description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
     tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
     Article observer. One contract for one service; each area is a tag.'
@@ -704,6 +704,7 @@ paths:
                       - purchase-orders
                       - supplier-invoices
                       - sales-invoices
+                      - recurring-invoices
                       - reorder
                       - assembly-orders
                       - service-cases

@@ -53,6 +53,7 @@ def check(profile, summary):
     for key, least in (("sales_orders", 12), ("quotations", 18), ("purchase_orders", 20), ("goods_receipts", 12),
                        ("shipments", 6), ("delivered_units", 3), ("invoices", 4), ("payments", 2),
                        ("cash_discounts", 1), ("progress_invoices", 1), ("credit_notes", 1),
+                       ("direct_invoices", 1), ("recurring_invoices", 2),
                        ("service_entries", 4), ("service_cases", 5), ("slow_movers", 3), ("bins", 6), ("versions_released", 2), ("orders_blocked", 1),
                        ("price_history_articles", 6), ("supplier_invoices", 6), ("export_runs", 2),
                        ("stock_corrections", 1), ("classes", 10), ("classified_articles", 65),
@@ -86,15 +87,19 @@ def check(profile, summary):
     assert read(PROCUREMENT, "/v1/procurement/reorder-proposal")["purchase_orders"], "reorder proposal empty"
     orders = history["orders"]
     invoices = read(SALES, "/v1/sales/invoices?limit=50")["items"]
-    assert sorted(item["status"] for item in invoices) == ["open"] * 3 + ["paid", "partly_paid"], invoices
+    assert sorted(item["status"] for item in invoices) == ["open"] * 5 + ["paid", "partly_paid"], invoices
     receivable = read(SALES, "/v1/sales/invoices/open-items")
-    assert sorted(item["status"] for item in receivable["items"]) == ["open"] * 3 + ["partly_paid"], receivable
-    assert len({item["due_date"] for item in receivable["items"]}) == 4, "open items due on different days"
+    assert sorted(item["status"] for item in receivable["items"]) == ["open"] * 5 + ["partly_paid"], receivable
+    assert len({item["due_date"] for item in receivable["items"]}) == 6, "open items due on different days"
     # A machine billed in part before its delivery, a credited invoice, and a cash discount to come.
     progress = next(item for item in invoices if item["order_id"] == orders["waiting"])
     assert progress["progress"] is True, progress
     credited = next(item for item in invoices if item["order_id"] == orders["billed-in-part"])
     assert float(credited["credited"]["amount"]) > 0, credited
+    # A yearly maintenance contract waits for its invoice; the monthly licence has its one.
+    recurring = {item["interval"]: item for item in read(SALES, "/v1/sales/recurring-invoices")["items"]}
+    assert (recurring["year"]["state"], recurring["month"]["billed_periods"]) == ("due", 1), recurring
+    assert read(SALES, "/v1/sales/recurring-invoices?due=true")["total"] == 1, recurring
     terms = read(SALES, f"/v1/sales/orders/{orders['shipped']}")["customer"]["profile"]
     assert terms["cash_discount"] == {"percent": "2", "days": 10}, terms
     # A calculation in every status, two of them without a customer yet, not all with one margin.

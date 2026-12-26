@@ -314,6 +314,57 @@ impl Refusal {
         )
     }
 
+    /// Goods leave with a delivery note, and that needs an order.
+    pub(crate) fn direct_goods(sku: &str) -> Self {
+        Self::about(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DIRECT_GOODS,
+            "Goods need an order",
+            "Only services in H or LS are invoiced without an order. Goods need an order and a \
+             delivery; the invoice then bills the delivery note."
+                .into(),
+            sku,
+        )
+    }
+
+    /// Its periods are counted from the first day.
+    pub(crate) fn recurring_schedule_fixed() -> Self {
+        Self::invalid(
+            RECURRING_SCHEDULE_FIXED,
+            "Interval and start are fixed",
+            "A period is already billed, so the interval and the first day no longer change. End \
+             this recurring invoice and create a new one.",
+        )
+    }
+
+    /// Somebody was faster, or the page is old.
+    pub(crate) fn recurring_period_billed() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}{RECURRING_PERIOD_BILLED}"),
+                    "Period already billed",
+                )
+                .with_detail(
+                    "This period is billed already, or the recurring invoice was changed \
+                     meanwhile. Reload it to see its last invoice and its next period.",
+                )
+                .into_response(),
+        ))
+    }
+
+    pub(crate) fn recurring_not_due() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(format!("{PROBLEMS}{RECURRING_NOT_DUE}"), "Period not due")
+                .with_detail(
+                    "This period has not started, an earlier one is not billed yet, or the \
+                     recurring invoice has ended. Reload it to see its next period.",
+                )
+                .into_response(),
+        ))
+    }
+
     /// A delivery or service to a business abroad goes without VAT only with its VAT ID.
     pub(crate) fn customer_vat_id_missing() -> Self {
         Self::invalid(
@@ -404,6 +455,10 @@ const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
 const BANK_STATEMENT: &str = "sales-bank-statement-unreadable";
 const CUSTOMER_VAT_ID_MISSING: &str = "sales-invoice-customer-vat-id-missing";
 const SELLER_INCOMPLETE: &str = "sales-invoice-seller-incomplete";
+const DIRECT_GOODS: &str = "sales-direct-invoice-goods";
+const RECURRING_SCHEDULE_FIXED: &str = "sales-recurring-invoice-schedule-fixed";
+const RECURRING_PERIOD_BILLED: &str = "sales-recurring-invoice-period-billed";
+const RECURRING_NOT_DUE: &str = "sales-recurring-invoice-not-due";
 const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
 const CALCULATION_SOURCE_UNKNOWN: &str = "sales-calculation-source-unknown";
@@ -427,6 +482,13 @@ const CALCULATION_CHANGED: &str = "The calculation or the quotation was changed 
 
 const CREDIT: &str = "A credit note needs a reason in one line of at most 140 characters and at \
     least one line of the invoice, each with a quantity or an amount of at most what is left of it. What a later invoice deducts of a progress invoice is not left.";
+
+const DIRECT: &str = "The invoice needs an active customer billing in EUR, at least one service \
+    with a valid quantity and price, a service period that ends on or after its first day, VAT \
+    rates only for lines it bills, and payment days and a cash discount within their limits.";
+const RECURRING: &str = "A recurring invoice needs a title in one line of at most 120 characters, \
+    an active customer billing in EUR, at least one service with a valid quantity and price, and \
+    valid dates.";
 
 #[rustfmt::skip]
 const REASONS: &[Reason] = &[
@@ -503,6 +565,18 @@ const REASONS: &[Reason] = &[
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
      "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, a progress invoice asks for more than is left to bill, or payment days or cash discount are out of range."),
+    ("POST", "/v1/sales/invoices", CONFLICT, "sales-invoice-command-in-use", "Command ID in use",
+     "This command ID already belongs to another invoice or order. Look for the invoice in the list before you issue it again with a new ID."),
+    ("POST", "/v1/sales/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued", DIRECT),
+    ("POST", "/v1/sales/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued", DIRECT),
+    ("POST", "/v1/sales/recurring-invoices", CONFLICT, "sales-recurring-invoice-id-in-use", "ID in use",
+     "This ID already belongs to another recurring invoice. Create it with a new ID."),
+    ("POST", "/v1/sales/recurring-invoices", INVALID, "sales-recurring-invoice-invalid", "Recurring invoice not valid", RECURRING),
+    ("PUT", "/v1/sales/recurring-invoices/{id}", CONFLICT, "sales-recurring-invoice-changed", "Recurring invoice not saved",
+     "The recurring invoice was changed or billed meanwhile. Reload it and make the change again."),
+    ("PUT", "/v1/sales/recurring-invoices/{id}", INVALID, "sales-recurring-invoice-invalid", "Recurring invoice not valid", RECURRING),
+    ("POST", "/v1/sales/recurring-invoices/{id}/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued", DIRECT),
+    ("POST", "/v1/sales/recurring-invoices/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued", DIRECT),
     ("POST", "/v1/sales/invoices/{id}/cancellation", CONFLICT, "sales-invoice-cancelled", "Invoice already cancelled",
      "The invoice was already cancelled. Reload it to see the cancellation document."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", INVALID, "sales-invoice-cancellation-invalid", "Reason missing",
@@ -592,6 +666,10 @@ mod tests {
             LINE_UNIT,
             LINE_ARTICLE_UNKNOWN,
             LINE_PRICE_BASIS,
+            DIRECT_GOODS,
+            RECURRING_SCHEDULE_FIXED,
+            RECURRING_PERIOD_BILLED,
+            RECURRING_NOT_DUE,
             BANK_STATEMENT,
             CALCULATION_GROSS,
             CALCULATION_SOURCE_UNKNOWN,
