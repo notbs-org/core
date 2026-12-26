@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
+from model_protocol import tool_call, tool_results
 from observer_registry import call, registry, setup
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "tools" / "seed"))
@@ -213,22 +214,19 @@ def model():
 
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            system, user = request["messages"]
+            system, *talk = request["messages"]
             assert "order_availability" in system["content"] and "late_purchase_orders" in system["content"]
-            assert identity.TENANT not in user["content"] and "Bearer" not in user["content"]
-            prompt = json.loads(user["content"])
-            prompts.append(prompt)
-            results = prompt["tool_results"]
+            assert not any(value in message["content"] for message in talk for value in (identity.TENANT, "Bearer"))
+            prompts.append(talk)
+            results = tool_results(talk)
             if not results:
-                output = {"action": "call_tool", "tool": "sales_order_by_number",
-                          "arguments": {"order_number": "42"}}
+                output = tool_call("sales_order_by_number", {"order_number": "42"})
             elif len(results) == 1:
                 order_id = results[0]["data"]["items"][0]["order"]["id"]
-                output = {"action": "call_tool", "tool": "order_purchase_orders",
-                          "arguments": {"order_id": order_id}}
+                output = tool_call("order_purchase_orders", {"order_id": order_id})
             else:
-                output = {"action": "final", "answer": MODEL_ANSWER, "evidence": [2]}
-            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": json.dumps(output)},
+                output = MODEL_ANSWER
+            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": output},
                                             "finish_reason": "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -544,12 +542,12 @@ def verify_model(port, prompts, seen):
     assert answer["source"] == "model" and answer["grounding"] == "verified", answer
     assert answer["answer"] == MODEL_ANSWER
     assert [step["tool"] for step in answer["steps"]] == ["sales_order_by_number", "order_purchase_orders"]
-    # Only what the model cited is a source of its answer.
+    # Of what was read, the records the answer names are its sources.
     assert [(source["resource"], source["label"]) for source in answer["sources"]] == [
         ("purchase_order", "PO-00000007")], answer
     assert len(prompts) == 3
-    # Exact questions never reach the model, even when it is allowed.
-    answer = ask(port, "Which purchase orders are late?", allow_model=True)
+    # Without the model the same assistant answers what it knows in fixed words.
+    answer = ask(port, "Which purchase orders are late?")
     assert answer["source"] == "deterministic" and len(prompts) == 3, answer
 
 

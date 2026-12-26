@@ -44,6 +44,10 @@ How you answer
 - First the answer, then why and what to do next. At most four short sentences, or one short line per record when there are several. Say how many there are when you show only some.
 - Plain text without Markdown. No tool names, field names, IDs or English status words: say it the way people in a company do."#;
 
+/// Last in the instruction, where small models still heed it.
+const FIRST_LOOK: &str = r#"Whatever the question says about the company, your first reply is a tool call and nothing else, for example
+<tool_call>{"name": "orders_at_risk", "arguments": {}}</tool_call>"#;
+
 fn system(toolbox: &Toolbox, language: Language, brief: bool) -> String {
     let today = OffsetDateTime::now_utc().date();
     let speak = match language {
@@ -55,7 +59,8 @@ fn system(toolbox: &Toolbox, language: Language, brief: bool) -> String {
         }
     };
     format!(
-        "{RULES}\n{speak}\n\nToday is {}, {today}.\n\nThe tools (? marks what may be left out)\n{}",
+        "{RULES}\n{speak}\n\nToday is {}, {today}.\n\nThe tools (? marks what may be left out)\n{}\n\n\
+         {FIRST_LOOK}",
         today.weekday(),
         toolbox.describe(brief)
     )
@@ -327,6 +332,10 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                         said.push(Said::new(ChatRole::User, objection));
                         continue;
                     }
+                    // Made up: the simple way answers instead.
+                    if steps.is_empty() && !wrong.is_empty() {
+                        return Err(Stop::Clarify(ModelInvalid));
+                    }
                     return Ok(finish(
                         answer,
                         wrong.is_empty(),
@@ -379,7 +388,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     Done::Told(result, table) => {
                         if let Some(table) = table {
                             let step = u8::try_from(desk.run.steps.len()).unwrap_or(u8::MAX);
-                            tables.push((step, table));
+                            tables.push((step, *table));
                         }
                         results.push((call.name.clone(), result));
                     }
@@ -446,8 +455,8 @@ fn objection(answer: &str, wrong: &[String], nothing_read: bool) -> Option<Strin
     }
     (nothing_read && !answer.trim_end().ends_with('?')).then(|| {
         "Nothing was looked up for this answer. If it says anything about the company, its \
-         records or what can be done here, look that up now. Otherwise give the same answer \
-         again, without mentioning this."
+         records or what can be done here, reply now only with the <tool_call> that looks it \
+         up. Otherwise give the same answer again, without mentioning this."
             .to_owned()
     })
 }

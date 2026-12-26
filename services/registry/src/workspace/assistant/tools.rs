@@ -264,7 +264,7 @@ impl Tool {
                 r#"sales_order_stage {"order_id": uuid}: where a Sales order returned by an earlier tool result stands, exactly as its order file shows it: stage, severity (ok, at_risk or blocked), the reasons and the next step. Take whether an order is blocked or at risk only from here."#
             }
             Self::OrderAvailability => {
-                r#"order_availability {"order_id": uuid}: per part of a confirmed Sales order returned by an earlier tool result: needed, physical and free stock, reserved for the order, in draft and issued purchase orders, and missing (not yet reserved or bought). It says nothing about whether the delivery date holds; sales_order_stage does."#
+                r#"order_availability {"order_id": uuid}: needed, free, ordered and missing pieces per part of a confirmed Sales order, by its ID from an earlier result: physical and free stock, reserved for the order, in draft and issued purchase orders, and missing (not yet reserved or bought)."#
             }
             Self::OrderPurchaseOrders => {
                 r#"order_purchase_orders {"order_id": uuid}: the purchase orders raised for a Sales order returned by an earlier tool result, with state, supplier, expected and confirmed delivery dates, overdue flag and received quantities."#

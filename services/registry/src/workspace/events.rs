@@ -86,12 +86,15 @@ struct Step {
 // Map only known names. A typed tool may come from an independently updated owner.
 fn kind(tool: &str) -> &'static str {
     match tool {
-        "article_search" | "article_by_sku" | "article_get" | "article_prices" => "search_articles",
+        "article_search"
+        | "article_by_sku"
+        | "article_get"
+        | "article_prices"
+        | "check_article_delivery" => "search_articles",
         "partner_search" | "partner_get" => "search_partners",
         "search_documents" => "read_documents",
-        "stock_below" | "stock_age" | "stock_count_effect" | "article_stock" | "bin_usage" => {
-            "read_stock"
-        }
+        "stock_below" | "stock_age" | "stock_count_effect" | "article_stock" | "bin_usage"
+        | "check_reorder" => "read_stock",
         "sales_order_by_number"
         | "open_quotations"
         | "overdue_orders"
@@ -99,7 +102,14 @@ fn kind(tool: &str) -> &'static str {
         | "orders_at_risk"
         | "order_availability"
         | "order_shipments"
-        | "quotation_by_number" => "read_orders",
+        | "quotation_by_number"
+        | "sales_order_stage"
+        | "check_order"
+        | "check_order_on_day"
+        | "check_quotation_delivery"
+        | "check_ready_to_ship"
+        | "check_assembly"
+        | "check_what_to_bill" => "read_orders",
         "order_purchase_orders"
         | "late_purchase_orders"
         | "purchase_order_by_number"

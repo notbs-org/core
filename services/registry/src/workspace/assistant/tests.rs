@@ -428,13 +428,13 @@ async fn natural_language_request_selects_a_tool_runs_it_with_the_callers_scope_
 }
 
 #[tokio::test]
-async fn an_identifier_from_an_earlier_result_can_be_used() {
+async fn a_number_from_an_earlier_result_can_be_used() {
     let ((_, body), _, owner) = run(
         Setup::new(),
         vec![
             tool("article_search", &json!({"query": "motor"})),
             completion(
-                &action("article_get", &json!({"article_id": ARTICLE_ID})),
+                &action("article_by_sku", &json!({"sku": "NM2-AUT-00002"})),
                 None,
             ),
             done("Motor 24V is at revision 3."),
@@ -445,9 +445,10 @@ async fn an_identifier_from_an_earlier_result_can_be_used() {
     assert_eq!(body["grounding"], "verified", "{body}");
     assert_eq!(body["usage"]["tool_calls"], 2);
     assert_eq!(body["usage"]["unreported_calls"], 1);
-    assert_eq!(
-        owner.requests()[1].path,
-        format!("/v1/articles/{ARTICLE_ID}")
+    assert!(
+        owner.requests()[1]
+            .path
+            .starts_with("/v1/articles:find-by-sku")
     );
 }
 
@@ -466,7 +467,7 @@ async fn known_questions_are_answered_without_a_model() {
 }
 
 #[tokio::test]
-async fn with_a_model_every_question_is_the_models() {
+async fn with_a_model_every_sentence_is_the_models() {
     let model = scripted(vec![
         unsupported(None),
         unsupported(None),
@@ -475,10 +476,18 @@ async fn with_a_model_every_question_is_the_models() {
     .await;
     let owner = default_owner().await;
     let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
-    for text in ["NM2-AUT-00002", "find article named motor", "Hello!"] {
+    for text in [
+        "What is NM2-AUT-00002?",
+        "find article named motor",
+        "Hello!",
+    ] {
         assert_eq!(reason(&gateway.ask(text).await.1), "asked_back");
     }
     assert_eq!((model.count(), owner.count()), (3, 0));
+    // A number alone is that record, at once and without a model.
+    let (_, body) = gateway.ask("NM2-AUT-00002").await;
+    assert_eq!(body["source"], "deterministic", "{body}");
+    assert_eq!((model.count(), owner.count()), (3, 1));
 }
 
 #[tokio::test]
@@ -881,7 +890,7 @@ async fn an_answer_is_corrected_once_and_an_uncited_step_is_added() {
     ] {
         let mut script = vec![
             tool("article_search", &json!({"query": "motor"})),
-            tool("article_get", &json!({"article_id": ARTICLE_ID})),
+            tool("article_by_sku", &json!({"sku": "NM2-AUT-00002"})),
         ];
         script.extend(answers.iter().map(|answer| done(answer)));
         let model = scripted(script).await;
@@ -1224,9 +1233,9 @@ async fn the_model_reads_the_conversation_and_may_ask_back() {
         request["messages"][2]["content"],
         "Article NM2-AUT-00002 is Motor 24V."
     );
-    // A question back may only name what was read or said.
+    // A question back may only name what was read or said; made up, the simple way answers.
     let (_, body) = gateway.send(TENANT, &say("Which one is it then?")).await;
-    assert_eq!(body["grounding"], "withheld", "{body}");
+    assert_eq!(reason(&body), "model_invalid", "{body}");
 }
 
 #[tokio::test]

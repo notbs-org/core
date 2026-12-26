@@ -49,8 +49,8 @@ impl Check {
         match self {
             Self::Order => (
                 "check_order",
-                "Where a customer's order stands: what is missing or blocked, why, the purchase \
-                 orders it waits for, and when it can be delivered.",
+                "Where a customer's order stands, what is missing or blocked and when it can be \
+                 delivered: with the reasons and the purchase orders it waits for.",
                 object(json!({"order_number": order()}), &["order_number"]),
             ),
             Self::OrderOnDay => (
@@ -86,7 +86,7 @@ impl Check {
             ),
             Self::Assembly => (
                 "check_assembly",
-                "An assembly order: its parts, what is missing and how many pieces can be \
+                "The parts of an assembly order, what is missing and how many pieces can be \
                  finished now.",
                 object(
                     json!({"assembly_order_number": text("For example AO-00000003")}),
@@ -240,7 +240,7 @@ impl Entry {
     }
 
     /// One line for the model: `name(argument: kind, other?: a|b "what it is"): purpose`.
-    /// Descriptions of arguments are left out where the context is small.
+    /// Where the context is small, only the first statement and the arguments' names stay.
     fn line(&self, brief: bool) -> String {
         let schema = self.schema();
         let required = |name: &str| {
@@ -261,12 +261,15 @@ impl Entry {
                 line
             })
             .collect();
-        format!(
-            "- {}({}): {}",
-            self.name(),
-            arguments.join(", "),
-            self.purpose()
-        )
+        let purpose = self.purpose();
+        let purpose = if brief {
+            [". ", ": ", "; "]
+                .iter()
+                .fold(purpose, |text, end| text.split(end).next().unwrap_or(text))
+        } else {
+            purpose
+        };
+        format!("- {}({}): {purpose}", self.name(), arguments.join(", "))
     }
 }
 
@@ -331,7 +334,7 @@ pub(super) struct Toolbox(Vec<Entry>);
 /// What came of one call.
 pub(super) enum Done {
     /// What the model reads, and the table behind it if there is one.
-    Told(Value, Option<Table>),
+    Told(Value, Option<Box<Table>>),
     /// A change is prepared, or the person has to pick one of several records.
     Prepared,
 }
@@ -360,8 +363,8 @@ impl Toolbox {
         tools.extend(
             records
                 .into_iter()
-                // `check_order` says all of this, with the reasons and the date.
-                .filter(|tool| *tool != Tool::SalesOrderStage)
+                // `check_order` and `article_by_sku` say the same without another record's ID.
+                .filter(|tool| !matches!(tool, Tool::SalesOrderStage | Tool::ArticleGet))
                 .map(Entry::Record),
         );
         tools.extend(typed.into_iter().map(Entry::Typed));
@@ -518,7 +521,7 @@ async fn read_list(
     }
     let told = told(&step);
     desk.run.steps.push(step);
-    Ok(Done::Told(told, Some(table)))
+    Ok(Done::Told(told, Some(Box::new(table))))
 }
 
 async fn read_record(

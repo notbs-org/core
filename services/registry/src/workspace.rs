@@ -194,7 +194,7 @@ impl ResultBody {
     /// why the model is away when there is none.
     fn instead_of_the_model(mut self, why: Clarification, language: assistant::Language) -> Self {
         match &mut self {
-            Self::AssistantAnswer { answer, .. } => answer.without_the_model(language),
+            Self::AssistantAnswer { answer, .. } => answer.without_the_model(why, language),
             Self::Clarification { reason, .. } if *reason == Clarification::ModelDisabled => {
                 *reason = why;
             }
@@ -325,7 +325,11 @@ impl Goal {
     /// and the fixed sentences pages send for one record have a way of their own.
     fn for_the_model(&self) -> bool {
         let question = self.text.trim();
+        // A number alone has one meaning: that record.
+        let number_alone = !question.contains(char::is_whitespace)
+            && question.contains(|c: char| c.is_ascii_digit());
         self.allow_model
+            && !number_alone
             && matches!(self.mode, Some(GoalMode::AssistantV1))
             && self.import_id.is_none()
             && self.stock_import_id.is_none()
@@ -460,12 +464,10 @@ async fn evaluate_goal(
     let result = answer_goal(workspace.clone(), request, progress, &mut conversation).await;
     if let (Some((scope, session, question)), Ok(Json(body))) = (conversation, &result) {
         let text = match body {
-            ResultBody::AssistantAnswer { answer, .. } if !answer.quotes() => answer.text(),
-            _ => None,
+            ResultBody::AssistantAnswer { answer, .. } => answer.memorable(),
+            _ => "",
         };
-        workspace
-            .notes
-            .note(scope, session, &question, text.unwrap_or_default());
+        workspace.notes.note(scope, session, &question, text);
     }
     result
 }

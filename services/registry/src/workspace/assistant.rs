@@ -442,27 +442,42 @@ pub(super) struct Answer {
     usage: Usage,
 }
 
+/// Starts the remark on an answer the model did not give.
+const SIMPLE_ANSWER: &str = "\n(";
+
 impl Answer {
     /// The answer's text, if it has one.
     pub(in crate::workspace) fn text(&self) -> Option<&str> {
         self.answer.as_deref()
     }
 
-    /// Whether document text went into it. Such an answer is not read again by a model that
-    /// may propose commands.
-    pub(in crate::workspace) fn quotes(&self) -> bool {
-        self.steps.iter().any(quoted)
+    /// What later turns may read of it. Document text is not read again by a model that may
+    /// propose commands, and what was withheld is no example to follow.
+    pub(in crate::workspace) fn memorable(&self) -> &str {
+        if self.grounding == Grounding::Withheld || self.steps.iter().any(quoted) {
+            return "";
+        }
+        let text = self.answer.as_deref().unwrap_or_default();
+        text.split(SIMPLE_ANSWER).next().unwrap_or(text)
     }
 
-    /// Says that this is the simple assistant's answer while the model is away.
-    pub(in crate::workspace) fn without_the_model(&mut self, language: Language) {
+    /// Says that this is the simple assistant's answer, and why the model gave none.
+    pub(in crate::workspace) fn without_the_model(&mut self, why: Clarification, own: Language) {
         if let Some(answer) = self.answer.as_mut().filter(|_| self.prepared.is_none()) {
-            answer.push_str(match language {
-                Language::German => {
-                    "\n(Das Sprachmodell antwortet gerade nicht. Das ist die einfache Antwort ohne Modell.)"
+            let unproven = why == Clarification::ModelInvalid;
+            answer.push_str(SIMPLE_ANSWER);
+            answer.push_str(match (own, unproven) {
+                (Language::German, false) => {
+                    "Das Sprachmodell antwortet gerade nicht. Das ist die einfache Antwort ohne Modell.)"
                 }
-                Language::English => {
-                    "\n(The language model does not answer right now. This is the simple answer without it.)"
+                (Language::German, true) => {
+                    "Das Sprachmodell konnte seine Antwort nicht belegen. Das ist die einfache Antwort ohne Modell.)"
+                }
+                (Language::English, false) => {
+                    "The language model does not answer right now. This is the simple answer without it.)"
+                }
+                (Language::English, true) => {
+                    "The language model could not prove its answer. This is the simple answer without it.)"
                 }
             });
         }
@@ -581,19 +596,6 @@ fn cite<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Citation> {
 /// What the person is told instead of an answer the records do not prove: that, and what was
 /// read. The figures of the withheld answer are not repeated.
 fn unproven(steps: &[Step], language: Language) -> String {
-    if steps.is_empty() {
-        return match language {
-            Language::German => {
-                "Dazu habe ich nichts nachgelesen und kann es nicht belegen. Nenn mir eine \
-                 Nummer oder einen Namen, dann schaue ich nach."
-            }
-            Language::English => {
-                "I looked nothing up for this and cannot prove it. Give me a number or a name \
-                 and I will check."
-            }
-        }
-        .to_owned();
-    }
     let mut read: Vec<&str> = Vec::new();
     for step in steps {
         let what = match (step.tool.as_str(), language) {

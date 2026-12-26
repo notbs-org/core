@@ -36,7 +36,7 @@ const WHEN: [&str; 5] = ["overdue", "today", "tomorrow", "this_week", "next_week
 fn open_po_lines() -> Spec {
     Spec {
         name: "open_po_lines".into(),
-        description: "Supplier purchase orders only (Bestellungen), never sales quotations. \
+        description: "What arrives when from suppliers (offene Bestellpositionen, Wareneingang). \
                       Ordered articles that have not arrived yet, by the date they are due \
                       (the supplier's confirmed date, else the expected date): what arrives \
                       when, and when a given article comes. Filter by words of the SKU or name, \
