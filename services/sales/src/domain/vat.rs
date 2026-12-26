@@ -12,7 +12,7 @@ pub(super) struct Split {
 }
 
 /// `n / d` for `n >= 0` and `d > 0`, rounded half-up.
-fn half_up(n: i128, d: i128) -> Option<i128> {
+pub(super) fn half_up(n: i128, d: i128) -> Option<i128> {
     Some(n.checked_mul(2)?.checked_add(d)? / (2 * d))
 }
 
@@ -25,8 +25,10 @@ fn included(gross: i128, percent: &Decimal) -> Option<i128> {
     )
 }
 
-/// Takes the VAT out of lines of a rate and a gross amount in cents, none negative.
-pub(super) fn split(lines: &[(Decimal, i128)]) -> Option<Split> {
+/// Takes the VAT out of lines of a rate and a gross amount in cents, none negative. `before` is
+/// what earlier documents about the same lines took per rate: rounding the sum up to each
+/// document leaves no cent of VAT over.
+pub(super) fn split(lines: &[(Decimal, i128)], before: &BTreeMap<Decimal, i128>) -> Option<Split> {
     let mut groups = BTreeMap::<Decimal, i128>::new();
     for (percent, gross) in lines {
         *groups.entry(*percent).or_default() += gross;
@@ -35,7 +37,8 @@ pub(super) fn split(lines: &[(Decimal, i128)]) -> Option<Split> {
     // Per rate: gross and taxable amount, then what the lines so far took of each.
     let mut shares = BTreeMap::new();
     for (percent, gross) in groups {
-        let vat = included(gross, &percent)?;
+        let earlier = before.get(&percent).copied().unwrap_or(0);
+        let vat = included(earlier + gross, &percent)? - included(earlier, &percent)?;
         taxes.push((percent, gross - vat, vat));
         shares.insert(percent, (gross, gross - vat, 0, 0));
     }
@@ -94,13 +97,17 @@ pub(super) fn net_total(lines: &[(Decimal, i128)], subtotal: i128, total: i128) 
             Some((*percent, share))
         })
         .collect::<Option<Vec<_>>>()?;
-    let net = split(&discounted)?.nets.iter().sum();
+    let net = split(&discounted, &BTreeMap::new())?.nets.iter().sum();
     Money::from_minor(net, Currency::EUR).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn split(lines: &[(Decimal, i128)]) -> Option<Split> {
+        super::split(lines, &BTreeMap::new())
+    }
     use nabs_values::Quantity;
 
     fn rate(text: &str) -> Decimal {

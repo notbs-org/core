@@ -64,5 +64,20 @@
     "net": {"amount": "8.14", "currency": "EUR"},
     "vat": {"amount": "1.55", "currency": "EUR"},
     "total": {"amount": "9.69", "currency": "EUR"}
+  },
+  "credit": {"command_id": "00000000-0000-4000-8000-000000000702", "reason": "Scratched housing", "lines": [{"line_id": "00000000-0000-4000-8000-000000000301", "amount": {"amount": "5.00", "currency": "EUR"}}]},
+  "credited": {
+    "id": "00000000-0000-4000-8000-000000000702",
+    "credit_number": "CAN-00000002",
+    "reason": "Scratched housing",
+    "issued_at": "2026-12-19T09:00:00Z",
+    "issued_by": "00000000-0000-4000-8000-000000000501",
+    "letterhead_revision": 1,
+    "lines": [{"line_id": "00000000-0000-4000-8000-000000000301", "sku": "NM-1000", "name": "Motor", "quantity": {"value": "1", "unit": "LS"}, "unit_price": {"amount": "5", "currency": "EUR", "per": {"value": "1", "unit": "LS"}}, "discount_percent": null, "order_discount": {"amount": "0.00", "currency": "EUR"}, "net": {"amount": "5.00", "currency": "EUR"}, "vat_percent": "19"}],
+    "taxes": [{"percent": "19", "taxable": {"amount": "5.00", "currency": "EUR"}, "amount": {"amount": "0.95", "currency": "EUR"}}],
+    "net": {"amount": "5.00", "currency": "EUR"},
+    "vat": {"amount": "0.95", "currency": "EUR"},
+    "total": {"amount": "5.95", "currency": "EUR"},
+    "remaining": {"amount": "3.74", "currency": "EUR"}
   }
 }

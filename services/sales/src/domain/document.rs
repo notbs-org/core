@@ -7,7 +7,7 @@
 //! A document speaks the customer's document language: German for `de`, English otherwise.
 use super::{
     Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Replaced, Status,
-    invoice::{Cancellation, Invoice},
+    invoice::{Correction, Invoice},
 };
 use nabs_letter::{
     BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, fit, text_lines, width,
@@ -660,10 +660,10 @@ pub(crate) fn render(heading: &Heading, offer: &Offer, letterhead: Option<&Lette
     pages.finish()
 }
 
-/// The invoice, or with `cancellation` the document that cancels it over the same lines.
+/// The invoice, or with `correction` the document that takes back the lines it lists.
 pub(crate) fn render_invoice(
     invoice: &Invoice,
-    cancellation: Option<&Cancellation>,
+    correction: Option<Correction<'_>>,
     letterhead: Option<&Letterhead>,
 ) -> Vec<u8> {
     let language = Language::of(&invoice.customer);
@@ -674,27 +674,35 @@ pub(crate) fn render_invoice(
         (say("Order", "Auftrag"), invoice.order_number.clone()),
     );
     let day = |instant: &str| (say("Date", "Datum"), language.date(instant));
-    let (title, number, facts) = match cancellation {
-        Some(own) => (
-            say("Invoice cancellation", "Stornorechnung"),
-            &own.cancellation_number,
-            vec![
+    let (title, number, facts) = match correction {
+        Some(own) => {
+            let (title, number) = if own.whole {
                 (
+                    say("Invoice cancellation", "Stornorechnung"),
                     say("Cancellation", "Storno"),
-                    own.cancellation_number.clone(),
-                ),
-                day(&own.cancelled_at),
+                )
+            } else {
+                // "Gutschrift" is the name of an invoice the customer writes (§ 14 UStG).
+                (
+                    say("Credit note", "Rechnungskorrektur"),
+                    say("Credit note", "Korrektur"),
+                )
+            };
+            let facts = vec![
+                (number, own.number.to_owned()),
+                day(own.at),
                 invoiced,
                 order,
-            ],
-        ),
+            ];
+            (title, own.number, facts)
+        }
         None => (
             if invoice.final_invoice {
                 say("Final invoice", "Schlussrechnung")
             } else {
                 say("Partial invoice", "Teilrechnung")
             },
-            &invoice.invoice_number,
+            invoice.invoice_number.as_str(),
             vec![
                 invoiced,
                 day(&invoice.issued_at),
@@ -710,22 +718,28 @@ pub(crate) fn render_invoice(
     let heading = Heading {
         language,
         title,
-        number: number.clone(),
+        number: number.to_owned(),
         facts,
         notice: None,
         terms: Vec::new(),
         ship_to: false,
     };
     let mut pages = Document::new(heading.letter(&invoice.customer, letterhead), letterhead);
-    if let Some(own) = cancellation {
+    if let Some(own) = correction {
         let dated = language.date(&invoice.issued_at);
         let number = &invoice.invoice_number;
-        let what = match language {
-            Language::English => {
+        let what = match (language, own.whole) {
+            (Language::English, true) => {
                 format!("Invoice {number} dated {dated} is hereby cancelled in full.")
             }
-            Language::German => {
+            (Language::German, true) => {
                 format!("Die Rechnung {number} vom {dated} wird hiermit storniert.")
+            }
+            (Language::English, false) => {
+                format!("We credit the following part of invoice {number} dated {dated}.")
+            }
+            (Language::German, false) => {
+                format!("Zur Rechnung {number} vom {dated} schreiben wir den folgenden Teil gut.")
             }
         };
         let reason = format!("{}: {}", say("Reason", "Grund"), own.reason);
@@ -811,7 +825,7 @@ pub(crate) fn render_invoice(
     if gross {
         total(
             &mut pages,
-            match cancellation {
+            match correction {
                 Some(_) => say(
                     "Credited amount incl. VAT",
                     "Gutgeschriebener Betrag inkl. USt.",
@@ -863,7 +877,7 @@ pub(crate) fn render_invoice(
         pages.y -= 20.0;
         total(
             &mut pages,
-            match cancellation {
+            match correction {
                 Some(_) => say("Credited amount", "Gutgeschriebener Betrag"),
                 None => say("Invoice total", "Rechnungsbetrag"),
             },
@@ -871,9 +885,14 @@ pub(crate) fn render_invoice(
     }
     let (days, number) = (invoice.payment_days, &invoice.invoice_number);
     let terms = match language {
-        _ if cancellation.is_some() => say(
+        _ if correction.is_some_and(|own| own.whole) => say(
             "Nothing is left to pay on the cancelled invoice.",
             "Die stornierte Rechnung ist nicht mehr zu bezahlen.",
+        )
+        .to_owned(),
+        _ if correction.is_some() => say(
+            "The invoice is reduced by this amount. We refund what was paid beyond it.",
+            "Die Rechnung vermindert sich um diesen Betrag. Bereits zu viel Gezahltes erstatten wir.",
         )
         .to_owned(),
         Language::English => {
@@ -910,8 +929,9 @@ fn invoice_prints_frozen_amounts_delivery_dates_and_terms() {
     ] {
         assert!(text.contains(expected), "{expected}");
     }
-    let cancellation = serde_json::from_value(example["cancellation"].clone()).unwrap();
-    let pdf = render_invoice(&invoice, Some(&cancellation), Some(&profile));
+    let cancellation: super::invoice::Cancellation =
+        serde_json::from_value(example["cancellation"].clone()).unwrap();
+    let pdf = render_invoice(&invoice, Some((&cancellation).into()), Some(&profile));
     let text = String::from_utf8_lossy(&pdf);
     for expected in [
         "Stornorechnung CAN-00000001",

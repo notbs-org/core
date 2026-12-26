@@ -1,7 +1,9 @@
 //! Bill whole delivery notes and services done. Order terms and delivered quantities come only
 //! from Sales. A service has no delivery note: its line is billed whole, once it is done.
 use super::{
-    Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment, each, einvoice, offer,
+    Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment,
+    credit::Credit,
+    each, einvoice, offer,
     tax_case::{TaxCase, home},
     vat,
 };
@@ -83,7 +85,7 @@ impl Issue {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Invoice {
     #[serde(with = "uuid::serde::hyphenated")]
     pub id: Uuid,
@@ -128,10 +130,7 @@ pub(crate) struct Cancel {
 
 impl Cancel {
     pub fn valid(&self) -> bool {
-        !self.command_id.is_nil()
-            && (1..=140).contains(&self.reason.chars().count())
-            && self.reason.trim() == self.reason
-            && !self.reason.chars().any(char::is_control)
+        !self.command_id.is_nil() && Cancellation::valid_reason(&self.reason)
     }
 }
 
@@ -149,6 +148,47 @@ pub(crate) struct Cancellation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled_by_name: Option<String>,
     pub letterhead_revision: Option<u32>,
+}
+
+impl Cancellation {
+    /// One line the customer reads on the document.
+    pub(super) fn valid_reason(reason: &str) -> bool {
+        (1..=140).contains(&reason.chars().count())
+            && reason.trim() == reason
+            && !reason.chars().any(char::is_control)
+    }
+}
+
+/// A document that takes back an invoice, or a part of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Correction<'a> {
+    pub number: &'a str,
+    pub at: &'a str,
+    pub reason: &'a str,
+    /// The invoice is cancelled as a whole.
+    pub whole: bool,
+}
+
+impl<'a> From<&'a Cancellation> for Correction<'a> {
+    fn from(own: &'a Cancellation) -> Self {
+        Self {
+            number: &own.cancellation_number,
+            at: &own.cancelled_at,
+            reason: &own.reason,
+            whole: true,
+        }
+    }
+}
+
+impl<'a> From<&'a Credit> for Correction<'a> {
+    fn from(own: &'a Credit) -> Self {
+        Self {
+            number: &own.credit_number,
+            at: &own.issued_at,
+            reason: &own.reason,
+            whole: false,
+        }
+    }
 }
 
 /// What an invoice would say, before it is issued.
@@ -243,7 +283,7 @@ impl Preview {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Note {
     #[serde(with = "uuid::serde::hyphenated")]
     pub shipment_id: Uuid,
@@ -251,7 +291,7 @@ pub(crate) struct Note {
     pub shipped_at: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct InvoiceLine {
     #[serde(with = "uuid::serde::hyphenated")]
     pub line_id: Uuid,
@@ -279,7 +319,7 @@ pub(crate) struct InvoiceLine {
     pub text: Option<FormattedText>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Tax {
     pub percent: Decimal,
     #[serde(default, skip_serializing_if = "TaxCase::is_domestic")]
@@ -303,6 +343,78 @@ fn priced(line: &Line, count: i128) -> Option<i128> {
 
 fn eur(minor: i128) -> Option<Money> {
     Money::from_minor(minor, Currency::EUR).ok()
+}
+
+/// The VAT of the lines per rate and tax case, rounded once each. `net` of the lines comes in as
+/// the order prices them; where that includes VAT it becomes their `gross`. `before` is what
+/// earlier documents about the same lines took per rate, so that all of them together have the
+/// VAT of one.
+pub(super) fn taxed(
+    lines: &mut [InvoiceLine],
+    gross: bool,
+    before: &BTreeMap<Decimal, i128>,
+) -> Option<Vec<Tax>> {
+    let mut taxes = Vec::new();
+    let mut add = |percent, taxable, amount| {
+        taxes.push(Tax {
+            percent,
+            tax_case: TaxCase::Domestic,
+            taxable: eur(taxable)?,
+            amount: eur(amount)?,
+        });
+        Some(())
+    };
+    let amounts: Vec<_> = lines
+        .iter()
+        .map(|line| (line.vat_percent, line.net.minor_units()))
+        .collect();
+    if gross {
+        let split = vat::split(&amounts, before)?;
+        for (line, net) in lines.iter_mut().zip(split.nets) {
+            line.gross = Some(line.net);
+            line.net = eur(net)?;
+        }
+        for (percent, taxable, amount) in split.taxes {
+            add(percent, taxable, amount)?;
+        }
+    } else {
+        let mut groups = BTreeMap::<Decimal, i128>::new();
+        for (percent, cents) in amounts {
+            *groups.entry(percent).or_default() += cents;
+        }
+        for (percent, cents) in groups {
+            let upto = |cents| {
+                let amount = percent_of(&eur(cents)?, &percent, Rounding::COMMERCIAL);
+                Some(amount.ok()?.minor_units())
+            };
+            let earlier = before.get(&percent).copied().unwrap_or(0);
+            add(percent, cents, upto(earlier + cents)? - upto(earlier)?)?;
+        }
+    }
+    // What is not taxed is listed by its reason instead of its rate.
+    if lines.iter().any(|line| !line.tax_case.is_domestic()) {
+        taxes.retain(|tax| !tax.percent.is_zero());
+        let mut free = BTreeMap::<TaxCase, i128>::new();
+        for line in lines.iter().filter(|line| line.vat_percent.is_zero()) {
+            *free.entry(line.tax_case).or_default() += line.net.minor_units();
+        }
+        for (tax_case, cents) in free {
+            taxes.push(Tax {
+                percent: Decimal::ZERO,
+                tax_case,
+                taxable: eur(cents)?,
+                amount: eur(0)?,
+            });
+        }
+    }
+    Some(taxes)
+}
+
+/// Net, VAT and total of a document.
+pub(super) fn sums(lines: &[InvoiceLine], taxes: &[Tax]) -> Option<(Money, Money, Money)> {
+    let net = Money::sum(Currency::EUR, lines.iter().map(|line| &line.net)).ok()?;
+    let vat = Money::sum(Currency::EUR, taxes.iter().map(|tax| &tax.amount)).ok()?;
+    Some((net, vat, net.checked_add(&vat).ok()?))
 }
 
 pub(crate) struct Billing<'a> {
@@ -407,7 +519,6 @@ impl Billing<'_> {
         };
         let mut final_invoice = true;
         let mut lines = Vec::new();
-        let mut amounts = Vec::new();
         let mut rated = 0;
         for line in self.offer.lines() {
             let (increment, quantity, performed_at) = if line.is_service() {
@@ -445,7 +556,6 @@ impl Billing<'_> {
             let allowance = discount(subtotal + increment)? - discount(subtotal)?;
             subtotal += increment;
             let amount = increment - allowance;
-            amounts.push((rate, amount));
             lines.push(InvoiceLine {
                 line_id: line.id,
                 sku: line.sku.clone(),
@@ -466,56 +576,9 @@ impl Billing<'_> {
         if rated != input.vat_rates.len() {
             return None;
         }
-        let mut taxes = Vec::new();
-        if self.offer.prices_include_vat() {
-            let split = vat::split(&amounts)?;
-            for (line, net) in lines.iter_mut().zip(split.nets) {
-                line.gross = Some(line.net);
-                line.net = eur(net)?;
-            }
-            for (percent, taxable, amount) in split.taxes {
-                taxes.push(Tax {
-                    percent,
-                    tax_case: TaxCase::Domestic,
-                    taxable: eur(taxable)?,
-                    amount: eur(amount)?,
-                });
-            }
-        } else {
-            let mut groups = BTreeMap::<Decimal, i128>::new();
-            for (percent, cents) in amounts {
-                *groups.entry(percent).or_default() += cents;
-            }
-            for (percent, cents) in groups {
-                let taxable = eur(cents)?;
-                let amount = percent_of(&taxable, &percent, Rounding::COMMERCIAL).ok()?;
-                taxes.push(Tax {
-                    percent,
-                    tax_case: TaxCase::Domestic,
-                    taxable,
-                    amount,
-                });
-            }
-        }
-        // What is not taxed is listed by its reason instead of its rate.
-        if lines.iter().any(|line| !line.tax_case.is_domestic()) {
-            taxes.retain(|tax| !tax.percent.is_zero());
-            let mut free = BTreeMap::<TaxCase, i128>::new();
-            for line in lines.iter().filter(|line| line.vat_percent.is_zero()) {
-                *free.entry(line.tax_case).or_default() += line.net.minor_units();
-            }
-            for (tax_case, cents) in free {
-                taxes.push(Tax {
-                    percent: Decimal::ZERO,
-                    tax_case,
-                    taxable: eur(cents)?,
-                    amount: eur(0)?,
-                });
-            }
-        }
-        let net = Money::sum(Currency::EUR, lines.iter().map(|l| &l.net)).ok()?;
-        let vat = Money::sum(Currency::EUR, taxes.iter().map(|t| &t.amount)).ok()?;
-        let total = net.checked_add(&vat).ok()?;
+        let gross = self.offer.prices_include_vat();
+        let taxes = taxed(&mut lines, gross, &BTreeMap::new())?;
+        let (net, vat, total) = sums(&lines, &taxes)?;
         let customer = self.offer.customer().clone().billed_as(self.customer_now);
         let payment_days = input.payment_days.unwrap_or(customer.profile.payment_days);
         Some(Invoice {
@@ -540,7 +603,7 @@ impl Billing<'_> {
             net,
             vat,
             total,
-            prices_include_vat: self.offer.prices_include_vat(),
+            prices_include_vat: gross,
         })
     }
 }

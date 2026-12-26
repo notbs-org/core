@@ -351,6 +351,7 @@ mod tests {
             amount: eur(amount),
             payment_date: date.to_owned(),
             reference: "Synthetic".to_owned(),
+            refund: false,
             second_payment: false,
         }
     }
@@ -381,6 +382,9 @@ mod tests {
                 remaining: eur(remaining),
                 status: Status::Open,
                 cancellation: None,
+                credits: Vec::new(),
+                credited: None,
+                to_refund: None,
             },
             payments: payments.to_vec(),
         }

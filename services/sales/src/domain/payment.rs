@@ -1,4 +1,5 @@
 use super::{
+    credit::Summary,
     invoice::{Cancellation, Invoice},
     parse_date,
 };
@@ -17,6 +18,9 @@ pub(crate) struct RecordPayment {
     pub amount: Money,
     pub payment_date: String,
     pub reference: String,
+    /// Money that went back to the customer, or was set off elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refund: bool,
     /// The person confirmed that a second, equal payment came in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub second_payment: bool,
@@ -41,8 +45,16 @@ impl RecordPayment {
             && self.amount == recorded.amount
             && self.payment_date == recorded.payment_date
             && self.reference.eq_ignore_ascii_case(&recorded.reference)
+            && self.refund == recorded.refund
     }
 
+    /// What the payment takes off the balance, in cents.
+    pub fn settles(&self) -> i128 {
+        let amount = self.amount.minor_units();
+        if self.refund { -amount } else { amount }
+    }
+
+    /// The balance after a payment, if it covers it.
     pub fn apply(&self, balance: Money) -> Option<Money> {
         let left = balance.minor_units() - self.amount.minor_units();
         if left < 0 || self.amount.currency() != balance.currency() {
@@ -120,6 +132,15 @@ pub(crate) struct Item {
     /// The document that cancelled the invoice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<Cancellation>,
+    /// The credit notes over a part of the invoice, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<Summary>,
+    /// What they come to, with VAT.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credited: Option<Money>,
+    /// What the customer paid beyond what is left of the invoice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_refund: Option<Money>,
 }
 
 impl Invoice {
@@ -146,6 +167,9 @@ impl Invoice {
             remaining,
             status,
             cancellation: None,
+            credits: Vec::new(),
+            credited: None,
+            to_refund: None,
         }
     }
 }

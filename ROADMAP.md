@@ -30,7 +30,7 @@ See [Using Not Another Business System](https://notbs.org/docs/using-nabs/) for 
 
 ### Remaining work
 
-Nothing essential is left. Invoices and their cancellation, incoming payments, supplier invoices including
+Nothing essential is left. Invoices, their credit notes and cancellation, incoming payments, supplier invoices including
 received e-invoices, open items, the export to the tax advisor and proposals prepared from forwarded mail
 are done. Every Goal 1 action also works without a language model. A company can switch on reading its bank
 statements (CAMT.053): Sales finds the invoice of each incoming payment, and a person confirms it.

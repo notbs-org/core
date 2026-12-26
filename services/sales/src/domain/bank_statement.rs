@@ -188,6 +188,7 @@ pub(crate) fn read(file: &[u8], organization: Uuid) -> Result<Vec<Incoming>, Unr
                         amount,
                         payment_date: date.clone(),
                         reference,
+                        refund: false,
                         second_payment: false,
                     },
                     payer,

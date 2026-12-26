@@ -10,6 +10,7 @@ pub(crate) mod bank_statement;
 pub(crate) mod calculation;
 pub(crate) mod calculation_document;
 mod change;
+pub(crate) mod credit;
 mod document;
 pub(crate) mod einvoice;
 pub(crate) mod invoice;

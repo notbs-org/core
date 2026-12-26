@@ -3,7 +3,9 @@
 //! credentials and permission.
 use crate::{
     READ, Sales,
-    domain::{Draft, calculation::changes, offer_changes, similar::fitting},
+    domain::{
+        Draft, calculation::changes, offer_changes, payment::RecordPayment, similar::fitting,
+    },
     invoice::VIEW,
     store::invoice::Revenue,
 };
@@ -93,7 +95,7 @@ fn top_customers_by_revenue() -> Spec {
     Spec {
         name: BY_REVENUE.into(),
         description: "The customers with the highest invoiced revenue (Umsatz) in a period: the \
-                      net total of the invoices issued in it, paid or not, less the invoices \
+                      net total of the invoices issued in it, paid or not, less what was credited or \
                       cancelled in it. Without a period: this year. For the value of orders use \
                       top_customers."
             .into(),
@@ -228,7 +230,7 @@ fn payment_rows(
             let entry = &saved.entry;
             row.extend(cells([
                 ("paid_on", Some(entry.payment.payment_date.clone().into())),
-                ("paid", Some(amount(&entry.payment.amount))),
+                ("paid", Some(paid(&entry.payment))),
                 ("reference", Some(entry.payment.reference.clone().into())),
                 ("remaining", Some(amount(&entry.remaining))),
             ]));
@@ -269,7 +271,7 @@ fn invoice_tools() -> [Spec; 3] {
     [
         balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices: what customers, or one customer, still owe (offene Posten, Saldo). Earliest due first, up to 50. Use it for who owes the longest or the most, also when nothing is overdue."),
         balances("overdue_invoices","Invoices with an outstanding balance after the due date. Earliest due first, up to 50."),
-        Spec {name:"monthly_revenue".into(),description:"Net revenue from invoices issued this calendar month to date in UTC, including unpaid invoices, less invoices cancelled in it; to compare, the previous month up to the same day and as a whole.".into(),
+        Spec {name:"monthly_revenue".into(),description:"Net revenue from invoices issued this calendar month to date in UTC, including unpaid invoices, less invoices credited or cancelled in it; to compare, the previous month up to the same day and as a whole.".into(),
             permission:VIEW.into(),kind:"revenue".into(),parameters:vec![],
             columns:vec![
                 Column::new("net","Net revenue",ColumnType::Money),
@@ -428,6 +430,12 @@ fn cells(entries: impl IntoIterator<Item = (&'static str, Option<Value>)>) -> Ma
     entries
         .filter_map(|(key, value)| Some((key.to_owned(), value?)))
         .collect()
+}
+
+/// What came in; money that went back is below zero.
+fn paid(payment: &RecordPayment) -> Value {
+    let paid = Money::from_minor(payment.settles(), payment.amount.currency());
+    amount(&paid.unwrap_or(payment.amount))
 }
 
 fn amount(value: &Money) -> Value {

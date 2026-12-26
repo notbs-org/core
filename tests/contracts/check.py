@@ -617,6 +617,12 @@ def check_sales_values(sales):
     api_validator(sales, "RecordPayment", path=path).validate(invoice["payment"])
     api_validator(sales, "CancelInvoice", path=path).validate(invoice["cancel"])
     api_validator(sales, "InvoiceCancellation", path=path).validate(invoice["cancellation"])
+    credit = api_validator(sales, "CreditInvoice", path=path)
+    credit.validate(invoice["credit"])
+    [line] = invoice["credit"]["lines"]
+    for wrong in ({"line_id": line["line_id"]}, {**line, "quantity": {"value": "1", "unit": "EA"}}):
+        assert not credit.is_valid({**invoice["credit"], "lines": [wrong]})
+    api_validator(sales, "InvoiceCredit", path=path).validate(invoice["credited"])
     gross = load(ROOT / "examples/sales/invoice-gross-v1.json")["invoice"]
     api_validator(sales, "Invoice", path=path).validate(gross)
     kept = ("prices_include_vat", "payment_days", "due_date", "final_invoice", "lines", "taxes", "net", "vat", "total")

@@ -248,8 +248,24 @@ impl Refusal {
             Problem::new(status)
                 .with_type(format!("{PROBLEMS}{INVOICE_PAID}"), "Payments recorded")
                 .with_detail(
-                    "Payments are recorded for this invoice, so it cannot be cancelled here. \
-                     Clear up the refund with the customer and your tax advisor.",
+                    "Payments are recorded for this invoice, so it cannot be cancelled. Credit \
+                     the amount the customer gets back instead.",
+                )
+                .into_response(),
+        ))
+    }
+
+    /// Cancelling would credit the credited part a second time.
+    pub(crate) fn invoice_credited() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-invoice-credited"),
+                    "Part of the invoice credited",
+                )
+                .with_detail(
+                    "A part of this invoice is credited already, so it cannot be cancelled as a \
+                     whole. Credit the rest instead.",
                 )
                 .into_response(),
         ))
@@ -359,6 +375,9 @@ const DECISION: &str = "Only an issued quotation that is still valid can be acce
 const CALCULATION_CHANGED: &str = "The calculation or the quotation was changed meanwhile, or \
     this version is already issued. Reload it; an issued version is not changed.";
 
+const CREDIT: &str = "A credit note needs a reason in one line of at most 140 characters and at \
+    least one line of the invoice, each with a quantity or an amount of at most what is left of it.";
+
 #[rustfmt::skip]
 const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/quotations", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
@@ -438,8 +457,14 @@ const REASONS: &[Reason] = &[
      "The invoice was already cancelled. Reload it to see the cancellation document."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", INVALID, "sales-invoice-cancellation-invalid", "Reason missing",
      "Say in one line of at most 140 characters why the invoice is cancelled; the customer reads it on the document."),
+    ("POST", "/v1/sales/invoices/{id}/credits", CONFLICT, "sales-invoice-credit-conflict", "Credit note not issued",
+     "The invoice is cancelled, or this command ID was used for another credit note. Reload the invoice."),
+    ("POST", "/v1/sales/invoices/{id}/credits", INVALID, "sales-invoice-credit-invalid", "Credit note not valid", CREDIT),
+    ("POST", "/v1/sales/invoices/{id}/credits:preview", CONFLICT, "sales-invoice-credit-conflict", "Credit note not possible",
+     "The invoice is cancelled. Reload it."),
+    ("POST", "/v1/sales/invoices/{id}/credits:preview", INVALID, "sales-invoice-credit-invalid", "Credit note not valid", CREDIT),
     ("POST", "/v1/sales/invoices/{id}/payments", CONFLICT, "sales-payment-exceeds-balance", "Payment not recorded",
-     "The payment is more than the open balance of the invoice, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
+     "The payment is more than the open balance of the invoice, a refund is more than the customer gets back, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
      "A payment needs an amount in the invoice currency other than zero, a payment date no later than today and a reference."),
     ("POST", "/v1/sales/invoices/{id}/payments/{payment_id}/reversal", CONFLICT, "sales-payment-changed", "Payment not taken back",

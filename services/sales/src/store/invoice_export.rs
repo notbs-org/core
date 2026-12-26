@@ -25,7 +25,7 @@ pub(crate) enum Overlap {
     Repeat,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Exported {
     #[serde(with = "uuid::serde::hyphenated")]
     pub invoice_id: Uuid,
@@ -33,6 +33,13 @@ pub(crate) struct Exported {
     /// The document is the cancellation of the invoice, not the invoice itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancellation: bool,
+    /// The document is this credit note over a part of the invoice.
+    #[serde(
+        default,
+        with = "uuid::serde::hyphenated::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub credit_id: Option<Uuid>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

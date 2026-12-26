@@ -1,7 +1,7 @@
 //! EN 16931 Cross Industry Invoice, using the ZUGFeRD EN 16931 profile.
 use super::{
     Letterhead,
-    invoice::{Cancellation, Invoice, InvoiceLine},
+    invoice::{Correction, Invoice, InvoiceLine},
     parse_date,
     tax_case::TaxCase,
 };
@@ -152,29 +152,29 @@ pub(crate) fn missing(invoice: &Invoice, seller: Option<&Letterhead>) -> Vec<&'s
     missing
 }
 
-/// The invoice, or with `cancellation` the credit note (381) that cancels it: the same positive
-/// amounts, credited, with the invoice as the preceding document.
+/// The invoice, or with `correction` the credit note (381) that takes back what it lists, as
+/// positive amounts and with the invoice as the preceding document.
 pub(crate) fn render(
     invoice: &Invoice,
-    cancellation: Option<&Cancellation>,
+    correction: Option<Correction<'_>>,
     seller: &Letterhead,
 ) -> Option<String> {
     if !missing(invoice, Some(seller)).is_empty() {
         return None;
     }
-    let (number, issued_at, code, note) = match cancellation {
+    let (number, issued_at, code, note) = match correction {
         Some(own) => (
-            &own.cancellation_number,
-            &own.cancelled_at,
+            own.number,
+            own.at,
             381,
             format!(
                 "\n    <ram:IncludedNote><ram:Content>{}</ram:Content></ram:IncludedNote>",
-                text(&own.reason)?
+                text(own.reason)?
             ),
         ),
         None => (
-            &invoice.invoice_number,
-            &invoice.issued_at,
+            invoice.invoice_number.as_str(),
+            invoice.issued_at.as_str(),
             380,
             String::new(),
         ),
@@ -258,8 +258,8 @@ pub(crate) fn render(
         ),
         None => String::new(),
     };
-    // Nothing is paid on a cancellation.
-    let (pay, means) = match cancellation {
+    // Nothing is paid on a credit note.
+    let (pay, means) = match correction {
         Some(_) => Default::default(),
         None => (
             format!(
@@ -341,9 +341,12 @@ pub(crate) fn render(
             tax.percent
         ));
     }
-    let (terms, reference) = match cancellation {
-        Some(_) => (
-            "<ram:Description>Credited in full</ram:Description>".to_owned(),
+    let (terms, reference) = match correction {
+        Some(own) => (
+            format!(
+                "<ram:Description>Credited in {}</ram:Description>",
+                if own.whole { "full" } else { "part" }
+            ),
             format!(
                 r#"
       <ram:InvoiceReferencedDocument>
@@ -404,9 +407,10 @@ fn issued_invoice_matches_the_validated_xml_fixture() {
         xml,
         include_str!("../../../../contracts/examples/sales/invoice-en16931.xml")
     );
-    let cancellation = serde_json::from_value(example["cancellation"].clone()).unwrap();
+    let cancellation: super::invoice::Cancellation =
+        serde_json::from_value(example["cancellation"].clone()).unwrap();
     assert_eq!(
-        render(&invoice, Some(&cancellation), &profile).unwrap(),
+        render(&invoice, Some((&cancellation).into()), &profile).unwrap(),
         include_str!("../../../../contracts/examples/sales/invoice-cancellation-en16931.xml")
     );
     invoice.lines[0].name = "A&B <test>".into();

@@ -306,9 +306,18 @@ impl SavedInvoice {
                     &format!("payment:{id}"),
                     &at(&payment.recorded_at),
                     Source::User,
-                    "sales-invoice.payment-recorded",
+                    if payment.payment.refund {
+                        "sales-invoice.refund-recorded"
+                    } else {
+                        "sales-invoice.payment-recorded"
+                    },
                     format!(
-                        "Payment of {} recorded for {number}",
+                        "{} of {} recorded for {number}",
+                        if payment.payment.refund {
+                            "Refund"
+                        } else {
+                            "Payment"
+                        },
                         payment.payment.amount
                     ),
                 )
@@ -319,6 +328,34 @@ impl SavedInvoice {
                 .param("amount", payment.payment.amount.to_string())
                 .param("payment_date", &payment.payment.payment_date)
                 .param("remaining", payment.remaining.to_string()),
+            );
+        }
+        for own in self.credits.iter().map(|own| &own.entry) {
+            let (credit, total) = (&own.credit_number, own.amounts.total.to_string());
+            timeline.entries.push(
+                Entry::new(
+                    &record,
+                    &format!("credit:{}", own.id),
+                    &at(&own.issued_at),
+                    Source::User,
+                    "sales-invoice.credited",
+                    format!(
+                        "{total} of invoice {number} credited with {credit}: {}",
+                        own.reason
+                    ),
+                )
+                .by(
+                    Some(&own.issued_by.to_string()),
+                    own.issued_by_name.as_deref(),
+                )
+                .param("invoice", number)
+                .param("number", credit)
+                .param("total", total)
+                .param("reason", &own.reason)
+                .attach(pdf(
+                    credit,
+                    format!("/v1/sales/invoices/{}/credits/{}/pdf", invoice.id, own.id),
+                )),
             );
         }
         if let Some(own) = &self.cancellation {

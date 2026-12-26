@@ -70,6 +70,8 @@ async fn read(
                 .payments
                 .into_iter()
                 .map(|p| p.entry.payment)
+                // Money that went back never came in.
+                .filter(|payment| !payment.refund)
                 .collect(),
         })
         .collect();
