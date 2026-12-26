@@ -32,8 +32,16 @@ flowchart LR
 The assistant is the main way to use Not Another Business System. It turns a question ("What is missing for order 42?",
 "Which purchase orders are late?") into scoped, read-only calls to the owning services and answers
 with the facts it used. For changes it prepares a command; nothing is written until a permitted
-person confirms it. A language model is optional: deterministic search and direct navigation work
-without one, and the operator chooses a local or remote model.
+person confirms it. The operator chooses a local or remote language model, or none:
+
+- **With a model** every sentence goes to the model. It calls the tools it needs and words the
+  answer; there are no phrase rules before it. The registry keeps what a model cannot be trusted
+  with: the person's rights, figures (each must come from a result) and changes (only prepared).
+- **Without one** a fixed set of questions, commands and searches is answered at once. This way
+  also steps in, and says so, when the model is away or cannot prove its answer.
+
+Both use the same checks and lists, so they give the same facts. Improve the assistant with better
+tools and descriptions, not with more phrases.
 
 People can also read with an AI program of their own over MCP, with their own rights. If the
 company allows that too, the program prepares changes the person confirms in the Workspace. Both
