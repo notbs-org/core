@@ -43,7 +43,7 @@ pub(super) struct Commercial {
     pub price_basis_unit: Option<String>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     article_id: Option<String>,

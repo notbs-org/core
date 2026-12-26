@@ -1,7 +1,7 @@
 //! Commands through the real gateway, identity and owner client: the assistant prepares,
 //! nothing is written before the person confirms, and the confirmation is the person's own
 //! request to the owner, sent once.
-use super::support::{Mock, Reply, completion, exchange, serve};
+use super::support::{Mock, Reply, exchange, serve};
 use super::{BEARER, Gateway, ORGANIZATION, Setup, TENANT, scripted, tool};
 use serde_json::{Value, json};
 use std::sync::{
@@ -559,7 +559,7 @@ async fn a_missing_permission_is_named_and_names_never_guess() {
 }
 
 #[tokio::test]
-async fn the_model_proposes_free_phrasing_with_ids_it_has_read() {
+async fn the_model_proposes_what_was_asked_in_free_words() {
     let owner = owners(Arc::default()).await;
     let model = scripted(vec![
         tool(
@@ -567,12 +567,9 @@ async fn the_model_proposes_free_phrasing_with_ids_it_has_read() {
             &json!({"role": "customer", "query": "Synthetic Works"}),
         ),
         tool("article_search", &json!({"query": "machine"})),
-        completion(
-            &json!({"action": "propose", "command": "propose_quotation", "arguments": {
-                "customer_id": CUSTOMER_ID,
-                "lines": [{"article_id": ARTICLE_ID, "quantity": 2}]}})
-            .to_string(),
-            Some((300, 20)),
+        tool(
+            "propose_quotation",
+            &json!({"customer": "Synthetic Works", "lines": [{"article": "NM-1000", "quantity": 2}]}),
         ),
     ])
     .await;
@@ -597,18 +594,6 @@ async fn the_model_proposes_free_phrasing_with_ids_it_has_read() {
     let system = request["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("propose_shipment"));
     assert!(writes(&owner).is_empty());
-
-    // A command phrase with no permission to prepare anything never reaches the model.
-    let model = scripted(vec![]).await;
-    let gateway = Gateway::start_with_config(
-        &["master-data.article.read"],
-        config(&owner, Some(setup.model(model.addr))),
-        None,
-    )
-    .await;
-    let (_, body) = gateway.ask("Please reorder motors for me").await;
-    assert_eq!(super::reason(&body), "reorder");
-    assert_eq!(model.count(), 0);
 }
 
 #[tokio::test]
@@ -1208,12 +1193,9 @@ async fn a_fixed_quotation_sentence_prepares_what_the_model_proposes() {
             &json!({"role": "customer", "query": "Synthetic Works"}),
         ),
         tool("article_search", &json!({"query": "machine"})),
-        completion(
-            &json!({"action": "propose", "command": "propose_quotation", "arguments": {
-                "customer_id": CUSTOMER_ID,
-                "lines": [{"article_id": ARTICLE_ID, "quantity": 2}]}})
-            .to_string(),
-            Some((300, 20)),
+        tool(
+            "propose_quotation",
+            &json!({"customer": "Synthetic Works", "lines": [{"article": "NM-1000", "quantity": 2}]}),
         ),
     ])
     .await;

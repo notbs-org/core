@@ -12,7 +12,7 @@ use super::{
     service_case::{self, Reported},
     stock,
     tagging::{self, Subject},
-    tools::{InvalidArguments, Outcome, SeenIds, Tool, known_id, order_number},
+    tools::{InvalidArguments, Outcome, Tool, order_number},
     working_time,
 };
 use crate::workspace::{
@@ -86,20 +86,6 @@ impl Kind {
             axum::http::Method::POST
         }
     }
-
-    /// The commands a model may propose.
-    pub(super) const ALL: [Self; 10] = [
-        Self::SalesQuotation,
-        Self::SalesOrderFromQuotation,
-        Self::PurchaseOrderDrafts,
-        Self::GoodsReceipt,
-        Self::Shipment,
-        Self::QuotationMail,
-        Self::InvoiceMail,
-        Self::PurchaseOrderMail,
-        Self::ServiceCase,
-        Self::WorkingTime,
-    ];
 
     pub(super) const fn catalog(self) -> Catalog {
         match self {
@@ -194,84 +180,6 @@ impl Kind {
         needed.iter().all(|owner| owners.serves(*owner))
     }
 
-    const fn model_name(self) -> &'static str {
-        match self {
-            Self::SalesQuotation => "propose_quotation",
-            Self::SalesOrderFromQuotation => "propose_order_from_quotation",
-            Self::PurchaseOrderDrafts => "propose_purchase_orders",
-            Self::GoodsReceipt => "propose_goods_receipt",
-            Self::Shipment => "propose_shipment",
-            Self::QuotationMail => "propose_quotation_mail",
-            Self::InvoiceMail => "propose_invoice_mail",
-            Self::PurchaseOrderMail => "propose_purchase_order_mail",
-            Self::ServiceCase => "propose_service_case",
-            Self::WorkingTime => "propose_working_time",
-            Self::AddUser
-            | Self::SetUserRoles
-            | Self::SupplierConfirmation
-            | Self::MasterDataImport
-            | Self::StockCorrection
-            | Self::StockImport
-            | Self::OrderRemainderCancellation
-            | Self::OrderDeliveryDate
-            | Self::ReorderPurchaseOrders
-            | Self::StockPurchaseOrder
-            | Self::AssemblyOrder
-            | Self::AssemblyCompletion
-            | Self::ArticleRegistration
-            | Self::PartnerRegistration
-            | Self::RecordTagging
-            | Self::CompanyProfile => "",
-        }
-    }
-
-    pub(super) const fn description(self) -> &'static str {
-        match self {
-            Self::SalesQuotation => {
-                r#"propose_quotation {"customer_id": uuid, "lines": [{"article_id": uuid, "quantity": whole number 1-1000}]}: a draft Sales quotation; ids from earlier partner_search/partner_get and article_search/article_by_sku/article_get results."#
-            }
-            Self::SalesOrderFromQuotation => {
-                r#"propose_order_from_quotation {"quotation_number": text}: the confirmed Sales order from an accepted quotation (SQ-00000012, or just 12)."#
-            }
-            Self::PurchaseOrderDrafts => {
-                r#"propose_purchase_orders {"order_number": text}: draft purchase orders for the parts a confirmed Sales order still misses (SO-00000042, or just 42)."#
-            }
-            Self::GoodsReceipt => {
-                r#"propose_goods_receipt {"purchase_order_number": text}: book the receipt of everything still open on an issued purchase order (PO-00000007, or just 7)."#
-            }
-            Self::Shipment => {
-                r#"propose_shipment {"order_number": text}: ship what is reserved and ready for a confirmed Sales order."#
-            }
-            Self::PurchaseOrderMail => {
-                r#"propose_purchase_order_mail {"purchase_order_number": text}: a mail to the supplier with the issued purchase order as PDF; for an overdue one it asks when the goods arrive (PO-00000007, or just 7)."#
-            }
-            Self::ServiceCase => service_case::DESCRIPTION,
-            Self::WorkingTime => working_time::DESCRIPTION,
-            Self::QuotationMail => {
-                r#"propose_quotation_mail {"quotation_number": text}: send an issued quotation with its PDF to the customer's contact mail address (SQ-00000012, or just 12)."#
-            }
-            Self::InvoiceMail => {
-                r#"propose_invoice_mail {"invoice_number": text}: send an issued invoice PDF to the customer's contact mail address (INV-00000012, or just 12)."#
-            }
-            Self::AddUser
-            | Self::SetUserRoles
-            | Self::SupplierConfirmation
-            | Self::MasterDataImport
-            | Self::StockCorrection
-            | Self::StockImport
-            | Self::OrderRemainderCancellation
-            | Self::OrderDeliveryDate
-            | Self::ReorderPurchaseOrders
-            | Self::StockPurchaseOrder
-            | Self::AssemblyOrder
-            | Self::AssemblyCompletion
-            | Self::ArticleRegistration
-            | Self::PartnerRegistration
-            | Self::RecordTagging
-            | Self::CompanyProfile => "",
-        }
-    }
-
     fn action(self) -> (&'static str, &'static str) {
         match self {
             Self::AddUser | Self::SetUserRoles => ("manage users", "Benutzer verwalten"),
@@ -358,7 +266,6 @@ pub(super) enum Party {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Item {
     Text(String),
-    Id(Uuid),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1188,18 +1095,11 @@ fn stock_purchase(original: &str, lower: &str) -> Option<Recognized> {
         })
 }
 
-/// A command the model proposed, with arguments it may only copy from the question or
-/// from earlier owner results.
+/// A command that names one record by its number, a service case or working time.
 pub(super) fn validate(
-    name: &str,
+    kind: Kind,
     arguments: &Map<String, Value>,
-    offered: &[Kind],
-    seen: &SeenIds,
 ) -> Result<Command, InvalidArguments> {
-    let kind = Kind::ALL
-        .into_iter()
-        .find(|kind| kind.model_name() == name && offered.contains(kind))
-        .ok_or(InvalidArguments)?;
     let only = |key: &str| {
         (arguments.len() == 1 && arguments.contains_key(key))
             .then_some(())
@@ -1214,39 +1114,6 @@ pub(super) fn validate(
             .ok_or(InvalidArguments)
     };
     Ok(match kind {
-        Kind::SalesQuotation => {
-            if arguments.len() != 2 {
-                return Err(InvalidArguments);
-            }
-            let customer = known_id(arguments, "customer_id", seen)?;
-            let lines = arguments
-                .get("lines")
-                .and_then(Value::as_array)
-                .filter(|lines| (1..=MAX_LINES).contains(&lines.len()))
-                .ok_or(InvalidArguments)?
-                .iter()
-                .map(|line| {
-                    let line = line.as_object().ok_or(InvalidArguments)?;
-                    if line.len() != 2 {
-                        return Err(InvalidArguments);
-                    }
-                    let quantity = line
-                        .get("quantity")
-                        .and_then(Value::as_u64)
-                        .and_then(|value| u32::try_from(value).ok())
-                        .filter(|value| (1..=MAX_QUANTITY).contains(value))
-                        .ok_or(InvalidArguments)?;
-                    Ok(Wanted {
-                        quantity,
-                        item: Item::Id(known_id(line, "article_id", seen)?),
-                    })
-                })
-                .collect::<Result<_, _>>()?;
-            Command::Quotation {
-                customer: Party::Id(customer),
-                lines,
-            }
-        }
         Kind::SalesOrderFromQuotation => {
             Command::Conversion(number_of("quotation_number", quotation_number)?)
         }
@@ -1266,7 +1133,8 @@ pub(super) fn validate(
         }
         Kind::ServiceCase => Command::ServiceCase(service_case::validate(arguments)?),
         Kind::WorkingTime => Command::WorkingTime(working_time::validate(arguments)?),
-        Kind::AddUser
+        Kind::SalesQuotation
+        | Kind::AddUser
         | Kind::SetUserRoles
         | Kind::SupplierConfirmation
         | Kind::MasterDataImport
@@ -1532,19 +1400,6 @@ async fn article(run: &mut Run<'_>, item: Item) -> Result<Option<(String, String
                 };
                 row.clone()
             }
-        }
-        Item::Id(id) => {
-            let (outcome, row) = run
-                .read(Tool::ArticleGet, json!({"article_id": id}))
-                .await?;
-            if outcome != Outcome::Found {
-                run.say(
-                    "That article is not known.".to_owned(),
-                    "Dieser Artikel ist nicht bekannt.".to_owned(),
-                );
-                return Ok(None);
-            }
-            row
         }
     };
     let sku = text(&row["sku"])
@@ -3047,51 +2902,18 @@ mod tests {
     }
 
     #[test]
-    fn a_model_proposal_may_only_use_ids_from_earlier_results() {
-        let id = Uuid::from_u128(7);
-        let mut seen = SeenIds::default();
-        seen.record(&json!({"id": id.to_string()}));
+    fn a_number_is_taken_as_said_and_alone() {
         let arguments = |value: Value| value.as_object().cloned().unwrap();
-        let quotation = arguments(json!({
-            "customer_id": id.to_string(), "lines": [{"article_id": id.to_string(), "quantity": 2}]
-        }));
-        assert!(validate("propose_quotation", &quotation, &Kind::ALL, &seen).is_ok());
-        assert!(validate("propose_quotation", &quotation, &[Kind::Shipment], &seen).is_err());
-        let unknown = Uuid::from_u128(8).to_string();
-        for invalid in [
-            json!({"customer_id": unknown, "lines": [{"article_id": id.to_string(), "quantity": 2}]}),
-            json!({"customer_id": id.to_string(), "lines": [{"article_id": id.to_string(), "quantity": 0}]}),
-            json!({"customer_id": id.to_string(), "lines": []}),
-            json!({"customer_id": id.to_string(), "lines": [{"article_id": id.to_string(), "quantity": 2, "unit_price": "1"}]}),
-        ] {
-            assert!(
-                validate(
-                    "propose_quotation",
-                    &arguments(invalid.clone()),
-                    &Kind::ALL,
-                    &seen
-                )
-                .is_err(),
-                "{invalid}"
-            );
-        }
         assert_eq!(
-            validate(
-                "propose_shipment",
-                &arguments(json!({"order_number": "42"})),
-                &Kind::ALL,
-                &seen
-            ),
+            validate(Kind::Shipment, &arguments(json!({"order_number": "42"}))),
             Ok(Command::Shipment("SO-00000042".into()))
         );
-        assert!(
-            validate(
-                "propose_goods_receipt",
-                &arguments(json!({"purchase_order_number": "PO-1", "extra": 1})),
-                &Kind::ALL,
-                &seen
-            )
-            .is_err()
-        );
+        for invalid in [
+            json!({"purchase_order_number": "PO-1", "extra": 1}),
+            json!({"purchase_order_number": "SO-1"}),
+            json!({}),
+        ] {
+            assert!(validate(Kind::GoodsReceipt, &arguments(invalid)).is_err());
+        }
     }
 }

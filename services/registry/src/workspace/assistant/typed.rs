@@ -235,68 +235,13 @@ async fn name_customers(table: &mut Table, owners: &Owners, scope: Scope, bearer
     }
 }
 
-/// The model's description of one tool: name, arguments and what it returns. A brief one
-/// leaves out argument descriptions and columns, for a model with a small context.
-pub(super) fn describe(tool: &Offered, brief: bool) -> String {
-    let parameters: Vec<String> = tool
-        .spec
-        .parameters
-        .iter()
-        .map(|param| {
-            let kind = serde_json::to_value(param.kind)
-                .ok()
-                .and_then(|kind| kind.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let mut text = format!("{} ({kind}", param.name);
-            if param.required {
-                text.push_str(", required");
-            }
-            if let Some(maximum) = param.maximum {
-                text.push_str(&format!(", 1..{maximum}"));
-            }
-            if !param.choices.is_empty() {
-                text.push_str(": ");
-                text.push_str(&param.choices.join("|"));
-            }
-            text.push(')');
-            if !brief {
-                text.push_str(": ");
-                text.push_str(&param.description);
-            }
-            text
-        })
-        .collect();
-    let columns: Vec<&str> = tool
-        .spec
-        .columns
-        .iter()
-        .map(|column| column.key.as_str())
-        .collect();
-    if brief {
-        return format!(
-            "{}: {} Arguments: {}.",
-            tool.spec.name,
-            tool.spec.description,
-            if parameters.is_empty() {
-                "none".to_owned()
-            } else {
-                parameters.join("; ")
-            },
-        );
-    }
-    format!(
-        "{} ({}): {} Arguments: {}. Returns a table of {} rows with {}.",
-        tool.spec.name,
-        tool.source.service(),
-        tool.spec.description,
-        if parameters.is_empty() {
-            "none".to_owned()
-        } else {
-            parameters.join("; ")
-        },
-        tool.spec.kind,
-        columns.join(", ")
-    )
+/// Whether a text names one of the table's records.
+pub(super) fn mentioned(table: &Table, text: &str) -> bool {
+    table.rows.iter().any(|row| {
+        row.values()
+            .filter_map(Value::as_str)
+            .any(|cell| cell.chars().count() > 3 && text.contains(cell))
+    })
 }
 
 /// What the assistant can do for this caller, for a question it could not answer.

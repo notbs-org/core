@@ -189,6 +189,21 @@ enum ResultBody {
     },
 }
 
+impl ResultBody {
+    /// The simple assistant's result while the model cannot answer: said with the answer, or
+    /// why the model is away when there is none.
+    fn instead_of_the_model(mut self, why: Clarification, language: assistant::Language) -> Self {
+        match &mut self {
+            Self::AssistantAnswer { answer, .. } => answer.without_the_model(language),
+            Self::Clarification { reason, .. } if *reason == Clarification::ModelDisabled => {
+                *reason = why;
+            }
+            _ => {}
+        }
+        self
+    }
+}
+
 fn clarify(reason: Clarification) -> Json<ResultBody> {
     Json(ResultBody::Clarification {
         reason,
@@ -304,6 +319,22 @@ impl Goal {
 
     fn warehouse(&self) -> Result<Option<Uuid>, StatusCode> {
         self.warehouse_id.as_deref().map(canonical_id).transpose()
+    }
+
+    /// Whether a model answers this: a question the person typed. A file or a mail to work on
+    /// and the fixed sentences pages send for one record have a way of their own.
+    fn for_the_model(&self) -> bool {
+        let question = self.text.trim();
+        self.allow_model
+            && matches!(self.mode, Some(GoalMode::AssistantV1))
+            && self.import_id.is_none()
+            && self.stock_import_id.is_none()
+            && self.document_id.is_none()
+            && self.request_id.is_none()
+            && quote::quote_text(question).is_none()
+            && assistant::users::recognize(question).is_none()
+            && assistant::confirmation::recognize(question).is_none()
+            && assistant::from_mail::recognize(question).is_none()
     }
 
     fn assistant_fields(&self) -> bool {
@@ -515,12 +546,60 @@ async fn answer_goal(
         return Err(StatusCode::BAD_REQUEST);
     }
     let warehouse = goal.warehouse()?;
+    if assistant_mode {
+        *conversation = Some((grants.scope, goal.session()?, question.to_owned()));
+    }
+    // With a model every question is the model's. The simple assistant below answers when there
+    // is none, and steps in while the model cannot be reached.
+    let mut away = None;
+    if goal.for_the_model() {
+        match assistant_goal(
+            &workspace, &grants, &goal, language, warehouse, &bearer, &progress,
+        )
+        .await?
+        {
+            Modelled::Answered(body) => return Ok(body),
+            Modelled::Failed(reason) => away = Some(reason),
+            Modelled::Off => {}
+        }
+    }
+    let Json(body) = simple_goal(
+        &workspace,
+        &grants,
+        &headers,
+        &goal,
+        language,
+        warehouse,
+        &bearer,
+        quote_enabled,
+    )
+    .await?;
+    Ok(Json(match away {
+        Some(reason) => body.instead_of_the_model(reason, language),
+        None => body,
+    }))
+}
+
+/// A goal without a model: exact questions, commands and searches in fixed wording, and what a
+/// page sends about one record.
+#[allow(clippy::too_many_arguments)]
+async fn simple_goal(
+    workspace: &Workspace,
+    grants: &Grants,
+    headers: &HeaderMap,
+    goal: &Goal,
+    language: assistant::Language,
+    warehouse: Option<Uuid>,
+    bearer: &HeaderValue,
+    quote_enabled: bool,
+) -> Result<Json<ResultBody>, StatusCode> {
+    let assistant_mode = matches!(goal.mode, Some(GoalMode::AssistantV1));
+    let question = goal.text.trim();
     // "Zurück zu Zarwenko:" and "Keine Buchung." say nothing the answer needs; "this order"
     // is the order of the last answer.
     let cleaned;
     let question = if assistant_mode {
         let session = goal.session()?;
-        *conversation = Some((grants.scope, session, question.to_owned()));
         let noted = workspace.notes.recall(grants.scope, session);
         cleaned = assistant::with_order(assistant::clean(question), &noted);
         // Answers follow the person's language, not the words of one question.
@@ -568,7 +647,7 @@ async fn answer_goal(
             &grants.catalog,
             &grants.denied,
             grants.scope,
-            &bearer,
+            bearer,
         )
         .await?;
         workspace.propose(grants.scope, &mut answer)?;
@@ -589,7 +668,7 @@ async fn answer_goal(
                     &workspace.owners,
                     canonical_id(id)?,
                     grants.scope,
-                    &bearer,
+                    bearer,
                 )
                 .await?
                 .ok_or(StatusCode::NOT_FOUND)?;
@@ -600,7 +679,7 @@ async fn answer_goal(
                     &workspace.owners,
                     canonical_id(id)?,
                     grants.scope,
-                    &bearer,
+                    bearer,
                 )
                 .await?
                 .ok_or(StatusCode::NOT_FOUND)?;
@@ -621,7 +700,7 @@ async fn answer_goal(
                     (None, None) => {
                         return Ok(clarify_assistant(
                             Clarification::Unsupported,
-                            &typed_tools(&workspace, &grants, &bearer).await,
+                            &typed_tools(workspace, grants, bearer).await,
                             question,
                             language,
                         ));
@@ -636,7 +715,7 @@ async fn answer_goal(
             &grants.catalog,
             &grants.denied,
             grants.scope,
-            &bearer,
+            bearer,
         )
         .await?;
         workspace.propose(grants.scope, &mut answer)?;
@@ -649,7 +728,7 @@ async fn answer_goal(
         if warehouse.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
-        let mut answer = assistant::users::prepare(change, &workspace, &grants, &bearer).await?;
+        let mut answer = assistant::users::prepare(change, workspace, grants, bearer).await?;
         workspace.propose(grants.scope, &mut answer)?;
         return Ok(answered(Source::Deterministic, answer, language));
     }
@@ -661,7 +740,7 @@ async fn answer_goal(
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut answer =
-            assistant::confirmation::review(review, &workspace.owners, &grants, &bearer).await?;
+            assistant::confirmation::review(review, &workspace.owners, grants, bearer).await?;
         workspace.propose(grants.scope, &mut answer)?;
         return Ok(answered(Source::Deterministic, answer, language));
     }
@@ -673,7 +752,7 @@ async fn answer_goal(
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         let mut answer =
-            assistant::from_mail::prepare(from, &workspace.owners, &grants, &bearer).await?;
+            assistant::from_mail::prepare(from, &workspace.owners, grants, bearer).await?;
         workspace.propose(grants.scope, &mut answer)?;
         return Ok(answered(Source::Deterministic, answer, language));
     }
@@ -689,11 +768,11 @@ async fn answer_goal(
         let session = goal.session()?;
         if lookup.attention_today() {
             let german = language == assistant::Language::German;
-            let (text, records) = tasks::today::told(&workspace, &headers, german).await?;
+            let (text, records) = tasks::today::told(workspace, headers, german).await?;
             let answer = assistant::for_today(text, &records);
             return Ok(answered(Source::Deterministic, answer, language));
         }
-        let typed = typed_tools(&workspace, &grants, &bearer).await;
+        let typed = typed_tools(workspace, grants, bearer).await;
         let previous = workspace.memory.recall(grants.scope, session);
         if lookup.follows_up() && previous.is_none() {
             return Ok(clarify_assistant(
@@ -710,7 +789,7 @@ async fn answer_goal(
             &typed,
             &workspace.owners,
             grants.scope,
-            &bearer,
+            bearer,
         )
         .await?
         {
@@ -737,7 +816,7 @@ async fn answer_goal(
             &workspace.owners,
             &grants.catalog,
             grants.scope,
-            &bearer,
+            bearer,
         )
         .await?;
         return Ok(answered(Source::Deterministic, answer, language));
@@ -757,7 +836,7 @@ async fn answer_goal(
             &grants.catalog,
             &grants.denied,
             grants.scope,
-            &bearer,
+            bearer,
         )
         .await?;
         workspace.propose(grants.scope, &mut answer)?;
@@ -765,8 +844,8 @@ async fn answer_goal(
     }
     let mut parsed = intent::parse(question);
     if assistant_mode {
-        // Exact identifiers and recognized functions stay deterministic; actions are refused
-        // without a model; only open questions are routed to the assistant.
+        // Exact identifiers and recognized functions are answered; for the rest the person
+        // sees what can be asked here.
         parsed = match parsed {
             Parse::Clarify(
                 Clarification::Unsupported
@@ -775,18 +854,11 @@ async fn answer_goal(
                 | Clarification::Warehouse,
             )
             | Parse::Paraphrase(Catalog::Article | Catalog::Stock) => {
-                if let Some(reason) = intent::requested_action(question).filter(|_| {
-                    // Free phrasing of a command goes to the model only for a person who
-                    // may have one prepared; it can still only propose, never write.
-                    !(goal.allow_model
-                        && assistant::may_prepare(&grants.catalog, &workspace.owners))
-                }) {
+                if let Some(reason) = intent::requested_action(question) {
                     Parse::Clarify(reason)
                 } else {
-                    return assistant_goal(
-                        &workspace, &grants, &goal, language, warehouse, &bearer, &progress,
-                    )
-                    .await;
+                    let typed = typed_tools(workspace, grants, bearer).await;
+                    return Ok(without_model(workspace, grants, &typed, question, language));
                 }
             }
             other => other,
@@ -812,10 +884,8 @@ async fn answer_goal(
             }
             let Some(model) = workspace.model().filter(|_| goal.allow_model) else {
                 if assistant_mode {
-                    let typed = typed_tools(&workspace, &grants, &bearer).await;
-                    return Ok(without_model(
-                        &workspace, &grants, &typed, question, language,
-                    ));
+                    let typed = typed_tools(workspace, grants, bearer).await;
+                    return Ok(without_model(workspace, grants, &typed, question, language));
                 }
                 return Ok(clarify(Clarification::ModelDisabled));
             };
@@ -834,7 +904,7 @@ async fn answer_goal(
         }
         let result = workspace
             .owners
-            .search_articles(text, ArticleRanking::ExactSkuFirst, grants.scope, &bearer)
+            .search_articles(text, ArticleRanking::ExactSkuFirst, grants.scope, bearer)
             .await?;
         if assistant_mode && result.2 {
             return Ok(nothing_found(
@@ -852,7 +922,7 @@ async fn answer_goal(
         }
         let result = workspace
             .owners
-            .search_partners(*role, text, grants.scope, &bearer)
+            .search_partners(*role, text, grants.scope, bearer)
             .await?;
         if assistant_mode && result.2 {
             let searched = match role {
@@ -864,10 +934,11 @@ async fn answer_goal(
         return Ok(Json(ranked_result(result)));
     }
     if let Intent::Quote(commercial) = intent {
-        let mut handoff = quote::Handoff::new(commercial, goal.quote_selection.unwrap_or_default());
+        let mut handoff =
+            quote::Handoff::new(commercial, goal.quote_selection.clone().unwrap_or_default());
         workspace
             .owners
-            .preview_quote(&mut handoff, grants.scope, &bearer)
+            .preview_quote(&mut handoff, grants.scope, bearer)
             .await?;
         return Ok(Json(ResultBody::SupplierQuoteReview {
             source,
@@ -877,7 +948,7 @@ async fn answer_goal(
     let Some(read) = workspace.owners.read(intent, warehouse) else {
         return Ok(clarify(Clarification::Warehouse));
     };
-    let observation = read.observe(grants.scope, &bearer).await?;
+    let observation = read.observe(grants.scope, bearer).await?;
     let evidence = read.evidence;
     Ok(Json(match observation {
         Observation::Answer(data) => ResultBody::Answer {
@@ -904,6 +975,15 @@ async fn typed_tools(
     typed
 }
 
+/// What became of a question for the model.
+enum Modelled {
+    Answered(Json<ResultBody>),
+    /// The model could not answer: it is away, too slow, or its budget is used up.
+    Failed(Clarification),
+    /// This company has none, or the operator switched it off.
+    Off,
+}
+
 async fn assistant_goal(
     workspace: &Workspace,
     grants: &Grants,
@@ -912,14 +992,8 @@ async fn assistant_goal(
     warehouse: Option<Uuid>,
     bearer: &HeaderValue,
     progress: &events::Progress,
-) -> Result<Json<ResultBody>, StatusCode> {
-    let question = goal.text.trim();
+) -> Result<Modelled, StatusCode> {
     let session = goal.session()?;
-    let typed = typed_tools(workspace, grants, bearer).await;
-    if !goal.allow_model {
-        return Ok(without_model(workspace, grants, &typed, question, language));
-    }
-    let previous = workspace.memory.recall(grants.scope, session);
     let managed;
     let selected = match workspace
         .model
@@ -930,18 +1004,21 @@ async fn assistant_goal(
             managed = match policy.read(grants.scope).await {
                 Ok(snapshot) => policy.assistant(&snapshot),
                 Err(model::policy::Failure::Forbidden) => None,
-                Err(_) => return Ok(clarify(Clarification::ModelUnavailable)),
+                Err(_) => return Ok(Modelled::Failed(Clarification::ModelUnavailable)),
             };
             managed.as_ref()
         }
         None => workspace.assistant(),
     };
     let Some(assistant) = selected else {
-        return Ok(without_model(workspace, grants, &typed, question, language));
+        return Ok(Modelled::Off);
     };
+    let typed = typed_tools(workspace, grants, bearer).await;
+    let previous = workspace.memory.recall(grants.scope, session);
+    let noted = workspace.notes.recall(grants.scope, session);
     let request = assistant::Request {
         progress,
-        question,
+        question: goal.text.trim(),
         language,
         scope: grants.scope,
         session,
@@ -952,7 +1029,7 @@ async fn assistant_goal(
         bearer,
         typed: &typed,
         previous: previous.as_ref(),
-        noted: &workspace.notes.recall(grants.scope, session),
+        noted: &noted,
     };
     match assistant.run(&workspace.owners, request).await {
         Ok(mut answer) => {
@@ -962,17 +1039,11 @@ async fn assistant_goal(
                     .memory
                     .remember(grants.scope, session, result.clone());
             }
-            Ok(answered(Source::Model, answer, language))
+            let body = answered(Source::Model, answer, language);
+            Ok(Modelled::Answered(body))
         }
-        Err(assistant::Stop::Invalid(message)) => Ok(Json(ResultBody::Clarification {
-            reason: Clarification::ModelInvalid,
-            message: Some(message),
-            capabilities: assistant::capabilities(&typed),
-            examples: assistant::lookup_examples(&typed, question, language),
-        })),
-        Err(assistant::Stop::Clarify(reason)) => {
-            Ok(clarify_assistant(reason, &typed, question, language))
-        }
+        Err(assistant::Stop::Clarify(Clarification::ModelDisabled)) => Ok(Modelled::Off),
+        Err(assistant::Stop::Clarify(reason)) => Ok(Modelled::Failed(reason)),
         Err(assistant::Stop::Status(status)) => Err(status),
     }
 }

@@ -36,6 +36,11 @@ pub enum ModelRequest<'a> {
         system: &'a str,
         user: &'a str,
     },
+    /// A conversation of several messages, the system instruction first. Returns generated text
+    /// as the model wrote it, never forced into JSON.
+    Converse {
+        messages: &'a [ChatMessage<'a>],
+    },
     Propose {
         prompt: &'a str,
         /// A single operation selected from approved metadata by the caller.
@@ -44,6 +49,19 @@ pub enum ModelRequest<'a> {
     Embed {
         text: &'a str,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRole {
+    System,
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Copy)]
+pub struct ChatMessage<'a> {
+    pub role: ChatRole,
+    pub content: &'a str,
 }
 
 #[derive(Clone, Copy)]
@@ -236,6 +254,16 @@ impl ModelRequest<'_> {
                 }
                 (user, None)
             }
+            Self::Converse { messages } if descriptor.generation => {
+                let Some(last) = messages.last() else {
+                    return Err(ModelError::InvalidRequest);
+                };
+                let bytes: usize = messages.iter().map(|message| message.content.len()).sum();
+                if bytes > budget.max_input_bytes || budget.max_output_bytes == 0 {
+                    return Err(ModelError::BudgetExceeded);
+                }
+                (last.content, None)
+            }
             Self::Propose { prompt, operation } if descriptor.structured_proposals => {
                 (prompt, Some(operation))
             }
@@ -286,7 +314,9 @@ impl ProviderResponse {
         }
         let output = match (request, self.output) {
             (
-                ModelRequest::Generate { .. } | ModelRequest::Chat { .. },
+                ModelRequest::Generate { .. }
+                | ModelRequest::Chat { .. }
+                | ModelRequest::Converse { .. },
                 ProviderOutput::Generation(text),
             ) => ModelOutput::Generation(text),
             (ModelRequest::Propose { operation, .. }, ProviderOutput::ProposalJson(json)) => {
