@@ -19,12 +19,14 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub(crate) mod calculation;
+pub(crate) mod direct;
 pub(crate) mod directory;
 pub(crate) mod invoice;
 pub(crate) mod invoice_export;
 pub(crate) mod issued;
 mod letterhead;
 mod quotation;
+pub(crate) mod recurring;
 pub(crate) use quotation::{NumberFilter, Pending, SavedQuotation, Validity};
 pub(crate) mod timeline;
 
@@ -69,6 +71,9 @@ pub(crate) struct SavedOrder {
     /// Service lines someone marked done, in the order it happened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services_done: Vec<ServiceDone>,
+    /// Only on an order made for a direct invoice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct: Option<direct::Origin>,
 }
 
 #[derive(Deserialize)]
@@ -270,24 +275,26 @@ impl SavedOrder {
             billed_services: Vec::new(),
             progress_invoices: Vec::new(),
             services_done: Vec::new(),
+            direct: None,
         }
     }
 
-    /// Confirms an order converted from a quotation before it is first saved, under the
-    /// conversion's command.
-    pub(crate) fn confirm_converted(
+    /// Confirms an order before it is first saved: one converted from a quotation or made for
+    /// a direct invoice, under the command that does it.
+    fn confirm_new(
         &mut self,
         scope: Scope,
-        conversion: &crate::quotation::ConvertQuotation,
+        (command_id, letterhead_revision): (Uuid, Option<u32>),
+        traceparent: Option<String>,
         number: String,
     ) -> Result<(), Error> {
         let input = ConfirmOrder {
-            command_id: conversion.command_id,
+            command_id,
             expected_revision: self.draft.revision(),
-            letterhead_revision: conversion.letterhead_revision,
+            letterhead_revision,
         };
         let (confirmation, confirmed) =
-            Confirmation::new(self, scope, &input, conversion.traceparent.clone(), number)?;
+            Confirmation::new(self, scope, &input, traceparent, number)?;
         self.draft = confirmed;
         self.confirmation = Some(confirmation);
         Ok(())
@@ -882,6 +889,7 @@ impl Store {
         directory::create_indexes(&orders).await?;
         invoice::indexes(&db).await?;
         invoice_export::indexes(&db).await?;
+        recurring::indexes(&db).await?;
         let sequences = db.collection_with_options(
             "order_sequences",
             CollectionOptions::builder()

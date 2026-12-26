@@ -706,6 +706,8 @@ pub(crate) fn render_invoice(
         None => (
             if invoice.progress.is_some() {
                 say("Progress invoice", "Abschlagsrechnung")
+            } else if invoice.direct {
+                say("Invoice", "Rechnung")
             } else if invoice.final_invoice {
                 say("Final invoice", "Schlussrechnung")
             } else {
@@ -720,8 +722,10 @@ pub(crate) fn render_invoice(
             ],
         ),
     };
+    // The customer never saw the order made for a direct invoice.
     let facts = facts
         .into_iter()
+        .filter(|(_, value)| !invoice.direct || *value != invoice.order_number)
         .chain(ordered_as(language, invoice.customer_reference.as_deref()))
         .collect();
     let heading = Heading {
@@ -788,6 +792,14 @@ pub(crate) fn render_invoice(
         );
         pages.y -= 13.0;
     }
+    if let Some(period) = &invoice.service_period {
+        pages.reserve(15.0);
+        let label = say("Service period", "Leistungszeitraum");
+        let (from, to) = (language.date(&period.from), language.date(&period.to));
+        let text = format!("{label}: {from} - {to}");
+        pages.left(REGULAR, 9.0, LEFT, pages.y, &text);
+        pages.y -= 13.0;
+    }
     pages.reserve(65.0);
     pages.y -= 10.0;
     let gross = invoice.prices_include_vat;
@@ -812,7 +824,11 @@ pub(crate) fn render_invoice(
         };
         let vat = say("VAT", "USt.");
         let mut detail = format!("{vat} {}", language.percent(&item.vat_percent));
-        if let Some(day) = &item.performed_at {
+        if let Some(day) = item
+            .performed_at
+            .as_ref()
+            .filter(|_| invoice.service_period.is_none())
+        {
             detail.push_str(&format!(
                 "   {} {}",
                 say("Performed on", "Erbracht am"),

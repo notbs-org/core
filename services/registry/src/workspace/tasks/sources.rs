@@ -105,6 +105,13 @@ pub(super) const SALES_INVOICE_OVERDUE: Kind = Kind {
     act: "sales.payment.record",
     text: "Invoice {invoice} to {customer} is overdue",
 };
+/// A period of a subscription, licence or maintenance contract started.
+pub(super) const RECURRING_INVOICE_DUE: Kind = Kind {
+    id: "recurring-invoice-due",
+    area: "sales",
+    act: "sales.invoice.issue",
+    text: "Issue the invoice {title} for {customer}",
+};
 pub(super) const QUOTATION_FOLLOW_UP: Kind = Kind {
     id: "quotation-follow-up",
     area: "sales",
@@ -183,6 +190,7 @@ pub(super) const KINDS: &[&Kind] = &[
     &SUPPLIER_INVOICE_CHECK,
     &SUPPLIER_INVOICE_OVERDUE,
     &SALES_INVOICE_OVERDUE,
+    &RECURRING_INVOICE_DUE,
     &ARTICLE_DUPLICATE,
     &PARTNER_DUPLICATE,
     &ASSISTANT_REQUEST,
@@ -254,6 +262,12 @@ pub(super) const SOURCES: &[Source] = &[
         owner: Owner::Sales,
         read: "sales.invoice.read",
         kinds: &[&SALES_INVOICE_OVERDUE],
+    },
+    Source {
+        name: "recurring-invoices",
+        owner: Owner::Sales,
+        read: "sales.invoice.read",
+        kinds: &[&RECURRING_INVOICE_DUE],
     },
     Source {
         name: "article-duplicates",
@@ -1018,6 +1032,33 @@ pub(super) fn sales_invoices(items: &[Value], now: &Now) -> Vec<Open> {
         .collect()
 }
 
+/// Recurring invoices whose next period has started.
+pub(super) fn recurring_invoices(items: &[Value], now: &Now) -> Vec<Open> {
+    items
+        .iter()
+        .filter_map(|own| {
+            let due = date(text(own, "/next_period/from"));
+            Some(
+                Draft {
+                    kind: &RECURRING_INVOICE_DUE,
+                    record: RecordRef::new("recurring-invoice", id(own, "/id")?, None),
+                    area: None,
+                    params: vec![
+                        ("title", text(own, "/title").unwrap_or_default()),
+                        ("customer", text(own, "/customer/name").unwrap_or_default()),
+                    ],
+                    detail: None,
+                    refs: Vec::new(),
+                    due: due.clone(),
+                    severity: Severity::Info,
+                    since: due,
+                }
+                .open(now),
+            )
+        })
+        .collect()
+}
+
 /// Likely duplicates Master Data found; a person compares them and decides.
 pub(super) fn duplicates(page: &Value, kind: &'static Kind, now: &Now) -> Option<Found> {
     let record = if kind.id == ARTICLE_DUPLICATE.id {
@@ -1382,6 +1423,27 @@ pub(super) async fn read_source(
             .await?;
             Ok(Found {
                 open: sales_invoices(&items, now),
+                complete,
+                partial: false,
+                events: Vec::new(),
+            })
+        }
+        "recurring-invoices" => {
+            let (items, complete) = pages(
+                o,
+                List {
+                    owner: source.owner,
+                    path: "/v1/sales/recurring-invoices?due=true",
+                    next: "next_after",
+                    limit: 50,
+                    max_pages: 4,
+                },
+                s,
+                b,
+            )
+            .await?;
+            Ok(Found {
+                open: recurring_invoices(&items, now),
                 complete,
                 partial: false,
                 events: Vec::new(),

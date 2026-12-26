@@ -5,6 +5,7 @@ mod calculation;
 mod catalog;
 mod costs;
 mod delivery;
+mod direct;
 mod directory;
 mod domain;
 mod export;
@@ -13,6 +14,7 @@ mod invoice_export;
 mod letterhead;
 mod order;
 mod quotation;
+mod recurring;
 mod refusal;
 mod shipment;
 mod stage;
@@ -385,6 +387,8 @@ async fn serve() -> io::Result<()> {
         .merge(costs::router())
         .merge(abroad::router())
         .merge(invoice::router())
+        .merge(direct::router())
+        .merge(recurring::router())
         .merge(bank_statement::router())
         .merge(invoice_export::router())
         .merge(assistant_tools::router())

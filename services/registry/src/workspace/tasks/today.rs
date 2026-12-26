@@ -76,6 +76,7 @@ impl View {
                         | "quotation-customer"
                         | "sales-order-confirm"
                         | "sales-invoice-overdue"
+                        | "recurring-invoice-due"
                         | "partner-duplicate"
                         | "service-case"
                 ) || (kind == "mail-new" && item.area == "sales")
@@ -122,6 +123,7 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         "service-case" => 580,
         "goods-receipt-expected" => 550,
         "quotation-convert" => 520,
+        "recurring-invoice-due" => 510,
         "sales-order-confirm" => 500,
         "supplier-confirmation-mail" => 480,
         "purchase-order-unconfirmed" => 450,
@@ -351,6 +353,7 @@ fn line(item: &WorkItem, german: bool) -> String {
         "supplier-invoice-check" => "Rechnung {invoice} von {supplier} prüfen",
         "supplier-invoice-overdue" => "Rechnung {invoice} von {supplier} ist zur Zahlung fällig",
         "sales-invoice-overdue" => "Rechnung {invoice} an {customer} ist überfällig",
+        "recurring-invoice-due" => "Rechnung {title} an {customer} stellen",
         "quotation-follow-up" => "Bei {customer} zu Angebot {quotation} nachfassen",
         "sales-order-ship" => "Auftrag {order} an {customer} liefern",
         "supplier-confirmation-mail" => "Bestätigung von {from} übernehmen: {subject}",
@@ -489,6 +492,8 @@ mod tests {
         assert!(!view.shows(&item("quotation-issue", Severity::Info, None)));
         assert!(!view.shows(&item("supplier-invoice-check", Severity::Info, None)));
         assert!(view.shows(&item("supplier-invoice-check", Severity::Warning, None)));
+        assert!(View::Sales.shows(&item("recurring-invoice-due", Severity::Info, None)));
+        assert!(!view.shows(&item("recurring-invoice-due", Severity::Info, None)));
         assert!(View::Purchasing.shows(&item("reorder", Severity::Info, None)));
         assert!(!View::Warehouse.shows(&item("reorder", Severity::Info, None)));
         assert!(View::Warehouse.shows(&item("goods-receipt-expected", Severity::Info, None)));

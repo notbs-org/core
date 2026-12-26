@@ -1342,7 +1342,8 @@ impl Store {
         let mut order = SavedOrder::converted(scope, order);
         // The accepted quotation is the customer's order: confirm it in the same write.
         let number = self.next_order_number(session, scope).await?;
-        order.confirm_converted(scope, input, number)?;
+        let by = (input.command_id, input.letterhead_revision);
+        order.confirm_new(scope, by, input.traceparent.clone(), number)?;
         // Write the quote first so simultaneous conversions contend on the
         // same document. If order insertion fails, Mongo rolls both writes back.
         let result = self.quotations.update_one(revision_filter(scope, id, saved.revision),

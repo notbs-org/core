@@ -631,6 +631,17 @@ def check_sales_values(sales):
     for wrong in ({"line_id": line["line_id"]}, {**line, "quantity": {"value": "1", "unit": "EA"}}):
         assert not credit.is_valid({**invoice["credit"], "lines": [wrong]})
     api_validator(sales, "InvoiceCredit", path=path).validate(invoice["credited"])
+    recurring = load(ROOT / "examples/sales/recurring-invoice-v1.json")
+    for schema, name in (
+        ("IssueDirectInvoice", "direct"), ("CreateRecurringInvoice", "create"),
+        ("RecurringInvoice", "recurring"), ("IssueRecurringInvoice", "issue"),
+    ):
+        api_validator(sales, schema, path=path).validate(recurring[name])
+    direct = api_validator(sales, "IssueDirectInvoice", path=path)
+    assert not direct.is_valid({**recurring["direct"], "service_period": {"from": "2027-01-04"}})
+    assert not direct.is_valid({**recurring["direct"], "offer": {**recurring["direct"]["offer"], "lines": []}})
+    api_validator(sales, "Invoice", path=path).validate(
+        {**invoice["invoice"], "direct": True, "service_period": recurring["direct"]["service_period"]})
     gross = load(ROOT / "examples/sales/invoice-gross-v1.json")["invoice"]
     api_validator(sales, "Invoice", path=path).validate(gross)
     kept = ("prices_include_vat", "payment_days", "due_date", "final_invoice", "lines", "taxes", "net", "vat", "total")

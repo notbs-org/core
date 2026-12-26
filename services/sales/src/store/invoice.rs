@@ -32,7 +32,7 @@ use uuid::Uuid;
 const STATEMENT_INVOICES: usize = 2000;
 
 /// The numbers invoices take, one sequence per company.
-const INVOICE_NUMBERS: &str = "invoice_sequences";
+pub(super) const INVOICE_NUMBERS: &str = "invoice_sequences";
 
 /// The numbers cancellations and credit notes take together.
 const CREDIT_NUMBERS: &str = "invoice_cancellation_sequences";
@@ -439,7 +439,7 @@ fn issued_or_corrected(from: &str, until: &str) -> Vec<Document> {
 type Now<'a> = (&'a HashMap<String, Decimal>, Option<&'a Customer>);
 
 /// The company profile revision a document prints and the moment on the company's clocks.
-type Issuing = (Option<u32>, OffsetDateTime);
+pub(super) type Issuing = (Option<u32>, OffsetDateTime);
 
 /// The invoice these delivery notes and services make, without a number; nothing is written.
 fn bill(
@@ -478,7 +478,11 @@ fn bill(
     let issued_at = after_timestamp(now)?;
     Ok(billing
         .issue(billable, now.date(), scope.actor, issued_at, profile)
-        .map_or(ResultOfIssue::Invalid, |invoice| {
+        .map_or(ResultOfIssue::Invalid, |mut invoice| {
+            if let Some(direct) = &order.direct {
+                invoice.direct = true;
+                invoice.service_period.clone_from(&direct.service_period);
+            }
             ResultOfIssue::Created(Box::new(invoice))
         }))
 }
@@ -1192,7 +1196,11 @@ impl Store {
     }
 
     /// The numbers one kind of document of this company takes, ready for a transaction.
-    async fn sequence(&self, scope: Scope, name: &str) -> Result<Collection<Sequence>, Error> {
+    pub(super) async fn sequence(
+        &self,
+        scope: Scope,
+        name: &str,
+    ) -> Result<Collection<Sequence>, Error> {
         let numbers = self.db.collection::<Sequence>(name);
         numbers
             .update_one(
@@ -1244,7 +1252,7 @@ impl Store {
         }
     }
 
-    async fn issue_once(
+    pub(super) async fn issue_once(
         &self,
         session: &mut ClientSession,
         (scope, name): (Scope, Option<&str>),

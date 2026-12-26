@@ -530,6 +530,21 @@ fn quotations_invoices_and_proposals() {
         overdue[0].item.id,
         format!("sales-invoice-overdue:{}", Uuid::from_u128(3))
     );
+    let due = sources::recurring_invoices(
+        &[
+            json!({"id": Uuid::from_u128(5).to_string(), "title": "Synthetic licence", "customer": {"name": "Synthetic Customer"}, "next_period": {"from": "2026-03-01", "to": "2026-03-31"}}),
+        ],
+        &now(),
+    );
+    assert_eq!(
+        due[0].item.id,
+        format!("recurring-invoice-due:{}", Uuid::from_u128(5))
+    );
+    assert_eq!(due[0].item.due.as_deref(), Some("2026-03-01"));
+    assert_eq!(
+        due[0].item.title.text,
+        "Issue the invoice Synthetic licence for Synthetic Customer"
+    );
     let proposal = sources::proposal(Uuid::from_u128(4), "Create quotation", &now());
     let sections = arrange(
         Uuid::from_u128(1),

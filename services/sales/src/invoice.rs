@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub(crate) const ISSUE: &str = "sales.invoice.issue";
 pub(crate) const VIEW: &str = "sales.invoice.read";
 
 pub(crate) fn router() -> Router<Sales> {
@@ -190,7 +191,7 @@ async fn cancel(
     let NamedScope {
         scope: caller,
         actor_name,
-    } = named_scope(&app.auth, &headers, "sales.invoice.issue")?;
+    } = named_scope(&app.auth, &headers, ISSUE)?;
     scope(&app.auth, &headers, VIEW)?;
     let Json(input) = body.map_err(command_rejection)?;
     if !input.valid() {
@@ -260,7 +261,7 @@ async fn preview_credit(
     Path(id): Path<Uuid>,
     body: Result<Json<CreditInvoice>, JsonRejection>,
 ) -> Result<Json<Amounts>, StatusCode> {
-    let caller = scope(&app.auth, &headers, "sales.invoice.issue")?;
+    let caller = scope(&app.auth, &headers, ISSUE)?;
     scope(&app.auth, &headers, VIEW)?;
     let Json(input) = body.map_err(command_rejection)?;
     if !input.valid() {
@@ -292,7 +293,7 @@ async fn credit(
     let NamedScope {
         scope: caller,
         actor_name,
-    } = named_scope(&app.auth, &headers, "sales.invoice.issue")?;
+    } = named_scope(&app.auth, &headers, ISSUE)?;
     scope(&app.auth, &headers, VIEW)?;
     let Json(input) = body.map_err(command_rejection)?;
     if !input.valid() {
@@ -356,13 +357,17 @@ async fn credit_xml(
 }
 
 /// Who issues a document, and when on the company's clocks.
-struct Issuing {
-    revision: Option<u32>,
-    seller: Option<Letterhead>,
-    now: OffsetDateTime,
+pub(crate) struct Issuing {
+    pub revision: Option<u32>,
+    pub seller: Option<Letterhead>,
+    pub now: OffsetDateTime,
 }
 
-async fn issuing(app: &Sales, headers: &HeaderMap, caller: Scope) -> Result<Issuing, StatusCode> {
+pub(crate) async fn issuing(
+    app: &Sales,
+    headers: &HeaderMap,
+    caller: Scope,
+) -> Result<Issuing, StatusCode> {
     let revision = letterhead::current(headers, caller, &app.orders).await?;
     let seller = app
         .orders
@@ -556,7 +561,7 @@ async fn start_numbers(
     headers: HeaderMap,
     body: Result<Json<StartNumbers>, JsonRejection>,
 ) -> Result<Json<Numbers>, StatusCode> {
-    let caller = scope(&app.auth, &headers, "sales.invoice.issue")?;
+    let caller = scope(&app.auth, &headers, ISSUE)?;
     scope(&app.auth, &headers, VIEW)?;
     let Json(input) = body.map_err(command_rejection)?;
     if !(1..=99_999_999).contains(&input.next) {
@@ -612,7 +617,7 @@ async fn issue(
     let NamedScope {
         scope: caller,
         actor_name,
-    } = named_scope(&app.auth, &headers, "sales.invoice.issue")?;
+    } = named_scope(&app.auth, &headers, ISSUE)?;
     scope(&app.auth, &headers, READ)?;
     let Json(input) = input.map_err(command_rejection)?;
     if order.is_nil() || !input.valid() {
@@ -677,7 +682,7 @@ async fn preview(
     Path(order): Path<Uuid>,
     input: Result<Json<Issue>, JsonRejection>,
 ) -> Result<Json<Preview>, StatusCode> {
-    let caller = scope(&app.auth, &headers, "sales.invoice.issue")?;
+    let caller = scope(&app.auth, &headers, ISSUE)?;
     scope(&app.auth, &headers, READ)?;
     let Json(input) = input.map_err(command_rejection)?;
     if order.is_nil() || !input.valid() {

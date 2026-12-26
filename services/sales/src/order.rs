@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 const CHANGE: &str = "sales.order.change";
 const CANCEL: &str = "sales.order.cancel";
-const SERVICE_DONE: &str = "sales.order.service-done";
+pub(crate) const SERVICE_DONE: &str = "sales.order.service-done";
 
 pub(crate) fn router() -> Router<Sales> {
     Router::new()

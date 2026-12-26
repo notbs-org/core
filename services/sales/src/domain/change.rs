@@ -80,6 +80,10 @@ pub(crate) struct LinePrice {
 /// A customer's order number fits in one line of a letter.
 const MAX_REFERENCE: usize = 60;
 
+pub(crate) fn valid_reference(reference: &str) -> bool {
+    super::valid_title(reference) && reference.chars().count() <= MAX_REFERENCE
+}
+
 impl AmendOrder {
     pub(crate) fn well_formed(&self) -> bool {
         !self.command_id.is_nil()
@@ -374,9 +378,7 @@ impl Draft {
         }
         let mut order = self.clone();
         if let Some(reference) = &amend.customer_reference {
-            if !reference.is_empty()
-                && !(super::valid_title(reference) && reference.chars().count() <= MAX_REFERENCE)
-            {
+            if !reference.is_empty() && !valid_reference(reference) {
                 return Err(Rejected::Invalid);
             }
             order.customer_reference = Some(reference.clone()).filter(|text| !text.is_empty());
