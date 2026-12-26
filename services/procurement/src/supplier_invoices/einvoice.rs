@@ -129,6 +129,8 @@ pub(crate) struct Invoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buyer_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buyer_vat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_terms: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cash_discount: Option<CashDiscount>,
@@ -452,6 +454,12 @@ fn cii_vat_id(party: Node<'_, '_>) -> Option<String> {
         .and_then(|id| text(Some(id)))
 }
 
+fn ubl_vat_id(party: Node<'_, '_>) -> Option<String> {
+    children(party, "PartyTaxScheme")
+        .find(|scheme| text(at(*scheme, &["TaxScheme", "ID"])).as_deref() == Some("VAT"))
+        .and_then(|scheme| text(child(scheme, "CompanyID")))
+}
+
 fn cash_discount(terms: Option<&str>, issue_date: &str) -> Option<CashDiscount> {
     let terms = terms?;
     let start = terms.find("#SKONTO#")?;
@@ -513,7 +521,9 @@ fn cii(root: Node<'_, '_>, missing: &mut Vec<&'static str>) -> Result<Option<Inv
         vat_id: seller_node.and_then(cii_vat_id),
         id: text(seller_node.and_then(|s| child(s, "ID"))),
     };
-    let buyer_name = text(agreement.and_then(|a| at(a, &["BuyerTradeParty", "Name"])));
+    let buyer = agreement.and_then(|a| child(a, "BuyerTradeParty"));
+    let buyer_name = text(buyer.and_then(|b| child(b, "Name")));
+    let buyer_vat_id = buyer.and_then(cii_vat_id);
     let order_reference =
         text(agreement.and_then(|a| at(a, &["BuyerOrderReferencedDocument", "IssuerAssignedID"])));
     let delivery_date = cii_date(
@@ -639,6 +649,7 @@ fn cii(root: Node<'_, '_>, missing: &mut Vec<&'static str>) -> Result<Option<Inv
         order_reference,
         seller,
         buyer_name,
+        buyer_vat_id,
         payment_terms,
         cash_discount,
         lines,
@@ -684,16 +695,13 @@ fn ubl(
     }
     let seller = Party {
         name: seller_name.unwrap_or_default(),
-        vat_id: seller_node.and_then(|p| {
-            children(p, "PartyTaxScheme")
-                .find(|scheme| text(at(*scheme, &["TaxScheme", "ID"])).as_deref() == Some("VAT"))
-                .and_then(|scheme| text(child(scheme, "CompanyID")))
-        }),
+        vat_id: seller_node.and_then(ubl_vat_id),
         id: text(seller_node.and_then(|p| at(p, &["PartyIdentification", "ID"]))),
     };
     let buyer = at(root, &["AccountingCustomerParty", "Party"]);
     let buyer_name = text(buyer.and_then(|p| at(p, &["PartyName", "Name"])))
         .or_else(|| text(buyer.and_then(|p| at(p, &["PartyLegalEntity", "RegistrationName"]))));
+    let buyer_vat_id = buyer.and_then(ubl_vat_id);
     let order_reference = text(at(root, &["OrderReference", "ID"]));
     let delivery_date = ubl_date(
         at(root, &["Delivery", "ActualDeliveryDate"]),
@@ -787,6 +795,7 @@ fn ubl(
         order_reference,
         seller,
         buyer_name,
+        buyer_vat_id,
         payment_terms,
         cash_discount,
         lines,

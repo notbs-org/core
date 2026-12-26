@@ -37,6 +37,17 @@ fn reason(title: &Value) -> Option<(String, String)> {
             p("purchase_order"),
             de(p("supply_date"))
         ),
+        "sales-order.reason.assembly-after-due"
+            if text(&title["params"]["own_build"]).is_some() =>
+        {
+            format!(
+                "Montageauftrag {} wird voraussichtlich erst am {} fertig, nach dem Liefertermin {}: {} ist Eigenfertigung, Termin offen",
+                p("assembly_order"),
+                de(p("ready_date")),
+                de(p("due_date")),
+                p("part")
+            )
+        }
         "sales-order.reason.assembly-after-due" => format!(
             "Montageauftrag {} ist erst am {} fertig, nach dem Liefertermin {}",
             p("assembly_order"),
@@ -95,6 +106,12 @@ fn next(step: &Value) -> Option<(String, String)> {
             de(p("due_date")),
             de(p("supply_date"))
         ),
+        "sales-order.next.propose-new-date" => {
+            format!(
+                "dem Kunden den {} als neuen Liefertermin vorschlagen",
+                de(p("ready_date"))
+            )
+        }
         "sales-order.next.propose-date" => format!(
             "dem Kunden den {} als neuen Liefertermin vorschlagen oder {} bitten, {} früher zu liefern",
             de(p("ready_date")),

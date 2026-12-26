@@ -27,8 +27,8 @@ use axum::{
     routing::get,
 };
 use nabs_booking_batch::{
-    Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings, document_path,
-    rate_key,
+    AccountCase, Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings,
+    account_cases, document_path, rate_key,
 };
 use nabs_identity::{NamedScope, Scope};
 use nabs_owner_http::problem::Problem;
@@ -49,6 +49,7 @@ pub(crate) fn router() -> Router<Sales> {
     Router::new()
         .route("/v1/sales/invoices/open-items", get(open_items))
         .route("/v1/sales/invoice-exports", get(exports).post(start))
+        .route("/v1/sales/invoice-exports/preview", get(preview))
         .route("/v1/sales/invoice-exports/{id}", get(export))
         .route("/v1/sales/invoice-exports/{id}/booking-batch", get(batch))
         .route("/v1/sales/invoice-exports/{id}/archive", get(archive))
@@ -236,6 +237,66 @@ fn period(from: &str, to: &str, today: Date) -> Option<(Date, Date)> {
     (from <= to && from.year() == to.year() && to <= today).then_some((from, to))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewQuery {
+    from: String,
+    to: String,
+}
+
+/// What an export of a period would hold, so that a missing account shows before it.
+#[derive(Serialize)]
+struct Preview {
+    document_count: usize,
+    account_cases: Vec<AccountCase>,
+}
+
+fn bad_period() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "The period must be valid dates within one calendar year and must not end in the future",
+    )
+}
+
+fn too_many() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!("The period holds more than {MAX_EXPORTED} invoices; export a shorter one"),
+    )
+}
+
+async fn preview(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    query: Result<Query<PreviewQuery>, QueryRejection>,
+) -> Result<Response, StatusCode> {
+    let NamedScope { scope: caller, .. } = exporter(&app, &headers)?;
+    let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let now = app.orders.company_now(caller).await.map_err(storage)?;
+    let Some((from, to)) = period(&query.from, &query.to, now.date()) else {
+        return Ok(bad_period());
+    };
+    let invoices = app
+        .orders
+        .issued_between(caller, (from, to), MAX_EXPORTED)
+        .await
+        .map_err(storage)?;
+    if invoices.len() > MAX_EXPORTED {
+        return Ok(too_many());
+    }
+    let exported = exported(&invoices, &from.to_string(), &format!("{to}~"));
+    let invoices = invoices
+        .into_iter()
+        .map(|saved| (saved.invoice.id, saved))
+        .collect();
+    let documents = documents(&listed(&exported, &invoices)?)?;
+    Ok(Json(Preview {
+        document_count: documents.len(),
+        account_cases: account_cases(&documents),
+    })
+    .into_response())
+}
+
 /// Logs an export of the customer invoices issued in a period. The files are read from the
 /// run afterwards. An earlier export of an overlapping period is a conflict unless `overlap`
 /// says whether to skip or repeat what it holds.
@@ -254,10 +315,7 @@ async fn start(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let Some((from, to)) = period(&input.from, &input.to, now.date()) else {
-        return Ok(problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "The period must be valid dates within one calendar year and must not end in the future",
-        ));
+        return Ok(bad_period());
     };
     if let Some(old) = app
         .orders
@@ -304,10 +362,7 @@ async fn start(
         .await
         .map_err(storage)?;
     if invoices.len() > MAX_EXPORTED {
-        return Ok(problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("The period holds more than {MAX_EXPORTED} invoices; export a shorter one"),
-        ));
+        return Ok(too_many());
     }
     let mut documents = exported(&invoices, &from_text, &format!("{to_text}~"));
     if input.overlap == Some(Overlap::SkipExported) {
@@ -467,13 +522,13 @@ async fn invoices(
         .collect())
 }
 
-/// The run's documents in its order, each with its invoice and, when it cancels it, the
+/// The documents in their order, each with its invoice and, when it cancels it, the
 /// cancellation.
 fn listed<'a>(
-    run: &ExportRun,
+    documents: &[Exported],
     invoices: &'a HashMap<Uuid, SavedInvoice>,
 ) -> Result<Vec<(&'a Invoice, Option<&'a Cancellation>)>, StatusCode> {
-    run.documents
+    documents
         .iter()
         .map(|document| {
             let saved = invoices.get(&document.invoice_id)?;
@@ -563,7 +618,7 @@ async fn batch(
 ) -> Result<Response, StatusCode> {
     let (caller, run) = run(&app, &headers, id).await?;
     let invoices = invoices(&app, caller, &run).await?;
-    let (name, csv) = render(&run, &listed(&run, &invoices)?)?;
+    let (name, csv) = render(&run, &listed(&run.documents, &invoices)?)?;
     download("text/csv; charset=windows-1252", &name, csv)
 }
 
@@ -579,7 +634,7 @@ async fn archive(
 ) -> Result<Response, StatusCode> {
     let (caller, run) = run(&app, &headers, id).await?;
     let invoices = invoices(&app, caller, &run).await?;
-    let listed = listed(&run, &invoices)?;
+    let listed = listed(&run.documents, &invoices)?;
     let (name, csv) = render(&run, &listed)?;
     let mut files = vec![(name, csv)];
     let mut without = String::new();

@@ -264,6 +264,7 @@ async fn checked(
     scope: Scope,
     invoice: &Invoice,
     except: Option<Uuid>,
+    bearer: Option<&HeaderValue>,
 ) -> Result<supplier_invoices::Check, StatusCode> {
     let order = named_order(api, scope, invoice).await?;
     let elsewhere = match &order {
@@ -274,11 +275,9 @@ async fn checked(
         }
         None => Default::default(),
     };
-    Ok(supplier_invoices::check(
-        invoice,
-        order.as_ref(),
-        &elsewhere,
-    ))
+    let mut check = supplier_invoices::check(invoice, order.as_ref(), &elsewhere);
+    check.addressed_to(invoice, &api.letterheads.addressees(bearer, scope).await?);
+    Ok(check)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -290,6 +289,8 @@ struct Incoming {
     source: Source,
     file_name: Option<String>,
     bytes: Vec<u8>,
+    /// Who hands it in; none for the mail intake.
+    bearer: Option<HeaderValue>,
 }
 
 async fn receive(
@@ -303,6 +304,7 @@ async fn receive(
         source,
         file_name,
         bytes,
+        bearer,
     } = incoming;
     let (bytes, parsed) = tokio::task::spawn_blocking(move || {
         let parsed = einvoice::xml_of(&bytes).and_then(|xml| einvoice::parse(&xml));
@@ -315,7 +317,7 @@ async fn receive(
         Err(refusal) => return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, refusal.detail())),
     };
     before(deadline)?;
-    let check = checked(&api, &store, scope, &invoice, None).await?;
+    let check = checked(&api, &store, scope, &invoice, None, bearer.as_ref()).await?;
     let pdf = bytes.starts_with(b"%PDF-");
     let record = Record {
         id: Uuid::new_v4(),
@@ -408,6 +410,7 @@ async fn upload(
             "The file is empty",
         ));
     }
+    let bearer: HeaderValue = bearer(&headers)?;
     let deadline = Instant::now() + SAVE_TIMEOUT;
     let store = invoices.store.clone();
     bounded(&api.operations.clone(), deadline, async move {
@@ -415,6 +418,7 @@ async fn upload(
             source: Source::Upload,
             file_name,
             bytes: body.to_vec(),
+            bearer: Some(bearer),
         };
         receive(api, store, (scope, step), incoming, deadline).await
     })
@@ -468,6 +472,7 @@ async fn from_mail(
             source,
             file_name: None,
             bytes,
+            bearer: Some(bearer),
         };
         receive(api, store, (scope, step), incoming, deadline).await
     })
@@ -599,6 +604,7 @@ async fn from_mail_intake(
             },
             file_name,
             bytes,
+            bearer: None,
         };
         receive(api, store, (scope, step), incoming, deadline).await
     })
@@ -884,6 +890,7 @@ async fn approve(
     let invoice = id(&invoice)?;
     let Json(command) = body.map_err(|_| StatusCode::BAD_REQUEST)?;
     let note = reason(command.reason, false)?;
+    let bearer: HeaderValue = bearer(&headers)?;
     let deadline = Instant::now() + SAVE_TIMEOUT;
     bounded(&api.operations.clone(), deadline, async move {
         let store = invoices.store.clone();
@@ -899,7 +906,15 @@ async fn approve(
             ));
         }
         // Check again: the receipt or other invoices may have changed since.
-        let check = checked(&api, &store, scope, &record.invoice, Some(invoice)).await?;
+        let check = checked(
+            &api,
+            &store,
+            scope,
+            &record.invoice,
+            Some(invoice),
+            Some(&bearer),
+        )
+        .await?;
         let deviations: Vec<String> = check
             .deviations
             .iter()

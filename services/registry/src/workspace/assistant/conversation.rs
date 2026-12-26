@@ -280,6 +280,8 @@ pub(in crate::workspace) struct Noted {
     assembly: Option<String>,
     /// The last answer named these and nothing settled which one is meant.
     open_orders: Vec<String>,
+    /// The purchase orders named last, for "die Bestellung".
+    purchases: Vec<String>,
     /// Oldest first.
     turns: Vec<Turn>,
 }
@@ -323,6 +325,15 @@ impl Noted {
             if let [only] = &assemblies(text)[..] {
                 self.assembly = Some(only.clone());
             }
+        }
+        let mut purchases = purchase_orders(question);
+        if purchases.is_empty() {
+            purchases = purchase_orders(answer);
+        }
+        // Another customer order brings its own purchase orders, or none.
+        if !purchases.is_empty() || !orders(question).is_empty() {
+            purchases.truncate(MAX_OPEN_ORDERS);
+            self.purchases = purchases;
         }
         let mut answered = orders(answer);
         answered.sort_unstable();
@@ -418,6 +429,11 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     if let Some(assembly) = noted.assembly.as_ref().filter(|_| needs_assembly(&lower)) {
         return format!("{question} ({assembly})");
     }
+    if let ([number], Some(end)) = (&noted.purchases[..], the_purchase_order(&lower))
+        && let Some((asked, rest)) = question.split_at_checked(end)
+    {
+        return format!("{asked} {number}{rest}");
+    }
     let Some(order) = noted.order.as_ref().filter(|_| needs_order(&lower)) else {
         return question;
     };
@@ -428,6 +444,49 @@ pub(in crate::workspace) fn with_order(question: String, noted: &Noted) -> Strin
     } else {
         format!("{end} zu Auftrag {order}{mark}")
     }
+}
+
+fn purchase_orders(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(number) = super::process::purchase_order_number(word)
+            && !found.contains(&number)
+        {
+            found.push(number);
+        }
+    }
+    found
+}
+
+/// Where "die Bestellung" ends in a question that does not say which one.
+fn the_purchase_order(lower: &str) -> Option<usize> {
+    const NAMED: &[&str] = &[
+        "die bestellung",
+        "der bestellung",
+        "diese bestellung",
+        "dieser bestellung",
+        "the purchase order",
+        "this purchase order",
+        "that purchase order",
+    ];
+    // "die Bestellung bei Quirtarn" says it itself.
+    const SAID: &[&str] = &[
+        "bei", "beim", "von", "vom", "für", "zu", "zum", "mit", "des", "nr", "nummer", "for",
+        "from", "to", "with", "number", "of",
+    ];
+    if needs_order(lower)
+        || ["so-", "po-", "ao-"]
+            .iter()
+            .any(|start| lower.contains(start))
+    {
+        return None;
+    }
+    NAMED.iter().find_map(|name| {
+        let end = lower.find(name)? + name.len();
+        let rest = &lower[end..];
+        let next = words(rest).first().copied().unwrap_or_default();
+        (!rest.starts_with(char::is_alphanumeric) && !SAID.contains(&next)).then_some(end)
+    })
 }
 
 /// Whether the question is about one order without naming it.
@@ -479,13 +538,28 @@ pub(in crate::workspace) fn which(
     noted: &Noted,
     language: Language,
 ) -> Option<Answer> {
-    if noted.open_orders.is_empty() || !needs_order(&question.to_lowercase()) {
-        return None;
-    }
-    let list = |or: &str| {
-        let (last, first) = noted.open_orders.split_last()?;
+    let lower = question.to_lowercase();
+    let choice = |numbers: &[String], or: &str| {
+        let (last, first) = numbers.split_last()?;
         Some(format!("{} {or} {last}", first.join(", ")))
     };
+    if noted.purchases.len() > 1 && the_purchase_order(&lower).is_some() {
+        return Some(said(
+            language,
+            format!(
+                "Which purchase order do you mean: {}?",
+                choice(&noted.purchases, "or")?
+            ),
+            format!(
+                "Welche Bestellung meinst du: {}?",
+                choice(&noted.purchases, "oder")?
+            ),
+        ));
+    }
+    if noted.open_orders.is_empty() || !needs_order(&lower) {
+        return None;
+    }
+    let list = |or: &str| choice(&noted.open_orders, or);
     Some(said(
         language,
         format!("Which order do you mean: {}?", list("or")?),
@@ -1656,6 +1730,47 @@ mod tests {
         // Two assembly orders in the answer: the one asked about stays.
         noted.follow("Und sonst?", "AO-00000002 und AO-00000003 sind offen.");
         assert_eq!(noted.assembly.as_deref(), Some("AO-00000001"));
+    }
+
+    #[test]
+    fn the_purchase_order_is_the_one_named_last() {
+        let asked = "Wann soll die Bestellung kommen und wer ist der Lieferant?";
+        let mut noted = Noted::default();
+        noted.follow(
+            "Was fehlt für SO-00000015?",
+            "PO-00000009 kommt am 03.01.2027.",
+        );
+        noted.follow(
+            "Was fehlt für SO-00000003?",
+            "SO-00000003: 1 Stück aus PO-00000022 (bestätigt 07.01.2027). PO-00000022 ist spät.",
+        );
+        let question = with_order(asked.into(), &noted);
+        assert_eq!(
+            question,
+            "Wann soll die Bestellung PO-00000022 kommen und wer ist der Lieferant?"
+        );
+        assert_eq!(
+            with_order("When does the purchase order arrive?".into(), &noted),
+            "When does the purchase order PO-00000022 arrive?"
+        );
+        for other in [
+            "Wann kommt die Bestellung bei Quirtarn?",
+            "Wann kommt die Bestellung PO-00000009?",
+            "Welche Bestellungen sind offen?",
+        ] {
+            assert_eq!(with_order(other.into(), &noted), other);
+        }
+        // Several: ask. Another order without any: no guess.
+        noted.follow("Und sonst?", "Offen sind PO-00000022 und PO-00000023.");
+        assert_eq!(with_order(asked.into(), &noted), asked);
+        let answer = which(asked, &noted, Language::German).unwrap();
+        assert_eq!(
+            answer.text(),
+            Some("Welche Bestellung meinst du: PO-00000022 oder PO-00000023?")
+        );
+        noted.follow("Stand von SO-00000004?", "SO-00000004 ist versandt.");
+        assert!(which(asked, &noted, Language::German).is_none());
+        assert_eq!(with_order(asked.into(), &noted), asked);
     }
 
     #[test]

@@ -206,7 +206,18 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
                     format!("expected on {number} on {parts}"),
                     format!("auf {number} erwartet am {parts_de}"),
                 ),
-                None => (format!("there on {parts}"), format!("da am {parts_de}")),
+                None => match latest["supply"].as_str() {
+                    Some("own_build") => (
+                        "built in-house, date open".to_owned(),
+                        "Eigenfertigung, Termin offen".to_owned(),
+                    ),
+                    Some("to_order") => (
+                        format!("not ordered yet, there on {parts} if ordered today"),
+                        format!("noch nicht bestellt, bei Bestellung heute da am {parts_de}"),
+                    ),
+                    Some(_) => ("in stock".to_owned(), "auf Lager".to_owned()),
+                    None => (format!("there on {parts}"), format!("da am {parts_de}")),
+                },
             };
             if kind == "build" {
                 return Some((

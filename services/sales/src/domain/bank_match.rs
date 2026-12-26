@@ -74,6 +74,9 @@ pub(crate) struct Entry {
     /// The sales orders its text names, when it names no invoice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<NamedOrder>,
+    /// Order numbers its text names that no sales order has.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown_orders: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
 }
@@ -154,6 +157,14 @@ pub(crate) fn matched(
             if state == State::Clear && doubt.is_some() {
                 state = State::Check;
             }
+            let unknown_orders = entry
+                .orders
+                .iter()
+                .filter(|number| {
+                    state == State::Unnamed && !orders.iter().any(|o| o.order_number == **number)
+                })
+                .cloned()
+                .collect();
             let orders: Vec<NamedOrder> = orders
                 .iter()
                 .filter(|order| {
@@ -171,6 +182,7 @@ pub(crate) fn matched(
                 doubt,
                 invoices: invoices.into_iter().cloned().collect(),
                 orders,
+                unknown_orders,
                 proposal,
             }
         })
@@ -393,6 +405,9 @@ mod tests {
         let found = matched(entries(), &known, std::slice::from_ref(&order), today());
         assert!(found[0].proposal.is_none());
         assert_eq!(found[0].orders[0].customer, "Mill");
+        assert!(found[0].unknown_orders.is_empty());
+        let unknown = matched(entries(), &known, &[], today());
+        assert_eq!(unknown[0].unknown_orders, ["SO-00000021"]);
         let mut own = invoice(2, "Mill", "300.00", &[]);
         own.item.order_id = order.order_id;
         let [others] = known;

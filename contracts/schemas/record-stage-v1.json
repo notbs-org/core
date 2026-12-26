@@ -38,6 +38,7 @@
         "severity_since": { "description": "Since when the record has had this severity, where the owner keeps track (Sales for orders); absent when ok or unknown.", "type": "string", "format": "date-time" },
         "reasons": { "description": "Most severe first; empty when ok.", "type": "array", "items": { "$ref": "#/$defs/Reason" } },
         "due": { "type": "string", "format": "date" },
+        "due_unchecked": { "description": "True when nobody could look whether the due date holds; severity ok is no all-clear then. Absent otherwise.", "type": "boolean" },
         "assignee": {
           "description": "Who took the current step over (work-item-v1, Registry GET /v1/workspace/tasks/taken-over); absent means the area owns it or Registry is not there.",
           "type": "object",
@@ -82,7 +83,8 @@
           "properties": {
             "ok": { "type": "integer", "minimum": 0 },
             "at_risk": { "type": "integer", "minimum": 0 },
-            "blocked": { "type": "integer", "minimum": 0 }
+            "blocked": { "type": "integer", "minimum": 0 },
+            "unchecked": { "description": "How many of all these, whatever their severity, have due_unchecked.", "type": "integer", "minimum": 0 }
           }
         },
         "items": { "type": "array", "items": { "$ref": "#/$defs/RecordStage" } },

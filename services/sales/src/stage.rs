@@ -130,6 +130,8 @@ pub(crate) struct Assembly {
     purchase: Option<RecordRef>,
     /// `confirmed` by the supplier or `expected`.
     date_basis: Option<String>,
+    /// Where the part comes from when it is on no purchase order.
+    supply: Option<String>,
     /// That day once it has passed: the part is late and nobody knows when it comes.
     was_due: Option<String>,
 }
@@ -311,6 +313,14 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
             "sales-order.reason.assembly-after-due" if was_due.is_none() => {
                 let ready = param(found, "ready_date").unwrap_or_default();
                 let part = param(found, "part").unwrap_or_default();
+                if number.is_empty() {
+                    return Some(step(
+                        "sales-order.next.propose-new-date",
+                        format!("Propose {ready} as the new delivery date to the customer"),
+                        &[("ready_date", &ready), ("due_date", &due)],
+                        None,
+                    ));
+                }
                 step(
                     "sales-order.next.propose-date",
                     format!(
@@ -423,6 +433,7 @@ fn stage_of(
         severity_since: None,
         reasons: Vec::new(),
         due: due.clone(),
+        due_unchecked: false,
         assignee: None,
         progress: None,
         file: format!("/v1/sales/orders/{}/file", current.id),
@@ -568,23 +579,41 @@ fn stage_of(
             } else {
                 "days"
             };
+            let mut params = vec![
+                ("assembly_order", number.as_str()),
+                ("ready_date", &built.ready),
+                ("due_date", due),
+                ("part", &built.part),
+                ("lead_time_days", &built.lead_time_days),
+            ];
+            // Without a purchase order nobody promised a day for the part.
+            let part = match built.supply.as_deref() {
+                None => {
+                    params.extend([
+                        (name, date.as_str()),
+                        ("date_basis", &basis),
+                        ("purchase_order", &order),
+                    ]);
+                    format!("{arrives} {date} ({basis} on {order})")
+                }
+                Some(supply) => {
+                    params.push((supply, "1"));
+                    match supply {
+                        "own_build" => "is built in-house, its date is open",
+                        "to_order" => "is not ordered yet",
+                        _ => "is there",
+                    }
+                    .to_owned()
+                }
+            };
             let mut found = reason(
                 Health::AtRisk,
                 "sales-order.reason.assembly-after-due",
                 format!(
-                    "Assembly order {number} is ready on {} after the delivery date {due}: {} {arrives} {date} ({basis} on {order}), plus {} {days} of assembly",
+                    "Assembly order {number} is ready on {} after the delivery date {due}: {} {part}, plus {} {days} of assembly",
                     built.ready, built.part, built.lead_time_days
                 ),
-                &[
-                    ("assembly_order", &number),
-                    ("ready_date", &built.ready),
-                    ("due_date", due),
-                    ("part", &built.part),
-                    (name, date),
-                    ("date_basis", &basis),
-                    ("purchase_order", &order),
-                    ("lead_time_days", &built.lead_time_days),
-                ],
+                &params,
             );
             found.record.clone_from(&built.purchase);
             found.refs.push(built.record.clone());
@@ -697,6 +726,7 @@ struct LatestPart {
     purchase_order_id: Option<Uuid>,
     purchase_order_number: Option<String>,
     date_basis: Option<String>,
+    supply: Option<String>,
     was_due: Option<String>,
 }
 
@@ -768,6 +798,7 @@ async fn assemblies(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Vec
                     )
                 }),
                 date_basis: part.date_basis,
+                supply: part.supply,
                 was_due: part.was_due,
             }
         })
@@ -1155,6 +1186,7 @@ async fn cards(
         if let Some(mut card) = derive(order, &mine, supply.as_ref(), today) {
             // No warning is no all-clear when nobody could look at the parts.
             if needs_supply(order) && supply.is_none() {
+                card.due_unchecked = true;
                 card.reasons.push(reason(
                     Health::Ok,
                     "sales-order.reason.date-unchecked",
@@ -1598,6 +1630,7 @@ mod tests {
             parts_date: "2027-01-04".into(),
             purchase: Some(purchase("2027-01-04", false).record),
             date_basis: Some("confirmed".into()),
+            supply: None,
             was_due: None,
         }
     }
@@ -1633,6 +1666,31 @@ mod tests {
         let (key, params) = next(&card);
         assert_eq!(key, "sales-order.next.propose-date");
         assert_eq!(params["ready_date"], "2027-01-06");
+
+        // On no purchase order: nobody claims a day it arrives on.
+        let own = Supply {
+            assemblies: vec![Assembly {
+                purchase: None,
+                date_basis: None,
+                supply: Some("own_build".into()),
+                ..assembly("2027-01-06")
+            }],
+            ..Supply::default()
+        };
+        let card = derive(&order, &[], Some(&own), today()).unwrap();
+        let title = &card.reasons[0].title;
+        assert_eq!(title.params["own_build"], "1");
+        assert!(!title.params.contains_key("supply_date"));
+        assert_eq!(
+            title.text,
+            "Assembly order AO-00000012 is ready on 2027-01-06 after the delivery date 2027-01-05: SPR-2005 is built in-house, its date is open, plus 2 days of assembly"
+        );
+        let step = card.next_step.unwrap().title;
+        assert_eq!(
+            step.text,
+            "Propose 2027-01-06 as the new delivery date to the customer"
+        );
+        assert!(!step.params.contains_key("supplier"));
 
         // The part after the delivery date as well: still one reason for one root cause.
         let later = Supply {

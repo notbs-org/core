@@ -27,8 +27,8 @@ use axum::{
 use jiff::civil::Date;
 use mongodb::bson::DateTime;
 use nabs_booking_batch::{
-    Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings, category_key,
-    document_path,
+    AccountCase, Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings,
+    account_cases, category_key, document_path,
 };
 use nabs_owner_http::problem::Problem;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,10 @@ pub(super) fn routes(invoices: Store, exports: Exports) -> Router<Api> {
         .route(
             "/v1/procurement/supplier-invoice-exports",
             get(list).post(start).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/v1/procurement/supplier-invoice-exports/preview",
+            get(preview),
         )
         .route(
             "/v1/procurement/supplier-invoice-exports/{id}/booking-batch",
@@ -344,6 +348,78 @@ fn exported(record: &Record) -> Exported {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewQuery {
+    from: String,
+    to: String,
+}
+
+/// What an export of a period would hold, so that a missing account shows before it.
+#[derive(Serialize)]
+struct Preview {
+    document_count: usize,
+    account_cases: Vec<AccountCase>,
+}
+
+fn bad_period() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "The period must be valid dates within one calendar year and must not end in the future",
+    )
+}
+
+fn too_many() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
+            "The period holds more than {MAX_EXPORTED} supplier invoices; export a shorter one"
+        ),
+    )
+}
+
+async fn preview(
+    State(api): State<Api>,
+    Extension(exporting): Extension<Exporting>,
+    headers: HeaderMap,
+    query: Result<Query<PreviewQuery>, QueryRejection>,
+) -> Result<Response, StatusCode> {
+    let scope = exporter(&api, &headers)?;
+    let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let Some((from, to)) = period(&query.from, &query.to, today()) else {
+        return Ok(bad_period());
+    };
+    bounded(
+        &api.operations.clone(),
+        Instant::now() + LOOKUP_TIMEOUT,
+        async move {
+            let mut records = exporting
+                .invoices
+                .dated_between(
+                    scope,
+                    (&from.to_string(), &to.to_string()),
+                    &[Status::Approved, Status::Paid],
+                    MAX_EXPORTED,
+                )
+                .await?;
+            if records.len() > MAX_EXPORTED as usize {
+                return Ok(too_many());
+            }
+            records.retain(|record| record.invoice.currency == "EUR");
+            let documents = records
+                .iter()
+                .map(|record| document(&record.invoice))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Json(Preview {
+                document_count: documents.len(),
+                account_cases: account_cases(&documents),
+            })
+            .into_response())
+        },
+    )
+    .await
+}
+
 /// Logs an export of the approved and paid supplier invoices dated in a period. Invoices still
 /// waiting for a decision are counted, not exported. An earlier export of an overlapping
 /// period is a conflict unless `overlap` says whether to skip or repeat what it holds.
@@ -363,10 +439,7 @@ async fn start(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let Some((from, to)) = period(&input.from, &input.to, today()) else {
-        return Ok(problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "The period must be valid dates within one calendar year and must not end in the future",
-        ));
+        return Ok(bad_period());
     };
     bounded(
         &api.operations.clone(),
@@ -413,12 +486,7 @@ async fn start(
                 .dated_between(scope, period, &[Status::Approved, Status::Paid], MAX_EXPORTED)
                 .await?;
             if records.len() > MAX_EXPORTED as usize {
-                return Ok(problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!(
-                        "The period holds more than {MAX_EXPORTED} supplier invoices; export a shorter one"
-                    ),
-                ));
+                return Ok(too_many());
             }
             let undecided = invoices
                 .count_dated_between(scope, period, &[Status::Matched, Status::Exception])

@@ -254,6 +254,35 @@ pub struct Document {
     pub gross_by_rate: Vec<(String, i128)>,
 }
 
+/// The documents that need an account for one VAT rate or tax case.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct AccountCase {
+    /// The key of the account in [`Settings::accounts`].
+    pub key: String,
+    pub document_numbers: Vec<String>,
+}
+
+/// Which accounts a batch of these documents asks for, by key.
+pub fn account_cases(documents: &[Document]) -> Vec<AccountCase> {
+    let mut cases = BTreeMap::<&str, Vec<String>>::new();
+    for document in documents {
+        for (key, cents) in &document.gross_by_rate {
+            let numbers = cases.entry(key).or_default();
+            if *cents != 0 && numbers.last() != Some(&document.number) {
+                numbers.push(document.number.clone());
+            }
+        }
+    }
+    cases
+        .into_iter()
+        .filter(|(_, numbers)| !numbers.is_empty())
+        .map(|(key, document_numbers)| AccountCase {
+            key: key.to_owned(),
+            document_numbers,
+        })
+        .collect()
+}
+
 /// What a batch is for and who made it.
 pub struct Batch<'a> {
     pub direction: Direction,
@@ -503,6 +532,10 @@ mod tests {
             credit_note: false,
             gross_by_rate: vec![("19".into(), 11900), ("7".into(), 107), ("0".into(), 0)],
         }];
+        let cases = account_cases(&documents);
+        let keys: Vec<&str> = cases.iter().map(|case| case.key.as_str()).collect();
+        assert_eq!(keys, ["19", "7"], "no account for a zero amount");
+        assert_eq!(cases[0].document_numbers, ["INV-00000001"]);
         let bytes = batch.render(&documents);
         let (csv, _, errors) = WINDOWS_1252.decode(&bytes);
         assert!(!errors);

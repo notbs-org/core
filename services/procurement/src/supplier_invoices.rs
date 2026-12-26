@@ -95,7 +95,52 @@ pub(crate) struct Check {
     pub deviations: Vec<Deviation>,
 }
 
+/// The company as invoices are addressed to it.
+#[derive(Deserialize)]
+pub(crate) struct Addressee {
+    #[serde(rename = "legal_name")]
+    pub name: String,
+    #[serde(default)]
+    pub vat_id: Option<String>,
+}
+
 impl Check {
+    /// Adds a deviation when the invoice is made out to somebody else. `ours` are the names the
+    /// company has or had; without any, or without a buyer on the invoice, nothing is said.
+    pub(crate) fn addressed_to(&mut self, invoice: &Invoice, ours: &[Addressee]) {
+        let name = invoice.buyer_name.as_deref().unwrap_or_default();
+        let vat_id = invoice.buyer_vat_id.as_deref().unwrap_or_default();
+        let theirs = if name.is_empty() { vat_id } else { name };
+        let (Some(now), false) = (ours.first(), theirs.is_empty()) else {
+            return;
+        };
+        let plain = |name: &str| {
+            let name = name.to_lowercase();
+            let name = name
+                .replace('ä', "ae")
+                .replace('ö', "oe")
+                .replace('ü', "ue");
+            normalized(&name.replace('ß', "ss"))
+        };
+        let same = |ours: &Addressee| {
+            let known = ours.vat_id.as_deref().map(normalized).unwrap_or_default();
+            !known.is_empty() && known == normalized(vat_id)
+                || same_supplier(&plain(name), &plain(&ours.name))
+        };
+        if ours.iter().any(same) {
+            return;
+        }
+        self.state = CheckState::Exception;
+        self.deviations.insert(
+            0,
+            Deviation {
+                code: "buyer".into(),
+                message: format!("The invoice is made out to {theirs}, not to {}", now.name),
+                line: None,
+            },
+        );
+    }
+
     /// What the lines cost beyond the ordered price, as "NM-SENSOR: 25 × 3.59 = 89.75".
     pub(crate) fn price_differences(&self, invoice: &Invoice) -> Vec<String> {
         let difference = |matched: &LineMatch| {
@@ -799,6 +844,41 @@ mod tests {
         assert_eq!(check.state, CheckState::Matched);
         assert_eq!(check.expected_net.as_deref(), Some("129.00"));
         assert_eq!(check.lines[1].purchase_line_id, Some(Uuid::from_u128(2)));
+    }
+
+    #[test]
+    fn an_invoice_made_out_to_somebody_else_is_an_exception() {
+        let mut invoice = invoice(&[("NM-SENSOR", "10", "11.90")]);
+        let order = order(&[("NM-SENSOR", 10, 10, "11.9")]);
+        let found = |invoice: &Invoice, ours: &[(&str, Option<&str>)]| {
+            let ours: Vec<Addressee> = ours
+                .iter()
+                .map(|(name, vat_id)| Addressee {
+                    name: (*name).into(),
+                    vat_id: vat_id.map(str::to_owned),
+                })
+                .collect();
+            let mut check = check(invoice, Some(&order), &HashMap::new());
+            check.addressed_to(invoice, &ours);
+            let first = check.deviations.first().map(|d| d.message.clone());
+            assert_eq!(first.is_some(), check.state == CheckState::Exception);
+            first
+        };
+        assert_eq!(found(&invoice, &[]), None);
+        assert_eq!(found(&invoice, &[("SYNTHETIC MACHINES GmbH", None)]), None);
+        assert_eq!(
+            found(&invoice, &[("Muster KG", Some("DE111111111"))]).as_deref(),
+            Some("The invoice is made out to Synthetic Machines, not to Muster KG")
+        );
+        // A former name, or the VAT ID with whatever name.
+        let both = [("Muster KG", None), ("Synthetic Machines GmbH", None)];
+        assert_eq!(found(&invoice, &both), None);
+        invoice.buyer_vat_id = Some("DE 111 111 111".into());
+        assert_eq!(found(&invoice, &[("Muster KG", Some("DE111111111"))]), None);
+        invoice.buyer_name = Some("Mueller Maschinen".into());
+        assert_eq!(found(&invoice, &[("Müller Maschinen GmbH", None)]), None);
+        (invoice.buyer_name, invoice.buyer_vat_id) = (None, None);
+        assert_eq!(found(&invoice, &[("Muster KG", None)]), None);
     }
 
     #[test]
