@@ -88,7 +88,9 @@ With Procurement as well (`demo_history.py`):
   inside, and the second has an inspection and a drive replacement.
 - **Invoices:** final and partial, 19 % and 0 % VAT; paid, partly paid (a down payment and an
   instalment) and open, due on different days (payment terms of 30 and 7 days, and due at once); one
-  export run of the month's invoices.
+  export run of the month's invoices. A progress invoice over 30 % of an order whose machine is not
+  delivered yet, a credit note over a part of an invoice, and a shipped order of a customer with a cash
+  discount (2 % within 10 days) that is ready to be billed.
 - **Supplier invoices:** six synthetic e-invoices (CII and UBL) for received purchase orders: matched, with
   a higher price (a deviation), approved, disputed, paid, and approved but overdue; one export run.
 - **Documents** (with `--documents-url`): drawings, an operating manual, data sheets, a catalogue of
