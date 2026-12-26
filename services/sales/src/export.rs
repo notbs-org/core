@@ -1,7 +1,7 @@
 //! The tables of Sales as files. Every export reads the list or record it belongs to, so it
 //! needs the same permission and shows the same facts.
 use nabs_table_export::{
-    Cell, Column, Label, Language, List, Paging, Record, Show, Table, column, key, label,
+    Cell, Column, Label, Language, List, Paging, Record, Show, Table, column, key, label, sparse,
 };
 use serde_json::Value;
 
@@ -362,6 +362,12 @@ const INVOICES: &[Column] = &[
         "Offener Betrag",
         Show::Money("/remaining"),
     ),
+    sparse(column(
+        "total",
+        "Credited",
+        "Gutgeschrieben",
+        Show::Money("/credited"),
+    )),
     column(
         "total",
         "Currency",

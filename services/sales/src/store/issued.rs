@@ -5,7 +5,9 @@
 use super::{SavedOrder, Store, quotation::ArchivedVersion, scoped_ids};
 use crate::{
     domain::{
-        Heading, Letterhead, QuotedOffer, Status, delivery_note, einvoice,
+        Heading, Letterhead, QuotedOffer, Status,
+        credit::Credit,
+        delivery_note, einvoice,
         invoice::{Cancellation, Invoice},
         render_delivery_note, render_document, render_invoice,
     },
@@ -35,6 +37,9 @@ pub(crate) enum Paper<'a> {
     Cancellation(&'a Invoice, &'a Cancellation),
     /// The EN 16931 XML of the cancellation, like the invoice's own.
     ECancellation(&'a Invoice, &'a Cancellation),
+    /// The credit note over a part of the invoice.
+    Credit(&'a Invoice, &'a Credit),
+    ECredit(&'a Invoice, &'a Credit),
 }
 
 impl Paper<'_> {
@@ -49,6 +54,8 @@ impl Paper<'_> {
             Self::EInvoice(invoice) => format!("invoice/{}.xml", invoice.id),
             Self::Cancellation(_, own) => format!("invoice-cancellation/{}.pdf", own.id),
             Self::ECancellation(_, own) => format!("invoice-cancellation/{}.xml", own.id),
+            Self::Credit(_, own) => format!("invoice-credit/{}.pdf", own.id),
+            Self::ECredit(_, own) => format!("invoice-credit/{}.xml", own.id),
         }
     }
 
@@ -59,6 +66,7 @@ impl Paper<'_> {
             Self::Order(order) | Self::DeliveryNote(order, _) => order.letterhead_revision(),
             Self::Invoice(invoice) | Self::EInvoice(invoice) => invoice.letterhead_revision,
             Self::Cancellation(_, own) | Self::ECancellation(_, own) => own.letterhead_revision,
+            Self::Credit(_, own) | Self::ECredit(_, own) => own.letterhead_revision,
         }
     }
 
@@ -108,10 +116,20 @@ impl Paper<'_> {
                 einvoice::render(invoice, None, letterhead?).map(String::into_bytes)
             }
             Self::Cancellation(invoice, own) => {
-                Some(render_invoice(invoice, Some(own), letterhead))
+                Some(render_invoice(invoice, Some((*own).into()), letterhead))
             }
             Self::ECancellation(invoice, own) => {
-                einvoice::render(invoice, Some(own), letterhead?).map(String::into_bytes)
+                einvoice::render(invoice, Some((*own).into()), letterhead?).map(String::into_bytes)
+            }
+            Self::Credit(invoice, own) => Some(render_invoice(
+                &invoice.as_credited(own),
+                Some((*own).into()),
+                letterhead,
+            )),
+            Self::ECredit(invoice, own) => {
+                let credited = invoice.as_credited(own);
+                einvoice::render(&credited, Some((*own).into()), letterhead?)
+                    .map(String::into_bytes)
             }
         }
     }
@@ -185,7 +203,13 @@ impl Store {
                     .issue(session, owner, &paper.key(), content)
                     .await
             }
-            None if matches!(paper, Paper::EInvoice(_) | Paper::ECancellation(..)) => Ok(()),
+            None if matches!(
+                paper,
+                Paper::EInvoice(_) | Paper::ECancellation(..) | Paper::ECredit(..)
+            ) =>
+            {
+                Ok(())
+            }
             None => Err(Error::custom("Sales cannot print what it issues")),
         }
     }

@@ -1,4 +1,6 @@
 use super::{
+    cash_discount::{CashDiscount, Granted},
+    credit::Summary,
     invoice::{Cancellation, Invoice},
     parse_date,
 };
@@ -17,6 +19,15 @@ pub(crate) struct RecordPayment {
     pub amount: Money,
     pub payment_date: String,
     pub reference: String,
+    /// Money that went back to the customer, or was set off elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refund: bool,
+    /// The person confirmed that what the payment is short of is the discount for paying early.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cash_discount: bool,
+    /// They grant it although the payment came late.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late_cash_discount: bool,
     /// The person confirmed that a second, equal payment came in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub second_payment: bool,
@@ -33,6 +44,8 @@ impl RecordPayment {
             && (1..=140).contains(&self.reference.chars().count())
             && self.reference.trim() == self.reference
             && !self.reference.chars().any(char::is_control)
+            && !(self.refund && self.cash_discount)
+            && (self.cash_discount || !self.late_cash_discount)
     }
 
     /// Two people booking one bank transfer enter the same amount, date and reference.
@@ -41,8 +54,16 @@ impl RecordPayment {
             && self.amount == recorded.amount
             && self.payment_date == recorded.payment_date
             && self.reference.eq_ignore_ascii_case(&recorded.reference)
+            && self.refund == recorded.refund
     }
 
+    /// What came in, in cents; below zero what went back.
+    pub fn received(&self) -> i128 {
+        let amount = self.amount.minor_units();
+        if self.refund { -amount } else { amount }
+    }
+
+    /// The balance after a payment, if it covers it.
     pub fn apply(&self, balance: Money) -> Option<Money> {
         let left = balance.minor_units() - self.amount.minor_units();
         if left < 0 || self.amount.currency() != balance.currency() {
@@ -92,6 +113,17 @@ pub(crate) struct Payment {
     pub recorded_by_name: Option<String>,
     pub recorded_at: String,
     pub remaining: Money,
+    /// The discount for paying early it was granted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cash_discount: Option<Granted>,
+}
+
+impl Payment {
+    /// What the payment takes off the balance, in cents.
+    pub fn settles(&self) -> i128 {
+        let granted = self.cash_discount.as_ref();
+        self.payment.received() + granted.map_or(0, |own| own.amount.minor_units())
+    }
 }
 
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq)]
@@ -117,9 +149,23 @@ pub(crate) struct Item {
     pub total: Money,
     pub remaining: Money,
     pub status: Status,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub progress: bool,
     /// The document that cancelled the invoice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<Cancellation>,
+    /// The credit notes over a part of the invoice, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<Summary>,
+    /// What they come to, with VAT.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credited: Option<Money>,
+    /// The discount for paying early that still settles the invoice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cash_discount: Option<CashDiscount>,
+    /// What the customer paid beyond what is left of the invoice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_refund: Option<Money>,
 }
 
 impl Invoice {
@@ -145,7 +191,12 @@ impl Invoice {
             total: self.total,
             remaining,
             status,
+            progress: self.progress.is_some(),
             cancellation: None,
+            credits: Vec::new(),
+            credited: None,
+            cash_discount: None,
+            to_refund: None,
         }
     }
 }

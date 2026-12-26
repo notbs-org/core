@@ -612,11 +612,25 @@ def check_sales_values(sales):
     check_sales_quotations(sales)
     check_sales_calculation(sales)
     invoice = load(ROOT / "examples/sales/invoice-v1.json")
-    api_validator(sales, "IssueInvoice", path=path).validate(invoice["issue"])
+    issue = api_validator(sales, "IssueInvoice", path=path)
+    issue.validate(invoice["issue"])
+    for discount in (None, {"percent": "2.5", "days": 14}):
+        issue.validate({**invoice["issue"], "cash_discount": discount})
+    for progress in ({"percent": "30"}, {"amount": {"amount": "1000.00", "currency": "EUR"}}):
+        issue.validate({**invoice["issue"], "progress": progress})
+        assert not issue.is_valid({**invoice["issue"], "progress": {**progress, "note": "x"}})
+    for discount in ({"percent": "0", "days": 14}, {"percent": "2.50", "days": 14}, {"percent": "2", "days": 0}):
+        assert not issue.is_valid({**invoice["issue"], "cash_discount": discount})
     api_validator(sales, "Invoice", path=path).validate(invoice["invoice"])
     api_validator(sales, "RecordPayment", path=path).validate(invoice["payment"])
     api_validator(sales, "CancelInvoice", path=path).validate(invoice["cancel"])
     api_validator(sales, "InvoiceCancellation", path=path).validate(invoice["cancellation"])
+    credit = api_validator(sales, "CreditInvoice", path=path)
+    credit.validate(invoice["credit"])
+    [line] = invoice["credit"]["lines"]
+    for wrong in ({"line_id": line["line_id"]}, {**line, "quantity": {"value": "1", "unit": "EA"}}):
+        assert not credit.is_valid({**invoice["credit"], "lines": [wrong]})
+    api_validator(sales, "InvoiceCredit", path=path).validate(invoice["credited"])
     gross = load(ROOT / "examples/sales/invoice-gross-v1.json")["invoice"]
     api_validator(sales, "Invoice", path=path).validate(gross)
     kept = ("prices_include_vat", "payment_days", "due_date", "final_invoice", "lines", "taxes", "net", "vat", "total")

@@ -59,6 +59,9 @@ pub(crate) struct Proposal {
     pub order_matches: bool,
     pub amount_matches: bool,
     pub customer_matches: bool,
+    /// The amount is exactly what is open less the discount for paying early, and in time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cash_discount: bool,
 }
 
 #[derive(Serialize)]
@@ -134,7 +137,7 @@ pub(crate) fn matched(
     let mut left: HashMap<Uuid, Money> = HashMap::new();
     incoming
         .into_iter()
-        .map(|entry| {
+        .map(|mut entry| {
             let (mut state, invoices) = state(&entry, &recorded_on, &by_number, &mut by_hand);
             let doubt = match (state, &invoices[..]) {
                 (State::Recorded | State::ProbablyRecorded, _) => None,
@@ -143,9 +146,16 @@ pub(crate) fn matched(
                     .or_else(|| doubt(&entry, item, &by_number, today))
                     .or_else(|| {
                         let open = left.entry(item.invoice_id).or_insert(item.remaining);
+                        let discounted = *open == item.remaining && discounted(&entry, item);
                         match entry.payment.apply(*open) {
+                            Some(_) if discounted && !early(&entry, item) => {
+                                Some(Doubt::CashDiscountLate)
+                            }
+                            // The discount settles the rest: an equal entry after it is refused.
                             Some(rest) => {
-                                *open = rest;
+                                let settled = Money::zero(open.currency()).unwrap_or(rest);
+                                *open = if discounted { settled } else { rest };
+                                entry.payment.cash_discount = discounted;
                                 None
                             }
                             None => Some(Doubt::Together),
@@ -201,10 +211,7 @@ fn doubt(
     });
     if !entry.payment.valid(today) {
         Some(Doubt::Date)
-    } else if entry.payer.is_some()
-        && !same_customer(entry, item)
-        && entry.payment.amount != item.remaining
-    {
+    } else if entry.payer.is_some() && !same_customer(entry, item) && !settles(entry, item) {
         Some(Doubt::Payer)
     } else if !all_known {
         Some(Doubt::Number)
@@ -275,13 +282,7 @@ fn proposal(
                 typed.invoice.invoice_id == item.invoice_id && alike(&entry.payment, typed.payment)
             })
         })
-        .map(|item| {
-            (
-                item.remaining == entry.payment.amount,
-                same_customer(entry, item),
-                item,
-            )
-        })
+        .map(|item| (settles(entry, item), same_customer(entry, item), item))
         .filter(|(amount, customer, _)| *amount || *customer || order_matches)
         .collect();
     fitting.sort_by_key(|(amount, customer, _)| std::cmp::Reverse((*amount, *customer)));
@@ -297,7 +298,26 @@ fn proposal(
         order_matches,
         amount_matches,
         customer_matches,
+        cash_discount: discounted(entry, item) && early(entry, item),
     })
+}
+
+/// The amount is exactly what is open, or that less the discount for paying early.
+fn settles(entry: &Incoming, item: &Item) -> bool {
+    entry.payment.amount == item.remaining || discounted(entry, item)
+}
+
+/// Exactly what is open less the discount for paying early.
+fn discounted(entry: &Incoming, item: &Item) -> bool {
+    item.cash_discount.as_ref().is_some_and(|own| {
+        entry.payment.amount.minor_units() + own.amount.minor_units()
+            == item.remaining.minor_units()
+    })
+}
+
+fn early(entry: &Incoming, item: &Item) -> bool {
+    let discount = item.cash_discount.as_ref();
+    discount.is_some_and(|own| own.in_time(&entry.payment.payment_date))
 }
 
 fn covers(item: &Item, payment: &RecordPayment) -> bool {
@@ -351,6 +371,9 @@ mod tests {
             amount: eur(amount),
             payment_date: date.to_owned(),
             reference: "Synthetic".to_owned(),
+            refund: false,
+            cash_discount: false,
+            late_cash_discount: false,
             second_payment: false,
         }
     }
@@ -380,7 +403,12 @@ mod tests {
                 total: eur("500.00"),
                 remaining: eur(remaining),
                 status: Status::Open,
+                progress: false,
                 cancellation: None,
+                credits: Vec::new(),
+                credited: None,
+                cash_discount: None,
+                to_refund: None,
             },
             payments: payments.to_vec(),
         }
@@ -425,6 +453,42 @@ mod tests {
                 (entry.state, numbers.collect())
             })
             .collect()
+    }
+
+    #[test]
+    fn exactly_the_amount_less_the_cash_discount_is_clear_while_it_is_in_time() {
+        let mut known = invoice(1, "Mill", "500.00", &[]);
+        known.item.cash_discount = serde_json::from_value(serde_json::json!({
+            "percent": "2", "days": 14, "until": "2027-01-11",
+            "amount": {"amount": "10.00", "currency": "EUR"},
+        }))
+        .unwrap();
+        let known = [known];
+        let read = |amount: &str, date: &str, numbers: &[u32]| {
+            let mut entry = paid_in(12, amount, "MILL", numbers);
+            entry.payment.payment_date = date.to_owned();
+            matched(vec![entry], &known, &[], today()).remove(0)
+        };
+        let early = read("490.00", "2027-01-11", &[1]);
+        assert!(early.state == State::Clear && early.payment.cash_discount);
+        let late = read("490.00", "2027-01-12", &[1]);
+        assert_eq!(
+            (late.state, late.doubt),
+            (State::Check, Some(Doubt::CashDiscountLate))
+        );
+        assert!(!late.payment.cash_discount);
+        let part = read("489.99", "2027-01-11", &[1]);
+        assert!(part.state == State::Clear && !part.payment.cash_discount);
+        let guessed = read("490.00", "2027-01-11", &[]).proposal.unwrap();
+        assert!(guessed.amount_matches && guessed.cash_discount);
+        // It settles the invoice, so a second one is too much.
+        let twice = ["2027-01-10", "2027-01-11"].map(|date| {
+            let mut entry = paid_in(date.len() as u128, "490.00", "MILL", &[1]);
+            entry.payment.payment_date = date.to_owned();
+            entry
+        });
+        let twice = matched(twice.into(), &known, &[], today());
+        assert_eq!(twice[1].doubt, Some(Doubt::Together));
     }
 
     #[test]

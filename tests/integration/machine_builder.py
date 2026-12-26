@@ -350,6 +350,218 @@ def project_offer(customer):
     assert sales(bill, command(expected_revision=2, service_line_ids=[service]))[0] == 409
 
 
+def service_order(customer, prices):
+    """A confirmed order over services at flat rates, all done; `prices` is one amount per line."""
+    lines = [{"sku": SERVICE, "quantity": {"value": "1", "unit": "LS"}, "unit_price": {
+        "amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "LS"}}} for amount in prices]
+    order_id = str(uuid4())
+    status, _, order = sales(ORDERS, {"id": order_id, "offer": {"customer_id": customer["id"], "lines": lines}})
+    assert status == 201, (status, order)
+    status, _, order = sales(f"{ORDERS}/{order_id}/confirmation", command(expected_revision=order["revision"]))
+    assert status == 200, (status, order)
+    for line in order["lines"]:
+        assert sales(f"{ORDERS}/{order_id}/service-lines/{line['id']}/done", {})[0] == 200
+    return order
+
+
+def bill(order, free=None, preview=False, **issue):
+    """What billing the order answers; `free` is the tax case of its last line."""
+    rates = [{"line_id": order["lines"][-1]["id"], "percent": "0", "tax_case": free}] if free else []
+    status, _, invoice = sales(f"{ORDERS}/{order['id']}/invoices{':preview' if preview else ''}",
+                               command(expected_revision=order["revision"], vat_rates=rates, **issue))
+    return status, invoice
+
+
+def service_invoice(customer, prices, **issue):
+    """An order over services, all done and billed."""
+    status, invoice = bill(service_order(customer, prices), **issue)
+    assert status == 201 and invoice["final_invoice"], (status, invoice)
+    return invoice
+
+
+def open_item(invoice):
+    status, _, ledger = sales(f"/v1/sales/invoices/{invoice['id']}/payments")
+    assert status == 200, (status, ledger)
+    return ledger["item"]
+
+
+def month_revenue():
+    status, _, table = sales("/v1/assistant/tools/monthly_revenue", {})
+    assert status == 200, (status, table)
+    return Decimal(table["rows"][0]["net"]["amount"])
+
+
+def credit_notes(customer):
+    """Two credit notes over parts of one invoice, before and after it was paid."""
+    invoice = service_invoice(customer, ["1000", "500"], free="export")
+    path = f"/v1/sales/invoices/{invoice['id']}"
+    taxed, free = (line["line_id"] for line in invoice["lines"])
+    revenue = month_revenue()
+    assert invoice["total"] == eur("1690.00"), invoice
+    status, _, left = sales(f"{path}/credits")
+    assert status == 200 and left["items"] == [], (status, left)
+    assert [line["amount"] for line in left["creditable"]] == [eur("1000.00"), eur("500.00")], left
+    part = command(reason="Nachlass wegen Kratzern", lines=[
+        {"line_id": taxed, "amount": eur("100.00")}, {"line_id": free, "amount": eur("50.00")}])
+    status, _, shown = sales(f"{path}/credits:preview", part)
+    assert status == 200 and shown["total"] == eur("169.00"), (status, shown)
+    assert sales(f"{path}/credits", part, subject=SHIPPER)[0] == 403
+    too_much = command(reason="Zu viel", lines=[{"line_id": taxed, "amount": eur("1000.01")}])
+    status, _, problem = sales(f"{path}/credits", too_much)
+    assert status == 422 and problem["type"].endswith("/sales-invoice-credit-invalid"), (status, problem)
+    status, _, credit = sales(f"{path}/credits", part)
+    assert status == 201 and credit["credit_number"].startswith("CAN-"), (status, credit)
+    assert (credit["net"], credit["vat"], credit["remaining"]) == (eur("150.00"), eur("19.00"), eur("1521.00")), credit
+    assert {tax.get("tax_case"): tax["amount"] for tax in credit["taxes"]} == {
+        None: eur("19.00"), "export": eur("0.00")}, credit
+    assert sales(f"{path}/credits", part)[::2] == (200, credit)
+    assert sales(f"{path}/credits", {**part, "reason": "Anders"})[0] == 409
+    paper = f"{path}/credits/{credit['id']}"
+    assert printed(credit["credit_number"]) in document(paper)
+    xml = download(f"{paper}/xml").decode()
+    assert "<ram:TypeCode>381</ram:TypeCode>" in xml and invoice["invoice_number"] in xml, xml
+    item = open_item(invoice)
+    assert (item["status"], item["remaining"], item["credited"]) == ("open", eur("1521.00"), eur("169.00")), item
+    assert month_revenue() == revenue - 150
+    status, _, problem = sales(f"{path}/cancellation", command(reason="Doch ganz"))
+    assert status == 409 and problem["type"].endswith("/sales-invoice-credited"), (status, problem)
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
+    payment = command(amount=eur("1521.00"), payment_date=today, reference="Synthetic transfer 02")
+    assert sales(f"{path}/payments", payment)[2]["remaining"] == eur("0.00")
+    # The paid invoice is credited once more: now the customer gets money back.
+    piece = command(reason="Leistung nicht erbracht", lines=[{"line_id": taxed, "quantity": {"value": "1", "unit": "LS"}}])
+    status, _, credit = sales(f"{path}/credits", piece)
+    assert status == 201 and (credit["net"], credit["vat"]) == (eur("900.00"), eur("171.00")), (status, credit)
+    item = open_item(invoice)
+    assert (item["status"], item["to_refund"]) == ("paid", eur("1071.00")), item
+    back = command(amount=eur("1071.00"), payment_date=today, reference="Synthetic refund", refund=True)
+    assert sales(f"{path}/payments", {**back, "amount": eur("1071.01")})[0] == 409
+    assert sales(f"{path}/payments", back)[2]["remaining"] == eur("0.00")
+    item = open_item(invoice)
+    assert item["status"] == "paid" and "to_refund" not in item and len(item["credits"]) == 2, item
+    # Taking back the payment opens what is left of the invoice and what went back.
+    undo = f"{path}/payments/{payment['command_id']}/reversal"
+    undone = command(reason="Synthetic mix-up")
+    ledger = eventually(lambda: next((body for status, _, body in [sales(undo, undone)] if status == 200), None),
+                        "payment taken back")
+    assert ledger["item"]["remaining"] == eur("1521.00") and ledger["item"]["status"] != "paid", ledger
+    status, _, unpaid = sales(f"/v1/sales/invoices?unpaid=true&customer_id={customer['id']}")
+    assert status == 200 and invoice["id"] in [row["invoice_id"] for row in unpaid["items"]], unpaid
+    return [invoice["invoice_number"], *(own["credit_number"] for own in item["credits"])]
+
+
+def cash_discounts(customer):
+    """The customer's cash discount goes from Master Data onto the invoice; a payment short by it settles
+    the invoice once a person confirms it, and late only when they say so."""
+    path, writer = f"/v1/partners/{customer['id']}", "synthetic-writer"
+    terms = {"percent": "2", "days": 14}
+    kept = {key: customer["profile"][key] for key in ("contact", "currency", "language") if key in customer["profile"]}
+
+    def agree(discount, days=30):
+        status, _, stored = master(path)
+        assert status == 200, (status, stored)
+        return master(f"{path}/update-details", {
+            "expected_revision": stored["revision"], "name": stored["name"],
+            "profile_details": {**kept, "payment_days": days, "cash_discount": discount}}, subject=writer)[0]
+
+    assert agree(terms, days=10) == 422, "a discount longer than the payment days"
+    assert agree(terms) == 204 and master(path)[2]["profile"]["cash_discount"] == terms
+    invoice = service_invoice(customer, ["1000", "500"], free="export")
+    assert agree(None, customer["profile"]["payment_days"]) == 204
+    assert "cash_discount" not in master(path)[2]["profile"]
+    granted = invoice["cash_discount"]
+    assert (granted["percent"], granted["days"], granted["amount"]) == ("2", 14, eur("33.80")), invoice
+    path = f"/v1/sales/invoices/{invoice['id']}"
+    assert "#SKONTO#TAGE=14#PROZENT=2.00#\n" in download(f"{path}/xml").decode()
+    assert open_item(invoice)["cash_discount"] == granted
+    # The bank statement: exactly the amount less the discount is clear, and the command confirms it.
+    entry = bank_statement(invoice["invoice_number"], "1656.20")
+    assert entry["state"] == "clear" and entry["payment"]["cash_discount"], entry
+    unsaid = {key: value for key, value in entry["payment"].items() if key != "cash_discount"}
+    more = {**entry["payment"], "command_id": str(uuid4()), "amount": eur("1656.19")}
+    assert sales(f"{path}/payments", more)[0] == 409, "short by more than the discount"
+    status, _, receipt = sales(f"{path}/payments", entry["payment"])
+    assert status == 200 and receipt["remaining"] == eur("0.00"), (status, receipt)
+    assert receipt["cash_discount"] == {"amount": eur("33.80"), "taxes": [
+        {"percent": "19", "taxable": eur("20.00"), "amount": eur("3.80")},
+        {"percent": "0", "tax_case": "export", "taxable": eur("10.00"), "amount": eur("0.00")}]}, receipt
+    assert sales(f"{path}/payments", unsaid)[0] == 409, "the same command without the discount"
+    item = open_item(invoice)
+    assert item["status"] == "paid" and "cash_discount" not in item, item
+    # Without a word the invoice takes the terms of the order; a shorter payment stays a part payment.
+    plain = service_invoice(customer, ["100"], cash_discount=None)
+    assert "cash_discount" not in plain, plain
+    late = service_invoice(customer, ["100"], cash_discount={"percent": "3", "days": 1})
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    pays = command(amount=eur("115.43"), payment_date=today.isoformat(), reference="Synthetic transfer 03")
+    assert sales(f"/v1/sales/invoices/{plain['id']}/payments", {**pays, "cash_discount": True})[0] == 409
+    assert sales(f"/v1/sales/invoices/{plain['id']}/payments", pays)[2]["remaining"] == eur("3.57")
+    status, _, receipt = sales(f"/v1/sales/invoices/{late['id']}/payments",
+                               {**pays, "command_id": str(uuid4()), "cash_discount": True})
+    assert status == 200 and receipt["cash_discount"]["amount"] == eur("3.57"), (status, receipt)
+    return invoice["invoice_number"]
+
+
+def progress_invoices(customer):
+    """A part of an order is billed in advance; the final invoice deducts it per VAT rate and tax case."""
+    order, transfer = service_order(customer, ["1000", "500"]), "Synthetic transfer 04"
+    path = f"{ORDERS}/{order['id']}"
+    part = {"progress": {"percent": "30"}, "free": "export"}
+    status, preview = bill(order, preview=True, **part)
+    assert status == 200 and preview["total"] == eur("507.00"), (status, preview)
+    assert {hint["line_id"] for hint in preview["hints"]} <= {line["id"] for line in order["lines"]}, preview
+    status, progress = bill(order, **part)
+    assert status == 201 and not progress["final_invoice"] and not progress["delivery_notes"], (status, progress)
+    assert [(line["net"], line["vat_percent"], line.get("tax_case")) for line in progress["lines"]] == [
+        (eur("150.00"), "0", "export"), (eur("300.00"), "19", None)], progress["lines"]
+    first = f"/v1/sales/invoices/{progress['id']}"
+    assert "<ram:TypeCode>326</ram:TypeCode>" in download(f"{first}/xml").decode()
+    assert open_item(progress)["progress"] is True
+    entry = bank_statement(progress["invoice_number"], "507.00")
+    assert entry["state"] == "clear" and sales(f"{first}/payments", entry["payment"])[0] == 200, entry
+    status, problem = bill(order, free="export", progress={"percent": "70.01"})
+    assert status == 422 and problem["type"].endswith("/sales-invoice-invalid"), (status, problem)
+    revision = {"expected_revision": order["revision"], "reason": "Synthetic"}
+    assert sales(f"{path}/cancellation", command(**revision))[0] == 422, "a progress invoice is open"
+    # A part of it is credited; only the rest is deducted, and that cannot be credited again.
+    line = progress["lines"][1]["line_id"]
+    credit = {"reason": "Billed too much", "lines": [{"line_id": line, "amount": eur("100.00")}]}
+    assert sales(f"{first}/credits", command(**credit))[0] == 201
+    # Billed with VAT after all, the tax-free part has nothing to be deducted from.
+    status, preview = bill(order, preview=True)
+    assert status == 200 and preview["progress_left"] == eur("150.00"), (status, preview)
+    status, problem = bill(order)
+    assert status == 409 and problem["type"].endswith("/sales-progress-left"), (status, problem)
+    status, final = bill(order, free="export")
+    assert status == 201 and final["final_invoice"], (status, final)
+    [taken] = final["deductions"]
+    assert taken["invoice_number"] == progress["invoice_number"], taken
+    assert (taken["net"], taken["vat"], taken["total"]) == (eur("350.00"), eur("38.00"), eur("388.00")), taken
+    assert final["taxes"] == [
+        {"percent": "19", "taxable": eur("800.00"), "amount": eur("152.00")},
+        {"percent": "0", "tax_case": "export", "taxable": eur("350.00"), "amount": eur("0.00")}], final["taxes"]
+    assert (final["net"], final["total"]) == (eur("1150.00"), eur("1302.00")), final
+    assert progress["invoice_number"] in download(f"/v1/sales/invoices/{final['id']}/xml").decode()
+    assert download(f"/v1/sales/invoices/{final['id']}/pdf")[:4] == b"%PDF"
+    assert all(line["amount"] == eur("0.00") for line in sales(f"{first}/credits")[2]["creditable"])
+    # Billed in full in advance, nothing is left to pay. Cancelling the final invoice frees the
+    # progress invoice again.
+    order = service_order(customer, ["333.33"])
+    status, progress = bill(order, progress={"amount": eur("333.33")})
+    assert status == 201, (status, progress)
+    first = f"/v1/sales/invoices/{progress['id']}/cancellation"
+    status, final = bill(order)
+    assert status == 201 and final["total"] == eur("0.00"), (status, final)
+    assert open_item(final)["status"] == "paid"
+    status, _, problem = sales(first, command(reason="Synthetic"))
+    assert status == 409 and problem["type"].endswith("/sales-invoice-deducted"), (status, problem)
+    assert sales(f"/v1/sales/invoices/{final['id']}/cancellation", command(reason="Synthetic"))[0] == 201
+    assert sales(first, command(reason="Synthetic"))[0] == 201
+    status, final = bill(order)
+    assert status == 201 and "deductions" not in final and final["net"] == eur("333.33"), (status, final)
+    return taken["invoice_number"]
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the machine builder scenario against a fresh, explicitly named test stack")
@@ -718,19 +930,31 @@ def main():
     status, _, offers = sales(f"/v1/sales/quotations?customer_id={customer['id']}")
     assert status == 200 and quote_id in [q["id"] for q in offers["items"]], offers
     project_offer(customer)
+    credited = credit_notes(customer)
+    discounted = cash_discounts(customer)
+    advance = progress_invoices(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     period = {"from": today, "to": today}
-    export = command(**period, overlap="repeat", settings={"partner_account": "10000", "accounts": {"19": "8400"}})
+    export = command(**period, overlap="repeat", settings={
+        "partner_account": "10000", "accounts": {"19": "8400", "discount_19": "8736", "progress_19": "1718"}})
     status, _, run = sales("/v1/sales/invoice-exports", export)
     assert status == 201 and invoice["invoice_number"] in [d["document_number"] for d in run["documents"]], run
+    assert set(credited) <= {d["document_number"] for d in run["documents"]}, run
     assert sales("/v1/sales/invoice-exports", command(**period))[0] == 409
     with zipfile.ZipFile(io.BytesIO(download(f"/v1/sales/invoice-exports/{run['id']}/archive"))) as archive:
         names = archive.namelist()
         batch = archive.read(names[0]).decode("cp1252")
-    assert f"documents/{invoice['invoice_number']}.pdf" in names, names
+    assert {f"documents/{number}.pdf" for number in [invoice["invoice_number"], *credited]} <= set(names), names
     assert batch.startswith('"EXTF";700;21;"Buchungsstapel";13;'), batch[:80]
     assert ';"S";"EUR";;;"";10000;8400;"3";' in batch and f'"{invoice["invoice_number"]}"' in batch, batch
+    # The granted cash discount goes against its own account, with the VAT share of its rate.
+    assert [row for row in batch.splitlines() if row.startswith('23,80;"H";') and ";10000;8736;" in row
+            and discounted in row], batch
+    # What was billed in advance has its own account until the final invoice takes it back.
+    assert [row for row in batch.splitlines() if row.startswith('357,00;"S";') and ";10000;1718;" in row
+            and advance in row], batch
+    assert [row for row in batch.splitlines() if row.startswith('238,00;"H";') and ";10000;1718;" in row], batch
     spare_version = next(line["article_version"] for line in spare_po["lines"] if line["sku"] == SPARE)
     service_history(record, component, {"article_id": spare_version["article_id"],
                                         "version_id": spare_version["version_id"], "quantity": each(1)})

@@ -159,8 +159,8 @@ paths:
       operationId: startSalesInvoiceExport
       description: >-
         Requires sales.invoice.export and sales.invoice.read. Logs an export of the customer
-        invoices issued and cancelled in a period (UTC document dates) for the tax advisor; a
-        cancellation is a credit note of its own. No posting is stored.
+        invoices issued, credited and cancelled in a period (UTC document dates) for the tax
+        advisor; a credit note and a cancellation are documents of their own. No posting is stored.
         The booking batch and the archive are then generated on demand from the run. If an earlier
         export overlaps the period, the request is a 409 problem naming it unless overlap is
         skip_exported (only invoices no earlier export holds) or repeat. An identical retry by the
@@ -281,7 +281,8 @@ paths:
         reason, which refers to the invoice and credits its lines, VAT and total. The invoice itself
         stays unchanged; it is no longer open or overdue, the revenue of the cancellation's month is
         reduced, and its delivery notes and services can be billed again. An invoice is cancelled
-        once, and only while no payment is recorded. Requires sales.invoice.issue, sales.invoice.read
+        once, and only while no payment is recorded and nothing of it is credited; a part of an
+        invoice is credited at /v1/sales/invoices/{id}/credits. Requires sales.invoice.issue, sales.invoice.read
         and master-data.company-profile.read.
       requestBody:
         required: true
@@ -299,7 +300,7 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such invoice}
-        '409': {description: 'Problem: sales-invoice-paid (payments are recorded) or sales-invoice-cancelled (already cancelled)'}
+        '409': {description: 'Problem: sales-invoice-paid (payments are recorded), sales-invoice-credited (a part is credited already), sales-invoice-deducted (a later invoice deducts this progress invoice) or sales-invoice-cancelled (already cancelled)'}
         '413': {description: Command body over 16 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: 'Problem sales-invoice-cancellation-invalid: no valid reason'}
@@ -341,6 +342,129 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such invoice or not cancelled}
+        '422': {description: The issued snapshot lacks required details such as the seller VAT ID}
+        '503': {description: Storage unavailable}
+  /v1/sales/invoices/{id}/credits:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    get:
+      operationId: listSalesInvoiceCredits
+      description: Requires sales.invoice.read. The credit notes of an invoice, oldest first, and what can still be credited per line.
+      responses:
+        '200':
+          description: The credit notes and what is left to credit
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvoiceCredits'}
+        '400': {description: Invalid scope or ID}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice}
+        '503': {description: Storage unavailable}
+    post:
+      operationId: creditSalesInvoice
+      description: >-
+        Credit a part of an issued invoice with a document of its own: some of a line's quantity, or
+        an amount on a line. It takes its number from the same range as cancellations and keeps the
+        VAT rate and tax case of each line. The invoice stays unchanged; its open amount and the
+        revenue of the credit note's month are reduced. Further credit notes may follow, together
+        never more than a line was invoiced with. Deliveries and services stay billed; to bill them
+        again, cancel the whole invoice instead. A paid invoice can be credited: the item then says
+        what the customer gets back in to_refund. Requires sales.invoice.issue, sales.invoice.read
+        and master-data.company-profile.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreditInvoice'}
+      responses:
+        '201': &invoiceCredit
+          description: The credit note; an identical retry by the same actor returns it (200)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvoiceCredit'}
+        '200': *invoiceCredit
+        '400': {description: Invalid scope or request}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice}
+        '409': {description: 'Problem sales-invoice-credit-conflict: the invoice is cancelled or the command ID was used for another credit note'}
+        '413': {description: Command body over 16 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: 'Problem sales-invoice-credit-invalid: no valid reason, a line the invoice does not have, or more than is left of it; what a later invoice deducts of a progress invoice is not left'}
+        '503': {description: Storage or company profile unavailable}
+  /v1/sales/invoices/{id}/credits:preview:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    post:
+      operationId: previewSalesInvoiceCredit
+      description: >-
+        What the same body would credit now, so a person sees the amount with VAT before the
+        document is final. Nothing is written and no number is used. Requires sales.invoice.issue
+        and sales.invoice.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreditInvoice'}
+      responses:
+        '200':
+          description: The amounts of the credit note
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreditedAmounts'}
+        '400': {description: Invalid scope or request}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice}
+        '409': {description: The invoice is cancelled}
+        '413': {description: Command body over 16 KiB}
+        '415': {description: Unsupported command media type}
+        '422': {description: As for the credit note itself}
+        '503': {description: Storage unavailable}
+  /v1/sales/invoices/{id}/credits/{credit_id}/pdf:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+      - {name: credit_id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    get:
+      operationId: printSalesInvoiceCredit
+      description: Requires sales.invoice.read. The credit note in the customer's document language, stored when it was issued.
+      responses:
+        '200':
+          description: Credit note PDF
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid scope or ID}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice or credit note}
+        '503': {description: Storage unavailable}
+  /v1/sales/invoices/{id}/credits/{credit_id}/xml:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+      - {name: credit_id, in: path, required: true, schema: {$ref: '#/components/schemas/DirectoryUuid'}}
+    get:
+      operationId: exportSalesInvoiceCreditXml
+      description: Requires sales.invoice.read. EN 16931 XML of the credit note (type 381) with positive amounts and the invoice as its preceding document.
+      responses:
+        '200':
+          description: Cross Industry Invoice
+          content:
+            application/xml:
+              schema: {type: string}
+        '400': {description: Invalid scope or ID}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '404': {description: No such invoice or credit note}
         '422': {description: The issued snapshot lacks required details such as the seller VAT ID}
         '503': {description: Storage unavailable}
   /v1/sales/invoices/{id}/payments:
@@ -511,6 +635,9 @@ paths:
         of the company's time zone. Uses the order's prices, discounts
         and customer payment days unless payment_days is supplied. Include one VAT rate for
         each distinct billed line. A new invoice takes its ID from command_id.
+        With progress it bills a part of the order before the delivery; the invoices over the
+        delivery then deduct it. The final invoice is refused with the problem
+        `sales-progress-left` (409) when it cannot deduct all of it.
       requestBody:
         required: true
         content:
@@ -523,7 +650,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing permission in this scope }
         '404': { description: No such order }
-        '409': { description: Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. }
+        '409': { description: Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. Problem sales-progress-left when the final invoice cannot deduct all progress invoices. }
         '413': { description: Command body over 16 KiB }
         '415': { description: Unsupported command media type }
         '422': { description: 'Invalid terms, VAT, amounts or delivery selection, or company data an invoice needs are missing' }
@@ -1435,7 +1562,7 @@ paths:
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
         '413': { description: 'Command body over 128 KiB' }
         '415': { description: Unsupported command media type }
-        '422': { description: 'The order is already cancelled or something has shipped' }
+        '422': { description: 'The order is already cancelled, something has shipped or a progress invoice is neither cancelled nor credited nor deducted' }
         '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/remainder-cancellation:
     parameters:
@@ -2161,8 +2288,24 @@ components:
         due_date: { type: string, format: date }
         net: { $ref: '#/components/schemas/Money', description: The amount before VAT. }
         total: { $ref: '#/components/schemas/Money' }
-        remaining: { $ref: '#/components/schemas/Money' }
-        status: { type: string, enum: [open, partly_paid, paid, overdue, cancelled] }
+        remaining: { $ref: '#/components/schemas/Money', description: What the customer still has to pay; never below zero. }
+        status: { type: string, enum: [open, partly_paid, paid, overdue, cancelled], description: 'paid: nothing is left to pay, also when the rest was credited.' }
+        progress: { type: boolean, description: A progress invoice. Absent means false. }
+        credits:
+          description: The credit notes over a part of the invoice, oldest first. Absent when there are none.
+          type: array
+          items:
+            type: object
+            required: [id, credit_number, issued_at, reason, total]
+            properties:
+              id: { $ref: '#/components/schemas/DirectoryUuid' }
+              credit_number: { $ref: '#/components/schemas/InvoiceCancellation/properties/cancellation_number' }
+              issued_at: { type: string, format: date-time }
+              reason: { type: string }
+              total: { $ref: '#/components/schemas/Money' }
+        credited: { $ref: '#/components/schemas/Money', description: 'What the credit notes come to, with VAT; net and total stay those of the invoice. Absent when nothing is credited.' }
+        cash_discount: { $ref: '#/components/schemas/Invoice/properties/cash_discount', description: 'The discount for paying early that still settles the invoice, also after its last day: then only when a person grants it. After a credit note it is of what is left of the invoice. Absent when there is none or the invoice is paid.' }
+        to_refund: { $ref: '#/components/schemas/Money', description: 'What the customer paid beyond what is left of the invoice after its credit notes. Recording it as a payment with refund settles it. Absent when there is nothing.' }
         cancellation: { $ref: '#/components/schemas/InvoiceCancellation', description: Only on a cancelled invoice; its remaining amount is zero. }
     CancelInvoice:
       type: object
@@ -2182,6 +2325,68 @@ components:
         cancelled_by: { $ref: '#/components/schemas/DirectoryUuid' }
         cancelled_by_name: { $ref: '#/components/schemas/ActorName' }
         letterhead_revision: { type: [integer, 'null'], minimum: 1 }
+    CreditInvoice:
+      type: object
+      additionalProperties: false
+      required: [command_id, reason, lines]
+      properties:
+        command_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new credit note. }
+        reason: { $ref: '#/components/schemas/CancelInvoice/properties/reason' }
+        lines:
+          description: What is credited, each line of the invoice at most once.
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [line_id]
+            oneOf:
+              - required: [quantity]
+              - required: [amount]
+            properties:
+              line_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              quantity: { $ref: '#/components/schemas/LineQuantity', description: "At most what is left of the line, in its unit. It credits the same share of the line's amount." }
+              amount: { $ref: '#/components/schemas/Money', description: 'More than zero and at most what is left of the line, as the line states it: net, or with VAT when the prices of the invoice include it.' }
+    CreditedAmounts:
+      type: object
+      required: [lines, taxes, net, vat, total]
+      properties:
+        lines: { $ref: '#/components/schemas/Invoice/properties/lines', description: 'The credited part of the lines, positive amounts. A line credited by amount has quantity 1 LS.' }
+        taxes: { $ref: '#/components/schemas/Invoice/properties/taxes', description: 'Per VAT rate and tax case. The VAT of all credit notes together is that of the invoice once all is credited.' }
+        net: { $ref: '#/components/schemas/Money' }
+        vat: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money' }
+    InvoiceCredit:
+      allOf:
+        - $ref: '#/components/schemas/CreditedAmounts'
+        - type: object
+          required: [id, credit_number, reason, issued_at, issued_by, letterhead_revision, remaining]
+          properties:
+            id: { $ref: '#/components/schemas/DirectoryUuid' }
+            credit_number: { $ref: '#/components/schemas/InvoiceCancellation/properties/cancellation_number' }
+            reason: { type: string }
+            issued_at: { type: string, format: date-time }
+            issued_by: { $ref: '#/components/schemas/DirectoryUuid' }
+            issued_by_name: { $ref: '#/components/schemas/ActorName' }
+            letterhead_revision: { type: [integer, 'null'], minimum: 1 }
+            remaining: { $ref: '#/components/schemas/Money', description: What was left to pay on the invoice after the credit note. }
+    InvoiceCredits:
+      type: object
+      required: [items, creditable]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/InvoiceCredit' } }
+        creditable:
+          description: The lines of the invoice with what is left to credit; empty for a cancelled invoice.
+          type: array
+          items:
+            type: object
+            required: [line_id, name, amount]
+            properties:
+              line_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              name: { type: string }
+              quantity: { $ref: '#/components/schemas/LineQuantity', description: Absent when the whole quantity is credited. }
+              amount: { $ref: '#/components/schemas/Money', description: 'Net, or with VAT when the prices of the invoice include it.' }
     OpenItems:
       type: object
       required: [as_of, items, totals, truncated]
@@ -2231,20 +2436,20 @@ components:
         partner_account: {type: string, pattern: '^[0-9]{1,9}$', description: Customer (or supplier) account on every row.}
         accounts:
           type: object
-          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export.'
-          maxProperties: 10
-          propertyNames: {pattern: '^([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
+          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export. Granted cash discounts have accounts of their own with the prefix discount_, and progress invoices, until an invoice over the delivery deducts them, with progress_, e.g. discount_19 or progress_eu_delivery.'
+          maxProperties: 30
+          propertyNames: {pattern: '^(discount_|progress_)?([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
           additionalProperties: {type: string, pattern: '^[0-9]{1,9}$'}
         tax_keys:
           type: object
-          description: 'Tax key per VAT rate. Replaces the defaults (19 → 3, 7 → 2 for customer invoices; 19 → 9, 7 → 8 for supplier invoices); {} sends none.'
-          maxProperties: 10
+          description: 'Tax key per VAT rate. Replaces the defaults (19 → 3, 7 → 2 for customer invoices; 19 → 9, 7 → 8 for supplier invoices); {} sends none. A cash discount takes the key of its rate unless it has its own.'
+          maxProperties: 30
           additionalProperties: {type: string, pattern: '^[0-9]{1,4}$'}
     InvoiceExportPreview:
       type: object
       required: [document_count, account_cases]
       properties:
-        document_count: {type: integer, minimum: 0}
+        document_count: {type: integer, minimum: 0, description: The documents without the cash discounts.}
         account_cases:
           type: array
           items:
@@ -2285,7 +2490,10 @@ components:
               invoice_id: {$ref: '#/components/schemas/DirectoryUuid'}
               document_number: {type: string}
               cancellation: {type: boolean, description: The document is the cancellation of this invoice.}
-        invoice_count: {type: integer, minimum: 1}
+              credit_id: {$ref: '#/components/schemas/DirectoryUuid', description: The document is this credit note over a part of the invoice.}
+              cash_discount_payment_id: {$ref: '#/components/schemas/DirectoryUuid', description: 'No document but the cash discount granted with this payment of the invoice, on the day it was recorded.'}
+              reversed: {type: boolean, description: 'With cash_discount_payment_id: the discount was taken back with its payment, on the day of that.'}
+        invoice_count: {type: integer, minimum: 0, description: The documents without the cash discounts.}
     RecordPayment:
       type: object
       additionalProperties: false
@@ -2298,6 +2506,9 @@ components:
             amount: { not: { const: '0.00' } }
         payment_date: { type: string, format: date, description: No later than today where the company is and at most five years back. }
         reference: { type: string, minLength: 1, maxLength: 140, description: Trimmed text without control characters. }
+        refund: { type: boolean, default: false, description: 'The money went back to the customer, or was set off elsewhere; at most the to_refund of the invoice.' }
+        cash_discount: { type: boolean, default: false, description: 'Confirms that the customer deducted the cash discount: what the payment is short of the balance, at most the cash_discount of the invoice, is granted and the invoice is settled.' }
+        late_cash_discount: { type: boolean, default: false, description: 'Grants the cash discount although the payment came after its last day; without it such a payment is refused (409, sales-cash-discount-late). Only with cash_discount.' }
         second_payment: { type: boolean, default: false, description: 'Confirms that a second payment with the same amount, date and reference came in.' }
     BankStatement:
       type: object
@@ -2314,7 +2525,8 @@ components:
                 $ref: '#/components/schemas/RecordPayment'
                 description: >-
                   The command that records it. second_payment is true when the statement lists several
-                  payments with this amount, date and reference.
+                  payments with this amount, date and reference. cash_discount is true when it is
+                  clear and exactly the balance less the cash discount, paid in time.
               payer: { type: string, description: The name the bank states. }
               state:
                 type: string
@@ -2328,7 +2540,7 @@ components:
                   names. several: the text names several invoices. unnamed: it names none.
               doubt:
                 type: string
-                enum: [repeated, total, reversal, date, payer, number, together]
+                enum: [repeated, total, reversal, date, payer, number, together, cash_discount_late]
                 description: >-
                   Why a person should look at it. repeated: the file has the same entry or
                   the same reference of the bank with this amount before. total:
@@ -2337,6 +2549,8 @@ components:
                   future or more than five years ago and is refused. payer: somebody other than the
                   customer paid, and not exactly what is open. number: the text also names an invoice
                   that does not exist. together: with the entries before it, more than what is open.
+                  cash_discount_late: exactly the balance less the cash discount, but paid after its
+                  last day; a person decides whether to grant it with late_cash_discount.
               invoices:
                 type: array
                 description: The invoices the state is about; empty when the text names none.
@@ -2365,8 +2579,9 @@ components:
                 properties:
                   invoice: { $ref: '#/components/schemas/InvoiceItem' }
                   order_matches: { type: boolean, description: The text names the order this invoice bills. }
-                  amount_matches: { type: boolean, description: Exactly this amount is open on the invoice. }
+                  amount_matches: { type: boolean, description: 'Exactly this amount is open on the invoice, or that less the cash discount.' }
                   customer_matches: { type: boolean, description: The payer's name fits the customer. }
+                  cash_discount: { type: boolean, description: 'The amount is exactly what is open less the cash discount, and in time: record it with cash_discount. Absent otherwise.' }
     Payment:
       type: object
       required: [payment, recorded_by, recorded_at, remaining]
@@ -2376,6 +2591,13 @@ components:
         recorded_by_name: { $ref: '#/components/schemas/ActorName' }
         recorded_at: { type: string, format: date-time }
         remaining: { $ref: '#/components/schemas/Money' }
+        cash_discount:
+          description: The cash discount the payment was granted, with the VAT it reduces per rate and tax case. Absent when none was.
+          type: object
+          required: [amount, taxes]
+          properties:
+            amount: { $ref: '#/components/schemas/Money', description: With VAT. }
+            taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
     ReversePayment:
       type: object
       additionalProperties: false
@@ -2436,6 +2658,25 @@ components:
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
         expected_revision: { type: integer, minimum: 1, maximum: 4294967295 }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
+        cash_discount:
+          description: "The cash discount this invoice grants, within the payment days, else 422. Omitted takes the customer's as ordered, unless it runs longer than the payment days; null grants none."
+          oneOf:
+            - { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount' }
+            - { type: 'null' }
+        progress:
+          description: >-
+            Bill a part of the order before the delivery (a progress invoice), without shipment_ids
+            and service_line_ids. Exactly one of percent, of the whole order, and amount, net or
+            with VAT as the order's prices are. At most what the order has not billed yet, else
+            422. It is spread over what is left to bill per VAT rate and tax case; vat_rates may
+            name any line not billed yet.
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          maxProperties: 1
+          properties:
+            percent: { $ref: '#/components/schemas/Percent', description: 'More than 0.' }
+            amount: { $ref: '#/components/schemas/Money' }
         shipment_ids:
           description: The delivery notes to bill. With neither shipment_ids nor service_line_ids, the invoice bills every delivery note (at most 50, oldest first) and every service done that is not billed yet; with nothing left the command is refused (422).
           type: array
@@ -2478,7 +2719,40 @@ components:
         customer_reference: { $ref: '#/components/schemas/CustomerReference' }
         payment_days: { type: integer, minimum: 0, maximum: 365 }
         due_date: { type: string, format: date, description: Issue date plus payment days. }
+        cash_discount:
+          description: What the customer may deduct when paying early, printed on the invoice. Absent when none is granted.
+          type: object
+          required: [percent, days, until, amount]
+          properties:
+            percent: { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount/properties/percent' }
+            days: { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount/properties/days' }
+            until: { type: string, format: date, description: The last day of payment for the discount. }
+            amount: { $ref: '#/components/schemas/Money', description: 'The discount in full, with VAT.' }
         final_invoice: { type: boolean, description: All goods and services on the order have now been billed. }
+        progress:
+          description: 'Only on a progress invoice: what it was to bill. It has one line per VAT rate and tax case, whose line_id is the first order line of that rate and case, and no delivery notes.'
+          type: object
+          properties:
+            percent: { $ref: '#/components/schemas/Percent' }
+            amount: { $ref: '#/components/schemas/Money' }
+        deductions:
+          description: >-
+            What the invoice takes off for earlier progress invoices of the order, as positive
+            amounts per VAT rate and tax case; oldest first, as far as its lines cover them, and
+            whether they are paid or not. taxes, net, vat and total of the invoice are what is left
+            after it. Absent when there is nothing to deduct.
+          type: array
+          items:
+            type: object
+            required: [invoice_id, invoice_number, issued_at, taxes, net, vat, total]
+            properties:
+              invoice_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              invoice_number: { type: string }
+              issued_at: { type: string, format: date-time }
+              taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
+              net: { $ref: '#/components/schemas/Money' }
+              vat: { $ref: '#/components/schemas/Money' }
+              total: { $ref: '#/components/schemas/Money' }
         delivery_notes:
           description: Empty for an invoice that bills services only.
           type: array
@@ -2539,7 +2813,11 @@ components:
         prices_include_vat: { type: boolean }
         payment_days: { $ref: '#/components/schemas/Invoice/properties/payment_days' }
         due_date: { $ref: '#/components/schemas/Invoice/properties/due_date' }
+        cash_discount: { $ref: '#/components/schemas/Invoice/properties/cash_discount' }
         final_invoice: { $ref: '#/components/schemas/Invoice/properties/final_invoice' }
+        progress: { $ref: '#/components/schemas/Invoice/properties/progress' }
+        deductions: { $ref: '#/components/schemas/Invoice/properties/deductions' }
+        progress_left: { $ref: '#/components/schemas/Money', description: 'What earlier progress invoices billed, before VAT, and this final invoice has nothing at the same VAT rate and tax case to deduct it from. While it is there, issuing is refused: credit it on the progress invoice first. Absent otherwise.' }
         lines: { $ref: '#/components/schemas/Invoice/properties/lines' }
         taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
         net: { $ref: '#/components/schemas/Money' }

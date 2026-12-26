@@ -56,6 +56,15 @@ pub struct ProfileDetails {
     pub language: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cash_discount: Option<CashDiscount>,
+}
+
+/// Percent off an invoice paid within some days; `percent` is a decimal as text.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CashDiscount {
+    pub percent: String,
+    pub days: u16,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

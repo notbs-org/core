@@ -4,7 +4,7 @@
 use crate::{
     Sales, command_rejection,
     domain::{
-        invoice::{Cancellation, Invoice},
+        invoice::{Invoice, Tax},
         parse_date,
         payment::{Item, Status},
     },
@@ -27,8 +27,8 @@ use axum::{
     routing::get,
 };
 use nabs_booking_batch::{
-    AccountCase, Archive, Batch, Created, Date as BatchDate, Direction, Document, Settings,
-    account_cases, document_path, rate_key,
+    AccountCase, Archive, Batch, Created, DISCOUNT, Date as BatchDate, Direction, Document,
+    PROGRESS, Settings, account_cases, document_path, rate_key,
 };
 use nabs_identity::{NamedScope, Scope};
 use nabs_owner_http::problem::Problem;
@@ -219,7 +219,7 @@ struct RunView {
 
 fn run_view(status: StatusCode, run: ExportRun) -> Response {
     let view = RunView {
-        invoice_count: run.documents.len(),
+        invoice_count: run.papers(),
         run,
     };
     (status, Json(view)).into_response()
@@ -289,9 +289,10 @@ async fn preview(
         .into_iter()
         .map(|saved| (saved.invoice.id, saved))
         .collect();
-    let documents = documents(&listed(&exported, &invoices)?)?;
+    let listed = listed(&exported, &invoices)?;
+    let documents = documents(&listed)?;
     Ok(Json(Preview {
-        document_count: documents.len(),
+        document_count: listed.iter().filter(|own| own.papers.is_some()).count(),
         account_cases: account_cases(&documents),
     })
     .into_response())
@@ -366,12 +367,10 @@ async fn start(
     }
     let mut documents = exported(&invoices, &from_text, &format!("{to_text}~"));
     if input.overlap == Some(Overlap::SkipExported) {
-        let done: Vec<(Uuid, bool)> = earlier
-            .iter()
-            .flat_map(|run| &run.documents)
-            .map(|document| (document.invoice_id, document.cancellation))
-            .collect();
-        documents.retain(|document| !done.contains(&(document.invoice_id, document.cancellation)));
+        documents.retain(|document| {
+            let mut runs = earlier.iter();
+            !runs.any(|run| run.documents.contains(document))
+        });
     }
     if documents.is_empty() {
         return Ok(problem(
@@ -409,26 +408,57 @@ async fn start(
     }
 }
 
-/// The documents of a period: invoices issued in it and cancellations on their own date.
+/// The documents of a period: invoices issued in it, then credit notes and cancellations on
+/// their own date, and the cash discounts on the day their payment was recorded.
 fn exported(invoices: &[SavedInvoice], from: &str, until: &str) -> Vec<Exported> {
     let within = |at: &str| at >= from && at < until;
-    let issued = invoices
+    let document = |saved: &SavedInvoice, number: &str| Exported {
+        invoice_id: saved.invoice.id,
+        document_number: number.to_owned(),
+        cancellation: false,
+        credit_id: None,
+        cash_discount_payment_id: None,
+        reversed: false,
+    };
+    let mut documents: Vec<Exported> = invoices
         .iter()
         .filter(|saved| within(&saved.invoice.issued_at))
-        .map(|saved| Exported {
-            invoice_id: saved.invoice.id,
-            document_number: saved.invoice.invoice_number.clone(),
-            cancellation: false,
-        });
-    let cancelled = invoices.iter().filter_map(|saved| {
-        let own = saved.cancellation.as_ref()?;
-        within(&own.cancelled_at).then(|| Exported {
-            invoice_id: saved.invoice.id,
-            document_number: own.cancellation_number.clone(),
-            cancellation: true,
-        })
-    });
-    issued.chain(cancelled).collect()
+        .map(|saved| document(saved, &saved.invoice.invoice_number))
+        .collect();
+    for saved in invoices {
+        let credits = saved.credits.iter().map(|own| &own.entry);
+        for own in credits.filter(|own| within(&own.issued_at)) {
+            documents.push(Exported {
+                credit_id: Some(own.id),
+                ..document(saved, &own.credit_number)
+            });
+        }
+        if let Some(own) = &saved.cancellation
+            && within(&own.cancelled_at)
+        {
+            documents.push(Exported {
+                cancellation: true,
+                ..document(saved, &own.cancellation_number)
+            });
+        }
+        let taken_back = saved.reversed_payments.iter().map(|own| &own.entry);
+        let recorded = saved.payments.iter().map(|own| &own.entry);
+        let granted = recorded
+            .chain(taken_back)
+            .map(|own| (own, &own.recorded_at, false));
+        let undone = saved.reversed_payments.iter();
+        let undone = undone.map(|own| (&own.entry, &own.reversed_at, true));
+        for (own, at, reversed) in granted.chain(undone) {
+            if own.cash_discount.is_some() && within(at) {
+                documents.push(Exported {
+                    cash_discount_payment_id: Some(own.payment.command_id),
+                    reversed,
+                    ..document(saved, &saved.invoice.invoice_number)
+                });
+            }
+        }
+    }
+    documents
 }
 
 /// The same command again by the same person answers the run it made.
@@ -477,7 +507,7 @@ async fn exports(
         items: runs
             .into_iter()
             .map(|run| RunView {
-                invoice_count: run.documents.len(),
+                invoice_count: run.papers(),
                 run,
             })
             .collect(),
@@ -522,21 +552,85 @@ async fn invoices(
         .collect())
 }
 
-/// The documents in their order, each with its invoice and, when it cancels it, the
-/// cancellation.
+/// One document of a run as the batch and the archive need it.
+struct Listed<'a> {
+    number: &'a str,
+    at: &'a str,
+    due: Option<&'a str>,
+    customer: &'a str,
+    credit_note: bool,
+    /// Amounts with VAT by the key of their account.
+    amounts: Vec<(String, i128)>,
+    /// The PDF and the electronic invoice; a cash discount has none of its own.
+    papers: Option<(Paper<'a>, Paper<'a>)>,
+}
+
+/// The documents in their order.
 fn listed<'a>(
     documents: &[Exported],
     invoices: &'a HashMap<Uuid, SavedInvoice>,
-) -> Result<Vec<(&'a Invoice, Option<&'a Cancellation>)>, StatusCode> {
+) -> Result<Vec<Listed<'a>>, StatusCode> {
     documents
         .iter()
         .map(|document| {
             let saved = invoices.get(&document.invoice_id)?;
-            let cancellation = match document.cancellation {
-                true => Some(saved.cancellation.as_ref()?),
-                false => None,
+            let invoice = &saved.invoice;
+            let issued = Listed {
+                number: &invoice.invoice_number,
+                at: &invoice.issued_at,
+                due: Some(&invoice.due_date),
+                customer: invoice.customer.name(),
+                credit_note: false,
+                amounts: billed(invoice),
+                papers: Some((Paper::Invoice(invoice), Paper::EInvoice(invoice))),
             };
-            Some((&saved.invoice, cancellation))
+            if let Some(id) = document.cash_discount_payment_id {
+                let mut undone = saved.reversed_payments.iter();
+                let undone = undone.find(|own| own.entry.payment.command_id == id);
+                let mut payments = saved.payments.iter().map(|own| &own.entry);
+                let payment = undone
+                    .map(|own| &own.entry)
+                    .or_else(|| payments.find(|own| own.payment.command_id == id))?;
+                return Some(Listed {
+                    at: match undone {
+                        Some(own) if document.reversed => &own.reversed_at,
+                        _ => &payment.recorded_at,
+                    },
+                    due: None,
+                    credit_note: !document.reversed,
+                    amounts: keyed(DISCOUNT, &payment.cash_discount.as_ref()?.taxes).collect(),
+                    papers: None,
+                    ..issued
+                });
+            }
+            if let Some(id) = document.credit_id {
+                let mut credits = saved.credits.iter().map(|own| &own.entry);
+                let own = credits.find(|own| own.id == id)?;
+                return Some(Listed {
+                    number: &own.credit_number,
+                    at: &own.issued_at,
+                    due: None,
+                    credit_note: true,
+                    amounts: keyed(advance(invoice), &own.amounts.taxes).collect(),
+                    papers: Some((Paper::Credit(invoice, own), Paper::ECredit(invoice, own))),
+                    ..issued
+                });
+            }
+            if document.cancellation {
+                let own = saved.cancellation.as_ref()?;
+                return Some(Listed {
+                    number: &own.cancellation_number,
+                    at: &own.cancelled_at,
+                    due: None,
+                    credit_note: true,
+                    papers: Some((
+                        Paper::Cancellation(invoice, own),
+                        Paper::ECancellation(invoice, own),
+                    )),
+                    ..issued
+                });
+            }
+            Some(issued)
         })
         .collect::<Option<_>>()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
@@ -546,46 +640,61 @@ fn batch_date(date: &str) -> Result<BatchDate, StatusCode> {
     BatchDate::parse(date).ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-fn documents(listed: &[(&Invoice, Option<&Cancellation>)]) -> Result<Vec<Document>, StatusCode> {
+/// The account key of a tax: its rate, or the reason it is free of VAT.
+fn tax_key(tax: &Tax) -> String {
+    let rate = || rate_key(&tax.percent.to_string());
+    tax.tax_case.key().map_or_else(rate, str::to_owned)
+}
+
+/// The amounts with VAT of taxes, their keys with this prefix.
+fn keyed<'a>(prefix: &'a str, taxes: &'a [Tax]) -> impl Iterator<Item = (String, i128)> + 'a {
+    let key = move |tax| format!("{prefix}{}", tax_key(tax));
+    taxes.iter().map(move |tax| (key(tax), tax.total()))
+}
+
+/// What is billed in advance is no revenue yet.
+fn advance(invoice: &Invoice) -> &'static str {
+    if invoice.progress.is_some() {
+        PROGRESS
+    } else {
+        ""
+    }
+}
+
+/// An invoice in full, and against it what it deducts of progress invoices.
+fn billed(invoice: &Invoice) -> Vec<(String, i128)> {
+    let mut amounts: Vec<_> = keyed(advance(invoice), &invoice.taxes).collect();
+    let mut advances = BTreeMap::new();
+    for tax in invoice.deductions.iter().flat_map(|own| &own.taxes) {
+        for (key, cents) in keyed("", std::slice::from_ref(tax)) {
+            if let Some(own) = amounts.iter_mut().find(|own| own.0 == key) {
+                own.1 += cents;
+            }
+            *advances.entry(format!("{PROGRESS}{key}")).or_insert(0) -= cents;
+        }
+    }
+    amounts.extend(advances);
+    amounts
+}
+
+fn documents(listed: &[Listed<'_>]) -> Result<Vec<Document>, StatusCode> {
     listed
         .iter()
-        .map(|(invoice, cancellation)| {
-            let (number, date, due) = match cancellation {
-                Some(own) => (&own.cancellation_number, &own.cancelled_at, None),
-                None => (
-                    &invoice.invoice_number,
-                    &invoice.issued_at,
-                    Some(batch_date(&invoice.due_date)?),
-                ),
-            };
+        .map(|own| {
             Ok(Document {
-                number: number.clone(),
-                date: batch_date(date)?,
-                due,
-                partner: invoice.customer.name().to_owned(),
-                credit_note: cancellation.is_some(),
-                gross_by_rate: invoice
-                    .taxes
-                    .iter()
-                    .map(|tax| {
-                        (
-                            tax.tax_case
-                                .key()
-                                .map_or_else(|| rate_key(&tax.percent.to_string()), str::to_owned),
-                            tax.taxable.minor_units() + tax.amount.minor_units(),
-                        )
-                    })
-                    .collect(),
+                number: own.number.to_owned(),
+                date: batch_date(own.at)?,
+                due: own.due.map(batch_date).transpose()?,
+                partner: own.customer.to_owned(),
+                credit_note: own.credit_note,
+                gross_by_rate: own.amounts.clone(),
             })
         })
         .collect()
 }
 
 /// The booking batch and its file name.
-fn render(
-    run: &ExportRun,
-    listed: &[(&Invoice, Option<&Cancellation>)],
-) -> Result<(String, Vec<u8>), StatusCode> {
+fn render(run: &ExportRun, listed: &[Listed<'_>]) -> Result<(String, Vec<u8>), StatusCode> {
     let batch = Batch {
         direction: Direction::Outgoing,
         created: Created::parse(&run.created_at).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
@@ -638,18 +747,10 @@ async fn archive(
     let (name, csv) = render(&run, &listed)?;
     let mut files = vec![(name, csv)];
     let mut without = String::new();
-    for (invoice, cancellation) in listed {
-        let (number, pdf, xml) = match cancellation {
-            Some(own) => (
-                &own.cancellation_number,
-                Paper::Cancellation(invoice, own),
-                Paper::ECancellation(invoice, own),
-            ),
-            None => (
-                &invoice.invoice_number,
-                Paper::Invoice(invoice),
-                Paper::EInvoice(invoice),
-            ),
+    for own in listed {
+        let number = own.number;
+        let Some((pdf, xml)) = own.papers else {
+            continue;
         };
         for (paper, extension) in [(pdf, "pdf"), (xml, "xml")] {
             if let Some(bytes) = app.orders.paper(caller, paper).await.map_err(storage)? {

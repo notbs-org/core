@@ -248,8 +248,57 @@ impl Refusal {
             Problem::new(status)
                 .with_type(format!("{PROBLEMS}{INVOICE_PAID}"), "Payments recorded")
                 .with_detail(
-                    "Payments are recorded for this invoice, so it cannot be cancelled here. \
-                     Clear up the refund with the customer and your tax advisor.",
+                    "Payments are recorded for this invoice, so it cannot be cancelled. Credit \
+                     the amount the customer gets back instead.",
+                )
+                .into_response(),
+        ))
+    }
+
+    /// Cancelling would credit the credited part a second time.
+    pub(crate) fn invoice_credited() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-invoice-credited"),
+                    "Part of the invoice credited",
+                )
+                .with_detail(
+                    "A part of this invoice is credited already, so it cannot be cancelled as a \
+                     whole. Credit the rest instead.",
+                )
+                .into_response(),
+        ))
+    }
+
+    /// Another invoice was reduced by it.
+    pub(crate) fn progress_deducted() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-invoice-deducted"),
+                    "Progress invoice already deducted",
+                )
+                .with_detail(
+                    "A later invoice of the order deducts this progress invoice, so it cannot be \
+                     cancelled. Cancel the later invoice first.",
+                )
+                .into_response(),
+        ))
+    }
+
+    /// More was billed in advance than this delivery comes to at a rate or tax case.
+    pub(crate) fn progress_left() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-progress-left"),
+                    "Progress invoice not fully deducted",
+                )
+                .with_detail(
+                    "This is the final invoice of the order, but a progress invoice billed more \
+                     at a VAT rate or tax case than is left to deduct it from. Credit the rest of \
+                     the progress invoice first, or bill the lines as it did.",
                 )
                 .into_response(),
         ))
@@ -286,6 +335,22 @@ impl Refusal {
                 .with_detail(
                     "The invoice already has a payment with this amount, date and reference. \
                      Record it again only if a second payment came in.",
+                )
+                .into_response(),
+        ))
+    }
+
+    /// Granting the discount all the same is up to a person.
+    pub(crate) fn cash_discount_late() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-cash-discount-late"),
+                    "Cash discount expired",
+                )
+                .with_detail(
+                    "The payment came after the last day of the cash discount. Record it without \
+                     the discount, or grant the discount all the same.",
                 )
                 .into_response(),
         ))
@@ -359,6 +424,9 @@ const DECISION: &str = "Only an issued quotation that is still valid can be acce
 const CALCULATION_CHANGED: &str = "The calculation or the quotation was changed meanwhile, or \
     this version is already issued. Reload it; an issued version is not changed.";
 
+const CREDIT: &str = "A credit note needs a reason in one line of at most 140 characters and at \
+    least one line of the invoice, each with a quantity or an amount of at most what is left of it. What a later invoice deducts of a progress invoice is not left.";
+
 #[rustfmt::skip]
 const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/quotations", CONFLICT, "sales-quotation-id-in-use", "Quotation ID in use",
@@ -421,7 +489,7 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/orders/{id}/cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and cancel its current revision."),
     ("POST", "/v1/sales/orders/{id}/cancellation", INVALID, "sales-order-not-cancellable", "Order cannot be cancelled",
-     "Goods of this order have shipped, a service is invoiced or it is already cancelled. Cancel the open rest instead."),
+     "Goods of this order have shipped, a service is invoiced or it is already cancelled: cancel the open rest instead. A progress invoice is open: cancel or credit it first."),
     ("POST", "/v1/sales/orders/{id}/remainder-cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and try again."),
     ("POST", "/v1/sales/orders/{id}/remainder-cancellation", INVALID, "sales-order-no-open-rest", "No open rest to cancel",
@@ -429,17 +497,23 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/orders/{id}/invoices", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, a progress invoice asks for more than is left to bill, or payment days or cash discount are out of range."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, a progress invoice asks for more than is left to bill, or payment days or cash discount are out of range."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", CONFLICT, "sales-invoice-cancelled", "Invoice already cancelled",
      "The invoice was already cancelled. Reload it to see the cancellation document."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", INVALID, "sales-invoice-cancellation-invalid", "Reason missing",
      "Say in one line of at most 140 characters why the invoice is cancelled; the customer reads it on the document."),
+    ("POST", "/v1/sales/invoices/{id}/credits", CONFLICT, "sales-invoice-credit-conflict", "Credit note not issued",
+     "The invoice is cancelled, or this command ID was used for another credit note. Reload the invoice."),
+    ("POST", "/v1/sales/invoices/{id}/credits", INVALID, "sales-invoice-credit-invalid", "Credit note not valid", CREDIT),
+    ("POST", "/v1/sales/invoices/{id}/credits:preview", CONFLICT, "sales-invoice-credit-conflict", "Credit note not possible",
+     "The invoice is cancelled. Reload it."),
+    ("POST", "/v1/sales/invoices/{id}/credits:preview", INVALID, "sales-invoice-credit-invalid", "Credit note not valid", CREDIT),
     ("POST", "/v1/sales/invoices/{id}/payments", CONFLICT, "sales-payment-exceeds-balance", "Payment not recorded",
-     "The payment is more than the open balance of the invoice, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
+     "The payment is more than the open balance of the invoice, a refund is more than the customer gets back, it is short of the balance by more than the cash discount, the invoice was cancelled, or this command ID was used for another payment. Reload the invoice and record at most its balance."),
     ("POST", "/v1/sales/invoices/{id}/payments", INVALID, "sales-payment-invalid", "Payment not valid",
      "A payment needs an amount in the invoice currency other than zero, a payment date no later than today and a reference."),
     ("POST", "/v1/sales/invoices/{id}/payments/{payment_id}/reversal", CONFLICT, "sales-payment-changed", "Payment not taken back",

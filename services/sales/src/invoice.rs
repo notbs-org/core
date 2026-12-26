@@ -2,6 +2,7 @@ use crate::{
     PageQuery, READ, Sales, catalog, command_rejection,
     domain::{
         Letterhead,
+        credit::{Amounts, Credit, CreditInvoice, Creditable},
         invoice::{Cancel, Cancellation, Invoice, Issue, Preview, seller_missing},
         local,
         payment::{Item, Payment, RecordPayment, ReversePayment, Reversed},
@@ -12,8 +13,8 @@ use crate::{
     scope, storage,
     store::{
         invoice::{
-            self as saved_invoice, Balances, CancelResult, PaymentResult, ResultOfIssue,
-            ReversalResult, SavedInvoice,
+            self as saved_invoice, Balances, CancelResult, CreditResult, PaymentResult,
+            ResultOfIssue, ReversalResult, SavedInvoice,
         },
         issued::Paper,
     },
@@ -60,6 +61,19 @@ pub(crate) fn router() -> Router<Sales> {
         .route(
             "/v1/sales/invoices/{id}/cancellation/xml",
             get(cancellation_xml),
+        )
+        .route("/v1/sales/invoices/{id}/credits", get(credits).post(credit))
+        .route(
+            "/v1/sales/invoices/{id}/credits:preview",
+            post(preview_credit),
+        )
+        .route(
+            "/v1/sales/invoices/{id}/credits/{credit_id}/pdf",
+            get(credit_pdf),
+        )
+        .route(
+            "/v1/sales/invoices/{id}/credits/{credit_id}/xml",
+            get(credit_xml),
         )
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
@@ -198,8 +212,147 @@ async fn cancel(
         CancelResult::Replay(own) => Ok((StatusCode::OK, Json(own))),
         CancelResult::Already => Err(StatusCode::CONFLICT.into()),
         CancelResult::Paid => Err(Refusal::invoice_paid()),
+        CancelResult::Credited => Err(Refusal::invoice_credited()),
+        CancelResult::Deducted => Err(Refusal::progress_deducted()),
         CancelResult::Missing => Err(StatusCode::NOT_FOUND.into()),
     }
+}
+
+#[derive(Serialize)]
+struct Credits {
+    items: Vec<Credit>,
+    creditable: Vec<Creditable>,
+}
+
+/// The credit notes over parts of an invoice and what is left to credit.
+async fn credits(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Credits>, StatusCode> {
+    let caller = scope(&app.auth, &headers, VIEW)?;
+    let saved = app
+        .orders
+        .invoice(caller, id)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let order = app.orders.get(caller, saved.invoice.order_id).await;
+    let order = order.map_err(storage)?.ok_or(StatusCode::NOT_FOUND)?;
+    let creditable = match &saved.cancellation {
+        Some(_) => Vec::new(),
+        None => {
+            let progress = order.progress(id);
+            let creditable = saved.invoice.creditable(&saved.credits, progress);
+            creditable.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        }
+    };
+    Ok(Json(Credits {
+        items: saved.credits.into_iter().map(|own| own.entry).collect(),
+        creditable,
+    }))
+}
+
+/// What the same body would credit now; nothing is written.
+async fn preview_credit(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: Result<Json<CreditInvoice>, JsonRejection>,
+) -> Result<Json<Amounts>, StatusCode> {
+    let caller = scope(&app.auth, &headers, "sales.invoice.issue")?;
+    scope(&app.auth, &headers, VIEW)?;
+    let Json(input) = body.map_err(command_rejection)?;
+    if !input.valid() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let saved = app
+        .orders
+        .invoice(caller, id)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if saved.cancellation.is_some() {
+        return Err(StatusCode::CONFLICT);
+    }
+    let order = app.orders.get(caller, saved.invoice.order_id).await;
+    let order = order.map_err(storage)?.ok_or(StatusCode::NOT_FOUND)?;
+    let amounts = saved.credit(&order, &input);
+    amounts.map(Json).ok_or(StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+/// Credits a part of an invoice with a document of its own. Whoever may issue invoices may do
+/// that.
+async fn credit(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: Result<Json<CreditInvoice>, JsonRejection>,
+) -> Result<(StatusCode, Json<Credit>), StatusCode> {
+    let NamedScope {
+        scope: caller,
+        actor_name,
+    } = named_scope(&app.auth, &headers, "sales.invoice.issue")?;
+    scope(&app.auth, &headers, VIEW)?;
+    let Json(input) = body.map_err(command_rejection)?;
+    if !input.valid() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let issuing = issuing(&app, &headers, caller).await?;
+    let (by, issuing) = (
+        (caller, actor_name.as_deref()),
+        (issuing.revision, issuing.now),
+    );
+    match app
+        .orders
+        .credit_invoice(by, id, &input, issuing)
+        .await
+        .map_err(storage)?
+    {
+        CreditResult::Created(own) => Ok((StatusCode::CREATED, Json(*own))),
+        CreditResult::Replay(own) => Ok((StatusCode::OK, Json(*own))),
+        CreditResult::Conflict => Err(StatusCode::CONFLICT),
+        CreditResult::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY),
+        CreditResult::Missing => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+/// The invoice with one of its credit notes.
+async fn credited(
+    app: &Sales,
+    headers: &HeaderMap,
+    (id, credit): (Uuid, Uuid),
+) -> Result<(Scope, Invoice, Credit), StatusCode> {
+    let caller = scope(&app.auth, headers, VIEW)?;
+    let saved = app
+        .orders
+        .invoice(caller, id)
+        .await
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut credits = saved.credits.into_iter().map(|own| own.entry);
+    let own = credits.find(|own| own.id == credit);
+    Ok((caller, saved.invoice, own.ok_or(StatusCode::NOT_FOUND)?))
+}
+
+async fn credit_pdf(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(path): Path<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let (caller, invoice, own) = credited(&app, &headers, path).await?;
+    let document = printed(&app, caller, Paper::Credit(&invoice, &own)).await?;
+    Ok((pdf_headers(&own.credit_number)?, document))
+}
+
+async fn credit_xml(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+    Path(path): Path<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Vec<u8>), StatusCode> {
+    let (caller, invoice, own) = credited(&app, &headers, path).await?;
+    let paper = Paper::ECredit(&invoice, &own);
+    exported_xml(&app, caller, paper, &own.credit_number).await
 }
 
 /// Who issues a document, and when on the company's clocks.
@@ -444,6 +597,7 @@ async fn record(
     {
         PaymentResult::Saved(payment) => Ok(Json(*payment)),
         PaymentResult::Repeated => Err(Refusal::payment_repeated()),
+        PaymentResult::DiscountLate => Err(Refusal::cash_discount_late()),
         PaymentResult::Conflict => Err(StatusCode::CONFLICT.into()),
         PaymentResult::Missing => Err(StatusCode::NOT_FOUND.into()),
     }
@@ -510,6 +664,7 @@ async fn issue(
         ResultOfIssue::Conflict => Err(StatusCode::CONFLICT.into()),
         ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND.into()),
         ResultOfIssue::CustomerVatId => Err(Refusal::customer_vat_id_missing()),
+        ResultOfIssue::ProgressLeft => Err(Refusal::progress_left()),
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY.into()),
     }
 }
@@ -548,7 +703,8 @@ async fn preview(
     {
         ResultOfIssue::Created(invoice) => {
             let seller = issuing.seller.as_ref();
-            Ok(Json(Preview::new(*invoice, seller, &article_vat)))
+            let left = saved.progress_left(&invoice);
+            Ok(Json(Preview::new(*invoice, seller, &article_vat, left)))
         }
         ResultOfIssue::Invalid | ResultOfIssue::CustomerVatId => {
             Err(StatusCode::UNPROCESSABLE_ENTITY)

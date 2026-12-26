@@ -256,7 +256,10 @@ impl SavedInvoice {
                 &at(&invoice.issued_at),
                 Source::User,
                 "sales-invoice.issued",
-                format!("Invoice {number} issued over {}", invoice.total),
+                match &invoice.progress {
+                    Some(_) => format!("Progress invoice {number} issued over {}", invoice.total),
+                    None => format!("Invoice {number} issued over {}", invoice.total),
+                },
             )
             .by(
                 Some(&invoice.issued_by.to_string()),
@@ -300,25 +303,64 @@ impl SavedInvoice {
             .iter()
             .map(|saved| (saved.entry.payment.command_id, &saved.entry));
         for (id, payment) in recorded.chain(taken_back) {
+            let mut entry = Entry::new(
+                &record,
+                &format!("payment:{id}"),
+                &at(&payment.recorded_at),
+                Source::User,
+                if payment.payment.refund {
+                    "sales-invoice.refund-recorded"
+                } else {
+                    "sales-invoice.payment-recorded"
+                },
+                format!(
+                    "{} of {} recorded for {number}",
+                    if payment.payment.refund {
+                        "Refund"
+                    } else {
+                        "Payment"
+                    },
+                    payment.payment.amount
+                ),
+            )
+            .by(
+                Some(&payment.recorded_by.to_string()),
+                payment.recorded_by_name.as_deref(),
+            )
+            .param("amount", payment.payment.amount.to_string())
+            .param("payment_date", &payment.payment.payment_date)
+            .param("remaining", payment.remaining.to_string());
+            if let Some(own) = &payment.cash_discount {
+                entry = entry.param("cash_discount", own.amount.to_string());
+            }
+            timeline.entries.push(entry);
+        }
+        for own in self.credits.iter().map(|own| &own.entry) {
+            let (credit, total) = (&own.credit_number, own.amounts.total.to_string());
             timeline.entries.push(
                 Entry::new(
                     &record,
-                    &format!("payment:{id}"),
-                    &at(&payment.recorded_at),
+                    &format!("credit:{}", own.id),
+                    &at(&own.issued_at),
                     Source::User,
-                    "sales-invoice.payment-recorded",
+                    "sales-invoice.credited",
                     format!(
-                        "Payment of {} recorded for {number}",
-                        payment.payment.amount
+                        "{total} of invoice {number} credited with {credit}: {}",
+                        own.reason
                     ),
                 )
                 .by(
-                    Some(&payment.recorded_by.to_string()),
-                    payment.recorded_by_name.as_deref(),
+                    Some(&own.issued_by.to_string()),
+                    own.issued_by_name.as_deref(),
                 )
-                .param("amount", payment.payment.amount.to_string())
-                .param("payment_date", &payment.payment.payment_date)
-                .param("remaining", payment.remaining.to_string()),
+                .param("invoice", number)
+                .param("number", credit)
+                .param("total", total)
+                .param("reason", &own.reason)
+                .attach(pdf(
+                    credit,
+                    format!("/v1/sales/invoices/{}/credits/{}/pdf", invoice.id, own.id),
+                )),
             );
         }
         if let Some(own) = &self.cancellation {
