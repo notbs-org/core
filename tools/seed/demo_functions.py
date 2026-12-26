@@ -166,12 +166,13 @@ def own_week(registry, profile, person, today):
     # At a weekend there is no work today.
     planned = OWN_DAYS if today.weekday() < 5 else OWN_DAYS[1:]
     seed = f"https://notbs.org/seed/{profile}/history"
+    record = lambda order: str(uuid5(NAMESPACE_URL, f"{seed}/order/{OWN_ORDER.get(profile, order)}"))
     for day, rows in zip(days, planned):
         for order, minutes in rows:
             status, _ = registry.call("POST", "/v1/workspace/working-time", {
                 "id": str(uuid5(NAMESPACE_URL, f"{seed}/own-time/{person}/{day}/{order}")),
                 "day": day.isoformat(), "minutes": minutes,
-                "subject": {"kind": "sales_order", "id": str(uuid5(NAMESPACE_URL, f"{seed}/order/{OWN_ORDER.get(profile, order)}"))}},
+                "subject": {"kind": "sales_order", "id": record(order)}},
                 expect=(200, 201, 403))
             if status == 403:
                 return False

@@ -43,7 +43,7 @@ invoice is overdue yet.
 `it-services` is a fourth, small company (Falkenwerk IT Services), loaded by [`it_services.py`](it_services.py):
 seven services, sold by the hour (`H`) or at a flat rate (`LS`), net prices, six customers and a hosting provider.
 It has no goods, no stock and no bills of materials. With `--manufacturing-url` own assembly is switched off, with
-`--registry-url` working time and the bank statement are switched on. Its short history:
+`--registry-url` working time and the bank statement are switched on and the warehouse off. Its short history:
 
 - **Fixed price:** a website sold through a quotation with its calculation (16 hours planned), in work, with 18.5
   hours recorded, so the order's costs show the difference.
@@ -51,6 +51,7 @@ It has no goods, no stock and no bills of materials. With `--manufacturing-url` 
 - **Invoices:** a workshop done and paid; remote support due on the day of the run, so overdue from the next day
   (customer invoices cannot be back-dated); the hosting provider's invoice, approved and ten days overdue.
 - **Recurring invoices:** managed hosting, billed for this month, and website care, due.
+- **Its own project:** an internal order for a customer portal, with hours and never billed.
 - **Quotations:** one open.
 
 ## What each machine-builder company contains
@@ -162,8 +163,8 @@ Last, [`demo_tags.py`](demo_tags.py) gives each company a small tag vocabulary w
 records with it: the machine builders' spare parts ("Ersatzteil", "Sicherheitsteil", "Schnelldreher"),
 key customers and framework suppliers, a quotation from a trade fair, urgent orders and purchase orders,
 the series machines' bills of materials and a document; the bookstore's new releases, bestsellers, gift
-ideas and its reading-club customers; the IT service
-provider's work by the hour, at a fixed price and monthly, and its key customers.
+ideas and its reading-club customers; the IT service provider's work by the hour,
+at a fixed price and monthly, and its key customers.
 
 ## Pictures
 

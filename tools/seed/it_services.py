@@ -1,11 +1,12 @@
 """The IT service provider demo company (profile `it-services`): a small team that sells time and flat
 rates and has nothing on a shelf. Everything is invented. Its articles are services in hours (H) and
-flat rates (LS); there are no goods, no stock, no warehouse and no bills of materials. Own assembly is
-switched off, so nothing of manufacturing shows; working time and the bank statement are switched on.
+flat rates (LS); there are no goods, no stock and no bills of materials. Own assembly and the warehouse
+are switched off, so neither shows; working time and the bank statement are switched on.
 
 With Sales it gets a short history through the same public APIs and helpers as the other companies
 (demo_history.py): a website at a fixed price whose hours run above the calculation, consulting by the
-hour, a paid workshop, an invoice due on the day of the run, recurring invoices and an open quotation.
+hour, a paid workshop, an invoice due on the day of the run, a project of its own, recurring invoices
+and an open quotation.
 With Procurement as well, the hosting provider's invoice, approved and overdue.
 
 Loaded by seed_master_data.py --profile it-services with the same flags as the other profiles."""
@@ -69,7 +70,8 @@ WORKED = (("workshop", 7, 420, "Workshop beim Kunden"), ("website", 6, 240, "Ent
           ("website", 5, 300, "Texte und Bilder eingepflegt"), ("website", 4, 210, "Umsetzung der Unterseiten"),
           ("consulting", 4, 210, "Bestandsaufnahme der Systeme"), ("website", 3, 180, "Kontaktformular"),
           ("consulting", 3, 270, "Konzept für die Schnittstelle"), ("website", 2, 180, "Korrekturen nach der Durchsicht"),
-          ("consulting", 2, 240, "Schnittstelle zur Buchhaltung"), ("consulting", 1, 330, "Schnittstelle, Testlauf"))
+          ("consulting", 2, 240, "Schnittstelle zur Buchhaltung"), ("portal", 2, 150, "Anmeldung und Startseite"),
+          ("consulting", 1, 330, "Schnittstelle, Testlauf"))
 
 
 def data():
@@ -152,6 +154,12 @@ class ItServices:
         support = history.order("support", "K-10005", [{"sku": "DL-1003", "quantity": hours(3)}], 2)
         self.billed(support, "support", 0)
 
+    def own_project(self):
+        """An order of the company for itself: it collects hours and is never billed."""
+        self.sales.call("POST", "/v1/sales/internal-orders", {
+            "command_id": self.history.uuid("order", "portal"), "title": "Eigenes Kundenportal"}, expect=(201,))
+        self.history.count("sales_orders")
+
     def sales_texts(self):
         for sku, *_, text in SERVICES:
             article = self.history.article(sku)
@@ -204,7 +212,8 @@ class ItServices:
         history, registry = self.history, self.clients["registry"]
         path = "/v1/registry/functions"
         if registry.call("GET", path)[1]["revision"] == 0:
-            registry.call("PUT", path, {"expected_revision": 0, "working_time": True, "bank_statement": True})
+            registry.call("PUT", path, {
+                "expected_revision": 0, "warehouse": False, "working_time": True, "bank_statement": True})
         for index, (order, ago, minutes, note) in enumerate(WORKED):
             registry.call("POST", "/v1/workspace/working-time", {
                 "id": history.uuid("working-time", str(index)), "day": self.workday(ago), "minutes": minutes,
@@ -228,7 +237,7 @@ class ItServices:
                                "reset the company and load again")
         self.website()
         self.orders()
-        steps = [self.sales_texts, self.recurring_invoices]
+        steps = [self.sales_texts, self.own_project, self.recurring_invoices]
         if history.procurement is not None:
             steps.append(self.hosting_bill)
         if history.registry is not None:

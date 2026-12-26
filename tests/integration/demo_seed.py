@@ -186,6 +186,8 @@ def service_provider():
               for row in read(SALES, "/v1/sales/order-directory/combined?limit=50")["items"]}
     website = read(SALES, f"/v1/sales/orders/{orders['K-10001']}/costs")
     assert (website["net"]["amount"], website["planned"]["hours"]["value"]) == ("1500.00", "16"), website
+    own = read(SALES, f"/v1/sales/orders/{orders['INTERN']}")
+    assert own["internal"] and own["status"] == "confirmed", own
     waiting = [row["order"]["id"] for row in read(SALES, "/v1/sales/order-directory/combined?to_bill=true")["items"]]
     assert waiting == [orders["K-10003"]], waiting
     invoices = read(SALES, "/v1/sales/invoices?limit=50")["items"]

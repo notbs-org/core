@@ -564,7 +564,7 @@ def progress_invoices(customer):
 
 def hours_and_internal_order(customer):
     """The hours worked go on the invoice; an order of the company for itself is never billed."""
-    line = {"sku": SERVICE, "quantity": hours(8), "unit_price": {**eur("95.00"), "per": hours(1)}}
+    line = {"sku": SERVICE, "quantity": hours(8), "unit_price": {**eur("95"), "per": hours(1)}}
     order_id = str(uuid4())
     path = f"{ORDERS}/{order_id}"
     status, _, order = sales(ORDERS, {"id": order_id, "offer": {"customer_id": customer["id"], "lines": [line]}})

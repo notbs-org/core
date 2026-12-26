@@ -1815,7 +1815,7 @@ paths:
     post:
       operationId: createInternalOrder
       description: >-
-        Requires sales.order.create and sales.order.confirm. Creates a confirmed order of the
+        Requires sales.order.draft.create and sales.order.confirm. Creates a confirmed order of the
         company for itself, such as a development project: one piece of work without a price. It
         collects working time, purchases and their costs like any order, is done once its work is
         marked done, and can be cancelled but never billed. Its lines and prices do not change.
