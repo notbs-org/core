@@ -271,6 +271,39 @@ impl Refusal {
         ))
     }
 
+    /// Another invoice was reduced by it.
+    pub(crate) fn progress_deducted() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-invoice-deducted"),
+                    "Progress invoice already deducted",
+                )
+                .with_detail(
+                    "A later invoice of the order deducts this progress invoice, so it cannot be \
+                     cancelled. Cancel the later invoice first.",
+                )
+                .into_response(),
+        ))
+    }
+
+    /// More was billed in advance than this delivery comes to at a rate or tax case.
+    pub(crate) fn progress_left() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}sales-progress-left"),
+                    "Progress invoice not fully deducted",
+                )
+                .with_detail(
+                    "This is the final invoice of the order, but a progress invoice billed more \
+                     at a VAT rate or tax case than is left to deduct it from. Credit the rest of \
+                     the progress invoice first, or bill the lines as it did.",
+                )
+                .into_response(),
+        ))
+    }
+
     /// An invoice without its issuer's name and tax number is none.
     pub(crate) fn seller_incomplete() -> Self {
         Self::invalid(
@@ -392,7 +425,7 @@ const CALCULATION_CHANGED: &str = "The calculation or the quotation was changed 
     this version is already issued. Reload it; an issued version is not changed.";
 
 const CREDIT: &str = "A credit note needs a reason in one line of at most 140 characters and at \
-    least one line of the invoice, each with a quantity or an amount of at most what is left of it.";
+    least one line of the invoice, each with a quantity or an amount of at most what is left of it. What a later invoice deducts of a progress invoice is not left.";
 
 #[rustfmt::skip]
 const REASONS: &[Reason] = &[
@@ -456,7 +489,7 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/orders/{id}/cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and cancel its current revision."),
     ("POST", "/v1/sales/orders/{id}/cancellation", INVALID, "sales-order-not-cancellable", "Order cannot be cancelled",
-     "Goods of this order have shipped, a service is invoiced or it is already cancelled. Cancel the open rest instead."),
+     "Goods of this order have shipped, a service is invoiced or it is already cancelled: cancel the open rest instead. A progress invoice is open: cancel or credit it first."),
     ("POST", "/v1/sales/orders/{id}/remainder-cancellation", CONFLICT, "sales-order-changed", "Order changed meanwhile",
      "The order was changed meanwhile, or this command ID was used for another change. Reload the order and try again."),
     ("POST", "/v1/sales/orders/{id}/remainder-cancellation", INVALID, "sales-order-no-open-rest", "No open rest to cancel",
@@ -464,11 +497,11 @@ const REASONS: &[Reason] = &[
     ("POST", "/v1/sales/orders/{id}/invoices", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days or cash discount are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, a progress invoice asks for more than is left to bill, or payment days or cash discount are out of range."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", CONFLICT, "sales-invoice-not-issuable", "Invoice not issuable",
      "The order is not confirmed, was changed meanwhile, or a delivery note or service is already billed. Reload the order and bill what is not yet invoiced."),
     ("POST", "/v1/sales/orders/{id}/invoices:preview", INVALID, "sales-invoice-invalid", "Invoice cannot be issued",
-     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, or payment days or cash discount are out of range."),
+     "Nothing is left to bill, a delivery note is not one of this order's shipments, a service is not done yet, a VAT rate names a line the invoice does not bill, a progress invoice asks for more than is left to bill, or payment days or cash discount are out of range."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", CONFLICT, "sales-invoice-cancelled", "Invoice already cancelled",
      "The invoice was already cancelled. Reload it to see the cancellation document."),
     ("POST", "/v1/sales/invoices/{id}/cancellation", INVALID, "sales-invoice-cancellation-invalid", "Reason missing",

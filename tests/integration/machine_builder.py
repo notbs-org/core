@@ -350,8 +350,8 @@ def project_offer(customer):
     assert sales(bill, command(expected_revision=2, service_line_ids=[service]))[0] == 409
 
 
-def service_invoice(customer, prices, **issue):
-    """An order over services at flat rates, all done and billed; `prices` is one amount per line."""
+def service_order(customer, prices):
+    """A confirmed order over services at flat rates, all done; `prices` is one amount per line."""
     lines = [{"sku": SERVICE, "quantity": {"value": "1", "unit": "LS"}, "unit_price": {
         "amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "LS"}}} for amount in prices]
     order_id = str(uuid4())
@@ -361,10 +361,20 @@ def service_invoice(customer, prices, **issue):
     assert status == 200, (status, order)
     for line in order["lines"]:
         assert sales(f"{ORDERS}/{order_id}/service-lines/{line['id']}/done", {})[0] == 200
-    free = issue.pop("free", None)
+    return order
+
+
+def bill(order, free=None, preview=False, **issue):
+    """What billing the order answers; `free` is the tax case of its last line."""
     rates = [{"line_id": order["lines"][-1]["id"], "percent": "0", "tax_case": free}] if free else []
-    status, _, invoice = sales(f"{ORDERS}/{order_id}/invoices",
+    status, _, invoice = sales(f"{ORDERS}/{order['id']}/invoices{':preview' if preview else ''}",
                                command(expected_revision=order["revision"], vat_rates=rates, **issue))
+    return status, invoice
+
+
+def service_invoice(customer, prices, **issue):
+    """An order over services, all done and billed."""
+    status, invoice = bill(service_order(customer, prices), **issue)
     assert status == 201 and invoice["final_invoice"], (status, invoice)
     return invoice
 
@@ -490,6 +500,66 @@ def cash_discounts(customer):
                                {**pays, "command_id": str(uuid4()), "cash_discount": True})
     assert status == 200 and receipt["cash_discount"]["amount"] == eur("3.57"), (status, receipt)
     return invoice["invoice_number"]
+
+
+def progress_invoices(customer):
+    """A part of an order is billed in advance; the final invoice deducts it per VAT rate and tax case."""
+    order, transfer = service_order(customer, ["1000", "500"]), "Synthetic transfer 04"
+    path = f"{ORDERS}/{order['id']}"
+    part = {"progress": {"percent": "30"}, "free": "export"}
+    status, preview = bill(order, preview=True, **part)
+    assert status == 200 and preview["total"] == eur("507.00"), (status, preview)
+    assert {hint["line_id"] for hint in preview["hints"]} <= {line["id"] for line in order["lines"]}, preview
+    status, progress = bill(order, **part)
+    assert status == 201 and not progress["final_invoice"] and not progress["delivery_notes"], (status, progress)
+    assert [(line["net"], line["vat_percent"], line.get("tax_case")) for line in progress["lines"]] == [
+        (eur("150.00"), "0", "export"), (eur("300.00"), "19", None)], progress["lines"]
+    first = f"/v1/sales/invoices/{progress['id']}"
+    assert "<ram:TypeCode>326</ram:TypeCode>" in download(f"{first}/xml").decode()
+    assert open_item(progress)["progress"] is True
+    entry = bank_statement(progress["invoice_number"], "507.00")
+    assert entry["state"] == "clear" and sales(f"{first}/payments", entry["payment"])[0] == 200, entry
+    status, problem = bill(order, free="export", progress={"percent": "70.01"})
+    assert status == 422 and problem["type"].endswith("/sales-invoice-invalid"), (status, problem)
+    revision = {"expected_revision": order["revision"], "reason": "Synthetic"}
+    assert sales(f"{path}/cancellation", command(**revision))[0] == 422, "a progress invoice is open"
+    # A part of it is credited; only the rest is deducted, and that cannot be credited again.
+    line = progress["lines"][1]["line_id"]
+    credit = {"reason": "Billed too much", "lines": [{"line_id": line, "amount": eur("100.00")}]}
+    assert sales(f"{first}/credits", command(**credit))[0] == 201
+    # Billed with VAT after all, the tax-free part has nothing to be deducted from.
+    status, preview = bill(order, preview=True)
+    assert status == 200 and preview["progress_left"] == eur("150.00"), (status, preview)
+    status, problem = bill(order)
+    assert status == 409 and problem["type"].endswith("/sales-progress-left"), (status, problem)
+    status, final = bill(order, free="export")
+    assert status == 201 and final["final_invoice"], (status, final)
+    [taken] = final["deductions"]
+    assert taken["invoice_number"] == progress["invoice_number"], taken
+    assert (taken["net"], taken["vat"], taken["total"]) == (eur("350.00"), eur("38.00"), eur("388.00")), taken
+    assert final["taxes"] == [
+        {"percent": "19", "taxable": eur("800.00"), "amount": eur("152.00")},
+        {"percent": "0", "tax_case": "export", "taxable": eur("350.00"), "amount": eur("0.00")}], final["taxes"]
+    assert (final["net"], final["total"]) == (eur("1150.00"), eur("1302.00")), final
+    assert progress["invoice_number"] in download(f"/v1/sales/invoices/{final['id']}/xml").decode()
+    assert download(f"/v1/sales/invoices/{final['id']}/pdf")[:4] == b"%PDF"
+    assert all(line["amount"] == eur("0.00") for line in sales(f"{first}/credits")[2]["creditable"])
+    # Billed in full in advance, nothing is left to pay. Cancelling the final invoice frees the
+    # progress invoice again.
+    order = service_order(customer, ["333.33"])
+    status, progress = bill(order, progress={"amount": eur("333.33")})
+    assert status == 201, (status, progress)
+    first = f"/v1/sales/invoices/{progress['id']}/cancellation"
+    status, final = bill(order)
+    assert status == 201 and final["total"] == eur("0.00"), (status, final)
+    assert open_item(final)["status"] == "paid"
+    status, _, problem = sales(first, command(reason="Synthetic"))
+    assert status == 409 and problem["type"].endswith("/sales-invoice-deducted"), (status, problem)
+    assert sales(f"/v1/sales/invoices/{final['id']}/cancellation", command(reason="Synthetic"))[0] == 201
+    assert sales(first, command(reason="Synthetic"))[0] == 201
+    status, final = bill(order)
+    assert status == 201 and "deductions" not in final and final["net"] == eur("333.33"), (status, final)
+    return taken["invoice_number"]
 
 
 def main():
@@ -862,11 +932,12 @@ def main():
     project_offer(customer)
     credited = credit_notes(customer)
     discounted = cash_discounts(customer)
+    advance = progress_invoices(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     period = {"from": today, "to": today}
     export = command(**period, overlap="repeat", settings={
-        "partner_account": "10000", "accounts": {"19": "8400", "discount_19": "8736"}})
+        "partner_account": "10000", "accounts": {"19": "8400", "discount_19": "8736", "progress_19": "1718"}})
     status, _, run = sales("/v1/sales/invoice-exports", export)
     assert status == 201 and invoice["invoice_number"] in [d["document_number"] for d in run["documents"]], run
     assert set(credited) <= {d["document_number"] for d in run["documents"]}, run
@@ -880,6 +951,10 @@ def main():
     # The granted cash discount goes against its own account, with the VAT share of its rate.
     assert [row for row in batch.splitlines() if row.startswith('23,80;"H";') and ";10000;8736;" in row
             and discounted in row], batch
+    # What was billed in advance has its own account until the final invoice takes it back.
+    assert [row for row in batch.splitlines() if row.startswith('357,00;"S";') and ";10000;1718;" in row
+            and advance in row], batch
+    assert [row for row in batch.splitlines() if row.startswith('238,00;"H";') and ";10000;1718;" in row], batch
     spare_version = next(line["article_version"] for line in spare_po["lines"] if line["sku"] == SPARE)
     service_history(record, component, {"article_id": spare_version["article_id"],
                                         "version_id": spare_version["version_id"], "quantity": each(1)})

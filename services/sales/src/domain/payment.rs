@@ -149,6 +149,8 @@ pub(crate) struct Item {
     pub total: Money,
     pub remaining: Money,
     pub status: Status,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub progress: bool,
     /// The document that cancelled the invoice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<Cancellation>,
@@ -189,6 +191,7 @@ impl Invoice {
             total: self.total,
             remaining,
             status,
+            progress: self.progress.is_some(),
             cancellation: None,
             credits: Vec::new(),
             credited: None,

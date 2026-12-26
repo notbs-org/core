@@ -13,7 +13,7 @@ use nabs_letter::{
     BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, fit, text_lines, width,
     win_ansi,
 };
-use nabs_values::{Decimal, Money, Quantity, UnitPrice};
+use nabs_values::{Currency, Decimal, Money, Quantity, UnitPrice};
 use pdf_writer::Name;
 
 const ROW: f32 = 26.0;
@@ -704,7 +704,9 @@ pub(crate) fn render_invoice(
             (title, own.number, facts)
         }
         None => (
-            if invoice.final_invoice {
+            if invoice.progress.is_some() {
+                say("Progress invoice", "Abschlagsrechnung")
+            } else if invoice.final_invoice {
                 say("Final invoice", "Schlussrechnung")
             } else {
                 say("Partial invoice", "Teilrechnung")
@@ -759,6 +761,15 @@ pub(crate) fn render_invoice(
             }
         }
         pages.y -= 6.0;
+    } else if invoice.progress.is_some() {
+        let text = say(
+            "We bill this part before the order is delivered in full. The invoices over the delivery deduct it.",
+            "Diesen Teil berechnen wir, bevor der Auftrag vollständig ausgeführt ist. Die Rechnungen über die Lieferung ziehen ihn ab.",
+        );
+        for bytes in wrap(text, REGULAR, 9.0, RIGHT - LEFT) {
+            pages.text(REGULAR, 9.0, LEFT, pages.y, &bytes);
+            pages.y -= 13.0;
+        }
     }
     for note in &invoice.delivery_notes {
         pages.reserve(15.0);
@@ -829,6 +840,42 @@ pub(crate) fn render_invoice(
         pages.right(BOLD, 11.0, RIGHT, pages.y, &language.money(&invoice.total));
     };
     // The lines add up to the first sum: the total with VAT, or the net the VAT is added to.
+    if !invoice.deductions.is_empty() {
+        let own = invoice.taxes.iter();
+        let own = own.chain(invoice.deductions.iter().flat_map(|own| &own.taxes));
+        let cents = own.map(|tax| tax.priced(gross)).sum();
+        let money = |cents| Money::from_minor(cents, Currency::EUR).unwrap_or(invoice.total);
+        let label = if gross {
+            say("Goods and services incl. VAT", "Leistung inkl. USt.")
+        } else {
+            say("Goods and services net", "Leistung netto")
+        };
+        sum(&mut pages, label, &money(cents));
+        for own in &invoice.deductions {
+            for tax in &own.taxes {
+                pages.reserve(20.0);
+                pages.y -= 14.0;
+                let (number, day) = (&own.invoice_number, language.date(&own.issued_at));
+                let mut label = match language {
+                    Language::English => format!("Less progress invoice {number} of {day}"),
+                    Language::German => format!("Abzgl. Abschlag {number} vom {day}"),
+                };
+                if tax.amount.minor_units() != 0 {
+                    let (percent, vat) = (&tax.percent, language.money(&tax.amount));
+                    let joined = if gross {
+                        say("incl. VAT", "inkl. USt.")
+                    } else {
+                        say("plus VAT", "zzgl. USt.")
+                    };
+                    let percent = language.percent(percent);
+                    label.push_str(&format!(", {joined} {percent} {vat}"));
+                }
+                sum(&mut pages, &label, &money(-tax.priced(gross)));
+            }
+        }
+        pages.reserve(60.0);
+        pages.y -= 16.0;
+    }
     if gross {
         total(
             &mut pages,
@@ -900,6 +947,11 @@ pub(crate) fn render_invoice(
         _ if correction.is_some() => say(
             "The invoice is reduced by this amount. We refund what was paid beyond it.",
             "Die Rechnung vermindert sich um diesen Betrag. Bereits zu viel Gezahltes erstatten wir.",
+        )
+        .to_owned(),
+        _ if invoice.total.minor_units() == 0 => say(
+            "Nothing is left to pay.",
+            "Es ist nichts mehr zu bezahlen.",
         )
         .to_owned(),
         Language::English => {

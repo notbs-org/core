@@ -15,6 +15,7 @@ pub(crate) mod credit;
 mod document;
 pub(crate) mod einvoice;
 pub(crate) mod invoice;
+pub(crate) mod progress;
 #[cfg(test)]
 pub(crate) use shipment::tests::shipment as shipment_fixture;
 mod letterhead;

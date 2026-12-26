@@ -12,11 +12,12 @@ use crate::domain::{
     invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
     parse_date,
     payment::{Item, Payment, RecordPayment, ReversePayment, Reversed, Status as Balance},
+    progress::{OpenProgress, deducted},
 };
 use futures_util::TryStreamExt;
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
-    bson::{Document, doc},
+    bson::{Bson, Document, doc},
     error::Error,
     options::{CollectionOptions, IndexOptions, ReadConcern, ReturnDocument, WriteConcern},
 };
@@ -105,6 +106,8 @@ pub(crate) enum CancelResult {
     Paid,
     /// A part is credited.
     Credited,
+    /// A progress invoice another invoice deducts.
+    Deducted,
     Missing,
 }
 
@@ -125,7 +128,29 @@ pub(crate) enum ResultOfIssue {
     Invalid,
     /// Without VAT for a business abroad, whose VAT ID is not known.
     CustomerVatId,
+    /// The final invoice has nothing to deduct the rest of a progress invoice from.
+    ProgressLeft,
     Missing,
+}
+
+impl SavedOrder {
+    /// This invoice, if it is a valid progress invoice of the order.
+    pub(crate) fn progress(&self, invoice: Uuid) -> Option<&OpenProgress> {
+        let mut progress = self.progress_invoices.iter();
+        progress.find(|own| own.invoice_id == invoice)
+    }
+
+    /// What was billed in advance and this final invoice does not deduct, before VAT.
+    pub(crate) fn progress_left(&self, invoice: &Invoice) -> Option<Money> {
+        let left = deducted(&self.progress_invoices, &invoice.deductions, -1)?;
+        let left: Vec<_> = left.iter().filter_map(OpenProgress::left).collect();
+        (invoice.final_invoice && !left.is_empty())
+            .then(|| Money::sum(Currency::EUR, &left).ok())?
+    }
+}
+
+fn progress_list(open: &[OpenProgress]) -> Result<Bson, Error> {
+    mongodb::bson::to_bson(open).map_err(Error::custom)
 }
 
 impl SavedInvoice {
@@ -221,8 +246,12 @@ impl SavedInvoice {
     }
 
     /// What the command would credit now, by the rules of the credit note itself.
-    pub(crate) fn credit(&self, input: &CreditInvoice) -> Option<Amounts> {
-        self.invoice.credited(&self.credits, input)
+    pub(crate) fn credit(&self, order: &SavedOrder, input: &CreditInvoice) -> Option<Amounts> {
+        let amounts = self.invoice.credited(&self.credits, input)?;
+        if let Some(own) = order.progress(self.invoice.id) {
+            own.clone().change(&amounts.taxes, -1)?;
+        }
+        Some(amounts)
     }
 
     /// Why the command cannot cancel this invoice, or what it already did.
@@ -441,6 +470,7 @@ fn bill(
         billed: &order.billed_shipments,
         services_done: &order.services_done,
         billed_services: &order.billed_services,
+        progress: &order.progress_invoices,
         article_vat,
         customer_now,
         customer_reference: draft.customer_reference(),
@@ -1002,13 +1032,27 @@ impl Store {
             .filter(|line| line.performed_at.is_some())
             .map(|line| line.line_id.to_string())
             .collect();
+        let Some(order) = self.order_of(session, scope, invoice).await? else {
+            return Ok(CancelResult::Missing);
+        };
+        let mut progress = deducted(&order.progress_invoices, &invoice.deductions, 1)
+            .ok_or_else(|| Error::custom("Progress invoices of the order do not add up"))?;
+        if let Some(own) = order.progress(invoice.id) {
+            if own.taxes != invoice.taxes {
+                return Ok(CancelResult::Deducted);
+            }
+            progress.retain(|own| own.invoice_id != invoice.id);
+        }
         self.orders
             .update_one(
                 order_filter(scope, invoice.order_id),
-                doc! {"$pull":{
-                    "billed_shipments":{"$in":notes},
-                    "billed_services":{"$in":services},
-                }},
+                doc! {
+                    "$pull":{
+                        "billed_shipments":{"$in":notes},
+                        "billed_services":{"$in":services},
+                    },
+                    "$set":{"progress_invoices":progress_list(&progress)?},
+                },
             )
             .session(&mut *session)
             .await?;
@@ -1032,6 +1076,18 @@ impl Store {
         self.issue_paper(session, scope, Paper::ECancellation(invoice, &cancellation))
             .await?;
         Ok(CancelResult::Created(cancellation))
+    }
+
+    async fn order_of(
+        &self,
+        session: &mut ClientSession,
+        scope: Scope,
+        invoice: &Invoice,
+    ) -> Result<Option<SavedOrder>, Error> {
+        self.orders
+            .find_one(order_filter(scope, invoice.order_id))
+            .session(&mut *session)
+            .await
     }
 
     /// Credits a part of an invoice. What it bills stays billed.
@@ -1086,9 +1142,27 @@ impl Store {
         if saved.cancellation.is_some() {
             return Ok(CreditResult::Conflict);
         }
-        let Some(amounts) = saved.credit(input) else {
+        let Some(order) = self.order_of(session, scope, &saved.invoice).await? else {
+            return Ok(CreditResult::Missing);
+        };
+        let Some(amounts) = saved.credit(&order, input) else {
             return Ok(CreditResult::Invalid);
         };
+        // What is credited of a progress invoice is not deducted any more.
+        if order.progress(id).is_some() {
+            let mut progress = order.progress_invoices.clone();
+            for own in progress.iter_mut().filter(|own| own.invoice_id == id) {
+                own.change(&amounts.taxes, -1)
+                    .ok_or_else(|| Error::custom("Progress invoice credited beyond its rest"))?;
+            }
+            self.orders
+                .update_one(
+                    order_filter(scope, saved.invoice.order_id),
+                    doc! {"$set":{"progress_invoices":progress_list(&progress)?}},
+                )
+                .session(&mut *session)
+                .await?;
+        }
         let left = saved.balance() - amounts.total.minor_units();
         let number = next_number(numbers, scope, session).await?;
         let own = SavedCredit {
@@ -1204,6 +1278,22 @@ impl Store {
         if invoice.needs_vat_id() && invoice.customer.vat_id().is_none() {
             return Ok(ResultOfIssue::CustomerVatId);
         }
+        if order.progress_left(&invoice).is_some() {
+            return Ok(ResultOfIssue::ProgressLeft);
+        }
+        let number = next_number(numbers, scope, session).await?;
+        invoice.invoice_number = format!("INV-{number:08}");
+        invoice.issued_by_name = name.map(str::to_owned);
+        let mut progress = deducted(&order.progress_invoices, &invoice.deductions, -1)
+            .ok_or_else(|| Error::custom("Progress invoices of the order do not add up"))?;
+        if invoice.progress.is_some() {
+            progress.push(OpenProgress {
+                invoice_id: invoice.id,
+                invoice_number: invoice.invoice_number.clone(),
+                issued_at: invoice.issued_at.clone(),
+                taxes: invoice.taxes.clone(),
+            });
+        }
         let notes: Vec<_> = billable.shipment_ids.iter().map(Uuid::to_string).collect();
         let services: Vec<_> = billable
             .service_line_ids
@@ -1215,16 +1305,16 @@ impl Store {
         self.orders
             .update_one(
                 key,
-                doc! {"$push":{
-                    "billed_shipments":{"$each":notes},
-                    "billed_services":{"$each":services},
-                }},
+                doc! {
+                    "$push":{
+                        "billed_shipments":{"$each":notes},
+                        "billed_services":{"$each":services},
+                    },
+                    "$set":{"progress_invoices":progress_list(&progress)?},
+                },
             )
             .session(&mut *session)
             .await?;
-        let number = next_number(numbers, scope, session).await?;
-        invoice.invoice_number = format!("INV-{number:08}");
-        invoice.issued_by_name = name.map(str::to_owned);
         let saved = SavedInvoice {
             tenant_id: scope.tenant.to_string(),
             organization_id: scope.organization.to_string(),
@@ -1275,8 +1365,8 @@ impl Store {
             .await
     }
 
-    /// Invoices issued, credited, cancelled or granted a cash discount from `from` to `to` (UTC dates), oldest first; `limit` + 1
-    /// at most.
+    /// Invoices issued, credited, cancelled or granted a cash discount from `from` to `to` (UTC
+    /// dates), oldest first; `limit` + 1 at most.
     pub(crate) async fn issued_between(
         &self,
         scope: Scope,

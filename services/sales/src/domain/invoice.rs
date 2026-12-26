@@ -4,7 +4,9 @@ use super::{
     Customer, Letterhead, Line, MAX_LINES, Offer, ServiceDone, Shipment,
     cash_discount::{CashDiscount, Terms},
     credit::Credit,
+    document::Language,
     each, einvoice, offer,
+    progress::{Deduction, OpenProgress, Progress, deduct},
     tax_case::{TaxCase, home},
     vat,
 };
@@ -40,6 +42,9 @@ pub(crate) struct Issue {
         skip_serializing_if = "Option::is_none"
     )]
     pub cash_discount: Option<Option<Terms>>,
+    /// Bill a part of the order before the delivery instead of delivery notes and services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Option<Terms>>, D::Error> {
@@ -74,7 +79,11 @@ impl Issue {
         let mut lines = HashSet::new();
         let mut notes = HashSet::new();
         let mut services = HashSet::new();
-        !self.command_id.is_nil()
+        let progress = self.progress.as_ref().is_none_or(|own| {
+            own.valid() && self.shipment_ids.is_empty() && self.service_line_ids.is_empty()
+        });
+        progress
+            && !self.command_id.is_nil()
             && self.expected_revision > 0
             && self.payment_days.is_none_or(|days| days <= 365)
             && self.shipment_ids.len() <= 50
@@ -120,8 +129,14 @@ pub(crate) struct Invoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cash_discount: Option<CashDiscount>,
     pub final_invoice: bool,
+    /// A progress invoice, and what it was to bill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     pub delivery_notes: Vec<Note>,
     pub lines: Vec<InvoiceLine>,
+    /// Progress invoices deducted from the lines; the amounts below are what is left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deductions: Vec<Deduction>,
     pub taxes: Vec<Tax>,
     pub net: Money,
     pub vat: Money,
@@ -130,6 +145,9 @@ pub(crate) struct Invoice {
     /// `total`. `net`, `vat` and `taxes` mean the same on every invoice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prices_include_vat: bool,
+    /// What a progress invoice was spread over, for the hints of its preview only.
+    #[serde(skip)]
+    pub basis: Vec<InvoiceLine>,
 }
 
 /// Cancel a whole invoice. The command names the cancellation document.
@@ -214,7 +232,14 @@ pub(crate) struct Preview {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cash_discount: Option<CashDiscount>,
     pub final_invoice: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     pub lines: Vec<InvoiceLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deductions: Vec<Deduction>,
+    /// Billed in advance, but this final invoice has nothing to deduct it from: before VAT.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_left: Option<Money>,
     pub taxes: Vec<Tax>,
     pub net: Money,
     pub vat: Money,
@@ -254,7 +279,11 @@ fn hints(invoice: &Invoice, article_vat: &HashMap<String, Decimal>, home: &str) 
         };
         (hint.usual_vat_percent.is_some() || hint.suggested_tax_case.is_some()).then_some(hint)
     };
-    invoice.lines.iter().filter_map(of_line).collect()
+    let lines = match &invoice.progress {
+        Some(_) => &invoice.basis,
+        None => &invoice.lines,
+    };
+    lines.iter().filter_map(of_line).collect()
 }
 
 /// What an invoice must say about who writes it (§ 14 (4) UStG) and the company profile lacks.
@@ -281,8 +310,10 @@ impl Preview {
         invoice: Invoice,
         seller: Option<&Letterhead>,
         article_vat: &HashMap<String, Decimal>,
+        progress_left: Option<Money>,
     ) -> Self {
         Self {
+            progress_left,
             hints: hints(&invoice, article_vat, home(seller)),
             seller_missing: seller_missing(seller, invoice.needs_vat_id()),
             e_invoice_missing: einvoice::missing(&invoice, seller),
@@ -291,7 +322,9 @@ impl Preview {
             due_date: invoice.due_date,
             cash_discount: invoice.cash_discount,
             final_invoice: invoice.final_invoice,
+            progress: invoice.progress,
             lines: invoice.lines,
+            deductions: invoice.deductions,
             taxes: invoice.taxes,
             net: invoice.net,
             vat: invoice.vat,
@@ -343,6 +376,22 @@ pub(crate) struct Tax {
     pub tax_case: TaxCase,
     pub taxable: Money,
     pub amount: Money,
+}
+
+impl Tax {
+    /// With VAT, in cents.
+    pub(crate) fn total(&self) -> i128 {
+        self.taxable.minor_units() + self.amount.minor_units()
+    }
+
+    /// The amount as the order prices it, in cents.
+    pub(super) fn priced(&self, gross: bool) -> i128 {
+        if gross {
+            self.total()
+        } else {
+            self.taxable.minor_units()
+        }
+    }
 }
 
 // Price the cumulative quantity, then subtract what was priced before. Rounding each
@@ -428,8 +477,8 @@ pub(super) fn taxed(
 }
 
 /// Net, VAT and total of a document.
-pub(super) fn sums(lines: &[InvoiceLine], taxes: &[Tax]) -> Option<(Money, Money, Money)> {
-    let net = Money::sum(Currency::EUR, lines.iter().map(|line| &line.net)).ok()?;
+pub(super) fn sums(taxes: &[Tax]) -> Option<(Money, Money, Money)> {
+    let net = Money::sum(Currency::EUR, taxes.iter().map(|tax| &tax.taxable)).ok()?;
     let vat = Money::sum(Currency::EUR, taxes.iter().map(|tax| &tax.amount)).ok()?;
     Some((net, vat, net.checked_add(&vat).ok()?))
 }
@@ -442,6 +491,7 @@ pub(crate) struct Billing<'a> {
     pub billed: &'a [String],
     pub services_done: &'a [ServiceDone],
     pub billed_services: &'a [String],
+    pub progress: &'a [OpenProgress],
     /// The VAT rate of each Master Data article by SKU, for lines the command does not rate.
     pub article_vat: &'a HashMap<String, Decimal>,
     /// The customer as it is now; the order may have been written with an old address.
@@ -498,32 +548,108 @@ impl Billing<'_> {
                 }
             }
         }
-        if notes.len() != input.shipment_ids.len()
-            || notes.is_empty() && input.service_line_ids.is_empty()
+        let mut services = input.service_line_ids.clone();
+        if input.progress.is_some() {
+            // All that is not billed yet, whether delivered or not.
+            for line in self.offer.lines() {
+                if !line.is_service() {
+                    let (before, now) = counts.entry(line.id).or_default();
+                    *now = line.quantity.value.units() - *before;
+                } else if !self.billed_services.contains(&line.id.to_string()) {
+                    services.push(line.id);
+                }
+            }
+        } else if notes.len() != input.shipment_ids.len() || notes.is_empty() && services.is_empty()
         {
             return None;
         }
+        let (mut lines, all) = self.lines(input, &counts, &services)?;
+        let gross = self.offer.prices_include_vat();
+        let customer = self.offer.customer().clone().billed_as(self.customer_now);
+        let mut basis = Vec::new();
+        let mut before = BTreeMap::new();
+        if let Some(progress) = &input.progress {
+            let order = (self.order_number.as_str(), self.offer.total_amount());
+            let language = Language::of(&customer);
+            basis = std::mem::take(&mut lines);
+            lines = progress.lines(order, &basis, self.progress, gross, language)?;
+            // All progress invoices together have the VAT of one.
+            for tax in self.progress.iter().flat_map(|own| &own.taxes) {
+                *before.entry(tax.percent).or_default() += tax.priced(gross);
+            }
+        }
+        let mut taxes = taxed(&mut lines, gross, &before)?;
+        let deductions = match &input.progress {
+            Some(_) => Vec::new(),
+            None => deduct(self.progress, &mut taxes)?,
+        };
+        let (net, vat, total) = sums(&taxes)?;
+        let payment_days = input.payment_days.unwrap_or(customer.profile.payment_days);
+        let terms = match input.cash_discount {
+            Some(Some(terms)) if !terms.valid(payment_days) => return None,
+            Some(own) => own,
+            None => customer.cash_discount(payment_days),
+        };
+        Some(Invoice {
+            id: input.command_id,
+            invoice_number: String::new(),
+            order_id: self.order_id,
+            order_number: self.order_number.clone(),
+            issued_by: actor,
+            issued_by_name: None,
+            issued_at,
+            letterhead_revision,
+            customer,
+            customer_reference: self.customer_reference.map(str::to_owned),
+            payment_days,
+            due_date: today
+                .checked_add(Duration::days(payment_days.into()))?
+                .to_string(),
+            cash_discount: terms.and_then(|terms| terms.on(&total, today)),
+            final_invoice: all && input.progress.is_none(),
+            progress: input.progress.clone(),
+            delivery_notes: notes,
+            lines,
+            deductions,
+            taxes,
+            net,
+            vat,
+            total,
+            prices_include_vat: gross,
+            basis,
+        })
+    }
+
+    /// The lines of the pieces per order line billed before and now and of these services, with
+    /// their amounts as the order prices them; and whether they bill all that was open.
+    fn lines(
+        &self,
+        input: &Issue,
+        counts: &BTreeMap<Uuid, (i128, i128)>,
+        services: &[Uuid],
+    ) -> Option<(Vec<InvoiceLine>, bool)> {
+        let count = |id: Uuid| counts.get(&id).copied().unwrap_or_default();
         // Every line's amount billed before and with this invoice. A service is billed whole.
         let service = |line: &Line, billed: bool| {
             if billed { line.net.minor_units() } else { 0 }
         };
         let mut subtotal = 0;
-        let mut services = 0;
+        let mut found = 0;
         for line in self.offer.lines() {
             if line.is_service() {
                 let old = self.billed_services.contains(&line.id.to_string());
-                if input.service_line_ids.contains(&line.id) {
+                if services.contains(&line.id) {
                     if old {
                         return None;
                     }
-                    services += 1;
+                    found += 1;
                 }
                 subtotal += service(line, old);
             } else {
-                subtotal += priced(line, counts.entry(line.id).or_default().0)?;
+                subtotal += priced(line, count(line.id).0)?;
             }
         }
-        if services != input.service_line_ids.len() {
+        if found != services.len() {
             return None;
         }
         let discount = |cents| match self.offer.discount() {
@@ -539,19 +665,20 @@ impl Billing<'_> {
         let mut rated = 0;
         for line in self.offer.lines() {
             let (increment, quantity, performed_at) = if line.is_service() {
-                let now = input.service_line_ids.contains(&line.id);
+                let now = services.contains(&line.id);
                 final_invoice &= now || self.billed_services.contains(&line.id.to_string());
                 if !now {
                     continue;
                 }
-                let done = self
-                    .services_done
-                    .iter()
-                    .find(|done| done.line_id == line.id)?;
-                let quantity = line.quantity.clone();
-                (service(line, true), quantity, Some(done.done_at.clone()))
+                let mut done = self.services_done.iter();
+                let done = match done.find(|done| done.line_id == line.id) {
+                    Some(done) => done.done_at.clone(),
+                    None if input.progress.is_some() => String::new(),
+                    None => return None,
+                };
+                (service(line, true), line.quantity.clone(), Some(done))
             } else {
-                let &(before, now) = counts.get(&line.id)?;
+                let (before, now) = count(line.id);
                 final_invoice &= before + now == line.quantity.value.units();
                 if now == 0 {
                     continue;
@@ -593,41 +720,7 @@ impl Billing<'_> {
         if rated != input.vat_rates.len() {
             return None;
         }
-        let gross = self.offer.prices_include_vat();
-        let taxes = taxed(&mut lines, gross, &BTreeMap::new())?;
-        let (net, vat, total) = sums(&lines, &taxes)?;
-        let customer = self.offer.customer().clone().billed_as(self.customer_now);
-        let payment_days = input.payment_days.unwrap_or(customer.profile.payment_days);
-        let terms = match input.cash_discount {
-            Some(Some(terms)) if !terms.valid(payment_days) => return None,
-            Some(own) => own,
-            None => customer.cash_discount(payment_days),
-        };
-        Some(Invoice {
-            id: input.command_id,
-            invoice_number: String::new(),
-            order_id: self.order_id,
-            order_number: self.order_number.clone(),
-            issued_by: actor,
-            issued_by_name: None,
-            issued_at,
-            letterhead_revision,
-            customer,
-            customer_reference: self.customer_reference.map(str::to_owned),
-            payment_days,
-            due_date: today
-                .checked_add(Duration::days(payment_days.into()))?
-                .to_string(),
-            cash_discount: terms.and_then(|terms| terms.on(&total, today)),
-            final_invoice,
-            delivery_notes: notes,
-            lines,
-            taxes,
-            net,
-            vat,
-            total,
-            prices_include_vat: gross,
-        })
+        Some((lines, final_invoice))
     }
 }
 
@@ -673,6 +766,7 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
         billed: &[],
         services_done: &[],
         billed_services: &[],
+        progress: &[],
         article_vat: &HashMap::new(),
         customer_now: None,
         customer_reference: Some("4500012345"),
@@ -849,6 +943,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
             vat_rates: Vec::new(),
             payment_days: None,
             cash_discount: None,
+            progress: None,
         };
         Billing {
             order_id: Uuid::from_u128(6),
@@ -858,6 +953,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
             billed: billed.0,
             services_done: done,
             billed_services: billed.1,
+            progress: &[],
             article_vat: &vat,
             customer_now: None,
             customer_reference: None,
@@ -1001,6 +1097,7 @@ mod gross {
                     billed: &ids[..index],
                     services_done: &[],
                     billed_services: &[],
+                    progress: &[],
                     article_vat: &article_vat,
                     customer_now: None,
                     customer_reference: None,

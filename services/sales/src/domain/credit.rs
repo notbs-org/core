@@ -3,6 +3,7 @@
 use super::{
     FLAT_RATE,
     invoice::{Cancellation, Invoice, InvoiceLine, Tax, sums, taxed},
+    progress::OpenProgress,
     valid_line_quantity,
     vat::half_up,
 };
@@ -165,9 +166,26 @@ fn left(line: &InvoiceLine, earlier: &[SavedCredit]) -> Option<Creditable> {
 }
 
 impl Invoice {
-    /// What can still be credited, line by line.
-    pub(crate) fn creditable(&self, earlier: &[SavedCredit]) -> Option<Vec<Creditable>> {
-        self.lines.iter().map(|line| left(line, earlier)).collect()
+    /// What can still be credited, line by line; of a progress invoice, whose lines are one per
+    /// rate and tax case, only what no invoice deducted yet.
+    pub(crate) fn creditable(
+        &self,
+        earlier: &[SavedCredit],
+        progress: Option<&OpenProgress>,
+    ) -> Option<Vec<Creditable>> {
+        let of_line = |line: &InvoiceLine| {
+            let mut left = left(line, earlier)?;
+            let key = (line.vat_percent, line.tax_case);
+            for tax in progress.iter().flat_map(|own| &own.taxes) {
+                let open = tax.priced(self.prices_include_vat);
+                if (tax.percent, tax.tax_case) == key && open < left.amount.minor_units() {
+                    left.amount = eur(open)?;
+                    left.quantity = None;
+                }
+            }
+            Some(left)
+        };
+        self.lines.iter().map(of_line).collect()
     }
 
     /// What the command credits; `None` when it asks for a line the invoice does not have, for
@@ -224,7 +242,7 @@ impl Invoice {
             *before.entry(line.vat_percent).or_default() += line.priced();
         }
         let taxes = taxed(&mut lines, self.prices_include_vat, &before)?;
-        let (net, vat, total) = sums(&lines, &taxes)?;
+        let (net, vat, total) = sums(&taxes)?;
         (total.minor_units() > 0).then_some(Amounts {
             lines,
             taxes,
@@ -244,6 +262,7 @@ impl Invoice {
             net: own.net,
             vat: own.vat,
             total: own.total,
+            deductions: Vec::new(),
             ..self.clone()
         }
     }
@@ -282,7 +301,7 @@ mod tests {
             })
             .collect();
         invoice.taxes = taxed(&mut invoice.lines, gross, &BTreeMap::new()).unwrap();
-        (invoice.net, invoice.vat, invoice.total) = sums(&invoice.lines, &invoice.taxes).unwrap();
+        (invoice.net, invoice.vat, invoice.total) = sums(&invoice.taxes).unwrap();
         invoice
     }
 
@@ -349,7 +368,7 @@ mod tests {
             assert_eq!(sum(|own| own.net), invoice.net.minor_units());
             assert_eq!(sum(|own| own.vat), invoice.vat.minor_units());
             assert_eq!(sum(|own| own.total), invoice.total.minor_units());
-            let left = invoice.creditable(&earlier).unwrap();
+            let left = invoice.creditable(&earlier, None).unwrap();
             assert!(left.iter().all(|line| line.amount.minor_units() == 0));
             for id in 1..=3 {
                 let more = command(json!([pieces(id, "1")]));

@@ -107,7 +107,8 @@ pub struct Settings {
     pub partner_account: Option<String>,
     /// Revenue or expense account per VAT rate ("Gegenkonto"), e.g. `{"19": "8400"}`; for invoices
     /// without VAT also per reason: `eu_delivery`, `reverse_charge`, `export`. Granted cash
-    /// discounts have their own with the prefix [`DISCOUNT`], e.g. `discount_19`.
+    /// discounts and what was billed in advance have their own with the prefixes [`DISCOUNT`] and
+    /// [`PROGRESS`], e.g. `discount_19`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
     /// Tax key per VAT rate ("BU-Schlüssel"). Replaces the defaults (3/2 outgoing, 9/8
@@ -126,9 +127,15 @@ const TAX_FREE: [&str; 3] = ["eu_delivery", "reverse_charge", "export"];
 /// Before the key of a rate or reason: a cash discount granted on it.
 pub const DISCOUNT: &str = "discount_";
 
+/// Before the key of a rate or reason: what was billed in advance on it.
+pub const PROGRESS: &str = "progress_";
+
 /// The rate or reason a key is about.
 fn base(key: &str) -> &str {
-    key.strip_prefix(DISCOUNT).unwrap_or(key)
+    let own = [DISCOUNT, PROGRESS];
+    own.iter()
+        .find_map(|own| key.strip_prefix(own))
+        .unwrap_or(key)
 }
 
 fn valid_rate(rate: &str) -> bool {
@@ -164,13 +171,13 @@ impl Settings {
                 .partner_account
                 .as_deref()
                 .is_none_or(|account| digits(account, 1..=9))
-            && self.accounts.len() <= 20
+            && self.accounts.len() <= 30
             && self
                 .accounts
                 .iter()
                 .all(|(rate, account)| valid_rate(rate) && digits(account, 1..=9))
             && self.tax_keys.as_ref().is_none_or(|keys| {
-                keys.len() <= 20
+                keys.len() <= 30
                     && keys
                         .iter()
                         .all(|(rate, key)| valid_rate(rate) && digits(key, 1..=4))

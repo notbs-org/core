@@ -4,7 +4,7 @@
 use crate::{
     Sales, command_rejection,
     domain::{
-        invoice::Tax,
+        invoice::{Invoice, Tax},
         parse_date,
         payment::{Item, Status},
     },
@@ -28,7 +28,7 @@ use axum::{
 };
 use nabs_booking_batch::{
     AccountCase, Archive, Batch, Created, DISCOUNT, Date as BatchDate, Direction, Document,
-    Settings, account_cases, document_path, rate_key,
+    PROGRESS, Settings, account_cases, document_path, rate_key,
 };
 use nabs_identity::{NamedScope, Scope};
 use nabs_owner_http::problem::Problem;
@@ -559,9 +559,8 @@ struct Listed<'a> {
     due: Option<&'a str>,
     customer: &'a str,
     credit_note: bool,
-    taxes: &'a [Tax],
-    /// Before the account keys of its taxes.
-    kind: &'static str,
+    /// Amounts with VAT by the key of their account.
+    amounts: Vec<(String, i128)>,
     /// The PDF and the electronic invoice; a cash discount has none of its own.
     papers: Option<(Paper<'a>, Paper<'a>)>,
 }
@@ -582,8 +581,7 @@ fn listed<'a>(
                 due: Some(&invoice.due_date),
                 customer: invoice.customer.name(),
                 credit_note: false,
-                taxes: &invoice.taxes,
-                kind: "",
+                amounts: billed(invoice),
                 papers: Some((Paper::Invoice(invoice), Paper::EInvoice(invoice))),
             };
             if let Some(id) = document.cash_discount_payment_id {
@@ -600,8 +598,7 @@ fn listed<'a>(
                     },
                     due: None,
                     credit_note: !document.reversed,
-                    taxes: &payment.cash_discount.as_ref()?.taxes,
-                    kind: DISCOUNT,
+                    amounts: keyed(DISCOUNT, &payment.cash_discount.as_ref()?.taxes).collect(),
                     papers: None,
                     ..issued
                 });
@@ -614,7 +611,7 @@ fn listed<'a>(
                     at: &own.issued_at,
                     due: None,
                     credit_note: true,
-                    taxes: &own.amounts.taxes,
+                    amounts: keyed(advance(invoice), &own.amounts.taxes).collect(),
                     papers: Some((Paper::Credit(invoice, own), Paper::ECredit(invoice, own))),
                     ..issued
                 });
@@ -649,20 +646,48 @@ fn tax_key(tax: &Tax) -> String {
     tax.tax_case.key().map_or_else(rate, str::to_owned)
 }
 
+/// The amounts with VAT of taxes, their keys with this prefix.
+fn keyed<'a>(prefix: &'a str, taxes: &'a [Tax]) -> impl Iterator<Item = (String, i128)> + 'a {
+    let key = move |tax| format!("{prefix}{}", tax_key(tax));
+    taxes.iter().map(move |tax| (key(tax), tax.total()))
+}
+
+/// What is billed in advance is no revenue yet.
+fn advance(invoice: &Invoice) -> &'static str {
+    if invoice.progress.is_some() {
+        PROGRESS
+    } else {
+        ""
+    }
+}
+
+/// An invoice in full, and against it what it deducts of progress invoices.
+fn billed(invoice: &Invoice) -> Vec<(String, i128)> {
+    let mut amounts: Vec<_> = keyed(advance(invoice), &invoice.taxes).collect();
+    let mut advances = BTreeMap::new();
+    for tax in invoice.deductions.iter().flat_map(|own| &own.taxes) {
+        for (key, cents) in keyed("", std::slice::from_ref(tax)) {
+            if let Some(own) = amounts.iter_mut().find(|own| own.0 == key) {
+                own.1 += cents;
+            }
+            *advances.entry(format!("{PROGRESS}{key}")).or_insert(0) -= cents;
+        }
+    }
+    amounts.extend(advances);
+    amounts
+}
+
 fn documents(listed: &[Listed<'_>]) -> Result<Vec<Document>, StatusCode> {
     listed
         .iter()
         .map(|own| {
-            let gross = |tax: &Tax| tax.taxable.minor_units() + tax.amount.minor_units();
             Ok(Document {
                 number: own.number.to_owned(),
                 date: batch_date(own.at)?,
                 due: own.due.map(batch_date).transpose()?,
                 partner: own.customer.to_owned(),
                 credit_note: own.credit_note,
-                gross_by_rate: (own.taxes.iter())
-                    .map(|tax| (format!("{}{}", own.kind, tax_key(tax)), gross(tax)))
-                    .collect(),
+                gross_by_rate: own.amounts.clone(),
             })
         })
         .collect()

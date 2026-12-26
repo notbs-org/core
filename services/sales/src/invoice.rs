@@ -213,6 +213,7 @@ async fn cancel(
         CancelResult::Already => Err(StatusCode::CONFLICT.into()),
         CancelResult::Paid => Err(Refusal::invoice_paid()),
         CancelResult::Credited => Err(Refusal::invoice_credited()),
+        CancelResult::Deducted => Err(Refusal::progress_deducted()),
         CancelResult::Missing => Err(StatusCode::NOT_FOUND.into()),
     }
 }
@@ -236,10 +237,14 @@ async fn credits(
         .await
         .map_err(storage)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    let order = app.orders.get(caller, saved.invoice.order_id).await;
+    let order = order.map_err(storage)?.ok_or(StatusCode::NOT_FOUND)?;
     let creditable = match &saved.cancellation {
         Some(_) => Vec::new(),
         None => {
-            (saved.invoice.creditable(&saved.credits)).ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+            let progress = order.progress(id);
+            let creditable = saved.invoice.creditable(&saved.credits, progress);
+            creditable.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
         }
     };
     Ok(Json(Credits {
@@ -270,7 +275,9 @@ async fn preview_credit(
     if saved.cancellation.is_some() {
         return Err(StatusCode::CONFLICT);
     }
-    let amounts = saved.credit(&input);
+    let order = app.orders.get(caller, saved.invoice.order_id).await;
+    let order = order.map_err(storage)?.ok_or(StatusCode::NOT_FOUND)?;
+    let amounts = saved.credit(&order, &input);
     amounts.map(Json).ok_or(StatusCode::UNPROCESSABLE_ENTITY)
 }
 
@@ -657,6 +664,7 @@ async fn issue(
         ResultOfIssue::Conflict => Err(StatusCode::CONFLICT.into()),
         ResultOfIssue::Missing => Err(StatusCode::NOT_FOUND.into()),
         ResultOfIssue::CustomerVatId => Err(Refusal::customer_vat_id_missing()),
+        ResultOfIssue::ProgressLeft => Err(Refusal::progress_left()),
         ResultOfIssue::Invalid => Err(StatusCode::UNPROCESSABLE_ENTITY.into()),
     }
 }
@@ -695,7 +703,8 @@ async fn preview(
     {
         ResultOfIssue::Created(invoice) => {
             let seller = issuing.seller.as_ref();
-            Ok(Json(Preview::new(*invoice, seller, &article_vat)))
+            let left = saved.progress_left(&invoice);
+            Ok(Json(Preview::new(*invoice, seller, &article_vat, left)))
         }
         ResultOfIssue::Invalid | ResultOfIssue::CustomerVatId => {
             Err(StatusCode::UNPROCESSABLE_ENTITY)

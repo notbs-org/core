@@ -300,7 +300,7 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such invoice}
-        '409': {description: 'Problem: sales-invoice-paid (payments are recorded), sales-invoice-credited (a part is credited already) or sales-invoice-cancelled (already cancelled)'}
+        '409': {description: 'Problem: sales-invoice-paid (payments are recorded), sales-invoice-credited (a part is credited already), sales-invoice-deducted (a later invoice deducts this progress invoice) or sales-invoice-cancelled (already cancelled)'}
         '413': {description: Command body over 16 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: 'Problem sales-invoice-cancellation-invalid: no valid reason'}
@@ -393,7 +393,7 @@ paths:
         '409': {description: 'Problem sales-invoice-credit-conflict: the invoice is cancelled or the command ID was used for another credit note'}
         '413': {description: Command body over 16 KiB}
         '415': {description: Unsupported command media type}
-        '422': {description: 'Problem sales-invoice-credit-invalid: no valid reason, a line the invoice does not have, or more than is left of it'}
+        '422': {description: 'Problem sales-invoice-credit-invalid: no valid reason, a line the invoice does not have, or more than is left of it; what a later invoice deducts of a progress invoice is not left'}
         '503': {description: Storage or company profile unavailable}
   /v1/sales/invoices/{id}/credits:preview:
     parameters:
@@ -635,6 +635,9 @@ paths:
         of the company's time zone. Uses the order's prices, discounts
         and customer payment days unless payment_days is supplied. Include one VAT rate for
         each distinct billed line. A new invoice takes its ID from command_id.
+        With progress it bills a part of the order before the delivery; the invoices over the
+        delivery then deduct it. The final invoice is refused with the problem
+        `sales-progress-left` (409) when it cannot deduct all of it.
       requestBody:
         required: true
         content:
@@ -647,7 +650,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing permission in this scope }
         '404': { description: No such order }
-        '409': { description: Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. }
+        '409': { description: Only an identical retry by the same actor succeeds for a used command ID. The order must be confirmed at the expected revision and the deliveries must be unbilled. Problem sales-progress-left when the final invoice cannot deduct all progress invoices. }
         '413': { description: Command body over 16 KiB }
         '415': { description: Unsupported command media type }
         '422': { description: 'Invalid terms, VAT, amounts or delivery selection, or company data an invoice needs are missing' }
@@ -1559,7 +1562,7 @@ paths:
         '409': { description: 'The expected revision is stale or the command ID was used for another command' }
         '413': { description: 'Command body over 128 KiB' }
         '415': { description: Unsupported command media type }
-        '422': { description: 'The order is already cancelled or something has shipped' }
+        '422': { description: 'The order is already cancelled, something has shipped or a progress invoice is neither cancelled nor credited nor deducted' }
         '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/remainder-cancellation:
     parameters:
@@ -2287,6 +2290,7 @@ components:
         total: { $ref: '#/components/schemas/Money' }
         remaining: { $ref: '#/components/schemas/Money', description: What the customer still has to pay; never below zero. }
         status: { type: string, enum: [open, partly_paid, paid, overdue, cancelled], description: 'paid: nothing is left to pay, also when the rest was credited.' }
+        progress: { type: boolean, description: A progress invoice. Absent means false. }
         credits:
           description: The credit notes over a part of the invoice, oldest first. Absent when there are none.
           type: array
@@ -2432,14 +2436,14 @@ components:
         partner_account: {type: string, pattern: '^[0-9]{1,9}$', description: Customer (or supplier) account on every row.}
         accounts:
           type: object
-          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export. Granted cash discounts have accounts of their own with the prefix discount_, e.g. discount_19 or discount_eu_delivery.'
-          maxProperties: 20
-          propertyNames: {pattern: '^(discount_)?([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
+          description: 'Revenue (or expense) account per VAT rate, e.g. {"19": "8400", "7": "8300"}; sales billed without VAT go by their tax case: eu_delivery, reverse_charge, export. Granted cash discounts have accounts of their own with the prefix discount_, and progress invoices, until an invoice over the delivery deducts them, with progress_, e.g. discount_19 or progress_eu_delivery.'
+          maxProperties: 30
+          propertyNames: {pattern: '^(discount_|progress_)?([0-9.]{1,6}|eu_delivery|reverse_charge|export)$'}
           additionalProperties: {type: string, pattern: '^[0-9]{1,9}$'}
         tax_keys:
           type: object
           description: 'Tax key per VAT rate. Replaces the defaults (19 → 3, 7 → 2 for customer invoices; 19 → 9, 7 → 8 for supplier invoices); {} sends none. A cash discount takes the key of its rate unless it has its own.'
-          maxProperties: 20
+          maxProperties: 30
           additionalProperties: {type: string, pattern: '^[0-9]{1,4}$'}
     InvoiceExportPreview:
       type: object
@@ -2659,6 +2663,20 @@ components:
           oneOf:
             - { $ref: '../schemas/partner-profile-v1.json#/properties/cash_discount' }
             - { type: 'null' }
+        progress:
+          description: >-
+            Bill a part of the order before the delivery (a progress invoice), without shipment_ids
+            and service_line_ids. Exactly one of percent, of the whole order, and amount, net or
+            with VAT as the order's prices are. At most what the order has not billed yet, else
+            422. It is spread over what is left to bill per VAT rate and tax case; vat_rates may
+            name any line not billed yet.
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          maxProperties: 1
+          properties:
+            percent: { $ref: '#/components/schemas/Percent', description: 'More than 0.' }
+            amount: { $ref: '#/components/schemas/Money' }
         shipment_ids:
           description: The delivery notes to bill. With neither shipment_ids nor service_line_ids, the invoice bills every delivery note (at most 50, oldest first) and every service done that is not billed yet; with nothing left the command is refused (422).
           type: array
@@ -2711,6 +2729,30 @@ components:
             until: { type: string, format: date, description: The last day of payment for the discount. }
             amount: { $ref: '#/components/schemas/Money', description: 'The discount in full, with VAT.' }
         final_invoice: { type: boolean, description: All goods and services on the order have now been billed. }
+        progress:
+          description: 'Only on a progress invoice: what it was to bill. It has one line per VAT rate and tax case, whose line_id is the first order line of that rate and case, and no delivery notes.'
+          type: object
+          properties:
+            percent: { $ref: '#/components/schemas/Percent' }
+            amount: { $ref: '#/components/schemas/Money' }
+        deductions:
+          description: >-
+            What the invoice takes off for earlier progress invoices of the order, as positive
+            amounts per VAT rate and tax case; oldest first, as far as its lines cover them, and
+            whether they are paid or not. taxes, net, vat and total of the invoice are what is left
+            after it. Absent when there is nothing to deduct.
+          type: array
+          items:
+            type: object
+            required: [invoice_id, invoice_number, issued_at, taxes, net, vat, total]
+            properties:
+              invoice_id: { $ref: '#/components/schemas/DirectoryUuid' }
+              invoice_number: { type: string }
+              issued_at: { type: string, format: date-time }
+              taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
+              net: { $ref: '#/components/schemas/Money' }
+              vat: { $ref: '#/components/schemas/Money' }
+              total: { $ref: '#/components/schemas/Money' }
         delivery_notes:
           description: Empty for an invoice that bills services only.
           type: array
@@ -2773,6 +2815,9 @@ components:
         due_date: { $ref: '#/components/schemas/Invoice/properties/due_date' }
         cash_discount: { $ref: '#/components/schemas/Invoice/properties/cash_discount' }
         final_invoice: { $ref: '#/components/schemas/Invoice/properties/final_invoice' }
+        progress: { $ref: '#/components/schemas/Invoice/properties/progress' }
+        deductions: { $ref: '#/components/schemas/Invoice/properties/deductions' }
+        progress_left: { $ref: '#/components/schemas/Money', description: 'What earlier progress invoices billed, before VAT, and this final invoice has nothing at the same VAT rate and tax case to deduct it from. While it is there, issuing is refused: credit it on the progress invoice first. Absent otherwise.' }
         lines: { $ref: '#/components/schemas/Invoice/properties/lines' }
         taxes: { $ref: '#/components/schemas/Invoice/properties/taxes' }
         net: { $ref: '#/components/schemas/Money' }

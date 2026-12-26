@@ -403,6 +403,7 @@ mod tests {
                 total: eur("500.00"),
                 remaining: eur(remaining),
                 status: Status::Open,
+                progress: false,
                 cancellation: None,
                 credits: Vec::new(),
                 credited: None,

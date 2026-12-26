@@ -2,7 +2,7 @@ use crate::{
     delivery::{self, OrderCancelled, OrderChanged, OrderConfirmed, Outgoing},
     domain::{
         Actor, AmendOrder, CancelOrder, ChangeOrder, CreateDraft, Draft, Line, OrderView, Product,
-        ReduceOrder, Rejected, ServiceDone, Shipment, Status,
+        ReduceOrder, Rejected, ServiceDone, Shipment, Status, progress::OpenProgress,
     },
 };
 use issued::Paper;
@@ -63,6 +63,9 @@ pub(crate) struct SavedOrder {
     /// Service lines already billed on an invoice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     billed_services: Vec<String>,
+    /// The progress invoices that are not cancelled, with what is left to deduct.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress_invoices: Vec<OpenProgress>,
     /// Service lines someone marked done, in the order it happened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services_done: Vec<ServiceDone>,
@@ -265,6 +268,7 @@ impl SavedOrder {
             shipments: Vec::new(),
             billed_shipments: Vec::new(),
             billed_services: Vec::new(),
+            progress_invoices: Vec::new(),
             services_done: Vec::new(),
         }
     }
@@ -369,7 +373,10 @@ impl SavedOrder {
         input: &crate::domain::invoice::Issue,
     ) -> crate::domain::invoice::Issue {
         let mut billable = input.clone();
-        if billable.shipment_ids.is_empty() && billable.service_line_ids.is_empty() {
+        if billable.progress.is_none()
+            && billable.shipment_ids.is_empty()
+            && billable.service_line_ids.is_empty()
+        {
             let current = self.current();
             billable.service_line_ids = current
                 .offer()
@@ -403,6 +410,7 @@ impl SavedOrder {
         input: &crate::domain::invoice::Issue,
         wanted: impl Fn(Uuid) -> bool,
     ) -> Vec<String> {
+        let all = input.progress.is_some();
         let mut skus: Vec<String> = self
             .shipments
             .iter()
@@ -417,7 +425,8 @@ impl SavedOrder {
                 .offer()
                 .lines()
                 .iter()
-                .filter(|line| input.service_line_ids.contains(&line.id) && wanted(line.id))
+                .filter(|line| all || input.service_line_ids.contains(&line.id))
+                .filter(|line| wanted(line.id))
                 .filter_map(|line| line.article())
                 .map(str::to_owned),
         );
@@ -522,6 +531,7 @@ impl ToBill {
             vat_rates: Vec::new(),
             payment_days: None,
             cash_discount: None,
+            progress: None,
         });
         let delivered = order
             .shipments
@@ -1351,6 +1361,14 @@ impl Store {
         }
         let started = !order.shipments.is_empty() || !order.billed_services.is_empty();
         if started && !command.after_shipment() {
+            return Ok(Mutation::Rejected);
+        }
+        // The customer keeps no invoice over an order that is gone.
+        let billed = order
+            .progress_invoices
+            .iter()
+            .any(|own| own.left().is_some());
+        if billed && matches!(command, OrderMutation::Cancel(_)) {
             return Ok(Mutation::Rejected);
         }
         let now = OffsetDateTime::now_utc();

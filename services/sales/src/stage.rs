@@ -456,6 +456,31 @@ fn stage_of(
     // supplier date after the delivery date) the order's confirmation.
     let confirmed = current.confirmed_at().map(str::to_owned);
     let mut starts: Vec<(Health, Option<String>)> = Vec::new();
+    // Also before the delivery: a progress invoice.
+    let open: Vec<_> = invoices
+        .iter()
+        .map(|saved| (saved, saved.item(today)))
+        .filter(|(_, item)| item.remaining.minor_units() != 0)
+        .collect();
+    for (saved, item) in &open {
+        if item.due_date < today.to_string() {
+            let mut overdue = reason(
+                Health::AtRisk,
+                "sales-order.reason.invoice-overdue",
+                format!(
+                    "Invoice {} was due on {}",
+                    item.invoice_number, item.due_date
+                ),
+                &[
+                    ("invoice", &item.invoice_number),
+                    ("due_date", &item.due_date),
+                ],
+            );
+            overdue.record = Some(saved.record());
+            card.reason(overdue);
+            starts.push((Health::AtRisk, day_after(&item.due_date)));
+        }
+    }
     match status {
         ShipmentStatus::Shipped => {
             let billed = order.billed_shipments().len() >= order.shipments.len()
@@ -464,10 +489,6 @@ fn stage_of(
                 let mut services = state.services.iter();
                 services.any(|service| service.status == ServiceStatus::Open)
             });
-            let open: Vec<&&SavedInvoice> = invoices
-                .iter()
-                .filter(|saved| saved.item(today).remaining.minor_units() != 0)
-                .collect();
             card.stage = if !billed {
                 INVOICING
             } else if !open.is_empty() {
@@ -478,26 +499,6 @@ fn stage_of(
                 DONE
             }
             .to_owned();
-            for saved in open {
-                let item = saved.item(today);
-                if item.due_date < today.to_string() {
-                    let mut overdue = reason(
-                        Health::AtRisk,
-                        "sales-order.reason.invoice-overdue",
-                        format!(
-                            "Invoice {} was due on {}",
-                            item.invoice_number, item.due_date
-                        ),
-                        &[
-                            ("invoice", &item.invoice_number),
-                            ("due_date", &item.due_date),
-                        ],
-                    );
-                    overdue.record = Some(saved.record());
-                    card.reason(overdue);
-                    starts.push((Health::AtRisk, day_after(&item.due_date)));
-                }
-            }
             card.severity_since = since(&starts, card.severity);
             return Some(card);
         }

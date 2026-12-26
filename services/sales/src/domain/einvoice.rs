@@ -2,8 +2,9 @@
 use super::{
     Letterhead,
     cash_discount::CashDiscount,
-    invoice::{Correction, Invoice, InvoiceLine},
+    invoice::{Correction, Invoice, InvoiceLine, Tax},
     parse_date,
+    progress::Deduction,
     tax_case::TaxCase,
 };
 use nabs_values::{Decimal, FormattedText};
@@ -118,6 +119,27 @@ fn payment_means(seller: &Letterhead) -> Option<String> {
     ))
 }
 
+/// The invoice a document is about or deducts.
+fn preceding(number: &str, issued_at: &str) -> Option<String> {
+    Some(format!(
+        r#"
+      <ram:InvoiceReferencedDocument>
+        <ram:IssuerAssignedID>{}</ram:IssuerAssignedID>
+        <ram:FormattedIssueDateTime>
+          <qdt:DateTimeString xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" format="102">{}</qdt:DateTimeString>
+        </ram:FormattedIssueDateTime>
+      </ram:InvoiceReferencedDocument>"#,
+        text(number)?,
+        issued_at.get(..10)?.replace('-', "")
+    ))
+}
+
+/// The progress invoices an invoice deducts, per rate and tax case.
+fn deducted(invoice: &Invoice) -> impl Iterator<Item = (&Deduction, &Tax)> {
+    let own = invoice.deductions.iter();
+    own.flat_map(|own| own.taxes.iter().map(move |tax| (own, tax)))
+}
+
 /// The discount for paying early in the notation German e-invoices agreed on: two decimals and a
 /// line break at the end.
 fn cash_discount(own: &CashDiscount) -> String {
@@ -188,7 +210,8 @@ pub(crate) fn render(
         None => (
             invoice.invoice_number.as_str(),
             invoice.issued_at.as_str(),
-            380,
+            // 326: a partial invoice, 380: an invoice
+            if invoice.progress.is_some() { 326 } else { 380 },
             String::new(),
         ),
     };
@@ -241,6 +264,34 @@ pub(crate) fn render(
 "#,position=index+1,name=text(&line.name)?,description=description(line)?,net=line.net.amount(),quantity=line.quantity.value,
             unit=unit_code(line.quantity.unit.as_str()),code=category(line.vat_percent,line.tax_case),rate=line.vat_percent));
     }
+    for (index, (own, tax)) in deducted(invoice).enumerate() {
+        // The price stays positive, as EN 16931 wants it; the quantity takes it off.
+        xml.push_str(&format!(r#"    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>{position}</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct><ram:Name>Less progress invoice {number} of {day}</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>
+        <ram:NetPriceProductTradePrice>
+          <ram:ChargeAmount>{net}</ram:ChargeAmount>
+        </ram:NetPriceProductTradePrice>
+      </ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery>
+        <ram:BilledQuantity unitCode="LS">-1</ram:BilledQuantity>
+      </ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:ApplicableTradeTax>
+          <ram:TypeCode>VAT</ram:TypeCode>
+          <ram:CategoryCode>{code}</ram:CategoryCode>
+          <ram:RateApplicablePercent>{rate}</ram:RateApplicablePercent>
+        </ram:ApplicableTradeTax>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation>
+          <ram:LineTotalAmount>-{net}</ram:LineTotalAmount>
+        </ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>
+"#, position = invoice.lines.len() + index + 1, number = text(&own.invoice_number)?,
+            day = own.issued_at.get(..10)?, net = tax.taxable.amount(),
+            code = category(tax.percent, tax.tax_case), rate = tax.percent));
+    }
     let days = invoice
         .delivery_notes
         .iter()
@@ -251,7 +302,35 @@ pub(crate) fn render(
                 .iter()
                 .filter_map(|line| line.performed_at.as_deref()),
         );
-    let end = date(days.clone().max()?)?;
+    // A progress invoice comes before the delivery. Only within the EU a day is required: its own.
+    let within_eu = (invoice.lines.iter()).any(|line| line.tax_case == TaxCase::EuDelivery);
+    let issued = within_eu.then_some(invoice.issued_at.as_str());
+    let last = days.clone().max();
+    if last.is_none() && invoice.progress.is_none() {
+        return None;
+    }
+    let event = match last {
+        Some(day) => format!(
+            r#"
+      <ram:ActualDeliverySupplyChainEvent>
+        <ram:OccurrenceDateTime>{}</ram:OccurrenceDateTime>
+      </ram:ActualDeliverySupplyChainEvent>"#,
+            date(day)?
+        ),
+        None => String::new(),
+    };
+    let period = match days.min().or(issued).zip(last.or(issued)) {
+        Some((start, end)) => format!(
+            r#"      <ram:BillingSpecifiedPeriod>
+        <ram:StartDateTime>{}</ram:StartDateTime>
+        <ram:EndDateTime>{}</ram:EndDateTime>
+      </ram:BillingSpecifiedPeriod>
+"#,
+            date(start)?,
+            date(end)?
+        ),
+        None => String::new(),
+    };
     let from = &seller.address;
     let to = &invoice.customer.profile.address;
     let buyer_vat = match invoice.customer.vat_id() {
@@ -282,13 +361,9 @@ pub(crate) fn render(
             payment_means(seller)?,
         ),
     };
-    // A delivery within the EU names where the goods went.
+    // A delivery within the EU names where the goods went, a progress invoice where they will go.
     let delivered = &invoice.customer.profile.delivery_address;
-    let ship_to = if invoice
-        .lines
-        .iter()
-        .any(|line| line.tax_case == TaxCase::EuDelivery)
-    {
+    let ship_to = if within_eu || invoice.progress.is_some() {
         format!(
             r#"
       <ram:ShipToTradeParty>
@@ -315,10 +390,7 @@ pub(crate) fn render(
         {}{buyer_vat}
       </ram:BuyerTradeParty>{ordered}
     </ram:ApplicableHeaderTradeAgreement>
-    <ram:ApplicableHeaderTradeDelivery>{ship_to}
-      <ram:ActualDeliverySupplyChainEvent>
-        <ram:OccurrenceDateTime>{end}</ram:OccurrenceDateTime>
-      </ram:ActualDeliverySupplyChainEvent>
+    <ram:ApplicableHeaderTradeDelivery>{ship_to}{event}
     </ram:ApplicableHeaderTradeDelivery>
     <ram:ApplicableHeaderTradeSettlement>{pay}
       <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
@@ -360,17 +432,7 @@ pub(crate) fn render(
                 "<ram:Description>Credited in {}</ram:Description>",
                 if own.whole { "full" } else { "part" }
             ),
-            format!(
-                r#"
-      <ram:InvoiceReferencedDocument>
-        <ram:IssuerAssignedID>{}</ram:IssuerAssignedID>
-        <ram:FormattedIssueDateTime>
-          <qdt:DateTimeString xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" format="102">{}</qdt:DateTimeString>
-        </ram:FormattedIssueDateTime>
-      </ram:InvoiceReferencedDocument>"#,
-                text(&invoice.invoice_number)?,
-                invoice.issued_at.get(..10)?.replace('-', "")
-            ),
+            preceding(&invoice.invoice_number, &invoice.issued_at)?,
         ),
         None => (
             format!(
@@ -382,15 +444,13 @@ pub(crate) fn render(
                     .unwrap_or_default(),
                 date(&invoice.due_date)?
             ),
-            String::new(),
+            (invoice.deductions.iter())
+                .map(|own| preceding(&own.invoice_number, &own.issued_at))
+                .collect::<Option<String>>()?,
         ),
     };
     xml.push_str(&format!(
-        r#"      <ram:BillingSpecifiedPeriod>
-        <ram:StartDateTime>{start}</ram:StartDateTime>
-        <ram:EndDateTime>{end}</ram:EndDateTime>
-      </ram:BillingSpecifiedPeriod>
-      <ram:SpecifiedTradePaymentTerms>
+        r#"{period}      <ram:SpecifiedTradePaymentTerms>
         {terms}
       </ram:SpecifiedTradePaymentTerms>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
@@ -404,7 +464,6 @@ pub(crate) fn render(
   </rsm:SupplyChainTradeTransaction>
 </rsm:CrossIndustryInvoice>
 "#,
-        start = date(days.min()?)?,
         net = invoice.net.amount(),
         vat = invoice.vat.amount(),
         total = invoice.total.amount()

@@ -256,7 +256,10 @@ impl SavedInvoice {
                 &at(&invoice.issued_at),
                 Source::User,
                 "sales-invoice.issued",
-                format!("Invoice {number} issued over {}", invoice.total),
+                match &invoice.progress {
+                    Some(_) => format!("Progress invoice {number} issued over {}", invoice.total),
+                    None => format!("Invoice {number} issued over {}", invoice.total),
+                },
             )
             .by(
                 Some(&invoice.issued_by.to_string()),

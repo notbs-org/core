@@ -93,14 +93,13 @@ impl Granted {
         credited: impl Iterator<Item = &'a Tax>,
         amount: Money,
     ) -> Option<Self> {
-        let gross = |tax: &Tax| tax.taxable.minor_units() + tax.amount.minor_units();
         let mut groups: Vec<_> = (invoice.taxes.iter())
-            .map(|tax| (tax.percent, tax.tax_case, gross(tax)))
+            .map(|tax| (tax.percent, tax.tax_case, tax.total()))
             .collect();
         for tax in credited {
             let key = (tax.percent, tax.tax_case);
             let group = groups.iter_mut().find(|own| (own.0, own.1) == key)?;
-            group.2 -= gross(tax);
+            group.2 -= tax.total();
         }
         groups.retain(|group| group.2 > 0);
         let whole: i128 = groups.iter().map(|group| group.2).sum();
