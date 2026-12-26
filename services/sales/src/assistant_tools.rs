@@ -146,7 +146,7 @@ fn orders_to_bill() -> Spec {
             Column::new("order_number", "Order", ColumnType::Text),
             Column::new("customer", "Customer", ColumnType::Text),
             Column::new("amount", "To bill", ColumnType::Money),
-            Column::new("delivered_since", "Delivered since", ColumnType::Date),
+            Column::new("delivered_since", "Waiting since", ColumnType::Date),
             Column::new("more_to_deliver", "More to deliver", ColumnType::Text),
             Column::new("recurring_invoice", "Recurring invoice", ColumnType::Text),
             Column::new(
