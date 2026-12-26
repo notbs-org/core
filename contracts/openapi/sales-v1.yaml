@@ -185,6 +185,30 @@ paths:
         '415': {description: Unsupported command media type}
         '422': {description: 'Problem: invalid period or settings, no invoices to export, or more than 1000'}
         '503': {description: Storage unavailable}
+  /v1/sales/invoice-exports/preview:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: previewSalesInvoiceExport
+      description: >-
+        Requires sales.invoice.export and sales.invoice.read. What an export of this period would
+        hold and which accounts its booking batch asks for; nothing is stored. An account that
+        settings.accounts lacks stays empty on the rows of the documents listed for its key.
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: The documents and accounts of the period
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvoiceExportPreview'}
+        '400': {description: Invalid scope or query}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Missing permission in this scope}
+        '422': {description: 'Problem: invalid period, or more than 1000 invoices'}
+        '503': {description: Storage unavailable}
   /v1/sales/invoice-exports/{id}:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1634,7 +1658,8 @@ paths:
         drafted purchase order (supplier), ask the supplier of a purchase order due after the
         delivery date or overdue (purchase_order, supplier, supply_date, due_date), propose
         the ready date of a late assembly as the new delivery date (sales-order.next.propose-date:
-        ready_date, due_date, purchase_order, supplier, part), agree a new date or ship a late
+        ready_date, due_date, purchase_order, supplier, part; sales-order.next.propose-new-date with
+        ready_date and due_date when no supplier can be asked), agree a new date or ship a late
         order, remind an overdue invoice; else the stage's own step (wait
         for goods, ship, invoice, wait for payment). assignee names who took the card's current step over (Registry's
         work items, read with the caller's token; left out when Registry is not there). Columns
@@ -2215,6 +2240,19 @@ components:
           description: 'Tax key per VAT rate. Replaces the defaults (19 → 3, 7 → 2 for customer invoices; 19 → 9, 7 → 8 for supplier invoices); {} sends none.'
           maxProperties: 10
           additionalProperties: {type: string, pattern: '^[0-9]{1,4}$'}
+    InvoiceExportPreview:
+      type: object
+      required: [document_count, account_cases]
+      properties:
+        document_count: {type: integer, minimum: 0}
+        account_cases:
+          type: array
+          items:
+            type: object
+            required: [key, document_numbers]
+            properties:
+              key: {type: string, description: The key in settings.accounts.}
+              document_numbers: {type: array, minItems: 1, items: {type: string}}
     StartInvoiceExport:
       type: object
       additionalProperties: false
@@ -2313,6 +2351,10 @@ components:
                     order_id: { $ref: '#/components/schemas/DirectoryUuid' }
                     order_number: { $ref: '#/components/schemas/OrderNumber' }
                     customer: { type: string }
+              unknown_orders:
+                type: array
+                description: Order numbers the text names that no sales order has. Absent when there are none.
+                items: { type: string }
               proposal:
                 type: object
                 description: >-

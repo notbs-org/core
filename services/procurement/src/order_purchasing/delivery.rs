@@ -101,6 +101,19 @@ pub(crate) enum Source {
     },
 }
 
+impl Source {
+    fn date(&self) -> &str {
+        match self {
+            Self::Reserved { date, .. }
+            | Self::Stock { date, .. }
+            | Self::PurchaseOrder { date, .. }
+            | Self::NewPurchase { date, .. }
+            | Self::Assembly { date, .. }
+            | Self::Build { date, .. } => date,
+        }
+    }
+}
+
 /// The part of a build that is there last.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct LatestPart {
@@ -109,9 +122,22 @@ pub(crate) struct LatestPart {
     pub purchase_order_id: Option<Uuid>,
     pub purchase_order_number: Option<String>,
     pub date_basis: Option<DateBasis>,
+    /// Where it comes from when it is on no purchase order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supply: Option<PartSupply>,
     /// As for the purchase order source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_due: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PartSupply {
+    /// The company builds it; the day is only what its parts allow.
+    OwnBuild,
+    /// Not ordered yet; the day counts from an order placed today.
+    ToOrder,
+    Stock,
 }
 
 /// Why a line has no date.
@@ -310,35 +336,48 @@ pub(crate) fn assembly(
         .map_err(|_| Undated::Component)?;
     let latest_part = match latest.map(|(_, index)| components[index]) {
         Some((sku, product_revision, line)) => {
-            // The source that comes last is the one that holds the component up.
-            let late = line
-                .sources
-                .iter()
-                .filter_map(|source| match source {
-                    Source::PurchaseOrder {
-                        date,
-                        date_basis,
-                        purchase_order_id,
-                        purchase_order_number,
-                        was_due,
-                        ..
-                    } => Some((
-                        date,
-                        *date_basis,
-                        *purchase_order_id,
-                        purchase_order_number,
-                        was_due,
-                    )),
-                    _ => None,
-                })
-                .max_by(|a, b| a.0.cmp(b.0));
+            // The source that comes last is the one that holds the component up; a build that
+            // is only planned has none.
+            let day = line.date.map(|date| date.to_string());
+            let last = || {
+                let day = day.as_deref();
+                line.sources.iter().filter(move |s| Some(s.date()) == day)
+            };
+            let purchase = last().find_map(|source| match source {
+                Source::PurchaseOrder {
+                    date_basis,
+                    purchase_order_id,
+                    purchase_order_number,
+                    was_due,
+                    ..
+                } => Some((
+                    *date_basis,
+                    *purchase_order_id,
+                    purchase_order_number,
+                    was_due,
+                )),
+                _ => None,
+            });
+            let supply = if purchase.is_some() {
+                None
+            } else if last().any(|source| matches!(source, Source::NewPurchase { .. })) {
+                Some(PartSupply::ToOrder)
+            } else if last()
+                .any(|source| matches!(source, Source::Stock { .. } | Source::Reserved { .. }))
+                || line.date <= Some(today)
+            {
+                Some(PartSupply::Stock)
+            } else {
+                Some(PartSupply::OwnBuild)
+            };
             LatestPart {
                 sku: sku.to_owned(),
                 product_revision: product_revision.map(str::to_owned),
-                purchase_order_id: late.map(|late| late.2),
-                purchase_order_number: late.and_then(|late| late.3.clone()),
-                date_basis: late.map(|late| late.1),
-                was_due: late.and_then(|late| late.4.clone()),
+                purchase_order_id: purchase.map(|purchase| purchase.1),
+                purchase_order_number: purchase.and_then(|purchase| purchase.2.clone()),
+                date_basis: purchase.map(|purchase| purchase.0),
+                supply,
+                was_due: purchase.and_then(|purchase| purchase.3.clone()),
             }
         }
         None => LatestPart {
@@ -347,6 +386,7 @@ pub(crate) fn assembly(
             purchase_order_id: None,
             purchase_order_number: None,
             date_basis: None,
+            supply: None,
             was_due: None,
         },
     };
@@ -603,10 +643,32 @@ mod tests {
                     purchase_order_id: Some(Uuid::from_u128(7)),
                     purchase_order_number: Some("PO-00000007".into()),
                     date_basis: Some(DateBasis::Confirmed),
+                    supply: None,
                     was_due: None,
                 },
             }
         );
+        // Without a purchase order it says where the part comes from.
+        let planned = LineDate {
+            date: Some(Date::constant(2027, 1, 8)),
+            unknown: None,
+            sources: Vec::new(),
+        };
+        let bought = date(1, 0, &[], Ok((&supplier, 5)));
+        for (line, supply) in [
+            (&planned, PartSupply::OwnBuild),
+            (&bought, PartSupply::ToOrder),
+            (&frame, PartSupply::Stock),
+        ] {
+            let source = assembly(TODAY, 1, Uuid::from_u128(40), 2, &[("PART", None, line)]);
+            let Ok(Source::Assembly { latest_part, .. }) = source else {
+                unreachable!()
+            };
+            assert_eq!(
+                (latest_part.purchase_order_id, latest_part.supply),
+                (None, Some(supply))
+            );
+        }
         // Everything reserved: the lead time from today. A component without a date: no date.
         let Source::Assembly { date: ready, .. } = assembly(
             TODAY,

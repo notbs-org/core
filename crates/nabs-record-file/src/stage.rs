@@ -63,6 +63,9 @@ pub struct RecordStage {
     /// `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+    /// Nobody could look whether the due date holds: no warning is no all-clear here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub due_unchecked: bool,
     /// Who took the current step over, once work items exist; absent means the area owns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<Actor>,
@@ -115,6 +118,9 @@ pub struct Summary {
     pub ok: u32,
     pub at_risk: u32,
     pub blocked: u32,
+    /// How many of all, whatever their health, have a due date nobody could check.
+    #[serde(default)]
+    pub unchecked: u32,
 }
 
 /// A stage with how many of the board's records are in it.
@@ -151,6 +157,7 @@ impl Board {
     ) -> Self {
         let mut summary = Summary::default();
         for item in &all {
+            summary.unchecked += u32::from(item.due_unchecked);
             match item.severity {
                 Health::Ok => summary.ok += 1,
                 Health::AtRisk => summary.at_risk += 1,
@@ -191,6 +198,7 @@ mod tests {
             severity_since: None,
             reasons: Vec::new(),
             due: None,
+            due_unchecked: false,
             assignee: None,
             progress: None,
             file: String::new(),
@@ -220,7 +228,10 @@ mod tests {
         let all = vec![
             card("procurement", Health::Blocked),
             card("procurement", Health::Ok),
-            card("shipment", Health::AtRisk),
+            RecordStage {
+                due_unchecked: true,
+                ..card("shipment", Health::AtRisk)
+            },
         ];
         let board = Board::new("sales-order", stages, all, |item| item.stage == "shipment");
         let counts: Vec<u32> = board.columns.iter().map(|column| column.count).collect();
@@ -231,7 +242,8 @@ mod tests {
             Summary {
                 ok: 1,
                 at_risk: 1,
-                blocked: 1
+                blocked: 1,
+                unchecked: 1,
             }
         );
         assert_eq!(board.items.len(), 1);

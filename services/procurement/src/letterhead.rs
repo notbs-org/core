@@ -6,8 +6,10 @@
 use crate::{
     Scope,
     db::{DB_TIMEOUT, duplicate_key, majority_collection},
+    supplier_invoices::Addressee,
 };
 use axum::http::{HeaderValue, StatusCode};
+use futures_util::TryStreamExt;
 use mongodb::{
     Collection, Database, IndexModel,
     bson::{self, Binary, doc, spec::BinarySubtype},
@@ -23,6 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 const MAX_LOGO_BYTES: usize = 4 * 1024 * 1024;
 const LETTERHEADS: &str = "letterheads";
+const MAX_NAMES: i64 = 50;
 
 #[derive(Deserialize)]
 struct Profile {
@@ -30,6 +33,12 @@ struct Profile {
     letterhead: Letterhead,
     #[serde(default)]
     logo: Option<Value>,
+}
+
+/// The company's names, without the logos kept beside them.
+#[derive(Deserialize)]
+struct Named {
+    letterhead: Addressee,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -92,6 +101,38 @@ impl Letterheads {
             logo: saved.logo.map(|logo| logo.bytes),
             ..saved.letterhead
         }))
+    }
+
+    /// The names and VAT IDs the company has printed with, the current one first. `bearer` is
+    /// who asks; without one, or when they may not read the profile, only what is kept counts.
+    pub(crate) async fn addressees(
+        &self,
+        bearer: Option<&HeaderValue>,
+        scope: Scope,
+    ) -> Result<Vec<Addressee>, StatusCode> {
+        if let Some(bearer) = bearer {
+            // Keeps the current one; an invoice is taken in without it as well.
+            let _ = self.current(bearer, scope).await;
+        }
+        let company = doc! {
+            "tenantId": scope.tenant_id.to_string(),
+            "organizationId": scope.organization_id.to_string(),
+        };
+        let kept: Vec<Named> = async {
+            self.0
+                .clone_with_type::<Named>()
+                .find(company)
+                .projection(doc! { "letterhead.legal_name": 1, "letterhead.vat_id": 1 })
+                .sort(doc! { "revision": -1 })
+                .limit(MAX_NAMES)
+                .max_time(DB_TIMEOUT)
+                .await?
+                .try_collect()
+                .await
+        }
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok(kept.into_iter().map(|named| named.letterhead).collect())
     }
 
     async fn has(&self, scope: Scope, revision: u32) -> Result<bool, StatusCode> {
