@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{
     item,
+    preview::Warehouses,
     query::{Inventory, authorize},
 };
 use axum::{
@@ -192,11 +193,19 @@ impl<T> Page<T> {
     }
 }
 
+#[derive(Serialize)]
+struct ListedWarehouse {
+    #[serde(flatten)]
+    warehouse: Warehouse,
+    /// The company's orders and their stock are booked here.
+    primary: bool,
+}
+
 async fn warehouses(
     State(state): State<Inventory>,
     headers: HeaderMap,
     Query(browse): Query<Browse>,
-) -> Result<Json<Page<Warehouse>>, StatusCode> {
+) -> Result<Json<Page<ListedWarehouse>>, StatusCode> {
     let scope = authorize(&state.auth, &headers, READ)?;
     let limit = browse.limit()?;
     let rows = bounded(store::list(
@@ -207,7 +216,17 @@ async fn warehouses(
         (limit + 1) as i64,
     ))
     .await?;
-    Ok(Json(Page::new(rows, limit, |row| &row.code)))
+    let primary = bounded(Warehouses::serving().of(&state.db, scope.tenant, scope.organization))
+        .await?
+        .map(|warehouse| warehouse.id);
+    let rows = rows
+        .into_iter()
+        .map(|warehouse| ListedWarehouse {
+            primary: Some(warehouse.id) == primary,
+            warehouse,
+        })
+        .collect();
+    Ok(Json(Page::new(rows, limit, |row| &row.warehouse.code)))
 }
 
 async fn warehouse(

@@ -212,9 +212,9 @@ def exercise_layout(port, warehouse, inventory, env):
     _, empty = request(port, BASE, 201, method="POST", body={"code": "MAIN-2", "name": "Empty"})
     assert empty["id"] != warehouse and not empty["linked_existing"]
     page = request(port, BASE + "?prefix=MAIN&limit=1", 200)[1]
-    assert [row["code"] for row in page["rows"]] == ["MAIN"] and page["next_after"] == "MAIN"
+    assert [(row["code"], row["primary"]) for row in page["rows"]] == [("MAIN", True)] and page["next_after"] == "MAIN"
     page = request(port, BASE + "?prefix=MAIN&limit=1&after=MAIN", 200)[1]
-    assert [row["code"] for row in page["rows"]] == ["MAIN-2"] and page["next_after"] is None
+    assert [(row["code"], row["primary"]) for row in page["rows"]] == [("MAIN-2", False)] and page["next_after"] is None
 
     general = request(port, locations, 200)[1]["rows"][0]
     assert general["code"] == "GENERAL" and general["active"]

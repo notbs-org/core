@@ -182,6 +182,7 @@ def found(query):
 def shelves():
     status, _, page = back_room(INVENTORY, "/v1/inventory/warehouses?limit=5")
     assert status == 200 and len(page["rows"]) == 1, (status, page)
+    assert page["rows"][0]["primary"] is True, page
     warehouse = page["rows"][0]["id"]
     status, _, body = back_room(INVENTORY, f"/v1/inventory/warehouses/{warehouse}/shelves")
     assert status == 200, (status, body)

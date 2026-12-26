@@ -3146,6 +3146,13 @@ components:
         revision: { $ref: '#/components/schemas/LayoutRevision' }
         active: { type: boolean }
         linked_existing: { type: boolean, description: This layout was attached to an existing warehouse UUID. }
+    ListedWarehouse:
+      allOf:
+        - { $ref: '#/components/schemas/WarehouseDetails' }
+        - type: object
+          required: [primary]
+          properties:
+            primary: { type: boolean, description: "The company's orders and their stock are booked in this warehouse; goods are received onto and delivered from its shelves." }
     BinCapacity:
       description: Advisory maximum in whole pieces, not a restriction on stock movements.
       oneOf:
@@ -3175,7 +3182,7 @@ components:
       type: object
       required: [rows, next_after]
       properties:
-        rows: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/WarehouseDetails' } }
+        rows: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/ListedWarehouse' } }
         next_after: { $ref: '#/components/schemas/WarehouseCursor' }
     LocationPage:
       type: object
