@@ -315,6 +315,15 @@ impl Refusal {
         )
     }
 
+    /// An order of the company for itself carries its name and address.
+    pub(crate) fn company_missing() -> Self {
+        Self::invalid(
+            "sales-company-profile-missing",
+            "Company data missing",
+            "An internal order names the company. Enter the company profile, then create the order.",
+        )
+    }
+
     /// Goods leave with a delivery note, and that needs an order.
     pub(crate) fn direct_goods(sku: &str) -> Self {
         Self::about(

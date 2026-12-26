@@ -483,8 +483,9 @@ fn stage_of(
     }
     match status {
         ShipmentStatus::Shipped => {
-            let billed = order.billed_shipments().len() >= order.shipments.len()
-                && order.billed_services().len() >= order.services_done.len();
+            let billed = current.is_internal()
+                || order.billed_shipments().len() >= order.shipments.len()
+                    && order.billed_services().len() >= order.services_done.len();
             let services_open = shipped.as_ref().is_some_and(|state| {
                 let mut services = state.services.iter();
                 services.any(|service| service.status == ServiceStatus::Open)

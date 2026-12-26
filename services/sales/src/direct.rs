@@ -7,6 +7,7 @@ use crate::{
         cash_discount::Terms,
         invoice::{Invoice, Issue, Preview, Rate, present, seller_missing},
         recurring::{Period, Recurring, ServiceOffer},
+        small_business,
     },
     invoice::{ISSUE, issuing},
     named_scope,
@@ -152,16 +153,18 @@ impl Bill {
             input: self.input,
             traceparent: crate::traceparent(headers).map(str::to_owned),
             article_vat: Default::default(),
+            small_business: false,
             recurring: self.recurring,
         };
         let issuing = issuing(app, headers, caller).await?;
+        direct.small_business = small_business(issuing.seller.as_ref());
         let order = direct
             .order(by, (issuing.revision, issuing.now), "SO-00000000".into())
             .map_err(storage)?;
         let billed = order.billed_articles(&order.billable(&direct.input), |_| true);
         direct.article_vat = catalog::vat_rates(headers, caller, &billed).await?;
         // The customer was read for the lines a moment ago.
-        let master_data = (&direct.article_vat, None);
+        let master_data = (&direct.article_vat, None, direct.small_business);
         match saved_invoice::preview(&order, caller, &direct.input, master_data, issuing.now)
             .map_err(storage)?
         {

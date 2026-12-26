@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 const MANAGE: &str = "registry.functions.manage";
 
-/// The company's switches; everything is off until somebody switches it on.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+/// The company's switches; everything but the warehouse is off until somebody switches it on.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Functions {
     pub(crate) revision: i32,
     pub(crate) working_time: bool,
@@ -29,6 +29,25 @@ pub(crate) struct Functions {
     /// Nobody else is to be invited, so the first setup does not ask for it.
     #[serde(default)]
     pub(crate) works_alone: bool,
+    /// The company keeps goods in stock; one that only sells services switches it off.
+    #[serde(default = "on")]
+    pub(crate) warehouse: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+impl Default for Functions {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            working_time: false,
+            bank_statement: false,
+            works_alone: false,
+            warehouse: true,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -39,6 +58,8 @@ struct Change {
     bank_statement: bool,
     #[serde(default)]
     works_alone: bool,
+    #[serde(default = "on")]
+    warehouse: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -89,6 +110,7 @@ impl Store {
             working_time: change.working_time,
             bank_statement: change.bank_statement,
             works_alone: change.works_alone,
+            warehouse: change.warehouse,
         };
         let record = Record {
             id: key(scope),

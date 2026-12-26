@@ -58,9 +58,10 @@ impl Store {
             .letterheads
             .find_one(filter(scope, revision))
             .await?
-            .map(|saved| Letterhead {
-                logo: saved.logo.map(|logo| logo.bytes),
-                ..saved.letterhead
+            .map(|saved| {
+                let mut letterhead = saved.letterhead;
+                letterhead.logo = saved.logo.map(|logo| logo.bytes);
+                letterhead
             }))
     }
 

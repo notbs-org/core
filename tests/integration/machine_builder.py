@@ -562,6 +562,37 @@ def progress_invoices(customer):
     return taken["invoice_number"]
 
 
+def hours_and_internal_order(customer):
+    """The hours worked go on the invoice; an order of the company for itself is never billed."""
+    line = {"sku": SERVICE, "quantity": hours(8), "unit_price": {**eur("95.00"), "per": hours(1)}}
+    order_id = str(uuid4())
+    path = f"{ORDERS}/{order_id}"
+    status, _, order = sales(ORDERS, {"id": order_id, "offer": {"customer_id": customer["id"], "lines": [line]}})
+    assert status == 201, (status, order)
+    status, _, order = sales(f"{path}/confirmation", command(expected_revision=order["revision"]))
+    assert status == 200, (status, order)
+    work = order["lines"][0]["id"]
+    status, _, order = sales(f"{path}/details", command(
+        expected_revision=order["revision"], hours=[{"id": work, "quantity": hours("13.5")}]))
+    assert status == 200 and order["total"] == eur("1282.50"), (status, order)
+    assert sales(f"{path}/service-lines/{work}/done", {})[0] == 200
+    assert sales(f"{path}/details", command(
+        expected_revision=order["revision"], hours=[{"id": work, "quantity": hours(9)}]))[0] == 422
+    status, invoice = bill(order)
+    assert status == 201 and invoice["net"] == eur("1282.50"), (status, invoice)
+
+    internal = command(title="Neue Greiferserie")
+    status, _, project = sales("/v1/sales/internal-orders", internal)
+    assert status == 201 and project["internal"] and project["status"] == "confirmed", (status, project)
+    assert project["order_number"] and project["total"] == eur("0.00"), project
+    assert sales("/v1/sales/internal-orders", internal)[2]["order_number"] == project["order_number"]
+    assert sales("/v1/sales/internal-orders", {**internal, "title": "Anderes"})[0] == 409
+    assert sales(f"{ORDERS}/{project['id']}/service-lines/{project['lines'][0]['id']}/done", {})[0] == 200
+    assert bill(project)[0] == 422
+    waiting = sales("/v1/sales/order-directory/combined?to_bill=true")[2]["items"]
+    assert project["id"] not in [item["order"]["id"] for item in waiting]
+
+
 def direct_invoices(customer):
     """Services billed without an order, once and every month; the order behind an invoice makes itself."""
     def flat(amount):
@@ -1056,6 +1087,7 @@ def main():
     discounted = cash_discounts(customer)
     advance = progress_invoices(customer)
     direct_invoices(customer)
+    hours_and_internal_order(customer)
     # 9. Export the period for the tax advisor: a logged run, its booking batch and the documents.
     today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     period = {"from": today, "to": today}

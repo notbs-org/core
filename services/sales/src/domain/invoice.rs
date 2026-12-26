@@ -301,6 +301,14 @@ fn hints(invoice: &Invoice, article_vat: &HashMap<String, Decimal>, home: &str) 
     let of_line = |line: &InvoiceLine| {
         let service = line.performed_at.is_some();
         let fits = TaxCase::suggested(&invoice.customer, service, home).unwrap_or_default();
+        if line.tax_case == TaxCase::SmallBusiness {
+            // Only what the customer abroad owes the VAT for is billed another way.
+            return (fits == TaxCase::ReverseCharge).then_some(Hint {
+                line_id: line.line_id,
+                usual_vat_percent: None,
+                suggested_tax_case: Some(fits),
+            });
+        }
         let usual = article_vat.get(&line.sku).copied().or_else(standard_vat)?;
         let hint = Hint {
             line_id: line.line_id,
@@ -530,6 +538,8 @@ pub(crate) struct Billing<'a> {
     /// The customer as it is now; the order may have been written with an old address.
     pub customer_now: Option<&'a Customer>,
     pub customer_reference: Option<&'a str>,
+    /// The company bills without VAT (§ 19 UStG).
+    pub small_business: bool,
 }
 
 impl Billing<'_> {
@@ -732,6 +742,11 @@ impl Billing<'_> {
                     (known.flatten().or_else(standard_vat)?, TaxCase::Domestic)
                 }
             };
+            let (rate, tax_case) = match tax_case {
+                TaxCase::Domestic if self.small_business => (Decimal::ZERO, TaxCase::SmallBusiness),
+                TaxCase::SmallBusiness if !self.small_business => return None,
+                own => (rate, own),
+            };
             let allowance = discount(subtotal + increment)? - discount(subtotal)?;
             subtotal += increment;
             let amount = increment - allowance;
@@ -805,6 +820,7 @@ fn split_deliveries_reconcile_discounts_and_cannot_be_billed_twice() {
         article_vat: &HashMap::new(),
         customer_now: None,
         customer_reference: Some("4500012345"),
+        small_business: false,
     };
     let issue = |b: &Billing<'_>, i: &Issue| {
         b.issue(
@@ -993,6 +1009,7 @@ fn a_mixed_order_bills_goods_by_delivery_note_and_services_once_done() {
             article_vat: &vat,
             customer_now: None,
             customer_reference: None,
+            small_business: false,
         }
         .issue(
             &input,
@@ -1137,6 +1154,7 @@ mod gross {
                     article_vat: &article_vat,
                     customer_now: None,
                     customer_reference: None,
+                    small_business: false,
                 }
                 .issue(
                     &input,

@@ -27,7 +27,8 @@ pub(crate) enum Filter {
     Sku(String),
     /// The delivery note of one of the order's shipments.
     DeliveryNote(String),
-    /// Orders with something delivered or done that is not billed yet.
+    /// Orders with something delivered or done that is not billed yet; the company's own
+    /// projects never are.
     ToBill,
 }
 
@@ -36,6 +37,7 @@ pub(crate) enum Filter {
 pub(super) fn to_bill(mut query: Document) -> Document {
     let size = |field: &str| doc! {"$size": {"$ifNull": [field, []]}};
     query.insert("draft.status", "confirmed");
+    query.insert("draft.internal", doc! {"$ne": true});
     query.insert(
         "$expr",
         doc! {"$or": [

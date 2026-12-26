@@ -7,7 +7,9 @@
 //! A document speaks the customer's document language: German for `de`, English otherwise.
 use super::{
     Customer, DeliveryNote, Draft, Letterhead, Line, Offer, Replaced, Status,
-    invoice::{Correction, Invoice},
+    invoice::{Correction, Invoice, Tax},
+    small_business,
+    tax_case::TaxCase,
 };
 use nabs_letter::{
     BOLD, Document, LEFT, Letter, REGULAR, RIGHT, Recipient, amount, fit, text_lines, width,
@@ -424,7 +426,7 @@ pub(crate) fn parcel_label(
     let attention = language.say("Attn.", "z. Hd.");
     let abroad = sender.is_none_or(|sender| sender.address.country != to.country);
     nabs_label::Parcel {
-        sender: sender.map(Letterhead::sender_line),
+        sender: sender.map(|sender| sender.sender_line()),
         name: customer.name.clone(),
         address: receiver(customer, true, attention)
             .chain([to.street.clone(), format!("{} {}", to.postal_code, to.city)])
@@ -488,8 +490,27 @@ fn article_name(pages: &mut Document, y: f32, name: &[Vec<u8>]) -> f32 {
     NAME_LEADING * name.len().saturating_sub(1) as f32
 }
 
-/// `gross`: the amounts of the lines include VAT.
-fn table_head(pages: &mut Document, language: Language, gross: bool) {
+/// What the amounts of the lines are.
+#[derive(Clone, Copy)]
+enum Amounts {
+    Net,
+    /// They include VAT.
+    Gross,
+    /// There is no VAT to add or to include.
+    Exempt,
+}
+
+impl Amounts {
+    fn of(gross: bool, letterhead: Option<&Letterhead>) -> Self {
+        match (small_business(letterhead), gross) {
+            (true, _) => Self::Exempt,
+            (_, true) => Self::Gross,
+            _ => Self::Net,
+        }
+    }
+}
+
+fn table_head(pages: &mut Document, language: Language, amounts: Amounts) {
     let say = |english, german| language.say(english, german);
     let y = pages.y;
     pages.left(BOLD, 9.0, POSITION, y, "Pos.");
@@ -497,10 +518,10 @@ fn table_head(pages: &mut Document, language: Language, gross: bool) {
     pages.right(BOLD, 9.0, QUANTITY, y, say("Quantity", "Menge"));
     pages.right(BOLD, 9.0, UNIT_PRICE, y, say("Unit price", "Einzelpreis"));
     pages.right(BOLD, 9.0, DISCOUNT, y, say("Disc.", "Rabatt"));
-    let amount = if gross {
-        say("Amount incl. VAT", "Betrag inkl. USt.")
-    } else {
-        say("Net", "Netto")
+    let amount = match amounts {
+        Amounts::Gross => say("Amount incl. VAT", "Betrag inkl. USt."),
+        Amounts::Net => say("Net", "Netto"),
+        Amounts::Exempt => say("Amount", "Betrag"),
     };
     pages.right(BOLD, 9.0, RIGHT, y, amount);
     pages.accent(true);
@@ -514,7 +535,7 @@ fn row(
     language: Language,
     position: usize,
     line: &Line,
-    gross: bool,
+    amounts: Amounts,
     detail: Option<&str>,
 ) {
     let name = wrap(line.name(), REGULAR, 9.0, QUANTITY - ARTICLE - 60.0);
@@ -525,7 +546,7 @@ fn row(
     // The name keeps the first two lines of its text on its page.
     let started = TEXT_LEADING * text.len().min(2) as f32;
     if pages.reserve(height + started + NAME_LEADING * (name.len() - 1) as f32) {
-        table_head(pages, language, gross);
+        table_head(pages, language, amounts);
     }
     let y = pages.y;
     pages.left(REGULAR, 9.0, POSITION, y, &position.to_string());
@@ -575,7 +596,7 @@ fn row(
             }
             pages.y = below;
             if pages.reserve(0.0) {
-                table_head(pages, language, gross);
+                table_head(pages, language, amounts);
                 below = pages.y;
             }
             pages.text_line(TEXT_SIZE, ARTICLE, below, part);
@@ -590,7 +611,7 @@ fn revision_label(language: Language) -> &'static str {
     language.say("rev.", "Rev.")
 }
 
-fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
+fn totals(pages: &mut Document, heading: &Heading, offer: &Offer, small: bool) {
     let language = heading.language;
     let say = |english, german| language.say(english, german);
     pages.reserve(120.0);
@@ -613,7 +634,9 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
         );
     }
     let gross = offer.prices_include_vat();
-    let total = if gross {
+    let total = if small {
+        say("Total", "Gesamt")
+    } else if gross {
         say("Total incl. VAT", "Gesamt inkl. USt.")
     } else {
         say("Total (net)", "Gesamt (netto)")
@@ -625,7 +648,9 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
         offer.total_amount().currency(),
     );
     // "Net" of a payment term would read as the price next to amounts with VAT.
-    let (term, taxes) = if gross {
+    let (term, taxes) = if small {
+        ("", "")
+    } else if gross {
         ("", say(", including VAT", " inklusive Umsatzsteuer"))
     } else {
         (
@@ -648,22 +673,32 @@ fn totals(pages: &mut Document, heading: &Heading, offer: &Offer) {
             Language::German => format!("Bei Zahlung innerhalb von {days} Tagen {percent} Skonto."),
         }
     });
-    for text in heading.terms.iter().chain([&payment]).chain(&discount) {
+    let exempt = TaxCase::SmallBusiness.reason().filter(|_| small);
+    let exempt = exempt.map(|(english, german)| format!("{}.", say(english, german)));
+    let terms = heading.terms.iter().chain([&payment]);
+    for text in terms.chain(&exempt).chain(&discount) {
         let bytes = fit(text, REGULAR, 9.0, RIGHT - LEFT);
         pages.text(REGULAR, 9.0, LEFT, y, &bytes);
         y -= 13.0;
     }
 }
 
+fn printed(letterhead: Option<&Letterhead>) -> Option<&nabs_letter::Letterhead> {
+    letterhead.map(|letterhead| &**letterhead)
+}
+
 /// Renders the document as PDF bytes, with the letterhead it was issued with, if any.
 pub(crate) fn render(heading: &Heading, offer: &Offer, letterhead: Option<&Letterhead>) -> Vec<u8> {
-    let mut pages = Document::new(heading.letter(offer.customer(), letterhead), letterhead);
-    let gross = offer.prices_include_vat();
-    table_head(&mut pages, heading.language, gross);
+    let mut pages = Document::new(
+        heading.letter(offer.customer(), letterhead),
+        printed(letterhead),
+    );
+    let amounts = Amounts::of(offer.prices_include_vat(), letterhead);
+    table_head(&mut pages, heading.language, amounts);
     for (index, line) in offer.lines().iter().enumerate() {
-        row(&mut pages, heading.language, index + 1, line, gross, None);
+        row(&mut pages, heading.language, index + 1, line, amounts, None);
     }
-    totals(&mut pages, heading, offer);
+    totals(&mut pages, heading, offer, small_business(letterhead));
     pages.finish()
 }
 
@@ -737,7 +772,10 @@ pub(crate) fn render_invoice(
         terms: Vec::new(),
         ship_to: false,
     };
-    let mut pages = Document::new(heading.letter(&invoice.customer, letterhead), letterhead);
+    let mut pages = Document::new(
+        heading.letter(&invoice.customer, letterhead),
+        printed(letterhead),
+    );
     if let Some(own) = correction {
         let dated = language.date(&invoice.issued_at);
         let number = &invoice.invoice_number;
@@ -803,7 +841,8 @@ pub(crate) fn render_invoice(
     pages.reserve(65.0);
     pages.y -= 10.0;
     let gross = invoice.prices_include_vat;
-    table_head(&mut pages, language, gross);
+    let amounts = Amounts::of(gross, letterhead);
+    table_head(&mut pages, language, amounts);
     for (index, item) in invoice.lines.iter().enumerate() {
         // Print the frozen amount, including the discount already allocated to this delivery.
         let line = Line {
@@ -823,7 +862,10 @@ pub(crate) fn render_invoice(
             vat_percent: None,
         };
         let vat = say("VAT", "USt.");
-        let mut detail = format!("{vat} {}", language.percent(&item.vat_percent));
+        let mut detail = match item.tax_case {
+            TaxCase::SmallBusiness => String::new(),
+            _ => format!("{vat} {}", language.percent(&item.vat_percent)),
+        };
         if let Some(day) = item
             .performed_at
             .as_ref()
@@ -842,11 +884,22 @@ pub(crate) fn render_invoice(
                 language.money(&item.order_discount)
             ));
         }
-        row(&mut pages, language, index + 1, &line, gross, Some(&detail));
+        row(
+            &mut pages,
+            language,
+            index + 1,
+            &line,
+            amounts,
+            Some(detail.trim_start()),
+        );
     }
     pages.reserve(60.0);
     pages.rule(pages.y + 6.0, 0.5);
     pages.y -= 10.0;
+    // A small business shows no VAT, not even one of zero.
+    let small = |tax: &Tax| tax.tax_case == TaxCase::SmallBusiness;
+    let taxed = !invoice.taxes.iter().all(small);
+    let gross = gross && taxed;
     let sum = |pages: &mut Document, label: &str, value: &Money| {
         pages.left(REGULAR, 10.0, LEFT, pages.y, label);
         pages.right(REGULAR, 10.0, RIGHT, pages.y, &language.money(value));
@@ -865,6 +918,11 @@ pub(crate) fn render_invoice(
             say("Goods and services incl. VAT", "Leistung inkl. USt.")
         } else {
             say("Goods and services net", "Leistung netto")
+        };
+        let label = if taxed {
+            label
+        } else {
+            say("Goods and services", "Leistung")
         };
         sum(&mut pages, label, &money(cents));
         for own in &invoice.deductions {
@@ -904,10 +962,10 @@ pub(crate) fn render_invoice(
             },
         );
         pages.y -= 4.0;
-    } else {
+    } else if taxed {
         sum(&mut pages, say("Total net", "Summe netto"), &invoice.net);
     }
-    for tax in &invoice.taxes {
+    for tax in invoice.taxes.iter().filter(|tax| !small(tax)) {
         pages.reserve(20.0);
         pages.y -= 16.0;
         let (vat, on) = if gross {
@@ -931,7 +989,7 @@ pub(crate) fn render_invoice(
         pages.reserve(20.0);
         pages.y -= 16.0;
         pages.left(REGULAR, 10.0, LEFT, pages.y, say(english, german));
-        free = true;
+        free |= taxed;
     }
     if let Some(vat_id) = invoice.customer.vat_id().filter(|_| free) {
         pages.reserve(20.0);
@@ -1086,7 +1144,7 @@ pub(crate) fn render_delivery_note(
     let language = heading.language;
     let mut pages = Document::new(
         heading.letter(note.order.offer().customer(), letterhead),
-        letterhead,
+        printed(letterhead),
     );
     delivery_head(&mut pages, language);
     for (index, line) in note.lines.iter().enumerate() {

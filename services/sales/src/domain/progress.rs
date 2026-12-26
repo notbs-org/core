@@ -301,6 +301,7 @@ mod tests {
                 article_vat: &Default::default(),
                 customer_now: None,
                 customer_reference: None,
+                small_business: false,
             }
             .issue(
                 &input,
@@ -449,6 +450,7 @@ mod tests {
                 article_vat: &Default::default(),
                 customer_now: None,
                 customer_reference: None,
+                small_business: false,
             }
             .issue(
                 &from_value(input).unwrap(),

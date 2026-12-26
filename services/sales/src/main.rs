@@ -9,6 +9,7 @@ mod direct;
 mod directory;
 mod domain;
 mod export;
+mod internal;
 mod invoice;
 mod invoice_export;
 mod letterhead;
@@ -389,6 +390,7 @@ async fn serve() -> io::Result<()> {
         .merge(invoice::router())
         .merge(direct::router())
         .merge(recurring::router())
+        .merge(internal::router())
         .merge(bank_statement::router())
         .merge(invoice_export::router())
         .merge(assistant_tools::router())

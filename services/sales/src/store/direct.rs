@@ -38,6 +38,7 @@ pub(crate) struct Direct {
     pub input: Issue,
     pub traceparent: Option<String>,
     pub article_vat: HashMap<String, Decimal>,
+    pub small_business: bool,
     /// The recurring invoice whose next period it bills, as it was read.
     pub recurring: Option<Recurring>,
 }
@@ -155,7 +156,7 @@ impl Store {
                 by,
                 (direct.input.command_id, &direct.input),
                 issuing,
-                (&direct.article_vat, None),
+                (&direct.article_vat, None, direct.small_business),
                 &numbers,
             )
             .await?;
@@ -186,7 +187,8 @@ mod tests {
     use super::super::invoice::preview;
     use super::*;
     use crate::domain::{
-        Offer, Status, einvoice, letterhead_fixture, recurring::tests::terms, render_invoice,
+        Customer, Offer, Status, einvoice, letterhead_fixture, recurring::tests::terms,
+        render_invoice, tax_case::TaxCase,
     };
     use serde_json::json;
     use time::macros::datetime;
@@ -225,6 +227,7 @@ mod tests {
             input: crate::direct::Bill::issue(command_id, (None, None, Vec::new()), None),
             traceparent: None,
             article_vat: HashMap::new(),
+            small_business: false,
             recurring: None,
         }
     }
@@ -236,7 +239,7 @@ mod tests {
     }
 
     fn billed(direct: &Direct, order: &SavedOrder) -> crate::domain::invoice::Invoice {
-        let master_data = (&direct.article_vat, None);
+        let master_data = (&direct.article_vat, None, direct.small_business);
         match preview(order, scope(), &direct.input, master_data, NOW).unwrap() {
             ResultOfIssue::Created(mut invoice) => {
                 invoice.invoice_number = "INV-00000004".into();
@@ -298,6 +301,75 @@ mod tests {
         let english = super::tests::direct("en", Some(period));
         let invoice = billed(&english, &made(&english));
         assert!(printed(&invoice).contains("Service period: 2027-01-01 - 2027-01-31"));
+    }
+
+    #[test]
+    fn a_small_business_bills_without_vat_and_says_why() {
+        let mut direct = direct("de", None);
+        direct.small_business = true;
+        let line_id = direct.draft.offer().lines()[0].id;
+        // A rate kept from before does not matter.
+        direct.input.vat_rates = serde_json::from_value(json!([
+            {"line_id": line_id, "percent": "19"}
+        ]))
+        .unwrap();
+        let invoice = billed(&direct, &made(&direct));
+        assert_eq!((invoice.vat.minor_units(), invoice.total), (0, invoice.net));
+        let mut seller = letterhead_fixture();
+        seller.small_business = true;
+        seller.logo = None;
+        seller.vat_id = None;
+        seller.tax_number = Some("99/000/00001".into());
+        let xml = einvoice::render(&invoice, None, &seller).unwrap();
+        assert!(xml.contains("<ram:CategoryCode>E</ram:CategoryCode>"));
+        assert!(xml.contains("<ram:ExemptionReason>") && !xml.contains("ExemptionReasonCode"));
+        let text = |pdf: Vec<u8>| -> String { pdf.iter().map(|byte| *byte as char).collect() };
+        let printed = text(render_invoice(&invoice, None, Some(&seller)));
+        // A text with a sign outside ASCII is written as hexadecimal numbers.
+        let exempt: String = b"19 UStG (Kleinunternehmer)"
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert!(printed.to_uppercase().contains(&exempt));
+        assert!(!printed.contains("USt.") && !printed.contains("netto"));
+        // The confirmation of its order does not promise a tax on top either.
+        let confirmed = made(&direct);
+        let paper = Paper::Order(&confirmed).render(Some(&seller)).unwrap();
+        let paper = text(paper);
+        assert!(paper.to_uppercase().contains(&exempt) && !paper.contains("Steuern."));
+        direct.small_business = false;
+        direct.input.vat_rates[0].percent = Decimal::ZERO;
+        direct.input.vat_rates[0].tax_case = TaxCase::SmallBusiness;
+        let order = made(&direct);
+        let master_data = (&direct.article_vat, None, false);
+        let claimed = preview(&order, scope(), &direct.input, master_data, NOW).unwrap();
+        assert!(matches!(claimed, ResultOfIssue::Invalid));
+    }
+
+    #[test]
+    fn an_order_of_the_company_for_itself_has_no_price_and_no_invoice() {
+        let company = serde_json::from_value(json!({
+            "street": "Example 1", "postal_code": "12345", "city": "Example", "country": "DE"
+        }));
+        let company = Customer::itself(scope().organization, "Synthetic".into(), company.unwrap());
+        let own = |title: &str| {
+            Draft::for_itself(
+                Uuid::from_u128(8),
+                title.into(),
+                company.clone(),
+                "t".into(),
+            )
+        };
+        assert!(own("").is_err());
+        let mut direct = direct("de", None);
+        direct.draft = own("New gripper").ok().unwrap();
+        assert_eq!(direct.draft.offer().total_amount().minor_units(), 0);
+        let order = made(&direct);
+        let master_data = (&direct.article_vat, None, false);
+        let bill = preview(&order, scope(), &direct.input, master_data, NOW).unwrap();
+        assert!(matches!(bill, ResultOfIssue::Invalid));
+        let card = crate::stage::derive(&order, &[], None, NOW.date()).unwrap();
+        assert_eq!(card.stage, "done");
     }
 
     #[test]

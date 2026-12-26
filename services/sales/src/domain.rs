@@ -36,7 +36,7 @@ pub(crate) use change::{
 pub(crate) use document::{
     Heading, parcel_label, render as render_document, render_delivery_note, render_invoice,
 };
-pub(crate) use letterhead::Letterhead;
+pub(crate) use letterhead::{Letterhead, small_business};
 pub(crate) use validity::{end_of, local, whole_day};
 pub(crate) use version::{OfferChanges, changes as offer_changes, keep_ids};
 
@@ -221,6 +221,12 @@ pub(crate) struct Profile {
     cash_discount: Option<Terms>,
 }
 
+impl Address {
+    pub(crate) fn country(&self) -> &str {
+        &self.country
+    }
+}
+
 impl From<nabs_partner_catalog::Address> for Address {
     fn from(address: nabs_partner_catalog::Address) -> Self {
         Self {
@@ -279,6 +285,28 @@ impl Customer {
 
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The company as the customer of an order for itself.
+    pub(crate) fn itself(organization: Uuid, name: String, address: Address) -> Self {
+        let german = address.country == tax_case::HOME;
+        Self {
+            id: organization,
+            revision: 1,
+            code: "INTERN".into(),
+            name,
+            profile: Profile {
+                contact: None,
+                delivery_address: address.clone(),
+                address,
+                payment_days: 0,
+                currency: "EUR".into(),
+                language: if german { "de" } else { "en" }.into(),
+                vat_id: None,
+                cash_discount: None,
+            },
+            delivery_name: None,
+        }
     }
 
     /// Where the goods go.
@@ -653,6 +681,9 @@ pub(crate) struct Draft {
     /// Open quantities the customer no longer wants, cancelled after shipping started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reductions: Vec<change::Reduction>,
+    /// The company's own project: it collects hours and purchases and is never billed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    internal: bool,
 }
 
 /// The order as the API returns it.
@@ -965,6 +996,7 @@ impl Draft {
             cancellation: None,
             customer_reference: None,
             reductions: Vec::new(),
+            internal: false,
         }
     }
 
@@ -981,6 +1013,44 @@ impl Draft {
         let mut order = Self::from_offer(command, offer.with_line_ids(ids), created_at);
         order.customer_reference = customer_reference;
         order
+    }
+
+    /// An order of the company for itself, such as a development project: one piece of work with
+    /// no price.
+    pub(crate) fn for_itself(
+        command: Uuid,
+        title: String,
+        company: Customer,
+        created_at: String,
+    ) -> Result<Self, offer::OfferError> {
+        let one = Quantity::new(Decimal::new(1, 0)?, FLAT_RATE.parse()?);
+        let work = LineInput {
+            sku: String::new(),
+            title: Some(title),
+            product_revision: None,
+            quantity: one.clone(),
+            unit_price: Some(UnitPrice::new(Decimal::ZERO, Currency::EUR, one)?),
+            discount_percent: None,
+            text: None,
+        };
+        let input = OfferInput {
+            customer_id: None,
+            lines: vec![work],
+            discount_percent: None,
+            delivery_date: None,
+            subject: None,
+        };
+        if !input.is_valid() {
+            return Err(offer::OfferError::Line);
+        }
+        let offer = Offer::priced(&input, company, &[], false)?;
+        let mut order = Self::direct(command, offer, created_at, None);
+        order.internal = true;
+        Ok(order)
+    }
+
+    pub(crate) fn is_internal(&self) -> bool {
+        self.internal
     }
 
     /// An order draft with every line, price, discount and total of the accepted offer.
