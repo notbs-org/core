@@ -41,7 +41,7 @@ TEXTS = {
                                                         "Check the drive belts every 500 operating hours"],
         "catalog": "Catalogue of drives and gearboxes",
         "catalog_lines": ["Servo drives, geared motors and planetary gearboxes", "Selection by power and ratio"],
-        "instalment": "Instalment",
+        "instalment": "Instalment", "credit": "Scratches on the parts, price reduction agreed",
         "customer_order": "Customer purchase order", "customer_order_lines": [
             "Our order number {number}", "Please confirm the delivery date", "Synthetic demo document"],
         "order_drawing": "Customer drawing", "order_drawing_lines": [
@@ -72,7 +72,7 @@ TEXTS = {
         "catalog": "Katalog Antriebe und Getriebe",
         "catalog_lines": ["Servoantriebe, Getriebemotoren und Planetengetriebe",
                           "Auswahl nach Leistung und Übersetzung"],
-        "instalment": "Teilzahlung",
+        "instalment": "Teilzahlung", "credit": "Kratzer an den Teilen, Preisnachlass vereinbart",
         "customer_order": "Bestellung des Kunden", "customer_order_lines": [
             "Unsere Bestellnummer {number}", "Bitte bestätigen Sie den Liefertermin", "Synthetisches Demo-Dokument"],
         "order_drawing": "Kundenzeichnung", "order_drawing_lines": [
@@ -766,6 +766,18 @@ class History:
                                          expect=(200, 404, 405))
         return abroad["goods"] if status == 200 and abroad["goods"] != "domestic" else None
 
+    def cash_discount(self, code, percent, days):
+        """Agrees a cash discount with a customer; an order takes over what is agreed when it is made."""
+        _, partner = self.master.call("GET", f"/v1/partners/{self.ids[code]}")
+        details = {key: partner["profile"][key] for key in ("contact", "currency", "language")
+                   if key in partner["profile"]}
+        status, _ = self.master.call("POST", f"/v1/partners/{self.ids[code]}/update-details", {
+            "expected_revision": partner["revision"], "name": partner["name"],
+            "profile_details": {**details, "payment_days": 30, "cash_discount": {"percent": percent, "days": days}}},
+            expect=(200, 204, 400, 422))
+        if status < 300:
+            self.count("cash_discounts")
+
     def invoice(self, order, key, shipment_ids, payment_days=30, percent="19", tax_case=None):
         def recorded():
             current = self.sales_order(order["id"])
@@ -826,6 +838,8 @@ class History:
             "billed-in-part": (customers[1], [(sp[5], 6), (m[5], 1)], 30),
             "invoiced": (roles["abroad"], [(sp[2], 2), (pt[3], 30)], 4),
         }
+        # The order that is shipped but not billed yet belongs to a customer who may pay early for less.
+        self.cash_discount(orders["shipped"][0], "2", 10)
         created = {}
         for key, (customer, lines, days) in orders.items():
             body = [{"sku": sku, "quantity": quantity if isinstance(quantity, dict) else each(quantity)}
@@ -1024,6 +1038,23 @@ class History:
                     "expected_revision": invoice["revision"], "reason": self.text["dispute"]})
 
     # -- bookkeeping -----------------------------------------------------------------------------
+    def billing(self, orders):
+        """What happens around an invoice: a progress invoice for a machine that is not delivered yet
+        and a credit note over a part of an invoice."""
+        order = self.sales_order(orders["waiting"]["id"])
+        self.sales.call("POST", f"/v1/sales/orders/{order['id']}/invoices", {
+            "command_id": self.uuid("invoice", "progress"), "expected_revision": order["revision"],
+            "progress": {"percent": "30"}, "payment_days": 14}, expect=(201,))
+        self.count("progress_invoices")
+        invoice = f"/v1/sales/invoices/{self.uuid('invoice', 'billed-in-part')}"
+        line = self.sales.call("GET", f"{invoice}/credits")[1]["creditable"][0]
+        self.sales.call("POST", f"{invoice}/credits", {
+            "command_id": self.uuid("credit", "billed-in-part"), "reason": self.text["credit"],
+            "lines": [{"line_id": line["line_id"],
+                       "amount": {"amount": cents(Decimal(line["amount"]["amount"]) / 10), "currency": "EUR"}}]},
+            expect=(201,))
+        self.count("credit_notes")
+
     def exports(self):
         """One export run of this month's customer invoices and one of the supplier invoices, as
         handed to the tax advisor."""
@@ -1162,6 +1193,7 @@ class History:
         for name, step in (("projects", lambda: self.projects(roles)),
                            ("supplier_invoices", self.supplier_invoices),
                            ("stock_count", lambda: self.stock_count(roles["minimum_above"][0])),
+                           ("billing", lambda: self.billing(orders)),
                            ("exports", self.exports),
                            ("functions", lambda: self.functions(roles))):
             try:
