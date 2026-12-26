@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.20.0
+  version: 1.21.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed. A document uploaded without references waits in the inbox; only its owner (the uploader, or the person a mail to the assistant came from) and callers with documents.inbox.manage see, file or delete it; adding the first reference files it.
 security:
   - AccessToken: []
@@ -1401,8 +1401,9 @@ components:
                 properties:
                   kind: { $ref: '#/components/schemas/EntityKind' }
                   id: { type: string, format: uuid }
-                  print: { type: string, enum: [pdf, xml, cancellation, cancellation-xml, delivery-note], default: pdf, description: 'xml, cancellation and cancellation-xml (the PDF and the EN 16931 XML of the document that cancels it) only with kind sales-invoice; delivery-note only with kind sales-order and shipment_id' }
+                  print: { type: string, enum: [pdf, xml, cancellation, cancellation-xml, credit, credit-xml, delivery-note], default: pdf, description: 'xml, cancellation and cancellation-xml (the PDF and the EN 16931 XML of the document that cancels it) only with kind sales-invoice; credit and credit-xml (a credit note over a part of it) only with kind sales-invoice and credit_id; delivery-note only with kind sales-order and shipment_id' }
                   shipment_id: { type: string, format: uuid, description: 'The shipment of the sales-order; only with print delivery-note' }
+                  credit_id: { type: string, format: uuid, description: 'The credit note of the sales-invoice; only with print credit and credit-xml' }
         about: { oneOf: [{ $ref: '#/components/schemas/Reference' }, { type: 'null' }] }
         reply_to: { type: string, format: uuid, description: 'A received mail this answers: the mail goes out from the mailbox it came in on with In-Reply-To and References, the subject gets "Re: ", and it keeps that mail''s records' }
         purpose: { $ref: '#/components/schemas/MailPurpose' }

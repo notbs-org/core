@@ -730,6 +730,22 @@ pub(super) fn of_record(record: &nabs_record_file::RecordRef) -> Option<Citation
     })
 }
 
+/// The file of one delivered product.
+pub(super) fn delivered_product(id: Uuid, serial: &str) -> Citation {
+    Citation {
+        service: Owner::Inventory.service(),
+        resource: "delivered_product",
+        id: id.to_string(),
+        label: Some(serial.to_owned()),
+        api: format!("/v1/inventory/instances/{id}"),
+        ui: None,
+        version: None,
+        page: None,
+        support: None,
+        basis: Basis::CurrentFact,
+    }
+}
+
 fn label(value: &Value) -> Option<String> {
     value
         .as_str()

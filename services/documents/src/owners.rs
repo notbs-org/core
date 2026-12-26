@@ -178,8 +178,8 @@ impl Owners {
 }
 
 /// What a record's owner prints: the PDF at `{path}/pdf`, the EN 16931 XML of a sales invoice
-/// at `{path}/xml`, the document that cancels it at `{path}/cancellation/pdf` or `…/xml`, or the
-/// delivery note of a sales order's shipment at
+/// at `{path}/xml`, the document that cancels it at `{path}/cancellation/pdf` or `…/xml`, a credit
+/// note over a part of it at `{path}/credits/{credit_id}/pdf` or `…/xml`, or the delivery note of a sales order's shipment at
 /// `{path}/shipments/{shipment_id}/delivery-note`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Print {
@@ -187,6 +187,8 @@ pub(crate) enum Print {
     InvoiceXml,
     Cancellation,
     CancellationXml,
+    Credit(uuid::Uuid),
+    CreditXml(uuid::Uuid),
     DeliveryNote(uuid::Uuid),
 }
 
@@ -197,33 +199,39 @@ impl Print {
             Self::InvoiceXml => "/xml".into(),
             Self::Cancellation => "/cancellation/pdf".into(),
             Self::CancellationXml => "/cancellation/xml".into(),
+            Self::Credit(credit) => format!("/credits/{credit}/pdf"),
+            Self::CreditXml(credit) => format!("/credits/{credit}/xml"),
             Self::DeliveryNote(shipment) => format!("/shipments/{shipment}/delivery-note"),
         }
     }
 
+    fn is_xml(self) -> bool {
+        matches!(
+            self,
+            Self::InvoiceXml | Self::CancellationXml | Self::CreditXml(_)
+        )
+    }
+
     pub(crate) fn media_type(self) -> &'static str {
-        match self {
-            Self::InvoiceXml | Self::CancellationXml => "application/xml",
-            Self::Pdf | Self::Cancellation | Self::DeliveryNote(_) => crate::content::PDF,
+        if self.is_xml() {
+            "application/xml"
+        } else {
+            crate::content::PDF
         }
     }
 
     fn extension(self) -> &'static str {
-        match self {
-            Self::InvoiceXml | Self::CancellationXml => "xml",
-            Self::Pdf | Self::Cancellation | Self::DeliveryNote(_) => "pdf",
-        }
+        if self.is_xml() { "xml" } else { "pdf" }
     }
 
     /// The bytes must be what the media type claims: a PDF, or an XML e-invoice (CII or UBL,
     /// without a document type declaration) as the inbound mail filter accepts it.
     fn accepts(self, bytes: &[u8]) -> bool {
-        match self {
-            Self::InvoiceXml | Self::CancellationXml => {
-                crate::mail_intake::classify(None, "application/xml", bytes)
-                    == Ok(crate::mail_intake::Kind::EInvoice)
-            }
-            Self::Pdf | Self::Cancellation | Self::DeliveryNote(_) => bytes.starts_with(b"%PDF-"),
+        if self.is_xml() {
+            crate::mail_intake::classify(None, "application/xml", bytes)
+                == Ok(crate::mail_intake::Kind::EInvoice)
+        } else {
+            bytes.starts_with(b"%PDF-")
         }
     }
 }

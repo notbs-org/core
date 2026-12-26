@@ -37,6 +37,8 @@
     "prices_include_vat": false,
     "total": {"amount": "49.00", "currency": "EUR"},
     "billed_periods": 1,
+    "billed_until": "2027-01-31",
+    "due_periods": 0,
     "next_period": {"from": "2027-02-01", "to": "2027-02-28"},
     "last_invoice": {"id": "00000000-0000-4000-8000-000000000803", "invoice_number": "INV-00000002"},
     "created": {"at": "2026-12-28T09:00:00Z", "by": "00000000-0000-4000-8000-000000000501"}

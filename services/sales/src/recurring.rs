@@ -58,6 +58,9 @@ struct View {
     total: Money,
     billed_periods: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    billed_until: Option<String>,
+    due_periods: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     next_period: Option<Period>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_invoice: Option<LastInvoice>,
@@ -73,6 +76,8 @@ impl View {
     fn of(own: Recurring, today: &str) -> Self {
         Self {
             state: own.state(today),
+            billed_until: own.billed_until(),
+            due_periods: own.due_periods(today),
             id: own.id,
             revision: own.revision,
             title: own.terms.title,

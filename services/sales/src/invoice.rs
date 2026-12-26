@@ -710,7 +710,17 @@ async fn preview(
         ResultOfIssue::Created(invoice) => {
             let seller = issuing.seller.as_ref();
             let left = saved.progress_left(&invoice);
-            Ok(Json(Preview::new(*invoice, seller, &article_vat, left)))
+            let earlier_final = if invoice.final_invoice {
+                let earlier = app.orders.earlier_final(caller, order).await;
+                earlier.map_err(storage)?
+            } else {
+                None
+            };
+            let preview = Preview::new(*invoice, seller, &article_vat, left);
+            Ok(Json(Preview {
+                earlier_final,
+                ..preview
+            }))
         }
         ResultOfIssue::Invalid | ResultOfIssue::CustomerVatId => {
             Err(StatusCode::UNPROCESSABLE_ENTITY)

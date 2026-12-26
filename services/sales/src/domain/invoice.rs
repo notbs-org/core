@@ -257,6 +257,9 @@ pub(crate) struct Preview {
     pub lines: Vec<InvoiceLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deductions: Vec<Deduction>,
+    /// A final invoice the order already has: this one bills what came after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier_final: Option<EarlierFinal>,
     /// Billed in advance, but this final invoice has nothing to deduct it from: before VAT.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_left: Option<Money>,
@@ -271,6 +274,14 @@ pub(crate) struct Preview {
     pub e_invoice_missing: Vec<&'static str>,
     /// What to look at before the invoice is final, per line; empty when all is as usual.
     pub hints: Vec<Hint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct EarlierFinal {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub invoice_id: Uuid,
+    pub invoice_number: String,
+    pub issued_at: String,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -333,6 +344,7 @@ impl Preview {
         progress_left: Option<Money>,
     ) -> Self {
         Self {
+            earlier_final: None,
             progress_left,
             hints: hints(&invoice, article_vat, home(seller)),
             seller_missing: seller_missing(seller, invoice.needs_vat_id()),

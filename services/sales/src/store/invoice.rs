@@ -9,7 +9,7 @@ use crate::domain::{
     bank_statement::Incoming,
     cash_discount::{CashDiscount, Granted},
     credit::{Amounts, Credit, CreditInvoice, SavedCredit},
-    invoice::{Billing, Cancel, Cancellation, Invoice, Issue},
+    invoice::{Billing, Cancel, Cancellation, EarlierFinal, Invoice, Issue},
     parse_date,
     payment::{Item, Payment, RecordPayment, ReversePayment, Reversed, Status as Balance},
     progress::{OpenProgress, deducted},
@@ -607,6 +607,28 @@ impl Store {
             items.push(cursor.deserialize_current()?.item(today));
         }
         Ok(items)
+    }
+
+    /// The last final invoice of an order that is not cancelled.
+    pub(crate) async fn earlier_final(
+        &self,
+        scope: Scope,
+        order: Uuid,
+    ) -> Result<Option<EarlierFinal>, Error> {
+        let mut query = scoped(scope);
+        query.insert("invoice.order_id", order.to_string());
+        query.insert("invoice.final_invoice", true);
+        query.insert("cancellation", Bson::Null);
+        let found = self
+            .invoices()
+            .find_one(query)
+            .sort(doc! {"invoice.issued_at":-1,"invoice.id":-1})
+            .await?;
+        Ok(found.map(|saved| EarlierFinal {
+            invoice_id: saved.invoice.id,
+            invoice_number: saved.invoice.invoice_number,
+            issued_at: saved.invoice.issued_at,
+        }))
     }
 
     /// The invoices of one order with their payments, oldest first, for the order file.

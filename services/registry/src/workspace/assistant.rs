@@ -32,6 +32,7 @@ mod local;
 mod lookup;
 mod mail;
 mod note;
+mod numbered;
 mod offer;
 mod packages;
 mod partner;
@@ -88,6 +89,7 @@ pub(in crate::workspace) use lookup::{
     answer as answer_lookup, examples as lookup_examples, recognize as recognize_lookup,
     recognize_list,
 };
+pub(in crate::workspace) use numbered::product as delivered_product;
 pub(in crate::workspace) use process::{Language, answer as answer_exactly, recognize};
 pub(in crate::workspace) use program::{Proposable, proposable};
 pub(in crate::workspace) use register::{read_document, read_request};
@@ -97,6 +99,8 @@ pub(in crate::workspace) use typed::{Capability, Memory, Offered, capabilities, 
 #[derive(Clone, Copy)]
 pub(in crate::workspace) enum Searched {
     Articles,
+    /// Articles, then the serial numbers of delivered products.
+    Numbers,
     Customers,
     Suppliers,
 }
@@ -120,6 +124,14 @@ pub(in crate::workspace) fn nothing_found(
              shorter or different term, the singular, the article number, or the name in the \
              language of the master data."
         ),
+        (Searched::Numbers, false) => format!(
+            "Zu „{text}“ gibt es keinen Artikel und kein ausgeliefertes Produkt mit dieser \
+             Seriennummer. Prüfe die Schreibweise."
+        ),
+        (Searched::Numbers, true) => format!(
+            "There is no article “{text}” and no delivered product with this serial number. \
+             Check the spelling."
+        ),
         (Searched::Customers, false) => format!(
             "Keine Kunden zu „{text}“ gefunden. Gesucht wurde in Kundennummern und Namen. \
              Versuche einen Namensteil oder die Kundennummer."
@@ -138,7 +150,7 @@ pub(in crate::workspace) fn nothing_found(
         ),
     };
     let tool = match searched {
-        Searched::Articles => Tool::ArticleSearch,
+        Searched::Articles | Searched::Numbers => Tool::ArticleSearch,
         Searched::Customers | Searched::Suppliers => Tool::PartnerSearch,
     };
     Answer {
