@@ -2,7 +2,7 @@
 //! fulfillment moves stock. The request outcome shares the movement transaction.
 use super::{Layout, Reject, journal, relocation, stock::CountSnapshot, store, transfer};
 use crate::{Unit, item, preview, stock_admission};
-use futures_util::FutureExt;
+use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
     bson::{self, DateTime, Document, doc},
@@ -15,9 +15,10 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 const SCHEMA: i32 = 1;
-const REQUEST_ID: &str = "_id.id";
+const ID: &str = "_id.id";
 const POINT: &str = "value.point_id";
 const STATUS: &str = "value.status";
+const POINTS_INDEX: &str = "kanban_point_scope_v1";
 const SCOPE_INDEX: &str = "kanban_request_scope_v1";
 const POINT_INDEX: &str = "kanban_request_point_v1";
 const STATUS_INDEX: &str = "kanban_request_status_v1";
@@ -200,15 +201,26 @@ pub(super) async fn provision(db: &Database) -> Result<()> {
         .create_indexes(indexes.map(|(name, predicates)| {
             let mut keys = doc! {"_id.tenantId": 1, "_id.organizationId": 1};
             keys.extend(predicates);
-            keys.insert(REQUEST_ID, 1);
+            keys.insert(ID, 1);
             IndexModel::builder()
                 .keys(keys)
                 .options(IndexOptions::builder().name(name.to_owned()).build())
                 .build()
         }))
         .await?;
-    // The points collection only needs Mongo's unique _id index.
-    store::ensure_collection(db, points(db).name()).await
+    points(db)
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"_id.tenantId": 1, "_id.organizationId": 1, ID: 1})
+                .options(
+                    IndexOptions::builder()
+                        .name(POINTS_INDEX.to_owned())
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
+    Ok(())
 }
 
 fn key(scope: Scope, id: Uuid) -> Document {
@@ -267,6 +279,41 @@ pub(super) async fn read_point(db: &Database, scope: Scope, id: Uuid) -> Result<
     load(&points(db), &mut session, &key(scope, id))
         .await?
         .ok_or_else(|| Error::custom(Reject::Missing))
+}
+
+#[derive(Serialize)]
+pub(super) struct PointPage {
+    rows: Vec<Point>,
+    next_after: Option<Uuid>,
+}
+
+pub(super) async fn list_points(
+    db: &Database,
+    scope: Scope,
+    after: Option<Uuid>,
+    limit: usize,
+) -> Result<PointPage> {
+    let mut filter = doc! {
+        "_id.tenantId": scope.tenant.to_string(),
+        "_id.organizationId": scope.organization.to_string(),
+    };
+    if let Some(after) = after {
+        filter.insert(ID, doc! {"$gt": after.to_string()});
+    }
+    let mut cursor = points(db)
+        .find(filter)
+        .hint(Hint::Name(POINTS_INDEX.into()))
+        .sort(doc! {ID: 1})
+        .limit((limit + 1) as i64)
+        .await?;
+    let mut rows: Vec<Point> = Vec::new();
+    while let Some(row) = cursor.try_next().await? {
+        rows.push(decode(row)?);
+    }
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
+    let next_after = rows.last().filter(|_| has_more).map(|row| row.point_id);
+    Ok(PointPage { rows, next_after })
 }
 
 pub(super) async fn setup(
@@ -420,7 +467,7 @@ pub(super) async fn list(
         filter.insert(STATUS, status.as_str());
     }
     if let Some(after) = after {
-        filter.insert(REQUEST_ID, doc! {"$gt": after.to_string()});
+        filter.insert(ID, doc! {"$gt": after.to_string()});
     }
     let index = match (point, status) {
         (None, None) => SCOPE_INDEX,
@@ -432,7 +479,7 @@ pub(super) async fn list(
     let mut cursor = requests(db)
         .find(filter)
         .hint(Hint::Name(index.into()))
-        .sort(doc! {REQUEST_ID: 1})
+        .sort(doc! {ID: 1})
         .limit((limit + 1) as i64)
         .session(&mut session)
         .await?;

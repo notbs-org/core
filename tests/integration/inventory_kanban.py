@@ -166,6 +166,14 @@ def exercise_signals(port, point, terms):
     assert result["revision"] == 1 and result["terms"] == terms and result["configured_by"] == identity.ACTOR
     assert request(port, f"{POINTS}/{point}", 200, subject=READER)[1] == result
     setup(port, point, terms, status=409)
+    second = setup(port, new_id(), terms | {"container_quantity": "500"})
+    page = request(port, f"{POINTS}?limit=1", 200, subject=READER)[1]
+    rest = request(port, f"{POINTS}?limit=1&after={page['next_after']}", 200, subject=READER)[1]
+    assert page["rows"] + rest["rows"] == sorted((result, second), key=lambda row: row["point_id"])
+    assert rest["next_after"] is None
+    request(port, POINTS, 403)
+    for scope in OTHER_SCOPES:
+        assert request(port, POINTS, 200, subject=OPERATOR, **scope)[1] == {"rows": [], "next_after": None}
     signal(port, command, 401, subject=None)
     signal(port, command, 403, subject=READER)
     for scope in OTHER_SCOPES:

@@ -52,6 +52,37 @@ paths:
               schema: { $ref: '#/components/schemas/StockRunInputsShort' }
         '408': { description: Request body did not finish in time }
         '503': { description: 'Manufacturing peer, storage or confirmed outcome unavailable; read by run ID or retry' }
+  /v1/inventory/kanban/replenishment-points:
+    get:
+      operationId: listKanbanReplenishmentPoints
+      description: >
+        Requires inventory.kanban.read. Browse the scoped points, including disabled ones, in
+        ascending UUID order.
+      parameters:
+        - $ref: '#/components/parameters/ReceiptTenant'
+        - $ref: '#/components/parameters/ReceiptOrganization'
+        - { in: query, name: after, schema: { $ref: '#/components/schemas/CanonicalId' } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 50 } }
+      responses:
+        '200':
+          description: Scoped point page
+          headers:
+            Cache-Control: { $ref: '#/components/headers/ReceiptNoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, next_after]
+                properties:
+                  rows:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: '#/components/schemas/KanbanPoint' }
+                  next_after: { $ref: '#/components/schemas/NullableLocationId' }
+        '400': { description: Invalid scope or cursor. }
+        '401': { description: Missing or invalid bearer token. }
+        '403': { description: Missing permission in the verified scope. }
+        '503': { description: Storage unavailable. }
   /v1/inventory/kanban/replenishment-points/{point_id}:
     parameters:
       - $ref: '#/components/parameters/ReceiptTenant'

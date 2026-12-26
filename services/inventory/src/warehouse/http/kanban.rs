@@ -16,6 +16,7 @@ const FULFILL: &str = "inventory.kanban.fulfill";
 
 pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     router
+        .route("/v1/inventory/kanban/replenishment-points", get(points))
         .route(
             "/v1/inventory/kanban/replenishment-points/{point_id}",
             get(point).put(setup),
@@ -26,6 +27,29 @@ pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
             "/v1/inventory/kanban/requests/{request_id}/fulfillment",
             put(fulfill),
         )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowsePoints {
+    after: Option<Uuid>,
+    limit: Option<usize>,
+}
+
+async fn points(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Query(browse): Query<BrowsePoints>,
+) -> Result<Json<kanban::PointPage>, StatusCode> {
+    let scope = authorize(&state.auth, &headers, READ)?;
+    bounded(kanban::list_points(
+        &state.db,
+        scope,
+        browse.after.map(id).transpose()?,
+        page_limit(browse.limit)?,
+    ))
+    .await
+    .map(Json)
 }
 
 async fn point(
