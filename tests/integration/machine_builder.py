@@ -659,8 +659,9 @@ def direct_invoices(customer):
     status, _, problem = sales(f"{path}/invoices", stale)
     assert status == 409 and problem["type"].endswith("/sales-invoice-total-changed"), (status, problem)
     assert problem["total"] == eur("95.20") and sales(path)[2]["revision"] == own["revision"], problem
-    assert sales(f"{path}/invoices", {**stale, "expected_total": eur("95.20"),
-                                      "expected_revision": own["revision"] - 1})[0] == 409
+    status, _, problem = sales(f"{path}/invoices", {
+        **stale, "expected_total": eur("95.20"), "expected_revision": own["revision"] - 1})
+    assert status == 409 and problem["type"].endswith("/sales-recurring-invoice-changed"), (status, problem)
     following = own["next_period"]
     assert following["from"] == (date.fromisoformat(first["to"]) + timedelta(days=1)).isoformat(), own
     status, _, second = sales(f"{path}/invoices", command(

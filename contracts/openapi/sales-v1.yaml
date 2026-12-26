@@ -269,7 +269,7 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Missing permission in this scope}
         '404': {description: No such recurring invoice}
-        '409': {description: 'sales-recurring-invoice-period-billed (also when it was changed meanwhile), sales-recurring-invoice-not-due or sales-invoice-total-changed'}
+        '409': {description: 'sales-recurring-invoice-period-billed (also when it was changed at the same moment), sales-recurring-invoice-changed, sales-recurring-invoice-not-due or sales-invoice-total-changed'}
         '413': {description: Command body over 128 KiB}
         '415': {description: Unsupported command media type}
         '422': {description: 'sales-direct-invoice-goods, sales-invoice-seller-incomplete, sales-invoice-customer-vat-id-missing, the sales-line and sales-customer problems of an order draft, or sales-invoice-invalid'}
@@ -2956,7 +2956,7 @@ components:
       properties:
         command_id: { $ref: '#/components/schemas/DirectoryUuid' }
         period_from: { type: string, format: date, description: The first day of the period to bill; next_period.from as it was read. }
-        expected_revision: { type: integer, minimum: 1, maximum: 4294967295, description: 'The recurring invoice as the person saw it; changed since then, 409 sales-recurring-invoice-period-billed.' }
+        expected_revision: { type: integer, minimum: 1, maximum: 4294967295, description: 'The recurring invoice as the person saw it; changed since then, 409 sales-recurring-invoice-changed.' }
         payment_days: { $ref: '#/components/schemas/IssueInvoice/properties/payment_days' }
         cash_discount: { $ref: '#/components/schemas/IssueInvoice/properties/cash_discount' }
         vat_rates: { $ref: '#/components/schemas/IssueInvoice/properties/vat_rates' }

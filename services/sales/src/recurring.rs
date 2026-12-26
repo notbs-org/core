@@ -353,9 +353,12 @@ impl IssuePeriod {
 
     fn bill(self, own: Recurring, today: &str) -> Result<Bill, Refusal> {
         let request = self.request(own.id)?;
-        let changed = |expected| expected != own.revision;
-        if own.has_billed(&self.period_from) || self.expected_revision.is_some_and(changed) {
+        if own.has_billed(&self.period_from) {
             return Err(Refusal::recurring_period_billed());
+        }
+        let changed = |expected| expected != own.revision;
+        if self.expected_revision.is_some_and(changed) {
+            return Err(Refusal::recurring_changed());
         }
         let next = own.next_period.clone();
         // Periods are billed one after the other, none before it starts.

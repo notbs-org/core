@@ -373,6 +373,22 @@ impl Refusal {
         ))
     }
 
+    /// What was agreed is no longer what the person saw.
+    pub(crate) fn recurring_changed() -> Self {
+        Self(Box::new(
+            Problem::new(StatusCode::CONFLICT)
+                .with_type(
+                    format!("{PROBLEMS}{RECURRING_CHANGED}"),
+                    "Recurring invoice changed",
+                )
+                .with_detail(
+                    "The recurring invoice was changed after it was read. Nothing was issued; \
+                     reload it and look at the preview again.",
+                )
+                .into_response(),
+        ))
+    }
+
     pub(crate) fn recurring_not_due() -> Self {
         Self(Box::new(
             Problem::new(StatusCode::CONFLICT)
@@ -479,6 +495,7 @@ const DIRECT_GOODS: &str = "sales-direct-invoice-goods";
 const RECURRING_SCHEDULE_FIXED: &str = "sales-recurring-invoice-schedule-fixed";
 const RECURRING_PERIOD_BILLED: &str = "sales-recurring-invoice-period-billed";
 const INVOICE_TOTAL_CHANGED: &str = "sales-invoice-total-changed";
+const RECURRING_CHANGED: &str = "sales-recurring-invoice-changed";
 const RECURRING_NOT_DUE: &str = "sales-recurring-invoice-not-due";
 const INVOICE_PAID: &str = "sales-invoice-paid";
 const CALCULATION_GROSS: &str = "sales-calculation-gross-prices";
