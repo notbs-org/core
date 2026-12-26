@@ -735,11 +735,15 @@ async fn an_unreadable_reply_is_said_once_and_never_shown() {
         "<think>The person wants</think>",
     ] {
         let reply = || completion(text, Some((10, 10)));
-        let ((status, body), model, owner) =
-            run(Setup::new(), vec![reply(), reply()], default_owner().await).await;
+        let ((status, body), model, owner) = run(
+            Setup::new(),
+            vec![reply(), reply(), reply()],
+            default_owner().await,
+        )
+        .await;
         assert_eq!((status, reason(&body)), (200, "model_invalid"), "{text}");
         assert_eq!(owner.count(), 0);
-        assert_eq!(model.count(), if text.is_empty() { 1 } else { 2 });
+        assert_eq!(model.count(), 3);
     }
     // A reply that is not a chat completion at all.
     let ((_, body), ..) = run(
@@ -769,6 +773,72 @@ async fn every_way_open_models_write_a_call_is_understood() {
         assert_eq!(body["answer"], "Motor 24V.", "{text}");
         assert_eq!(owner.count(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_call_the_endpoint_took_out_of_the_text_is_understood() {
+    let function = json!({"name": "article_search", "arguments": "{\"query\": \"motor\"}"});
+    let call = json!([{"id": "call_1", "type": "function", "function": function}]);
+    let thought = action("article_search", &json!({"query": "motor"}));
+    for (message, finish) in [
+        (json!({"content": null, "tool_calls": call}), "tool_calls"),
+        (json!({"content": "", "tool_calls": call}), "stop"),
+        (
+            json!({"content": null, "reasoning_content": format!("Look it up. {thought}")}),
+            "stop",
+        ),
+        (
+            json!({"content": "```json\n[{\"name\": \"article_search\", \"arguments\": {\"query\": \"motor\"}}]\n```"}),
+            "stop",
+        ),
+    ] {
+        let mut message = message;
+        message["role"] = "assistant".into();
+        let body = json!({
+            "choices": [{"message": message, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+        });
+        let ((_, body), _, owner) = run(
+            Setup::new(),
+            vec![Reply::json(200, &body), done("Motor 24V.")],
+            default_owner().await,
+        )
+        .await;
+        assert_eq!(body["answer"], "Motor 24V.", "{message}");
+        assert_eq!(owner.count(), 1, "{message}");
+    }
+    // The endpoint kept the call to itself: told so, the model writes it without tags.
+    let ((_, body), model, owner) = run(
+        Setup::new(),
+        vec![
+            completion("", Some((10, 10))),
+            completion(
+                r#"{"name": "article_search", "arguments": {"query": "motor"}}"#,
+                Some((10, 10)),
+            ),
+            done("Motor 24V."),
+        ],
+        default_owner().await,
+    )
+    .await;
+    assert_eq!(body["answer"], "Motor 24V.");
+    assert_eq!((model.count(), owner.count()), (3, 1));
+}
+
+#[tokio::test]
+async fn nothing_is_said_about_a_record_that_was_not_looked_up() {
+    let owner = default_owner().await;
+    let said = "No purchase price is recorded for it.";
+    let model = scripted(vec![done(said), done(said), done(said), done(said)]).await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let (_, body) = gateway.ask("What is the purchase price of PRT-3001?").await;
+    assert_ne!(body["source"], "model", "{body}");
+    let (_, body) = gateway.ask("What does the last supplier charge?").await;
+    let answer = body["answer"].as_str().unwrap();
+    assert!(
+        answer.starts_with(said)
+            && answer.ends_with("(I looked nothing up in your data for this.)")
+    );
 }
 
 #[tokio::test]
@@ -1254,8 +1324,10 @@ async fn an_answer_nothing_was_looked_up_for_is_held_against_that_once() {
     assert_eq!(owner.count(), 1);
     // What needs no record stands when it is said again.
     let thanks = || done("You are welcome.");
-    let ((_, body), ..) = run(Setup::new(), vec![thanks(), thanks()], owner).await;
-    assert_eq!(body["answer"], "You are welcome.");
+    let model = scripted(vec![thanks(), thanks()]).await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let (_, body) = gateway.ask("Thank you!").await;
+    assert_eq!(body["answer"], "You are welcome.", "{body}");
 }
 
 #[tokio::test]
