@@ -35,10 +35,12 @@ with the facts it used. For changes it prepares a command; nothing is written un
 person confirms it. The operator chooses a local or remote language model, or none:
 
 - **With a model** every sentence goes to the model. It calls the tools it needs and words the
-  answer; there are no phrase rules before it. The registry keeps what a model cannot be trusted
-  with: the person's rights, figures (each must come from a result) and changes (only prepared).
+  answer; there are no phrase rules before it. It remembers what it looked up in the last turns
+  and what became of the changes it prepared, so one request may take several changes: after each
+  confirmation it prepares the next. The registry keeps what a model cannot be trusted with: the
+  person's rights, figures (one that is in no result is named as such) and changes (only prepared).
 - **Without one** a fixed set of questions, commands and searches is answered at once. This way
-  also steps in, and says so, when the model is away or cannot prove its answer.
+  also steps in, and says so, when the model is away or answered without looking anything up.
 
 Both use the same checks and lists, so they give the same facts. Improve the assistant with better
 tools and descriptions, not with more phrases.

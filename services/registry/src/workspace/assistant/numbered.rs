@@ -137,6 +137,8 @@ pub(in crate::workspace) async fn product(
         candidates: Vec::new(),
         proposal: None,
         prepared: None,
+        next: None,
+        read: Default::default(),
         result: None,
         customer_text: None,
         usage: Usage::default(),

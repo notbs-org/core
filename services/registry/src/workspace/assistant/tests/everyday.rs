@@ -506,11 +506,7 @@ async fn a_german_reader_gets_a_sentence_for_an_unproven_answer() {
     assert_eq!(body["grounding"], "withheld", "{body}");
     let said = body["answer"].as_str().unwrap();
     assert!(
-        said.starts_with("Das kann ich mit den gelesenen Daten nicht belegen")
-            && said.contains("Gelesen habe ich: Aufträge (SO-00000015)")
-            && said
-                .contains("Fest steht: SO-00000015: noch nicht versandt, 1 Stück MCH-1 Maschine.")
-            && !said.contains("777"),
+        said.starts_with("Nicht alles davon steht in euren Daten, bitte prüfen: 777."),
         "{said}"
     );
 }

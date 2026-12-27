@@ -2602,6 +2602,8 @@ impl Run<'_> {
             candidates: Vec::new(),
             proposal: None,
             prepared: None,
+            next: None,
+            read: Default::default(),
             result: Some(table),
             customer_text: None,
             usage: Usage::default(),

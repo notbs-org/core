@@ -302,6 +302,7 @@ mod tests {
             vec![Turn {
                 question: question.into(),
                 answer: String::new(),
+                ..Turn::default()
             }]
         };
         let german =

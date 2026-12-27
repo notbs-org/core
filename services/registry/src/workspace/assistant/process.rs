@@ -1228,6 +1228,8 @@ impl Run<'_> {
             candidates: self.candidates,
             proposal: None,
             prepared: self.prepared,
+            next: None,
+            read: Default::default(),
             result: self.table,
             customer_text: self.customer_text,
             usage: Usage::default(),

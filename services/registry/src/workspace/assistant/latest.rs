@@ -196,10 +196,12 @@ mod tests {
             Turn {
                 question: "Was ist mit Kunde K-10001 los?".into(),
                 answer: "K-10001 Zarwenko Drucktechnik: 2 offene Aufträge.".into(),
+                ..Turn::default()
             },
             Turn {
                 question: "Danke".into(),
                 answer: String::new(),
+                ..Turn::default()
             },
         ];
         let asked = |text: &str| {
@@ -222,6 +224,7 @@ mod tests {
         let two = [Turn {
             question: "Top-Kunden".into(),
             answer: "K-10001 und K-10002".into(),
+            ..Turn::default()
         }];
         assert_eq!(follow_up("Ist die letzte Rechnung offen?", &two), None);
     }

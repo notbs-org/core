@@ -84,7 +84,7 @@ pub(in crate::workspace) use actions::{
     recognize as recognize_command, stock_import as stock_import_command,
 };
 pub(in crate::workspace) use conversation::{
-    Noted, Notes, answer_days, clean, days_asked, impossible_count, which, with_order,
+    Noted, Notes, Read, answer_days, clean, days_asked, impossible_count, which, with_order,
 };
 pub(in crate::workspace) use external::{Readable, readable};
 pub(in crate::workspace) use local::Local;
@@ -174,6 +174,8 @@ pub(in crate::workspace) fn nothing_found(
         candidates: Vec::new(),
         proposal: None,
         prepared: None,
+        next: None,
+        read: Arc::default(),
         result: None,
         customer_text: None,
         usage: Usage::default(),
@@ -210,19 +212,19 @@ const BYTES_PER_TOKEN_NUMERATOR: usize = 5;
 const BYTES_PER_TOKEN_DENOMINATOR: usize = 2;
 
 fn default_model_calls() -> u8 {
-    8
+    16
 }
 fn default_tool_calls() -> u8 {
-    12
+    32
 }
 fn default_deadline_ms() -> u64 {
-    90_000
+    180_000
 }
 fn default_request_tokens() -> u32 {
-    131_072
+    524_288
 }
 fn default_session_tokens() -> u64 {
-    1_048_576
+    4_194_304
 }
 fn default_concurrent() -> u32 {
     8
@@ -278,11 +280,11 @@ impl Default for Limits {
 
 impl Limits {
     pub(super) fn valid(&self) -> bool {
-        (1..=12).contains(&self.max_model_calls)
-            && (1..=16).contains(&self.max_tool_calls)
-            && (1000..=120_000).contains(&self.deadline_ms)
-            && (1..=262_144).contains(&self.max_request_tokens)
-            && (1..=4_194_304).contains(&self.session_token_limit)
+        (1..=40).contains(&self.max_model_calls)
+            && (1..=64).contains(&self.max_tool_calls)
+            && (1000..=300_000).contains(&self.deadline_ms)
+            && (1..=2_097_152).contains(&self.max_request_tokens)
+            && (1..=16_777_216).contains(&self.session_token_limit)
             && (1..=16).contains(&self.max_concurrent)
             && (1..=600).contains(&self.model_calls_per_minute)
             && self
@@ -426,7 +428,7 @@ pub(super) struct Step {
 pub(super) enum Grounding {
     /// Identifiers and numbers in the answer appear in the evidence or the question.
     Verified,
-    /// The answer contained a figure absent from the evidence; only the evidence is returned.
+    /// The answer contains a figure absent from the evidence and says which.
     Withheld,
 }
 
@@ -448,6 +450,13 @@ pub(super) struct Answer {
     proposal: Option<Value>,
     #[serde(skip)]
     prepared: Option<Prepared>,
+    /// What the assistant does once the person confirmed, when they asked for more than this
+    /// change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+    /// What was looked up for it, for the next question of the conversation.
+    #[serde(skip)]
+    read: Arc<[Read]>,
     /// The typed table the answer is about, from the owner tool that produced it.
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<Table>,
@@ -474,6 +483,15 @@ impl Answer {
         }
         let text = self.answer.as_deref().unwrap_or_default();
         text.split(SIMPLE_ANSWER).next().unwrap_or(text)
+    }
+
+    /// What the next question of the conversation builds on besides the text.
+    pub(in crate::workspace) fn kept(&self) -> (Arc<[Read]>, Option<Uuid>) {
+        let proposal = self.proposal.as_ref();
+        (
+            self.read.clone(),
+            proposal.and_then(|proposal| proposal["id"].as_str()?.parse().ok()),
+        )
     }
 
     /// Says that this is the simple assistant's answer, and why the model gave none.
@@ -613,95 +631,6 @@ fn cite<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Citation> {
     sources
 }
 
-/// What the person is told instead of an answer the records do not prove: that, and what was
-/// read. The figures of the withheld answer are not repeated.
-fn unproven(steps: &[Step], language: Language) -> String {
-    let mut read: Vec<&str> = Vec::new();
-    for step in steps {
-        let what = match (step.tool.as_str(), language) {
-            ("article_search" | "article_by_sku" | "article_get", Language::German) => "Artikel",
-            ("article_search" | "article_by_sku" | "article_get", _) => "articles",
-            ("partner_search" | "partner_get" | "partner_file", Language::German) => "Partnerdaten",
-            ("partner_search" | "partner_get" | "partner_file", _) => "partner details",
-            ("search_documents", Language::German) => "Dokumente",
-            ("search_documents", _) => "documents",
-            ("list_records", _) => match (step.arguments["list"].as_str(), language) {
-                (Some("invoices"), Language::German) => "Rechnungen",
-                (Some("invoices"), _) => "invoices",
-                (Some("supplier_invoices"), Language::German) => "Lieferantenrechnungen",
-                (Some("supplier_invoices"), _) => "supplier invoices",
-                (Some("orders"), Language::German) => "Aufträge",
-                (Some("orders"), _) => "orders",
-                (Some("purchase_orders"), Language::German) => "Bestellungen",
-                (Some("purchase_orders"), _) => "purchase orders",
-                (Some("quotations"), Language::German) => "Angebote",
-                (Some("quotations"), _) => "quotations",
-                (_, Language::German) => "Listen",
-                _ => "lists",
-            },
-            (tool, language) if tool.contains("purchase_order") || tool == "open_po_lines" => {
-                match language {
-                    Language::German => "Bestellungen",
-                    Language::English => "purchase orders",
-                }
-            }
-            (tool, language) if tool.contains("invoice") => match language {
-                Language::German => "Rechnungen",
-                Language::English => "invoices",
-            },
-            (tool, language) if tool.contains("quotation") || tool.contains("calculation") => {
-                match language {
-                    Language::German => "Angebote",
-                    Language::English => "quotations",
-                }
-            }
-            (tool, language) if tool.contains("stock") || tool.contains("availability") => {
-                match language {
-                    Language::German => "Bestände",
-                    Language::English => "stock levels",
-                }
-            }
-            (tool, language) if tool.contains("order") => match language {
-                Language::German => "Aufträge",
-                Language::English => "orders",
-            },
-            (_, Language::German) => "weitere Daten",
-            _ => "other records",
-        };
-        if !read.contains(&what) {
-            read.push(what);
-        }
-    }
-    let mut records: Vec<&str> = Vec::new();
-    for source in steps.iter().flat_map(|step| &step.sources) {
-        if let Some(label) = source
-            .label
-            .as_deref()
-            .filter(|label| !records.contains(label))
-        {
-            records.push(label);
-        }
-    }
-    records.truncate(5);
-    let mut what = read.join(", ");
-    if !records.is_empty() {
-        what.push_str(&format!(" ({})", records.join(", ")));
-    }
-    // What the records themselves say needs no model and often answers the question.
-    let mut facts = facts::read(steps, language);
-    if !facts.is_empty() {
-        facts.push(' ');
-    }
-    match language {
-        Language::German => format!(
-            "Das kann ich mit den gelesenen Daten nicht belegen, deshalb nenne ich keine Antwort. Gelesen habe ich: {what}. {facts}Frag bitte enger, zum Beispiel nach einer Nummer oder einem Zeitraum."
-        ),
-        Language::English => format!(
-            "I cannot prove this from the records I read, so I give no answer. I read: {what}. {facts}Please ask more narrowly, for example about one number or period."
-        ),
-    }
-}
-
 /// Run one validated read with the caller's own credentials. Returns the bounded step for
 /// the response and the owner's complete result.
 async fn perform(
@@ -800,6 +729,8 @@ fn partial(
         candidates: Vec::new(),
         proposal: None,
         prepared: None,
+        next: None,
+        read: Arc::default(),
         result: table,
         customer_text: None,
         usage,

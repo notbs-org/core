@@ -192,6 +192,7 @@ mod tests {
         let turns = [Turn {
             question: "Warum ist Rechnung SI-2026-4712 beanstandet?".into(),
             answer: String::new(),
+            ..Turn::default()
         }];
         let question = follow_up("Und wie hoch ist die Differenz netto?", &turns).unwrap();
         assert_eq!(recognize(&question).unwrap().0, "SI-2026-4712");

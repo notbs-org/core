@@ -11,11 +11,12 @@ use super::{
 use axum::http::StatusCode;
 use nabs_assistant_tools::{Column, ColumnType, Spec, Table};
 use nabs_identity::Scope;
+use nabs_model_adapter::v1::ToolCall;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use time::{Date, Month};
@@ -27,6 +28,9 @@ const MAX_DATES: usize = 8;
 /// The turns a model gets to read, and how much of each question and answer.
 const MAX_TURNS: usize = 8;
 const MAX_TURN_CHARS: usize = 1500;
+/// So many of the last turns keep what was looked up for them.
+const TURNS_WITH_READS: usize = 3;
+const MAX_READ_BYTES: usize = 8 * 1024;
 /// Orders an answer named without saying which one is meant.
 const MAX_OPEN_ORDERS: usize = 5;
 
@@ -287,10 +291,41 @@ pub(in crate::workspace) struct Noted {
 }
 
 /// One earlier question and what was answered; empty if there was no answer.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub(in crate::workspace) struct Turn {
     pub(super) question: String,
     pub(super) answer: String,
+    /// What was looked up for the answer; only of the last turns.
+    #[serde(skip)]
+    pub(super) read: Arc<[Read]>,
+    /// The change prepared then.
+    #[serde(skip)]
+    pub(super) proposal: Option<Uuid>,
+    /// What the person did with it since.
+    #[serde(skip)]
+    pub(super) became: Option<Value>,
+}
+
+/// One call of the model and what it was told.
+pub(in crate::workspace) struct Read {
+    pub(super) call: ToolCall,
+    pub(super) told: Value,
+}
+
+impl Read {
+    /// Shortened to what a conversation keeps.
+    fn short(self) -> Option<Self> {
+        let fits = |told: &Value| told.to_string().len() <= MAX_READ_BYTES;
+        let told = [usize::MAX, 6, 3, 1]
+            .into_iter()
+            .map(|items| super::tools::narrow(&self.told, items).0)
+            .find(fits)?;
+        Some(Self { told, ..self })
+    }
+
+    pub(super) fn keep(reads: Vec<Self>) -> Arc<[Self]> {
+        reads.into_iter().filter_map(Self::short).collect()
+    }
 }
 
 impl Noted {
@@ -299,6 +334,7 @@ impl Noted {
         self.turns.push(Turn {
             question: short(question),
             answer: short(answer),
+            ..Turn::default()
         });
         if self.turns.len() > MAX_TURNS {
             self.turns.remove(0);
@@ -357,6 +393,13 @@ impl Noted {
         }
     }
 
+    /// What became of the changes prepared in this conversation, as `report` knows it.
+    pub(in crate::workspace) fn learn(&mut self, report: impl Fn(Uuid) -> Option<Value>) {
+        for turn in &mut self.turns {
+            turn.became = turn.proposal.and_then(&report);
+        }
+    }
+
     pub(in crate::workspace) fn turns(&self) -> &[Turn] {
         &self.turns
     }
@@ -371,6 +414,7 @@ impl Notes {
         session: Uuid,
         question: &str,
         answer: &str,
+        (read, proposal): (Arc<[Read]>, Option<Uuid>),
     ) {
         if session.is_nil() {
             return;
@@ -394,6 +438,18 @@ impl Notes {
             .map(|(_, noted)| noted)
             .unwrap_or_default();
         noted.follow(question, answer);
+        if let Some(turn) = noted
+            .turns
+            .last_mut()
+            .filter(|turn| !turn.answer.is_empty())
+        {
+            turn.read = read;
+            turn.proposal = proposal;
+        }
+        let old = noted.turns.len().saturating_sub(TURNS_WITH_READS);
+        for turn in &mut noted.turns[..old] {
+            turn.read = Arc::default();
+        }
         kept.insert(key, (now, noted));
     }
 
@@ -937,6 +993,8 @@ pub(super) fn plain(text: String) -> Answer {
         candidates: Vec::new(),
         proposal: None,
         prepared: None,
+        next: None,
+        read: Arc::default(),
         result: None,
         customer_text: None,
         usage: Usage::default(),
@@ -1802,6 +1860,7 @@ mod tests {
                 turns: vec![Turn {
                     question: before.into(),
                     answer: String::new(),
+                    ..Turn::default()
                 }],
                 ..Noted::default()
             };

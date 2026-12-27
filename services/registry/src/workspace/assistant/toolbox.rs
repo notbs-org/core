@@ -240,7 +240,14 @@ impl Entry {
                 json!({"from": day(), "to": day(), "days": count()}),
                 &["from"],
             ),
-            Self::Prepare(command) => command.offer().2,
+            Self::Prepare(command) => {
+                let mut schema = command.offer().2;
+                schema["properties"][THEN] = text(
+                    "Only if the person asked for more than this change: what you do after they \
+                     confirm it, in a few words of their language",
+                );
+                schema
+            }
         }
     }
 
@@ -316,6 +323,9 @@ fn tidy(arguments: Map<String, Value>, schema: &Value) -> Map<String, Value> {
 
 pub(super) struct Toolbox(Vec<Entry>);
 
+/// The argument of every change that names what comes after it.
+const THEN: &str = "then";
+
 /// What came of one call.
 pub(super) enum Done {
     /// What the model reads, and the table behind it if there is one.
@@ -330,6 +340,8 @@ pub(super) struct Desk<'a> {
     pub(super) context: Context,
     pub(super) seen: SeenIds,
     pub(super) question: &'a str,
+    /// What the model does after the person confirmed the prepared change.
+    pub(super) next: Option<String>,
 }
 
 impl Toolbox {
@@ -418,7 +430,17 @@ impl Toolbox {
                 ),
                 desk,
             )),
-            Entry::Prepare(command) => prepare(command, &arguments, desk).await,
+            Entry::Prepare(command) => {
+                let mut arguments = arguments;
+                desk.next = arguments.remove(THEN).and_then(|then| {
+                    let then = then.as_str()?.trim();
+                    (!then.is_empty()
+                        && then.chars().count() <= 200
+                        && !then.contains(char::is_control))
+                    .then(|| then.to_owned())
+                });
+                prepare(command, &arguments, desk).await
+            }
         };
         let count = match &done {
             Ok(Done::Told(_, Some(table))) => Some(table.rows.len()),

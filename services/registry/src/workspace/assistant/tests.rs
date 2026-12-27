@@ -955,16 +955,15 @@ async fn prompt_injection_in_the_question_or_in_owner_data_cannot_widen_access()
     assert_eq!(poisoned.count(), 1);
 }
 
-/// The person reads that nothing was proven and what was read, never the withheld figures.
+/// The person reads first which figure nothing backs up.
 fn unproven(body: &Value) -> bool {
     body["answer"].as_str().is_some_and(|answer| {
-        answer.starts_with("I cannot prove this from the records I read")
-            && !answer.contains("9999")
+        answer.starts_with("Not all of this is in your records, please check: ")
     })
 }
 
 #[tokio::test]
-async fn an_answer_with_a_figure_absent_from_the_evidence_is_withheld() {
+async fn an_answer_says_which_figure_is_absent_from_the_evidence() {
     let ((_, body), ..) = run(
         Setup::new(),
         vec![
@@ -1357,14 +1356,17 @@ async fn the_model_reads_the_conversation_and_may_ask_back() {
         .send(TENANT, &say("And does it fit the old one?"))
         .await;
     assert_eq!(body["answer"], "Do you mean NM2-AUT-00002?", "{body}");
-    // The earlier turn arrives as what it was: a question and its answer.
+    // The earlier turn arrives as what it was: a question, what was looked up, and its answer.
     let request: Value = serde_json::from_str(&model.requests()[2].body).unwrap();
     assert_eq!(request["messages"][1]["content"], QUESTION);
-    assert_eq!(request["messages"][2]["role"], "assistant");
-    assert_eq!(
-        request["messages"][2]["content"],
-        "Article NM2-AUT-00002 is Motor 24V."
-    );
+    let earlier = request["messages"].to_string();
+    assert!(earlier.contains("article_search"), "{earlier}");
+    let last = request["messages"].as_array().unwrap().iter().rev();
+    let answered = last
+        .clone()
+        .find(|said| said["content"] == "Article NM2-AUT-00002 is Motor 24V.")
+        .unwrap();
+    assert_eq!(answered["role"], "assistant");
     // A question back may only name what was read or said; made up, the simple way answers.
     let (_, body) = gateway.send(TENANT, &say("Which one is it then?")).await;
     assert_eq!(reason(&body), "model_invalid", "{body}");
@@ -1490,7 +1492,7 @@ fn operator_budget_configuration_fails_closed() {
 
     // Limits are bounded; a typo cannot lift them.
     for limits in [
-        json!({"max_tool_calls": 17}),
+        json!({"max_tool_calls": 65}),
         json!({"max_model_calls": 0}),
         json!({"max_concurrent": 17}),
         json!({"deadline_ms": 999}),
@@ -1591,7 +1593,7 @@ async fn long_results_are_shortened_until_the_next_call_fits() {
     )])
     .await;
     let mut setup = Setup::new();
-    setup.max_input_tokens = 2600;
+    setup.max_input_tokens = 2760;
     let ((_, body), model, _) = run(
         setup,
         vec![tool("article_search", &json!({"query": "m"})), done("A-0.")],

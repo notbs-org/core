@@ -232,6 +232,10 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
                 "state": "issued", "supplier": {"id": SUPPLIER_ID, "code": "SUP-WORKS",
                 "name": "Synthetic Supply"}}], "next_cursor": null}),
         ),
+        "/v1/sales/quotations/00000000-0000-4000-8000-0000000000e9/accept" => (
+            200,
+            json!({"id": DRAFT_ID, "quotation_number": "SQ-00000014", "status": "accepted", "revision": 3}),
+        ),
         "/v1/sales/quotations/00000000-0000-4000-8000-0000000000e9" => (
             200,
             json!({"id": DRAFT_ID, "revision": 1, "status": "draft", "version": 1, "offer": {
@@ -753,6 +757,47 @@ async fn a_quotation_and_a_purchase_order_go_on_from_their_drafts() {
         json!([{"line_id": PURCHASE_LINE_ID, "delivery_date": "2027-01-15"}])
     );
     assert!(request.get("amendments").is_none() && request.get("mail_id").is_none());
+}
+
+#[tokio::test]
+async fn the_assistant_goes_on_after_the_person_confirmed() {
+    let owner = owners(Arc::default()).await;
+    let accept = json!({"quotation": "SQ-14", "decision": "accepted",
+                        "then": "Danach den Auftrag anlegen"});
+    let model = scripted(vec![
+        tool("propose_quotation_decision", &accept),
+        super::done("Der Auftrag kommt als Nächstes, oder?"),
+    ])
+    .await;
+    let setup = Setup::new();
+    let gateway = Gateway::start_with_config(
+        &WRITERS,
+        config(&owner, Some(setup.model(model.addr))),
+        None,
+    )
+    .await;
+    let session = Uuid::from_u128(5).to_string();
+    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
+    let (_, body) = gateway
+        .send(TENANT, &say("SQ-14 ist angenommen, leg den Auftrag an"))
+        .await;
+    assert_eq!(body["next"], "Danach den Auftrag anlegen", "{body}");
+    let id = body["proposal"]["id"].as_str().unwrap();
+    let confirmation = format!("/v1/workspace/proposals/{id}/confirmation");
+    let (status, body) = call(&gateway, "POST", &confirmation, TENANT).await;
+    assert!((200..300).contains(&status), "{status} {body}");
+    gateway
+        .send(TENANT, &say("Weiter: Danach den Auftrag anlegen"))
+        .await;
+    // The model reads what it prepared and that the person confirmed it.
+    let asked = &model.requests()[1].body;
+    for known in [
+        "propose_quotation_decision",
+        "What became of the change you prepared",
+        "confirmed",
+    ] {
+        assert!(asked.contains(known), "{known}: {asked}");
+    }
 }
 
 #[tokio::test]

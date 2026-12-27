@@ -3214,6 +3214,13 @@ components:
         customer_text:
           type: string
           description: A text to send to the customer, apart from what `answer` says to the person asking. Nothing is sent.
+        next:
+          type: string
+          maxLength: 200
+          description: >-
+            Only with a proposal, when the person asked for more than this change: what the assistant does once it
+            is confirmed. A client asks for it as the next question of the same session after the confirmation; the
+            assistant then knows what became of the proposal and prepares the next one.
         proposal:
           $ref: '#/components/schemas/Proposal'
     Proposal:

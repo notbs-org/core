@@ -487,11 +487,12 @@ async fn evaluate_goal(
     let mut conversation = None;
     let result = answer_goal(workspace.clone(), request, progress, &mut conversation).await;
     if let (Some((scope, session, question)), Ok(Json(body))) = (conversation, &result) {
-        let text = match body {
-            ResultBody::AssistantAnswer { answer, .. } => answer.memorable(),
-            _ => "",
+        let (text, kept) = match body {
+            ResultBody::AssistantAnswer { answer, .. } => (answer.memorable(), answer.kept()),
+            _ => ("", Default::default()),
         };
-        workspace.notes.note(scope, session, &question, text);
+        let notes = &workspace.notes;
+        notes.note(scope, session, &question, text, kept);
     }
     result
 }
@@ -1087,7 +1088,8 @@ async fn assistant_goal(
     };
     let typed = typed_tools(workspace, grants, bearer).await;
     let previous = workspace.memory.recall(grants.scope, session);
-    let noted = workspace.notes.recall(grants.scope, session);
+    let mut noted = workspace.notes.recall(grants.scope, session);
+    noted.learn(|id| workspace.proposals.report(id, grants.scope));
     let request = assistant::Request {
         progress,
         question: goal.text.trim(),

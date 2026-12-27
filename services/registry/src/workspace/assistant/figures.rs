@@ -90,13 +90,18 @@ pub(super) fn unsupported(
     steps: &[Step],
 ) -> Vec<String> {
     let mut known = Known::read(steps, evidence);
+    let longest = known.longest;
     for turn in earlier {
+        turn.read.iter().for_each(|read| known.collect(&read.told));
+        turn.became.iter().for_each(|report| known.collect(report));
         known.figures.extend(
             written(&turn.answer)
                 .into_iter()
                 .flat_map(|(_, forms)| forms),
         );
     }
+    // Only a list read now says how many there are.
+    known.longest = longest;
     let asked: HashSet<Figure> = earlier
         .iter()
         .map(|turn| turn.question.as_str())
@@ -683,6 +688,7 @@ mod tests {
         let turn = Turn {
             question: "Wir haben 27 Bücher und 2 Displays, je Paket 10 und 1.".into(),
             answer: "Das sind zwei Pakete für SO-00000003.".into(),
+            ..Turn::default()
         };
         let check = |answer: &str, question: &str, earlier: &[Turn]| {
             unsupported(answer, question, earlier, None, &[])
@@ -747,6 +753,7 @@ mod tests {
         let turn = Turn {
             question: "Wann kommt SO-00000015?".into(),
             answer: "SO-00000015 wartet auf PO-00000030.".into(),
+            ..Turn::default()
         };
         let step = |arguments: Value, data: Value| Step {
             step: 1,
