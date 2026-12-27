@@ -59,7 +59,8 @@ struct Terms {
     source: Bin,
     destination: Bin,
     sku: String,
-    revision: String,
+    /// None is stock without a version, as goods usually are.
+    revision: Option<String>,
     unit: Unit,
     container_quantity: String,
 }
@@ -68,7 +69,7 @@ impl Terms {
     fn item(&self) -> item::Item {
         item::Item {
             sku: self.sku.clone(),
-            revision: Some(self.revision.clone()),
+            revision: self.revision.clone(),
         }
     }
 

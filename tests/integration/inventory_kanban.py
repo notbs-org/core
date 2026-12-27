@@ -81,7 +81,7 @@ def root(position):
 
 def stock(port, position, revision=REVISION):
     return request(port, root(position) + f"/stock?location_id={position['location_id']}"
-                   f"&sku={SKU}&revision={revision}", 200)[1]
+                   f"&sku={SKU}" + (f"&revision={revision}" if revision else ""), 200)[1]
 
 
 def setup(port, point, terms, expected=0, active=True, status=201, **kwargs):
@@ -134,10 +134,12 @@ def seed_stock(port, source, mongo, db):
         dbi.balances.insertMany([
             {{_id:{json.dumps(key)}, available:NumberInt(1800), onHand:NumberInt(1800), schemaVersion:1}},
             {{_id:{json.dumps(key | {"productRevision": "B"})}, available:NumberInt(20),
-              onHand:NumberInt(20), schemaVersion:1}}
+              onHand:NumberInt(20), schemaVersion:1}},
+            {{_id:{json.dumps(key | {"productRevision": None})}, available:NumberInt(30),
+              onHand:NumberInt(30), schemaVersion:1}}
         ]);
     """)
-    for revision, quantity in ((REVISION, "1800"), ("B", "20")):
+    for revision, quantity in ((REVISION, "1800"), ("B", "20"), (None, "30")):
         shelve(port, source["warehouse_id"], (SKU, revision), None, source["location_id"], quantity)
 
 
@@ -155,7 +157,7 @@ def hold(port, source, quantity):
 def exercise_signals(port, point, terms):
     command = {"request_id": new_id(), "point_id": point, "expected_point_revision": 1}
     for bad_terms in ({"container_quantity": "0"}, {"container_quantity": "1000.5"}, {"unit": "KG"},
-                      {"revision": None}, {"destination": terms["source"]}, {"container_quantity": "1000001"}):
+                      {"revision": ""}, {"destination": terms["source"]}, {"container_quantity": "1000001"}):
         setup(port, point, terms | bad_terms, status=400)
     setup(port, point, terms, status=403, subject=READER)
     setup(port, point, terms, active=False, status=400)
@@ -361,5 +363,12 @@ def prove_kanban(inventory, env, mongo, db):
             assert stock(port, source)["total"] == quantities(700, 200)
             assert stock(port, local)["total"] == quantities(100)
             assert_journal(port, same_request[0][1], fulfiller)
+            # Goods bought without a version are refilled the same way.
+            plain_point, plain_id = new_id(), new_id()
+            plain = local_terms | {"revision": None, "container_quantity": "30"}
+            setup(port, plain_point, plain)
+            signal(port, {"point_id": plain_point, "request_id": plain_id, "expected_point_revision": 1})
+            assert fulfill(port, plain_id, observe_snapshots(port, plain, 3))["terms"] == plain
+            assert stock(port, local, None)["total"] == quantities(30)
             assert_rollback(port, terms | {"revision": "B", "container_quantity": "20"}, mongo, db)
     print("Managed Kanban signals, free-stock replenishment, scope, restart and linked journal passed")

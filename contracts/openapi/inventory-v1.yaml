@@ -3213,7 +3213,7 @@ components:
         source: { $ref: '#/components/schemas/KanbanBin' }
         destination: { $ref: '#/components/schemas/KanbanBin' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
-        revision: { $ref: '#/components/schemas/ExecutionRevision' }
+        revision: { $ref: '#/components/schemas/NullableStockRevision' }
         unit: { type: string, const: EA }
         container_quantity:
           $ref: '#/components/schemas/ExecutionPieces'

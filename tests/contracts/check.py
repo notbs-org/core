@@ -566,7 +566,7 @@ def check_managed_kanban_api(inventory):
     setup_schema.validate(setup)
     assert not setup_schema.is_valid(setup | {"active": False})
     for fields in ({"container_quantity": "0"}, {"container_quantity": "10.0"},
-                   {"container_quantity": "1000001"}, {"revision": None}, {"unit": "KG"}):
+                   {"container_quantity": "1000001"}, {"revision": ""}, {"unit": "KG"}):
         assert not setup_schema.is_valid(setup | {"terms": setup["terms"] | fields})
     signal_schema = api_validator(inventory, "KanbanSignal")
     signal_schema.validate(signal)
