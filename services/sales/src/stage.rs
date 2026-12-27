@@ -1255,7 +1255,11 @@ async fn board(
         incomplete.push(INVOICE.to_owned());
         Vec::new()
     };
-    let today = OffsetDateTime::now_utc().date();
+    let today = app
+        .orders
+        .company_today(reader.scope)
+        .await
+        .map_err(storage)?;
     let mut all = cards(&orders, &invoices, &reader, today, &mut incomplete).await;
     all.sort_by(|a, b| {
         (a.due.is_none(), &a.due, &a.record.number).cmp(&(
@@ -1307,7 +1311,11 @@ async fn one(
         incomplete.push(INVOICE.to_owned());
         Vec::new()
     };
-    let today = OffsetDateTime::now_utc().date();
+    let today = app
+        .orders
+        .company_today(reader.scope)
+        .await
+        .map_err(storage)?;
     let item = cards(
         std::slice::from_ref(&order),
         &invoices,

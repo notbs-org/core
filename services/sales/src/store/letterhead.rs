@@ -82,6 +82,12 @@ impl Store {
         }
     }
 
+    /// The date on the company's clocks: what is overdue or falls into this month goes by the
+    /// day its papers carry.
+    pub(crate) async fn company_today(&self, scope: Scope) -> Result<time::Date, Error> {
+        Ok(self.company_now(scope).await?.date())
+    }
+
     /// This moment on the company's clocks, by the address it last printed with.
     pub(crate) async fn company_now(&self, scope: Scope) -> Result<OffsetDateTime, Error> {
         let last = self

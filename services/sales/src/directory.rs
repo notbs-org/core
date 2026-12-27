@@ -180,7 +180,12 @@ pub(crate) async fn combined(
     if after.is_some() && matches!(filter, Some(Filter::Number(_))) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let today = time::OffsetDateTime::now_utc().date().to_string();
+    let today = app
+        .orders
+        .company_today(scope)
+        .await
+        .map_err(storage)?
+        .to_string();
     let (mut items, next) = app
         .orders
         .combined_directory(scope, filter.as_ref(), after, limit, &today)

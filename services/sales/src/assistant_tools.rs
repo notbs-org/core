@@ -822,14 +822,17 @@ async fn sales_table(
     (scope, invoices): (nabs_identity::Scope, bool),
     spec: &Spec,
     arguments: Map<String, Value>,
-    now: OffsetDateTime,
 ) -> Result<Table, StatusCode> {
-    let today = now.date();
+    let today = app
+        .orders
+        .company_today(scope)
+        .await
+        .map_err(crate::storage)?;
     let mut sums = Vec::new();
     let (rows, count) = if spec.name == "open_quotations" {
         let (items, count) = app
             .orders
-            .open_quotations(scope, now)
+            .open_quotations(scope, OffsetDateTime::now_utc())
             .await
             .map_err(crate::storage)?;
         let mut rows = Vec::with_capacity(items.len());
@@ -868,8 +871,7 @@ async fn sales_table(
             })
             .collect();
         if invoices {
-            let now = app.orders.company_now(scope).await;
-            let today = now.map_err(crate::storage)?.date().to_string();
+            let today = today.to_string();
             let (due, _, more) = app
                 .orders
                 .recurring_page(scope, None, 50, Some(&today))
@@ -893,8 +895,7 @@ async fn sales_table(
         }
         (rows, count)
     } else if spec.name == "recurring_invoices" {
-        let now = app.orders.company_now(scope).await;
-        let today = now.map_err(crate::storage)?.date().to_string();
+        let today = today.to_string();
         let (items, _, count) = app
             .orders
             .recurring_page(scope, None, 50, None)
@@ -1122,7 +1123,13 @@ async fn run(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(crate::storage)?;
         let rows = match saved {
-            Some(saved) => payment_rows(&saved, OffsetDateTime::now_utc().date())?,
+            Some(saved) => payment_rows(
+                &saved,
+                app.orders
+                    .company_today(scope)
+                    .await
+                    .map_err(crate::storage)?,
+            )?,
             None => Vec::new(),
         };
         let total = rows.len() as u64;
@@ -1134,20 +1141,20 @@ async fn run(
         let invoices = crate::scope(&app.auth, &headers, VIEW).is_ok();
         return tokio::time::timeout(
             Duration::from_secs(5),
-            sales_table(
-                &app,
-                (scope, invoices),
-                &spec,
-                arguments,
-                OffsetDateTime::now_utc(),
-            ),
+            sales_table(&app, (scope, invoices), &spec, arguments),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map(Json);
     }
-    let (from, until) = period(&arguments, OffsetDateTime::now_utc().date())
-        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let (from, until) = period(
+        &arguments,
+        app.orders
+            .company_today(scope)
+            .await
+            .map_err(crate::storage)?,
+    )
+    .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
     let ranked = async {
         if by_revenue {

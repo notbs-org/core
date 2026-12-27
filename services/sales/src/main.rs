@@ -243,7 +243,7 @@ async fn order_read(
 ) -> Result<Json<OrderView>, StatusCode> {
     // Invoices show only to callers who may read them; billed notes are order facts.
     let invoices = if self::scope(&app.auth, headers, invoice::VIEW).is_ok() {
-        let today = OffsetDateTime::now_utc().date();
+        let today = app.orders.company_today(scope).await.map_err(storage)?;
         Some(
             app.orders
                 .order_invoices(scope, order.draft.id, today)
