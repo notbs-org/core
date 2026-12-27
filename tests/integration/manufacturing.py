@@ -55,10 +55,10 @@ def main():
     status, detail = request(f"{BOMS}/NM-1100/A", credential=planner)
     assert status == 200 and detail["status"] == "released" and detail["source"] == "seeded", detail
     assert request(f"{BOMS}/NM-1000/B", credential=planner)[0] == 404
-    # A seeded revision is read-only baseline data: its pin cannot be drafted again.
+    # A seeded bill of materials is read-only baseline data.
     author = token(subject="synthetic-bom-author")
-    status, refused = request(BOMS, credential=author, data={"sku": "NM-1100", "revision": "A"})
-    assert status == 409 and refused["code"] == "pin_exists", refused
+    status, refused = request(f"{BOMS}/NM-1100/A/validate", credential=author, data={})
+    assert status == 409 and refused["code"] == "revision_released", refused
     print("Seeded price catalog, seeded structures, gross requirements and denials passed")
 
 

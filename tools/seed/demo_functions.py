@@ -49,7 +49,7 @@ TEXTS = {
                          [("Umbau", "8800", 90, 24), ("Neue Greifer", "3100", 28, 8)]),
             "declined": ("Schutzhaube mit Absaugung", [("Schutzhaube", "4600", 30, 6)]),
             "expired": ("Nachrüstung Bildverarbeitung", [("Kamera und Halter", "7400", 20, 30)]),
-            "in_work": ("Palettierer, Richtpreis nach Stückliste", [("Palettierer", "MCH-1902/A", 60, 24)]),
+            "in_work": ("Palettierer, Richtpreis nach Stückliste", [("Palettierer", "MCH-1902/v1.0", 60, 24)]),
         },
     },
     "en": {
@@ -88,7 +88,7 @@ TEXTS = {
                          [("Conversion", "8800", 90, 24), ("New grippers", "3100", 28, 8)]),
             "declined": ("Safety hood with extraction", [("Safety hood", "4600", 30, 6)]),
             "expired": ("Vision retrofit", [("Camera and bracket", "7400", 20, 30)]),
-            "in_work": ("Palletizer, guide price from the BOM", [("Palletizer", "MCH-1902/A", 60, 24)]),
+            "in_work": ("Palletizer, guide price from the BOM", [("Palletizer", "MCH-1902/v1.0", 60, 24)]),
         },
     },
     "bookstore": {
@@ -408,8 +408,8 @@ class Functions:
         """A machine that has only a draft bill of materials: just the people who edit them see it."""
         part = self.history.article(self.goods[2])
         self.history.manufacturing.call("POST", "/v1/manufacturing/boms:import", {
-            "sku": "MCH-1950", "name": self.text["drafted"], "revision": "A", "components": [
-                {"sku": "BG-4003", "name": self.history.article("BG-4003")["name"], "revision": "A",
+            "sku": "MCH-1950", "name": self.text["drafted"], "components": [
+                {"sku": "BG-4003", "name": self.history.article("BG-4003")["name"],
                  "quantity": "1", "unit": "EA"},
                 {"sku": part["sku"], "name": part["name"], "quantity": "2", "unit": "EA"}]}, expect=(201,))
         self.count("machines_only_drafted")

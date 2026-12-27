@@ -62,13 +62,14 @@ def availability(order_id):
 
 def released_bom():
     """The machine's bill of materials: four filter cartridges and one frame per machine."""
-    path = f"/v1/manufacturing/boms/{MACHINE}/A"
+    path = f"/v1/manufacturing/boms/{MACHINE}/v1.0"
     status, _, bom = manufacturing(path)
     if status == 404:
         lines = [{"sku": FILTER, "pieces": FILTERS_PER_MACHINE}, {"sku": FRAME, "pieces": FRAMES_PER_MACHINE}]
-        status, _, bom = manufacturing("/v1/manufacturing/boms", {"sku": MACHINE, "revision": "A", "lines": lines})
+        status, _, bom = manufacturing("/v1/manufacturing/boms", {"sku": MACHINE, "lines": lines})
         assert status == 201, (status, bom)
-        status, _, bom = manufacturing(path + "/release", {"expected_version": bom["version"]})
+        status, _, bom = manufacturing(f"/v1/manufacturing/boms/{MACHINE}/draft/release",
+                                       {"expected_version": bom["version"]})
     assert status == 200 and bom["status"] == "released", (status, bom)
     return bom
 
@@ -242,7 +243,7 @@ def late_part_held_up(order_id, order_number, po_id, assembly_id, assembly_numbe
 def needs_of_the_next_machine():
     """What one more machine needs: net of what is there and on order, and never ordered twice."""
     path = "/v1/procurement/material-needs"
-    question = f"{path}?{urlencode({'sku': MACHINE, 'product_revision': 'A', 'quantity': '1'})}"
+    question = f"{path}?{urlencode({'sku': MACHINE, 'product_revision': 'v1.0', 'quantity': '1'})}"
 
     def workshop(path, body=None):
         return call(path, body, subject="synthetic-workshop")
@@ -258,10 +259,10 @@ def needs_of_the_next_machine():
     assert all(count(parts[sku]["in_stock"]) == min(free[sku], n) for sku, n in wanted.items()), (free, needs)
     assert build["ready"] == all(free[sku] >= n for sku, n in wanted.items()), needs
     assert workshop(question.replace("quantity=1", "quantity=0"))[0] == 400
-    assert workshop(question.replace("revision=A", "revision=NOPE"))[0] == 404
+    assert workshop(question.replace("revision=v1.0", "revision=NOPE"))[0] == 404
 
     # Drafts for what a hundred machines miss; the same command and the next question add nothing.
-    build = {"sku": MACHINE, "product_revision": "A", "quantity": each(100)}
+    build = {"sku": MACHINE, "product_revision": "v1.0", "quantity": each(100)}
     order = command(**build)
     status, _, created = workshop(f"{path}/purchase-orders", order)
     assert status == 201 and created["purchase_orders"] and created["unresolved"] == [], (status, created)
@@ -283,7 +284,7 @@ def needs_of_the_next_machine():
     [line] = proposal["lines"]
     assert status == 200 and line["delivery_date"] and line["unknown"] is None, proposal
     [built] = [source for source in line["sources"] if source["source"] == "build"]
-    assert built["product_revision"] == "A" and built["latest_part"]["sku"] in wanted, proposal
+    assert built["product_revision"] == "v1.0" and built["latest_part"]["sku"] in wanted, proposal
 
 
 def pinned_subassembly_keeps_its_date(customer, facts, supplier):
@@ -295,9 +296,9 @@ def pinned_subassembly_keeps_its_date(customer, facts, supplier):
     assert status == 201, (status, article)
     set_commercial(cell, kind=facts["kind"], sales_price=facts["sales_price"])
     status, _, bom = manufacturing("/v1/manufacturing/boms", {
-        "sku": cell, "revision": "A", "lines": [{"sku": FRAME, "revision": "A", "pieces": 1}]})
+        "sku": cell, "lines": [{"sku": FRAME, "revision": "v1.0", "pieces": 1}]})
     assert status == 201, (status, bom)
-    assert manufacturing(f"/v1/manufacturing/boms/{cell}/A/release", {"expected_version": bom["version"]})[0] == 200
+    assert manufacturing(f"/v1/manufacturing/boms/{cell}/draft/release", {"expected_version": bom["version"]})[0] == 200
     pieces = each(stock(FRAME)["available"] + 1)
     order, _ = confirmed_order(customer, [{"sku": cell, "quantity": pieces}],
                                (date.today() + timedelta(days=20)).isoformat())
@@ -324,12 +325,13 @@ def pinned_subassembly_keeps_its_date(customer, facts, supplier):
 
 def own_subassembly_is_built(customer, frame, supplier):
     """A component the company builds itself waits for its assembly, not for a supplier to be chosen."""
-    path = f"/v1/manufacturing/boms/{FRAME}/A"
+    path = f"/v1/manufacturing/boms/{FRAME}/v1.0"
     if manufacturing(path)[0] == 404:
         status, _, bom = manufacturing("/v1/manufacturing/boms", {
-            "sku": FRAME, "revision": "A", "lines": [{"sku": SPARE, "pieces": 1}]})
+            "sku": FRAME, "lines": [{"sku": SPARE, "pieces": 1}]})
         assert status == 201, (status, bom)
-        assert manufacturing(path + "/release", {"expected_version": bom["version"]})[0] == 200
+        assert manufacturing(f"/v1/manufacturing/boms/{FRAME}/draft/release",
+                             {"expected_version": bom["version"]})[0] == 200
     facts = {"kind": frame["kind"], "sales_price": frame["sales_price"], "purchase_price": frame["purchase_price"]}
     short = stock(FRAME)["available"] // FRAMES_PER_MACHINE + 1
     order, _ = confirmed_order(customer, [{"sku": MACHINE, "quantity": each(short)}],
@@ -411,7 +413,7 @@ def main():
     switch_assembly(True)
     status, _, answer = manufacturing(f"/v1/manufacturing/assemblable-articles?{urlencode({'skus': f'{MACHINE},{SPARE},{MACHINE}'})}")
     assert status == 200 and answer["items"] == [
-        {"sku": MACHINE, "assemblable": True, "revisions": ["A"]},
+        {"sku": MACHINE, "assemblable": True, "revisions": ["v1.0"]},
         {"sku": SPARE, "assemblable": False, "revisions": []}], answer
     status, _, problem = assemble(spare_line, 1)
     assert status == 422 and problem["code"] == "no_released_bom" and SPARE in problem["detail"], problem
@@ -424,7 +426,7 @@ def main():
     assert status == 201, (status, created)
     number = created["assembly_order_number"]
     assert created["sales_order_number"] == order_number, created
-    assert number.startswith("AO-") and created["state"] == "open" and created["bom_revision"] == "A", created
+    assert number.startswith("AO-") and created["state"] == "open" and created["bom_revision"] == "v1.0", created
     assert isinstance(created["article_name"], str) and created["article_name"].strip(), created
     assert (created["quantity"], created["completed"], created["open"]) == (each(2), each(0), each(2)), created
     assert [(c["sku"], c["per_unit"], c["quantity"]) for c in created["components"]] == [

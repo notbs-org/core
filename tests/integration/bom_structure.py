@@ -110,12 +110,15 @@ def lines(*items):
             for sku, pieces, revision in items]
 
 
-def author(call, sku, revision, items, *, release=True, scope=A, **extra):
-    body = {"sku": sku, "revision": revision, **extra, **({"lines": lines(*items)} if items is not None else {})}
+def author(call, sku, items, *, release=True, replaces=None, scope=A, **extra):
+    """A draft, released as the article's version: the first one, or the next after `replaces`."""
+    body = {"sku": sku, **extra, **({"lines": lines(*items)} if items is not None else {})}
     draft = expect(call, 201, "POST", BOMS, body, scope=scope)
     if not release:
         return draft
-    return expect(call, 200, "POST", f"{BOMS}/{sku}/{revision}/release", {"expected_version": draft["version"]}, scope=scope)
+    answer = {} if replaces is None else {"replaces_previous": replaces}
+    return expect(call, 200, "POST", f"{BOMS}/{sku}/draft/release",
+                  {"expected_version": draft["version"], **answer}, scope=scope)
 
 
 def register_articles(md, scope, names):
@@ -137,40 +140,40 @@ def machine_structures(call, md):
     names = {"MOTOR": "Servo motor", "SCREW-M8": "M8 screw", "DRIVE": "Drive module", "GRIPPER": "Gripper module",
              "FRAME": "Base frame", "MACHINE-A": "Machine A", "MACHINE-B": "Machine B"}
     register_articles(md, A, names)
-    drive = author(call, "DRIVE", "A", [("MOTOR", 1, None), ("SCREW-M8", 8, None)])
-    assert drive["status"] == "released" and drive["version"] == 2 and drive["identifier"] == "DRIVE/A"
-    author(call, "GRIPPER", "A", [("SCREW-M8", 4, None)])
-    author(call, "FRAME", "A", [("SCREW-M8", 16, None)])
-    author(call, "MACHINE-A", "A", [("DRIVE", 2, "A"), ("GRIPPER", 1, "A"), ("FRAME", 1, "A")])
-    author(call, "MACHINE-B", "A", [("DRIVE", 1, "A"), ("FRAME", 1, "A")])
+    drive = author(call, "DRIVE", [("MOTOR", 1, None), ("SCREW-M8", 8, None)])
+    assert drive["status"] == "released" and drive["version"] == 2 and drive["identifier"] == "DRIVE/v1.0"
+    author(call, "GRIPPER", [("SCREW-M8", 4, None)])
+    author(call, "FRAME", [("SCREW-M8", 16, None)])
+    author(call, "MACHINE-A", [("DRIVE", 2, "v1.0"), ("GRIPPER", 1, "v1.0"), ("FRAME", 1, "v1.0")])
+    author(call, "MACHINE-B", [("DRIVE", 1, "v1.0"), ("FRAME", 1, "v1.0")])
     return names
 
 
 def explosion_checks(call):
     query = lambda **p: f"/v1/manufacturing/explosions?{urlencode(p)}"
-    one = expect(call, 200, "GET", query(sku="MACHINE-A", revision="A"))
+    one = expect(call, 200, "GET", query(sku="MACHINE-A", revision="v1.0"))
     assert one["basis"] == "gross" and one["quantity"] == "1" and one["unit"] == "EA"
     assert totals(one) == {"MOTOR": "2", "SCREW-M8": "36"}, one["materials"]
     assert {(row["sku"], row["revision"]): row["quantity"] for row in one["assemblies"]} == {
-        ("DRIVE", "A"): "2", ("GRIPPER", "A"): "1", ("FRAME", "A"): "1"}
+        ("DRIVE", "v1.0"): "2", ("GRIPPER", "v1.0"): "1", ("FRAME", "v1.0"): "1"}
     assert one["edges"] == 7 and one["depth"] == 2
-    ten = expect(call, 200, "GET", query(sku="MACHINE-A", revision="A", quantity=10))
+    ten = expect(call, 200, "GET", query(sku="MACHINE-A", revision="v1.0", quantity=10))
     assert totals(ten) == {"MOTOR": "20", "SCREW-M8": "360"}
     nodes = list(walk(ten["tree"]))
     drives = [node for node in nodes if node["sku"] == "DRIVE"]
     assert drives[0]["kind"] == "assembly" and drives[0]["quantity"] == "20" and drives[0]["pieces_per_parent"] == 2
-    assert drives[0]["path"] == "MACHINE-A/A>DRIVE/A" and drives[0]["level"] == 1
+    assert drives[0]["path"] == "MACHINE-A/v1.0>DRIVE/v1.0" and drives[0]["level"] == 1
     assert sum(1 for node in nodes if node["sku"] == "SCREW-M8") == 3
-    assert "tree" not in expect(call, 200, "GET", query(sku="MACHINE-A", revision="A", view="summary"))
-    only_tree = expect(call, 200, "GET", query(sku="MACHINE-A", revision="A", view="tree"))
+    assert "tree" not in expect(call, 200, "GET", query(sku="MACHINE-A", revision="v1.0", view="summary"))
+    only_tree = expect(call, 200, "GET", query(sku="MACHINE-A", revision="v1.0", view="tree"))
     assert "materials" not in only_tree and only_tree["tree"]
     # Gross requirements stay a pure BOM statement, however many pieces are wanted.
-    big = expect(call, 200, "GET", query(sku="MACHINE-A", revision="A", quantity=1_000_000))
+    big = expect(call, 200, "GET", query(sku="MACHINE-A", revision="v1.0", quantity=1_000_000))
     assert totals(big)["SCREW-M8"] == "36000000"
     for bad in ({"quantity": 0}, {"quantity": 1_000_001}, {"quantity": "1.5"}, {"quantity": "-1"}, {"view": "x"},
                 {"as_of": "2026-02-30"}):
-        expect(call, 400 if "as_of" not in bad else 422, "GET", query(sku="MACHINE-A", revision="A", **bad))
-    expect(call, 404, "GET", query(sku="MACHINE-A", revision="Z"))
+        expect(call, 400 if "as_of" not in bad else 422, "GET", query(sku="MACHINE-A", revision="v1.0", **bad))
+    expect(call, 404, "GET", query(sku="MACHINE-A", revision="v9.9"))
     expect(call, 404, "GET", query(sku="UNKNOWN"))
     return ten
 
@@ -183,20 +186,20 @@ def where_used_checks(call):
     assert paths["complete"] is True and "incomplete_reason" not in paths
     got = [(i["cursor"], i["quantity_per_top_level_piece"], i["relation"]) for i in paths["items"]]
     assert got == [
-        ("MACHINE-A/A>DRIVE/A", "16", "indirect"), ("MACHINE-A/A>FRAME/A", "16", "indirect"),
-        ("MACHINE-A/A>GRIPPER/A", "4", "indirect"), ("MACHINE-B/A>DRIVE/A", "8", "indirect"),
-        ("MACHINE-B/A>FRAME/A", "16", "indirect"),
+        ("MACHINE-A/v1.0>DRIVE/v1.0", "16", "indirect"), ("MACHINE-A/v1.0>FRAME/v1.0", "16", "indirect"),
+        ("MACHINE-A/v1.0>GRIPPER/v1.0", "4", "indirect"), ("MACHINE-B/v1.0>DRIVE/v1.0", "8", "indirect"),
+        ("MACHINE-B/v1.0>FRAME/v1.0", "16", "indirect"),
     ], got
     first = paths["items"][0]
     assert first["top_level"]["name"] == "Machine A"
-    assert [(s["identifier"], s["pieces"]) for s in first["steps"]] == [("MACHINE-A/A", 2), ("DRIVE/A", 8)]
+    assert [(s["identifier"], s["pieces"]) for s in first["steps"]] == [("MACHINE-A/v1.0", 2), ("DRIVE/v1.0", 8)]
     expect(call, 403, "GET", "/v1/manufacturing/where-used/DRIVE?include=drafts", subject=READER)
     direct = usage("SCREW-M8", mode="direct")
     assert [(i["parent"]["identifier"], i["pieces"]) for i in direct["items"]] == [
-        ("DRIVE/A", 8), ("FRAME/A", 16), ("GRIPPER/A", 4)]
+        ("DRIVE/v1.0", 8), ("FRAME/v1.0", 16), ("GRIPPER/v1.0", 4)]
     top = usage("SCREW-M8", mode="top-level")
     assert [(i["top_level"]["identifier"], i["path_count"], i["quantity_per_top_level_piece"]) for i in top["items"]] == [
-        ("MACHINE-A/A", 3, "36"), ("MACHINE-B/A", 2, "24")]
+        ("MACHINE-A/v1.0", 3, "36"), ("MACHINE-B/v1.0", 2, "24")]
     # The assistant's typed tools answer the same facts as tables, in the caller's scope.
     catalog = expect(call, 200, "GET", "/v1/assistant/tools", subject=READER)
     assert [tool["name"] for tool in catalog["tools"]] == ["bom_where_used", "bom_components", "bom_plausibility"], catalog
@@ -218,15 +221,15 @@ def where_used_checks(call):
     assert {r["sku"]: r["quantity"]["value"] for r in parts["rows"]} == {
         m["sku"]: m["quantity"] for m in exploded["materials"]}, parts
     assert expect(call, 200, "POST", "/v1/assistant/tools/bom_components",
-                  {"sku": "MACHINE-A", "revision": "a", "level": "materials"})["rows"] == parts["rows"]
+                  {"sku": "MACHINE-A", "revision": "V1.0", "level": "materials"})["rows"] == parts["rows"]
     expect(call, 404, "POST", "/v1/assistant/tools/bom_components", {"sku": "SCREW-M8"})
     expect(call, 422, "POST", "/v1/assistant/tools/bom_where_used", {"sku": "SCREW-M8", "level": "x"})
     expect(call, 404, "POST", "/v1/assistant/tools/bom_explode_everything", {})
     # An assembly revision: direct use is a path of length one, indirect use is longer.
-    drive = usage("DRIVE", revision="A")
+    drive = usage("DRIVE", revision="v1.0")
     assert [(i["cursor"], i["relation"], i["quantity_per_top_level_piece"]) for i in drive["items"]] == [
-        ("MACHINE-A/A", "direct", "2"), ("MACHINE-B/A", "direct", "1")]
-    assert usage("DRIVE", revision="Z")["items"] == []
+        ("MACHINE-A/v1.0", "direct", "2"), ("MACHINE-B/v1.0", "direct", "1")]
+    assert usage("DRIVE", revision="v9.9")["items"] == []
     # Stable pagination: pages join to the full list without gaps or duplicates.
     seen, after = [], None
     while True:
@@ -246,8 +249,8 @@ def requirement_checks(call, md):
     part = register(md, "VERSION-PIN", "Pin")
     path = f"/v1/articles/{part['id']}/versions"
     first = md.ok(200, "GET", path)["current_version_id"]
-    draft = author(call, root["sku"], "A", [(part["sku"], 1, None)], release=False)
-    assert draft["lines"][0]["requirement"] == {"kind": "compatible", "version_id": first}
+    draft = author(call, root["sku"], [(part["sku"], 1, None)], release=False)
+    assert draft["lines"][0]["requirement"] == {"kind": "at_least", "version_id": first}
 
     def release(replaces):
         new = md.ok(201, "POST", path, {"reason": "Synthetic pin change"})
@@ -255,7 +258,7 @@ def requirement_checks(call, md):
                      {"expected_revision": new["revision"], "replaces_previous": replaces})["id"]
 
     second, third, major = release(True), release(True), release(False)
-    bom = f"{BOMS}/{root['sku']}/A"
+    bom = f"{BOMS}/{root['sku']}/draft"
     line = f"{bom}/lines/{part['sku']}"
 
     def matches():
@@ -264,114 +267,114 @@ def requirement_checks(call, md):
     assert matches() == [first, second, third]
     expect(call, 422, "PUT", line, {"expected_version": 1, "pieces": 2,
            "requirement": {"kind": "exact", "version_id": root["id"]}}, error="version_not_usable")
-    for number, (kind, allowed) in enumerate([("at_least", [second, third]), ("exact", [second])], 1):
+    for number, (kind, allowed) in enumerate([("compatible", [first, second, third]), ("at_least", [second, third]), ("exact", [second])], 1):
         requirement = {"kind": kind, "version_id": second}
         expect(call, 200, "PUT", line, {"expected_version": number, "pieces": 2, "requirement": requirement})
         assert matches() == allowed and major not in allowed
-    edit = expect(call, 200, "PUT", line, {"expected_version": 3, "pieces": 3})
+    edit = expect(call, 200, "PUT", line, {"expected_version": 4, "pieces": 3})
     assert edit["lines"][0]["requirement"] == requirement
-    expect(call, 200, "POST", f"{bom}/release", {"expected_version": 4})
-    copy = author(call, root["sku"], "B", None, based_on="A", release=False)
+    expect(call, 200, "POST", f"{bom}/release", {"expected_version": 5})
+    copy = author(call, root["sku"], None, based_on="v1.0", release=False)
     assert copy["lines"][0]["requirement"] == requirement
-    plan = expect(call, 200, "GET", f"/v1/manufacturing/explosions?sku={root['sku']}&revision=A&quantity=3")
+    plan = expect(call, 200, "GET", f"/v1/manufacturing/explosions?sku={root['sku']}&revision=v1.0&quantity=3")
     assert plan["materials"][0]["requirement"] == requirement
     md.ok(200, "POST", f"{path}/{second}/change-lifecycle",
           {"expected_revision": 2, "state": "spare_parts_only", "reason": "For existing machines"})
     assert matches() == []
-    copied = f"{BOMS}/{root['sku']}/B"
+    copied = f"{BOMS}/{root['sku']}/draft"
     expect(call, 422, "PUT", f"{copied}/lines/{part['sku']}",
            {"expected_version": copy["version"], "pieces": 1, "requirement": requirement},
            error="version_not_usable")
-    expect(call, 422, "POST", f"{copied}/release", {"expected_version": copy["version"]},
+    expect(call, 422, "POST", f"{copied}/release", {"expected_version": copy["version"], "replaces_previous": True},
            error="release_blocked")
 
 
 def authoring_checks(call, md):
     register_articles(md, A, {"CLIP": "Clip", "OLD-PART": "Old part", "KIT": "Kit"})
-    expect(call, 404, "GET", f"{BOMS}/KIT/A")
-    draft = expect(call, 201, "POST", BOMS, {"sku": "KIT", "revision": "A", "note": "First"})
+    expect(call, 404, "GET", f"{BOMS}/KIT/draft")
+    draft = expect(call, 201, "POST", BOMS, {"sku": "KIT", "note": "First"})
     assert draft["status"] == "draft" and draft["lines"] == [] and draft["version"] == 1
-    expect(call, 409, "POST", BOMS, {"sku": "KIT", "revision": "A"}, error="pin_exists")
+    expect(call, 409, "POST", BOMS, {"sku": "KIT"}, error="draft_exists")
     # A draft is visible only with the draft grant.
-    expect(call, 404, "GET", f"{BOMS}/KIT/A", subject=READER)
-    assert expect(call, 200, "GET", f"{BOMS}/KIT/A", subject=AUTHOR)["status"] == "draft"
+    expect(call, 404, "GET", f"{BOMS}/KIT/draft", subject=READER)
+    assert expect(call, 200, "GET", f"{BOMS}/KIT/draft", subject=AUTHOR)["status"] == "draft"
     version = draft["version"]
-    with_line = expect(call, 200, "PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": version, "pieces": 4})
+    with_line = expect(call, 200, "PUT", f"{BOMS}/KIT/draft/lines/CLIP", {"expected_version": version, "pieces": 4})
     assert with_line["version"] == 2 and with_line["lines"][0]["name"] == "Clip" and with_line["lines"][0]["unit"] == "EA"
     # A stale writer is refused and the draft is unchanged.
-    expect(call, 409, "PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": 1, "pieces": 9}, error="stale_revision")
-    changed = expect(call, 200, "PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": 2, "pieces": 6})
+    expect(call, 409, "PUT", f"{BOMS}/KIT/draft/lines/CLIP", {"expected_version": 1, "pieces": 9}, error="stale_revision")
+    changed = expect(call, 200, "PUT", f"{BOMS}/KIT/draft/lines/CLIP", {"expected_version": 2, "pieces": 6})
     assert changed["lines"][0]["pieces"] == 6 and len(changed["lines"]) == 1
     # Invalid input never reaches storage.
     for body, error in (({"pieces": 0}, "invalid_line"), ({"pieces": 1_000_001}, "invalid_line"),
                         ({"pieces": 2, "unit": "KG"}, "unsupported_unit")):
-        expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": 3, **body}, error=error)
-    expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": 3, "pieces": -1}, error="invalid_body")
-    expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": 3, "pieces": 1.5}, error="invalid_body")
-    expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/KIT", {"expected_version": 3, "pieces": 1}, error="self_reference")
-    expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/GHOST", {"expected_version": 3, "pieces": 1}, error="article_missing")
-    expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/DRIVE",
-           {"expected_version": 3, "pieces": 1, "revision": "Z"}, error="missing_assembly")
+        expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/CLIP", {"expected_version": 3, **body}, error=error)
+    expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/CLIP", {"expected_version": 3, "pieces": -1}, error="invalid_body")
+    expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/CLIP", {"expected_version": 3, "pieces": 1.5}, error="invalid_body")
+    expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/KIT", {"expected_version": 3, "pieces": 1}, error="self_reference")
+    expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/GHOST", {"expected_version": 3, "pieces": 1}, error="article_missing")
+    expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/DRIVE",
+           {"expected_version": 3, "pieces": 1, "revision": "v9.9"}, error="missing_assembly")
     # Concurrent writers with the same version: exactly one wins.
     with ThreadPoolExecutor(4) as pool:
-        results = list(pool.map(lambda n: call("PUT", f"{BOMS}/KIT/A/lines/DRIVE",
-                                               {"expected_version": 3, "pieces": n + 1, "revision": "A"},
+        results = list(pool.map(lambda n: call("PUT", f"{BOMS}/KIT/draft/lines/DRIVE",
+                                               {"expected_version": 3, "pieces": n + 1, "revision": "v1.0"},
                                                subject=RELEASER, scope=A), range(4)))
     assert sorted(status for status, _, _ in results) == [200, 409, 409, 409], results
-    current = expect(call, 200, "GET", f"{BOMS}/KIT/A", subject=AUTHOR)
+    current = expect(call, 200, "GET", f"{BOMS}/KIT/draft", subject=AUTHOR)
     assert current["version"] == 4 and [l["sku"] for l in current["lines"]] == ["CLIP", "DRIVE"]
     assert current["lines"][1]["kind"] == "assembly" and current["lines"][0]["kind"] == "component"
-    removed = expect(call, 200, "DELETE", f"{BOMS}/KIT/A/lines/DRIVE?expected_version=4")
+    removed = expect(call, 200, "DELETE", f"{BOMS}/KIT/draft/lines/DRIVE?expected_version=4")
     assert [l["sku"] for l in removed["lines"]] == ["CLIP"] and removed["lines"][0]["position"] == 1
-    expect(call, 409, "DELETE", f"{BOMS}/KIT/A/lines/CLIP?expected_version=4", error="stale_revision")
-    expect(call, 404, "DELETE", f"{BOMS}/KIT/A/lines/DRIVE?expected_version=5")
+    expect(call, 409, "DELETE", f"{BOMS}/KIT/draft/lines/CLIP?expected_version=4", error="stale_revision")
+    expect(call, 404, "DELETE", f"{BOMS}/KIT/draft/lines/DRIVE?expected_version=5")
     # Validation reports without changing anything; the author may validate but not release.
-    report = expect(call, 200, "POST", f"{BOMS}/KIT/A/validate", {}, subject=AUTHOR)
+    report = expect(call, 200, "POST", f"{BOMS}/KIT/draft/validate", {}, subject=AUTHOR)
     assert report["valid"] is True and report["version"] == 5
     assert report["gross_requirement_for_1000"]["materials"][0]["quantity"] == "6000"
-    expect(call, 403, "POST", f"{BOMS}/KIT/A/release", {"expected_version": 5}, subject=AUTHOR)
+    expect(call, 403, "POST", f"{BOMS}/KIT/draft/release", {"expected_version": 5}, subject=AUTHOR)
     # Lifecycle: a blocked article cannot be added and blocks release of an existing draft.
     old = register(md, "OLD-USE", "Old use", scope=A)
     replacement = register(md, "NEW-USE", "New use", scope=A)
     md.ok(201, "PUT", f"/v1/articles/{old['id']}/substitutions/{replacement['id']}",
           {"expected_revision": 0, "status": "approved", "preferred": True, "reason": "Compatible fixture"})
-    expect(call, 200, "PUT", f"{BOMS}/KIT/A/lines/OLD-USE", {"expected_version": 5, "pieces": 1})
+    expect(call, 200, "PUT", f"{BOMS}/KIT/draft/lines/OLD-USE", {"expected_version": 5, "pieces": 1})
     md.ok(200, "POST", f"/v1/articles/{old['id']}/change-lifecycle",
           {"expected_revision": old["revision"], "lifecycle": "blocked", "reason": "Quality hold"})
-    blocked = expect(call, 200, "POST", f"{BOMS}/KIT/A/validate", {}, subject=AUTHOR)
+    blocked = expect(call, 200, "POST", f"{BOMS}/KIT/draft/validate", {}, subject=AUTHOR)
     assert blocked["valid"] is False and {
         i["code"] for i in blocked["issues"] if i["sku"] == "OLD-USE"
     } == {"article_not_usable", "replacement_available"}, blocked
-    detail = expect(call, 200, "GET", f"{BOMS}/KIT/A?include=article-status", subject=AUTHOR)
+    detail = expect(call, 200, "GET", f"{BOMS}/KIT/draft?include=article-status", subject=AUTHOR)
     old_line = next(line for line in detail["lines"] if line["sku"] == "OLD-USE")
     assert old_line["article"] == {"lifecycle": "blocked", "new_document_use": "denied", "replacement_count": 1,
                                    "matching_version_ids": []}
     assert old_line["pieces"] == 1 and old_line["unit"] == "EA"
-    released_blocked = expect(call, 422, "POST", f"{BOMS}/KIT/A/release", {"expected_version": 6}, error="release_blocked")
+    released_blocked = expect(call, 422, "POST", f"{BOMS}/KIT/draft/release", {"expected_version": 6}, error="release_blocked")
     assert any(i["code"] == "article_not_usable" for i in released_blocked["issues"])
-    still_draft = expect(call, 200, "GET", f"{BOMS}/KIT/A", subject=AUTHOR)
+    still_draft = expect(call, 200, "GET", f"{BOMS}/KIT/draft", subject=AUTHOR)
     assert still_draft["status"] == "draft"
-    expect(call, 200, "DELETE", f"{BOMS}/KIT/A/lines/OLD-USE?expected_version=6")
-    expect(call, 422, "PUT", f"{BOMS}/KIT/A/lines/OLD-USE", {"expected_version": 7, "pieces": 1}, error="article_not_usable")
+    expect(call, 200, "DELETE", f"{BOMS}/KIT/draft/lines/OLD-USE?expected_version=6")
+    expect(call, 422, "PUT", f"{BOMS}/KIT/draft/lines/OLD-USE", {"expected_version": 7, "pieces": 1}, error="article_not_usable")
     # Release, then immutability.
-    released = expect(call, 200, "POST", f"{BOMS}/KIT/A/release", {"expected_version": 7})
-    assert released["status"] == "released" and released["released_at"]
+    released = expect(call, 200, "POST", f"{BOMS}/KIT/draft/release", {"expected_version": 7})
+    assert released["status"] == "released" and released["revision"] == "v1.0" and released["released_at"]
     for method, path, body in (
-        ("PUT", f"{BOMS}/KIT/A/lines/CLIP", {"expected_version": 8, "pieces": 1}),
-        ("DELETE", f"{BOMS}/KIT/A/lines/CLIP?expected_version=8", None),
-        ("PATCH", f"{BOMS}/KIT/A", {"expected_version": 8, "note": "x"}),
-        ("DELETE", f"{BOMS}/KIT/A?expected_version=8", None),
-        ("POST", f"{BOMS}/KIT/A/release", {"expected_version": 8}),
+        ("PUT", f"{BOMS}/KIT/v1.0/lines/CLIP", {"expected_version": 8, "pieces": 1}),
+        ("DELETE", f"{BOMS}/KIT/v1.0/lines/CLIP?expected_version=8", None),
+        ("PATCH", f"{BOMS}/KIT/v1.0", {"expected_version": 8, "note": "x"}),
+        ("DELETE", f"{BOMS}/KIT/v1.0?expected_version=8", None),
+        ("POST", f"{BOMS}/KIT/v1.0/release", {"expected_version": 8}),
     ):
         expect(call, 409, method, path, body, error="revision_released")
-    assert expect(call, 200, "GET", f"{BOMS}/KIT/A", subject=READER)["status"] == "released"
+    assert expect(call, 200, "GET", f"{BOMS}/KIT/v1.0", subject=READER)["status"] == "released"
     # A released revision is a subassembly once another revision pins it.
     register_articles(md, A, {"CASE": "Case"})
-    author(call, "CASE", "A", [("KIT", 2, "A")])
-    assert totals(expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=CASE&revision=A&quantity=5")) == {"CLIP": "60"}
+    author(call, "CASE", [("KIT", 2, "v1.0")])
+    assert totals(expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=CASE&revision=v1.0&quantity=5")) == {"CLIP": "60"}
     # A new revision starts from the released one; the original stays as it was.
-    revision_b = author(call, "KIT", "B", None, release=False, based_on="A")
-    assert [l["pieces"] for l in revision_b["lines"]] == [6] and revision_b["based_on_revision"] == "A"
+    changed = author(call, "KIT", None, release=False, based_on="v1.0")
+    assert [l["pieces"] for l in changed["lines"]] == [6] and changed["based_on_revision"] == "v1.0"
     return old
 
 
@@ -389,16 +392,16 @@ def article_read_checks(call, md):
     assert all(item["sku"] != "SCOPE-PART" for item in matches["items"]), matches
 
     for rejected in ("scope-part", "SCOPE-PART", "NO-SUCH-PART"):
-        expect(call, 422, "POST", BOMS, {"sku": "CASE", "revision": "SDK", "lines": lines((rejected, 2, None))},
+        expect(call, 422, "POST", BOMS, {"sku": "CASE", "lines": lines((rejected, 2, None))},
                error="invalid_line" if rejected == "scope-part" else "article_missing")
-    expect(call, 404, "GET", f"{BOMS}/CASE/SDK", subject=AUTHOR)
+    expect(call, 404, "GET", f"{BOMS}/CASE/draft", subject=AUTHOR)
 
     # The same bearer and company pass Manufacturing's guards, then Master Data denies both reads.
     expect(md, 403, "GET", path, subject=READER, scope=B)
     expect(md, 403, "POST", catalog, {"query": "SCOPE-PART", "limit": 10}, subject=READER, scope=B)
-    expect(call, 403, "POST", BOMS, {"sku": "SCOPE-PART", "revision": "SDK"},
+    expect(call, 403, "POST", BOMS, {"sku": "SCOPE-PART"},
            subject=READER, scope=B, error="forbidden")
-    expect(call, 404, "GET", f"{BOMS}/SCOPE-PART/SDK", subject=AUTHOR, scope=B)
+    expect(call, 404, "GET", f"{BOMS}/SCOPE-PART/draft", subject=AUTHOR, scope=B)
 
     # This SKU is registrable and exact-searchable, but the catalog requires a search term.
     hyphens = register(md, "---", "Hyphen-only fixture", scope=B)
@@ -409,10 +412,10 @@ def article_read_checks(call, md):
     assert rejected == {"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
                         "detail": "Invalid Article search query"}
     expect(md, 403, "POST", catalog, query, subject=READER, scope=B)
-    command = {"sku": "---", "revision": "SDK"}
+    command = {"sku": "---"}
     expect(call, 503, "POST", BOMS, command, subject=AUTHOR, scope=B, error="unavailable")
     expect(call, 403, "POST", BOMS, command, subject=READER, scope=B, error="forbidden")
-    expect(call, 404, "GET", f"{BOMS}/---/SDK", subject=AUTHOR, scope=B)
+    expect(call, 404, "GET", f"{BOMS}/---/draft", subject=AUTHOR, scope=B)
 
 
 def race_once(call, sku, lag=0):
@@ -422,12 +425,12 @@ def race_once(call, sku, lag=0):
     def first():
         gate.wait()
         sleep(lag)
-        return call("POST", BOMS, {"sku": sku, "revision": "A", "lines": lines(("RACE-C1", 3, None))},
+        return call("POST", BOMS, {"sku": sku, "lines": lines(("RACE-C1", 3, None))},
                     subject=RELEASER, scope=A)
 
     def second():
         gate.wait()
-        return call("POST", BOMS, {"sku": sku, "revision": "A", "lines": lines(("RACE-C2", 5, None))},
+        return call("POST", BOMS, {"sku": sku, "lines": lines(("RACE-C2", 5, None))},
                     subject=RELEASER, scope=A)
 
     with ThreadPoolExecutor(2) as pool:
@@ -440,14 +443,14 @@ def one_identity(call, sku, first_result, second_result):
     assert sorted([first_result[0], second_result[0]]) == [201, 409], (sku, first_result, second_result)
     first_won = first_result[0] == 201
     component, pieces = ("RACE-C1", 3) if first_won else ("RACE-C2", 5)
-    assert code((second_result if first_won else first_result)[2]) == "pin_exists"
-    detail = expect(call, 200, "GET", f"{BOMS}/{sku}/A", subject=RELEASER)
+    assert code((second_result if first_won else first_result)[2]) == "draft_exists"
+    detail = expect(call, 200, "GET", f"{BOMS}/{sku}/draft", subject=RELEASER)
     assert [(l["sku"], l["pieces"]) for l in detail["lines"]] == [(component, pieces)], (sku, detail)
-    expect(call, 200, "POST", f"{BOMS}/{sku}/A/release", {"expected_version": detail["version"]})
-    assert totals(expect(call, 200, "GET", f"/v1/manufacturing/explosions?sku={sku}&revision=A&quantity=2",
+    expect(call, 200, "POST", f"{BOMS}/{sku}/draft/release", {"expected_version": detail["version"]})
+    assert totals(expect(call, 200, "GET", f"/v1/manufacturing/explosions?sku={sku}&revision=v1.0&quantity=2",
                          subject=READER)) == {component: str(pieces * 2)}
-    listed = expect(call, 200, "GET", f"{BOMS}?sku={sku}&revision=A", subject=READER)["items"]
-    assert [i["identifier"] for i in listed] == [f"{sku}/A"], listed
+    listed = expect(call, 200, "GET", f"{BOMS}?sku={sku}&revision=v1.0", subject=READER)["items"]
+    assert [i["identifier"] for i in listed] == [f"{sku}/v1.0"], listed
     return first_won
 
 
@@ -471,7 +474,7 @@ def hold_claim(mongo, uri, sku, hold, outcome):
         const s = c.startSession();
         s.startTransaction({{readConcern: {{level: "snapshot"}}, writeConcern: {{w: "majority"}}}});
         s.getDatabase("manufacturing").bom_pin_claims.insertOne(
-            {{tenant: {json.dumps(TENANT)}, organization: {json.dumps(COMPANY_A)}, sku: {json.dumps(sku)}, revision: "A"}});
+            {{tenant: {json.dumps(TENANT)}, organization: {json.dumps(COMPANY_A)}, sku: {json.dumps(sku)}, revision: "draft"}});
         c.getDB("manufacturing").hold_marker.insertOne({{sku: {json.dumps(sku)}}});
         sleep({int(hold * 1000)});
         s.{outcome}Transaction();
@@ -501,12 +504,12 @@ def slow_write_checks(call, md, mongo, uri):
     first_result, second_result = race_once(call, "SLOW-B")
     held.result()
     assert (first_result[0], second_result[0]) == (409, 409), (first_result, second_result)
-    assert code(second_result[2]) == "pin_exists"
+    assert code(second_result[2]) == "draft_exists"
     # The claim holder wrote no record: the pin stays unusable and nothing half-exists.
     for _ in range(2):
         first_result, second_result = race_once(call, "SLOW-B")
         assert (first_result[0], second_result[0]) == (409, 409), (first_result, second_result)
-    expect(call, 404, "GET", f"{BOMS}/SLOW-B/A", subject=RELEASER)
+    expect(call, 404, "GET", f"{BOMS}/SLOW-B/draft", subject=RELEASER)
 
     # A writer slower than the request limit: the creates fail closed with 503 and the late commit wins.
     held = hold_claim(mongo, uri, "SLOW-C", 16, "commit")
@@ -515,34 +518,62 @@ def slow_write_checks(call, md, mongo, uri):
     held.result()
     first_result, second_result = race_once(call, "SLOW-C")
     assert (first_result[0], second_result[0]) == (409, 409), (first_result, second_result)
-    expect(call, 404, "GET", f"{BOMS}/SLOW-C/A", subject=RELEASER)
+    expect(call, 404, "GET", f"{BOMS}/SLOW-C/draft", subject=RELEASER)
 
     print("Slow writers: a claim is never taken over or freed by time")
 
 
 def revision_checks(call, md):
-    # Cycle: DRIVE revision B would contain a machine that contains DRIVE.
-    draft = expect(call, 201, "POST", BOMS, {"sku": "DRIVE", "revision": "B"})
-    expect(call, 422, "PUT", f"{BOMS}/DRIVE/B/lines/MACHINE-A", {"expected_version": 1, "pieces": 1, "revision": "A"},
+    # Cycle: A new DRIVE version would contain a machine that contains DRIVE.
+    draft = expect(call, 201, "POST", BOMS, {"sku": "DRIVE"})
+    expect(call, 422, "PUT", f"{BOMS}/DRIVE/draft/lines/MACHINE-A", {"expected_version": 1, "pieces": 1, "revision": "v1.0"},
            error="cycle")
-    expect(call, 204, "DELETE", f"{BOMS}/DRIVE/B?expected_version={draft['version']}")
-    expect(call, 404, "GET", f"{BOMS}/DRIVE/B", subject=AUTHOR)
-    # Multiple revisions with effectivity windows; the newest is never chosen silently.
-    author(call, "MACHINE-B", "B", [("DRIVE", 2, "A"), ("FRAME", 1, "A")], valid_from="2027-01-01")
-    old = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-B&revision=A")
+    expect(call, 204, "DELETE", f"{BOMS}/DRIVE/draft?expected_version={draft['version']}")
+    expect(call, 404, "GET", f"{BOMS}/DRIVE/draft", subject=AUTHOR)
+    # Multiple revisions with effectivity windows; the newest that applies counts.
+    author(call, "MACHINE-B", [("DRIVE", 2, "v1.0"), ("FRAME", 1, "v1.0")], valid_from="2027-01-01",
+           replaces=False)
+    old = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-B&revision=v1.0")
     assert totals(old)["SCREW-M8"] == "24"
-    expect(call, 409, "GET", "/v1/manufacturing/explosions?sku=MACHINE-B", error="ambiguous_revision")
-    ambiguous = expect(call, 409, "GET", "/v1/manufacturing/explosions?sku=MACHINE-B&as_of=2027-06-01")
-    assert {i["revision"] for i in ambiguous["issues"]} == {"A", "B"}
+    later = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-B&as_of=2027-06-01")
+    assert later["root"]["revision"] == "v2.0"
     jan = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-B&as_of=2026-12-31")
-    assert jan["root"]["revision"] == "A"
-    detail = expect(call, 200, "GET", f"{BOMS}/MACHINE-B/B", subject=READER)
-    assert [r["revision"] for r in detail["revisions"]] == ["A", "B"] and detail["valid_from"] == "2027-01-01"
+    assert jan["root"]["revision"] == "v1.0"
+    detail = expect(call, 200, "GET", f"{BOMS}/MACHINE-B/v2.0", subject=READER)
+    assert [r["revision"] for r in detail["revisions"]] == ["v1.0", "v2.0"] and detail["valid_from"] == "2027-01-01"
     # Where-used for a revision that is not valid yet disappears from an earlier date.
     early = expect(call, 200, "GET", "/v1/manufacturing/where-used/DRIVE?as_of=2026-06-01&mode=top-level")
-    assert [i["top_level"]["identifier"] for i in early["items"]] == ["MACHINE-A/A", "MACHINE-B/A"]
+    assert [i["top_level"]["identifier"] for i in early["items"]] == ["MACHINE-A/v1.0", "MACHINE-B/v1.0"]
     latest = expect(call, 200, "GET", "/v1/manufacturing/where-used/DRIVE?as_of=2027-06-01&mode=top-level")
-    assert "MACHINE-B/B" in [i["top_level"]["identifier"] for i in latest["items"]]
+    assert "MACHINE-B/v2.0" in [i["top_level"]["identifier"] for i in latest["items"]]
+
+
+def version_checks(call, md):
+    """Article and bill of materials share one version: a replacement reaches every structure that
+    takes the version it replaces, any other change stays where it is asked for."""
+    register_articles(md, A, {"V-MOTOR": "Motor", "V-BOLT": "Bolt", "V-FRAME": "Frame", "V-LINE": "Line"})
+    author(call, "V-FRAME", [("V-MOTOR", 2, None)])
+    author(call, "V-LINE", [("V-FRAME", 1, "v1.0")])
+
+    def parts():
+        return totals(expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=V-LINE&revision=v1.0"))
+
+    def change(items, replaces):
+        draft = author(call, "V-FRAME", items, release=False)
+        path = f"{BOMS}/V-FRAME/draft/release"
+        expect(call, 422, "POST", path, {"expected_version": draft["version"]}, error="replaces_previous_missing")
+        released = expect(call, 200, "POST", path,
+                          {"expected_version": draft["version"], "replaces_previous": replaces})
+        article = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=V-FRAME")
+        versions = md.ok(200, "GET", f"/v1/articles/{article['id']}/versions")
+        assert versions["items"][0]["label"] == released["revision"], (versions, released)
+        return released["revision"]
+
+    assert parts() == {"V-MOTOR": "2"}
+    assert change([("V-MOTOR", 2, None), ("V-BOLT", 4, None)], True) == "v1.1"
+    assert parts() == {"V-MOTOR": "2", "V-BOLT": "4"}
+    assert change([("V-BOLT", 9, None)], False) == "v2.0"
+    assert parts() == {"V-MOTOR": "2", "V-BOLT": "4"}
 
 
 def access_checks(call):
@@ -551,26 +582,26 @@ def access_checks(call):
     assert headers.get("cache-control") == "no-store"
     assert headers.get("www-authenticate") == "Bearer"
 
-    for method, path, body in (("POST", BOMS, {"sku": "NOPE", "revision": "A"}), ("GET", f"{BOMS}?status=draft", None)):
+    for method, path, body in (("POST", BOMS, {"sku": "NOPE"}), ("GET", f"{BOMS}?status=draft", None)):
         expect(call, 403, method, path, body, subject=READER)
-    expect(call, 403, "POST", BOMS, {"sku": "NOPE", "revision": "A"}, subject="synthetic-bom-planner")
+    expect(call, 403, "POST", BOMS, {"sku": "NOPE"}, subject="synthetic-bom-planner")
     # A grant for one company is never valid for another, and the other company sees none of the data.
     external = (identity.OTHER_TENANT, identity.EXTERNAL_ORGANIZATION)
     expect(call, 403, "GET", f"{BOMS}", subject=READER, scope=external)
     expect(call, 403, "GET", "/v1/manufacturing/where-used/SCREW-M8", subject=READER, scope=(identity.OTHER_TENANT, COMPANY_A))
     assert expect(call, 200, "GET", BOMS, subject=READER, scope=B)["items"] == []
-    expect(call, 404, "GET", f"{BOMS}/MACHINE-A/A", subject=READER, scope=B)
-    expect(call, 404, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A", subject=READER, scope=B)
+    expect(call, 404, "GET", f"{BOMS}/MACHINE-A/v1.0", subject=READER, scope=B)
+    expect(call, 404, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=v1.0", subject=READER, scope=B)
     assert expect(call, 200, "GET", "/v1/manufacturing/where-used/SCREW-M8", subject=READER, scope=B)["items"] == []
     status, _, body = call("POST", BOMS, b"{" + b" " * 40_000 + b"}", subject=RELEASER, scope=A, content_type="application/json")
     assert status == 413, status
-    padded = json.dumps({"sku": "PADDED", "revision": "A"}).replace("{", "{" + " " * 8000, 1)
+    padded = json.dumps({"sku": "PADDED"}).replace("{", "{" + " " * 8000, 1)
     register_failed = call("POST", BOMS, padded.encode(), subject=RELEASER, scope=A, content_type="application/json")
     assert register_failed[0] == 422 and code(register_failed[2]) == "article_missing", register_failed
     # Article lifecycle information is shown when the reader may see articles.
-    detail = expect(call, 200, "GET", f"{BOMS}/MACHINE-A/A?include=article-status", subject=AUTHOR)
+    detail = expect(call, 200, "GET", f"{BOMS}/MACHINE-A/v1.0?include=article-status", subject=AUTHOR)
     assert detail["article_status"] == "included" and detail["lines"][0]["article"]["lifecycle"] == "active"
-    expect(call, 403, "GET", f"{BOMS}/MACHINE-A/A?include=article-status", subject=READER)
+    expect(call, 403, "GET", f"{BOMS}/MACHINE-A/v1.0?include=article-status", subject=READER)
 
 
 def reference_checks(call, md):
@@ -580,30 +611,30 @@ def reference_checks(call, md):
         "expected_revision": motor["revision"], "kind": "bought_in_part",
         "purchase_price": {"amount": "120", "currency": "EUR", "per": {"value": "1", "unit": "EA"}}},
         subject="synthetic-writer")
-    priced = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&include=costs")
+    priced = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=v1.0&include=costs")
     assert priced["cost"] == {"priced": 1, "unpriced": 1, "without_supplier": 2}, priced["cost"]
     node = next(n for n in walk(priced["tree"]) if n["sku"] == "MOTOR")
     assert node["cost"] == {"amount": "240.00", "currency": "EUR"} and node["supplier"] == "missing", node
     # Without the right to purchase prices the tree comes with its suppliers and without a cost.
-    hidden = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&include=costs",
+    hidden = expect(call, 200, "GET", "/v1/manufacturing/explosions?sku=MACHINE-A&revision=v1.0&include=costs",
                     subject=AUTHOR)
     assert hidden["costs_withheld"] is True and "cost" not in hidden, hidden
     for part in [*walk(hidden["tree"]), *hidden["materials"]]:
         assert "cost" not in part and "unit_price" not in part, part
     assert "costs_withheld" not in priced
-    expect(call, 403, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"}, subject=AUTHOR)
-    marked = expect(call, 200, "PUT", f"{BOMS}/MACHINE-A/A/reference", {"family": "Machines"})
+    expect(call, 403, "PUT", f"{BOMS}/MACHINE-A/v1.0/reference", {"family": "Machines"}, subject=AUTHOR)
+    marked = expect(call, 200, "PUT", f"{BOMS}/MACHINE-A/v1.0/reference", {"family": "Machines"})
     assert marked["reference"] == {"family": "Machines"}, marked
     listed = expect(call, 200, "GET", "/v1/manufacturing/references?family=Machines", subject=READER)
-    assert [i["identifier"] for i in listed["items"]] == ["MACHINE-A/A"], listed
-    draft = author(call, "MACHINE-A", "C", [("DRIVE", 4, "A"), ("FRAME", 1, "A")], release=False)
-    expect(call, 409, "PUT", f"{BOMS}/MACHINE-A/C/reference", {}, error="not_released")
-    report = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/C/plausibility", {})
-    assert report["family"] == "Machines" and report["reference"]["identifier"] == "MACHINE-A/A", report
+    assert [i["identifier"] for i in listed["items"]] == ["MACHINE-A/v1.0"], listed
+    draft = author(call, "MACHINE-A", [("DRIVE", 4, "v1.0"), ("FRAME", 1, "v1.0")], release=False)
+    expect(call, 409, "PUT", f"{BOMS}/MACHINE-A/draft/reference", {}, error="not_released")
+    report = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/draft/plausibility", {})
+    assert report["family"] == "Machines" and report["reference"]["identifier"] == "MACHINE-A/v1.0", report
     found = {(f["code"], f.get("sku")) for f in report["findings"]}
     assert found == {("quantity_deviation", "MOTOR"), ("no_price", "SCREW-M8"),
                      ("no_supplier", "MOTOR"), ("no_supplier", "SCREW-M8")}, found
-    unpriced = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/C/plausibility", {}, subject=AUTHOR)
+    unpriced = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/draft/plausibility", {}, subject=AUTHOR)
     assert unpriced["costs_withheld"] is True and "cost" not in unpriced, unpriced
     assert {(f["code"], f.get("sku")) for f in unpriced["findings"]} == found - {("no_price", "SCREW-M8")}, unpriced
     assert not any(key in f["evidence"] for f in unpriced["findings"]
@@ -611,36 +642,36 @@ def reference_checks(call, md):
     motors = next(f for f in report["findings"] if f["code"] == "quantity_deviation")
     assert motors["evidence"]["quantity"] == "4" and motors["evidence"]["reference_quantity"] == "2", motors
     # Without a reference the check says so; nothing was written by reading.
-    expect(call, 204, "DELETE", f"{BOMS}/MACHINE-A/A/reference")
-    alone = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/C/plausibility", {})
+    expect(call, 204, "DELETE", f"{BOMS}/MACHINE-A/v1.0/reference")
+    alone = expect(call, 200, "POST", f"{BOMS}/MACHINE-A/draft/plausibility", {})
     assert "reference" not in alone and any(f["code"] == "no_reference" for f in alone["findings"]), alone
-    expect(call, 204, "DELETE", f"{BOMS}/MACHINE-A/C?expected_version={draft['version']}")
+    expect(call, 204, "DELETE", f"{BOMS}/MACHINE-A/draft?expected_version={draft['version']}")
 
 
 def directory_checks(call):
     everything = expect(call, 200, "GET", f"{BOMS}?limit=100", subject=READER)
     ids = [i["identifier"] for i in everything["items"]]
     assert ids == sorted(ids, key=lambda s: tuple(s.split("/"))), ids
-    assert {"DRIVE/A", "MACHINE-A/A", "MACHINE-B/A", "MACHINE-B/B", "KIT/A"} <= set(ids)
-    assert "KIT/B" not in ids, "drafts are not listed by default"
+    assert {"DRIVE/v1.0", "MACHINE-A/v1.0", "MACHINE-B/v1.0", "MACHINE-B/v2.0", "KIT/v1.0"} <= set(ids)
+    assert "KIT/draft" not in ids, "drafts are not listed by default"
     usage = {i["identifier"]: i["usage"] for i in everything["items"]}
-    assert usage["DRIVE/A"] == "subassembly" and usage["MACHINE-A/A"] == "top_level" and usage["KIT/A"] == "subassembly"
-    assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=machine&sku=MACHINE-A", subject=READER)["items"]] == ["MACHINE-A/A"]
+    assert usage["DRIVE/v1.0"] == "subassembly" and usage["MACHINE-A/v1.0"] == "top_level" and usage["KIT/v1.0"] == "subassembly"
+    assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=machine&sku=MACHINE-A", subject=READER)["items"]] == ["MACHINE-A/v1.0"]
     assert {i["sku"] for i in expect(call, 200, "GET", f"{BOMS}?q=MACHINE", subject=READER)["items"]} == {"MACHINE-A", "MACHINE-B"}
-    assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=machine-b/b", subject=READER)["items"]] == ["MACHINE-B/B"]
-    assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=gripper", subject=READER)["items"]] == ["GRIPPER/A"]
+    assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=machine-b/v2", subject=READER)["items"]] == ["MACHINE-B/v2.0"]
+    assert [i["identifier"] for i in expect(call, 200, "GET", f"{BOMS}?q=gripper", subject=READER)["items"]] == ["GRIPPER/v1.0"]
     assert expect(call, 200, "GET", f"{BOMS}?q=.*", subject=READER)["items"] == []
     # Which articles of a list are assemblies, drafts only for those who may draft.
     marked = "/v1/manufacturing/bom-articles?skus=KIT,DRIVE,SCREW-M8"
     revisions = {row["sku"]: [(r["revision"], r["status"]) for r in row["revisions"]]
                  for row in expect(call, 200, "GET", marked, subject=AUTHOR)["items"]}
-    assert set(revisions) == {"KIT", "DRIVE"} and ("B", "draft") in revisions["KIT"], revisions
-    assert revisions["KIT"][-1] == ("B", "draft"), "released revisions come first"
+    assert set(revisions) == {"KIT", "DRIVE"} and ("draft", "draft") in revisions["KIT"], revisions
+    assert revisions["KIT"][-1] == ("draft", "draft"), "released revisions come first"
     seen = expect(call, 200, "GET", marked, subject=READER)["items"]
     assert all(r["status"] == "released" for row in seen for r in row["revisions"])
     expect(call, 400, "GET", "/v1/manufacturing/bom-articles?skus=not%20valid")
     drafts = expect(call, 200, "GET", f"{BOMS}?status=draft", subject=AUTHOR)
-    assert [i["identifier"] for i in drafts["items"]] == ["KIT/B"]
+    assert [i["identifier"] for i in drafts["items"]] == ["KIT/draft"]
     assert {i["status"] for i in expect(call, 200, "GET", f"{BOMS}?status=all&limit=100", subject=AUTHOR)["items"]} == {"draft", "released"}
     by_name = expect(call, 200, "GET", f"{BOMS}?sort=name&order=desc&limit=100", subject=READER)
     names = [i["name"] for i in by_name["items"]]
@@ -659,7 +690,7 @@ def directory_checks(call):
     for bad in ("limit=0", "limit=101", "sort=x", "order=x", "status=x", "q=", "as_of=2026-13-01", "after_sku=A"):
         expect(call, 400 if not bad.startswith("as_of") else 422, "GET", f"{BOMS}?{bad}", subject=READER)
     dated = expect(call, 200, "GET", f"{BOMS}?sku=MACHINE-B&as_of=2026-06-01", subject=READER)
-    assert [(i["identifier"], i["effective"]) for i in dated["items"]] == [("MACHINE-B/A", True)]
+    assert [(i["identifier"], i["effective"]) for i in dated["items"]] == [("MACHINE-B/v1.0", True)]
 
 
 def seed_bulk(mongo, internal, per_company=100):
@@ -821,6 +852,7 @@ def main():
                 pin_race_checks(call, md)
                 slow_write_checks(call, md, mongo, internal["manufacturing"])
                 revision_checks(call, md)
+                version_checks(call, md)
                 access_checks(call)
                 directory_checks(call)
                 reference_checks(call, md)
@@ -837,9 +869,9 @@ def main():
                     md.ok(201, "POST", f"/v1/articles/{article['id']}/unit-roles",
                           {"expected_revision": 0, "stock": {"unit": unit, "increment": "1"}},
                           subject="synthetic-writer")
-                blank = author(call, "CUT-BLANK", "A", [("RAW-BAR", 1, None), ("Z-CAP", 1, None)])
-                finished = author(call, "FINISHED-SHAFT", "B", [("CUT-BLANK", 1, "A")])
-                mass_only = author(call, "MASS-ONLY", "A", [("RAW-BAR", 1, None), ("Z-CAP", 1, None)])
+                blank = author(call, "CUT-BLANK", [("RAW-BAR", 1, None), ("Z-CAP", 1, None)])
+                finished = author(call, "FINISHED-SHAFT", [("CUT-BLANK", 1, "v1.0")])
+                mass_only = author(call, "MASS-ONLY", [("RAW-BAR", 1, None), ("Z-CAP", 1, None)])
                 runs = stock_run.prove_stock_runs(
                     call, port, inventory, inventory_env, mongo, internal["inventory"],
                     (blank, finished, mass_only),
@@ -847,8 +879,8 @@ def main():
                 measured = measured_run.prove(call, md, port, inventory, inventory_env, mongo, internal)
                 reads = {
                     "directory": (f"{BOMS}?limit=100", READER),
-                    "detail": (f"{BOMS}/MACHINE-A/A?include=article-status", AUTHOR),
-                    "explosion": ("/v1/manufacturing/explosions?sku=MACHINE-A&revision=A&quantity=10", READER),
+                    "detail": (f"{BOMS}/MACHINE-A/v1.0?include=article-status", AUTHOR),
+                    "explosion": ("/v1/manufacturing/explosions?sku=MACHINE-A&revision=v1.0&quantity=10", READER),
                     "where_used": ("/v1/manufacturing/where-used/SCREW-M8", READER),
                 }
                 snapshot = {key: expect(call, 200, "GET", path, subject=actor)
@@ -865,7 +897,7 @@ def main():
                 measured_run.recover_manufacturing(call, measured)
                 for key, (path, actor) in reads.items():
                     assert expect(call, 200, "GET", path, subject=actor) == snapshot[key], key
-                assert expect(call, 200, "GET", f"{BOMS}/KIT/B", subject=AUTHOR)["status"] == "draft"
+                assert expect(call, 200, "GET", f"{BOMS}/KIT/draft", subject=AUTHOR)["status"] == "draft"
                 performance_report(call, mongo, internal["manufacturing"])
     print("Manufacturing BOM structure integration passed")
 

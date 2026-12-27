@@ -10,7 +10,7 @@ data, so every run produces the same records, in the company's language:
   for spare parts;
 - with Manufacturing: a machine with a four-level bill of materials (machine, assemblies, a drive
   module and a gearbox unit, bought parts), parts used in several assemblies, a second released
-  revision with a part replaced and a quantity changed, and a draft revision of an assembly;
+  version with a part replaced and a quantity changed, and a draft of the next version;
 - two more machine families, a pick-and-place cell and a palletizer, of 30 to 40 positions on four
   levels with a released reference each, shared assemblies and parts, parts without a preferred
   supplier or stock, a deviating draft each and a draft that came through the BOM import with a CAD
@@ -128,6 +128,7 @@ class Structure:
         self.history, self.master, self.text = history, history.master, TEXTS[language]
         self.manufacturing = manufacturing
         self.language = language
+        self.versions = {}  # The released versions of each assembly, oldest first.
 
     def uuid(self, kind, key):
         return str(uuid5(NAMESPACE_URL, f"https://notbs.org/seed/{self.history.profile}/structure/{kind}/{key}"))
@@ -244,14 +245,26 @@ class Structure:
         self.history.count("versions_spare_parts_only")
 
     # -- bills of materials ----------------------------------------------------------------------
-    def bom(self, sku, revision, lines, release=True):
-        body = {"sku": sku, "revision": revision,
-                "lines": [{"sku": part, "pieces": pieces, **({"revision": rev} if rev else {})}
-                          for part, pieces, rev in lines]}
-        status, draft = self.manufacturing.call("POST", BOMS, body, expect=(201, 409))
-        if release and status == 201:
-            self.manufacturing.call("POST", f"{BOMS}/{sku}/{revision}/release",
-                                    {"expected_version": draft["version"]})
+    def bom(self, sku, lines, release=True):
+        """A bill of materials released as the article's version, or left as its draft. The first one
+        takes the article's version, a later one replaces the one before; an assembly in the lines is
+        meant in its newest version."""
+        found = self.manufacturing.call("GET", f"{BOMS}?sku={sku}&status=all&limit=100")[1]["items"]
+        released = [row["revision"] for row in found if row["status"] == "released"]
+        labels = self.versions.setdefault(sku, [])
+        if len(released) > len(labels) if release else len(found) > len(released):
+            if release:
+                labels.append(released[len(labels)])
+            return
+        body = {"sku": sku, "lines": [
+            {"sku": part, "pieces": pieces, **({"revision": self.versions[part][-1]} if part in self.versions else {})}
+            for part, pieces in lines]}
+        _, draft = self.manufacturing.call("POST", BOMS, body, expect=(201,))
+        if release:
+            answer = {"replaces_previous": True} if labels else {}
+            _, done = self.manufacturing.call("POST", f"{BOMS}/{sku}/draft/release",
+                                              {"expected_version": draft["version"], **answer})
+            labels.append(done["revision"])
         self.history.count("bom_revisions")
 
     def boms(self, roles):
@@ -271,28 +284,28 @@ class Structure:
         supplier = self.history.ids[roles["machine_supplier"]]
         for key, cost in (("frame", "1450"), ("drive_unit", "2380"), ("cabinet", "1960"), ("guard", "640")):
             self.commercial(a[key], Decimal(cost), "EA", supplier)
-        self.bom(a["drive_module"], "A", [(motor, 1, None), (drive, 1, None), (screw, 8, None)])
-        self.bom(a["gearbox"], "A", [(gearbox, 1, None), (coupling, 1, None), (screw, 4, None)])
-        self.bom(a["drive_unit"], "A", [(a["drive_module"], 1, "A"), (a["gearbox"], 1, "A")])
-        self.bom(a["frame"], "A", [(profile, 6, None), (screw, 24, None)])
-        self.bom(a["cabinet"], "A", [(plc, 1, None), (sensor, 2, None)])
-        self.bom(a["guard"], "A", [(panel, 4, None), (sensor, 1, None), (screw, 16, None)])
-        self.bom(machine, "A", [(a["frame"], 1, "A"), (a["drive_unit"], 2, "A"), (a["cabinet"], 1, "A"),
-                                (a["guard"], 1, "A"), (valve, 2, None)])
-        # Revision B: the valve replaced by its successor, two more profiles in the frame.
-        self.bom(a["frame"], "B", [(profile, 8, None), (screw, 32, None)])
-        # Revision B also wires the cabinet with a control cable and fixes the guard with M6 screws; it is
-        # the reference the plausibility check compares the machine's next revision with.
+        self.bom(a["drive_module"], [(motor, 1), (drive, 1), (screw, 8)])
+        self.bom(a["gearbox"], [(gearbox, 1), (coupling, 1), (screw, 4)])
+        self.bom(a["drive_unit"], [(a["drive_module"], 1), (a["gearbox"], 1)])
+        self.bom(a["frame"], [(profile, 6), (screw, 24)])
+        self.bom(a["cabinet"], [(plc, 1), (sensor, 2)])
+        self.bom(a["guard"], [(panel, 4), (sensor, 1), (screw, 16)])
+        self.bom(machine, [(a["frame"], 1), (a["drive_unit"], 2), (a["cabinet"], 1),
+                                (a["guard"], 1), (valve, 2)])
+        # Version 1.1 of the frame has two more profiles.
+        self.bom(a["frame"], [(profile, 8), (screw, 32)])
+        # Version 1.1 of the machine has the valve's successor, wires the cabinet with a control cable and
+        # fixes the guard with M6 screws; the plausibility check compares the next version with it.
         successor, cable, screws = roles["lifecycle"][1], roles["bom_cable"], "PRT-3905"
-        self.bom(machine, "B", [(a["frame"], 1, "B"), (a["drive_unit"], 2, "A"), (a["cabinet"], 1, "A"),
-                                (a["guard"], 1, "A"), (successor, 2, None), (cable, 1, None), (screws, 40, None)])
-        self.manufacturing.call("PUT", f"{BOMS}/{machine}/B/reference", {})
-        # Draft revision C deviates as a hurried copy would: the cable forgotten, the screws doubled and
+        self.bom(machine, [(a["frame"], 1), (a["drive_unit"], 2), (a["cabinet"], 1),
+                                (a["guard"], 1), (successor, 2), (cable, 1), (screws, 40)])
+        self.manufacturing.call("PUT", f"{BOMS}/{machine}/{self.versions[machine][-1]}/reference", {})
+        # The draft deviates as a hurried copy would: the cable forgotten, the screws doubled and
         # another valve at a quite different price.
-        self.bom(machine, "C", [(a["frame"], 1, "B"), (a["drive_unit"], 2, "A"), (a["cabinet"], 1, "A"),
-                                (a["guard"], 1, "A"), (roles["bom_valve"], 2, None), (screws, 80, None)],
+        self.bom(machine, [(a["frame"], 1), (a["drive_unit"], 2), (a["cabinet"], 1),
+                                (a["guard"], 1), (roles["bom_valve"], 2), (screws, 80)],
                  release=False)
-        self.bom(a["frame"], "C", [(profile, 6, None), (screw, 24, None)], release=False)
+        self.bom(a["frame"], [(profile, 6), (screw, 24)], release=False)
         self.families(roles, a)
         self.master.call("POST", f"/v1/articles/{self.article(a['frame'])['id']}/versions",
                          {"reason": self.text["draft"]}, expect=(201, 409))
@@ -325,60 +338,59 @@ class Structure:
         machines = {"pick": "MCH-1901", "palletizer": "MCH-1902"}
         for key, sku in machines.items():
             self.article(sku, text[key])
-        # Leaves first: a released revision can only use released assemblies.
-        self.bom(b["x_axis"], "A", [(p["axis"], 1, None), (p["servo"], 1, None), (p["coupling"], 1, None),
-                                    (p["chain"], 1, None), (screws, 12, None)])
-        self.bom(b["gripper"], "A", [(p["compact"], 2, None), (p["valve"], 1, None), (p["sensor"], 2, None),
-                                     (p["damper"], 2, None), (screws, 8, None)])
-        self.bom(b["handling"], "A", [(b["x_axis"], 1, "A"), (b["gripper"], 1, "A"), (p["rail"], 2, None),
-                                      (p["carriage"], 4, None)])
-        self.bom(b["safety"], "A", [(p["curtain"], 2, None), (p["fence"], 6, None), (screws, 24, None)])
-        self.bom(b["pneumatics"], "A", [(p["service"], 1, None), (p["island"], 1, None), (p["pressure"], 1, None),
-                                        (hose, 1, None)])
-        self.bom(b["column"], "A", [(a["gearbox"], 1, "A"), (p["screw"], 1, None), (p["rail"], 2, None),
-                                    (p["carriage"], 4, None), (p["servo"], 1, None), (p["encoder"], 1, None)])
-        self.bom(b["layer"], "A", [(b["gripper"], 2, "A"), (p["cylinder"], 4, None), (p["light"], 2, None),
-                                   (p["cover"], 2, None)])
-        conveyor = [(p["worm"], 2, None), (p["pulley"], 4, None), (chain, 2, None), (p["sensor"], 4, None),
-                    (screws, 40, None)]
-        self.bom(b["conveyor"], "A", conveyor)
-        pick = [(b["handling"], 1, "A"), (a["drive_module"], 1, "A"), (a["cabinet"], 1, "A"), (b["safety"], 1, "A"),
-                (b["pneumatics"], 1, "A"), (p["hmi"], 1, None), (p["foot"], 4, None), (p["frame"], 1, None)]
-        self.bom(machines["pick"], "A", pick)
-        palletizer = [(b["column"], 1, "A"), (b["layer"], 1, "A"), (b["conveyor"], 1, "A"), (a["cabinet"], 1, "A"),
-                      (b["safety"], 1, "A"), (p["foot"], 6, None), (screws, 60, None), (p["supply"], 1, None),
-                      (p["cable"], 2, None)]
-        self.bom(machines["palletizer"], "A", palletizer)
+        # Leaves first: a released version can only use released assemblies.
+        self.bom(b["x_axis"], [(p["axis"], 1), (p["servo"], 1), (p["coupling"], 1),
+                                    (p["chain"], 1), (screws, 12)])
+        self.bom(b["gripper"], [(p["compact"], 2), (p["valve"], 1), (p["sensor"], 2),
+                                     (p["damper"], 2), (screws, 8)])
+        self.bom(b["handling"], [(b["x_axis"], 1), (b["gripper"], 1), (p["rail"], 2),
+                                      (p["carriage"], 4)])
+        self.bom(b["safety"], [(p["curtain"], 2), (p["fence"], 6), (screws, 24)])
+        self.bom(b["pneumatics"], [(p["service"], 1), (p["island"], 1), (p["pressure"], 1),
+                                        (hose, 1)])
+        self.bom(b["column"], [(a["gearbox"], 1), (p["screw"], 1), (p["rail"], 2),
+                                    (p["carriage"], 4), (p["servo"], 1), (p["encoder"], 1)])
+        self.bom(b["layer"], [(b["gripper"], 2), (p["cylinder"], 4), (p["light"], 2),
+                                   (p["cover"], 2)])
+        conveyor = [(p["worm"], 2), (p["pulley"], 4), (chain, 2), (p["sensor"], 4),
+                    (screws, 40)]
+        self.bom(b["conveyor"], conveyor)
+        pick = [(b["handling"], 1), (a["drive_module"], 1), (a["cabinet"], 1), (b["safety"], 1),
+                (b["pneumatics"], 1), (p["hmi"], 1), (p["foot"], 4), (p["frame"], 1)]
+        self.bom(machines["pick"], pick)
+        palletizer = [(b["column"], 1), (b["layer"], 1), (b["conveyor"], 1), (a["cabinet"], 1),
+                      (b["safety"], 1), (p["foot"], 6), (screws, 60), (p["supply"], 1),
+                      (p["cable"], 2)]
+        self.bom(machines["palletizer"], palletizer)
         for sku in machines.values():
-            self.manufacturing.call("PUT", f"{BOMS}/{sku}/A/reference", {}, expect=(200, 409))
+            self.manufacturing.call("PUT", f"{BOMS}/{sku}/{self.versions[sku][-1]}/reference", {}, expect=(200, 409))
             self.history.count("bom_references")
         # The cell's draft forgets the touch panel and adds a signal tower.
-        self.bom(machines["pick"], "B", [line for line in pick if line[0] != p["hmi"]] + [(tower, 1, None)],
+        self.bom(machines["pick"], [line for line in pick if line[0] != p["hmi"]] + [(tower, 1)],
                  release=False)
-        # The palletizer's draft has a zero too many on the screws and a much dearer power supply.
-        self.bom(machines["palletizer"], "B",
-                 [(screws, 600, None) if line[0] == screws else (p["supply_dear"], 1, None)
-                  if line[0] == p["supply"] else line for line in palletizer], release=False)
-        self.imported(machines["palletizer"], b, palletizer, conveyor, chain)
+        self.imported(machines["palletizer"], b, palletizer, conveyor, chain, (p["supply"], p["supply_dear"]))
 
-    def imported(self, machine, b, palletizer, conveyor, chain):
-        """Revision C of the palletizer as a CAD system sends it: the pallet conveyor in a new revision with
-        a reinforced chain that the import registers with its purchase price, and no preferred supplier."""
+    def imported(self, machine, b, palletizer, conveyor, chain, supplies):
+        """The palletizer's next version as a CAD system sends it: the pallet conveyor with a reinforced
+        chain that the import registers with its purchase price and no preferred supplier, a zero too many
+        on the screws and a much dearer power supply."""
         names = {sku: item["name"] for sku, item in self.history.articles.items()}
         text = self.text
         names.update({"PRT-3905": text["screws"], chain: text["chain"], machine: text["palletizer"]})
         names.update({sku: text[key] for key, sku in b.items()})
         names["BG-4003"] = text["cabinet"]
 
-        def node(sku, pieces, revision=None, **extra):
-            return {"sku": sku, "name": names[sku], "quantity": str(pieces), "unit": "EA",
-                    **({"revision": revision} if revision else {}), **extra}
+        def node(sku, pieces, **extra):
+            return {"sku": sku, "name": names[sku], "quantity": str(pieces), "unit": "EA", **extra}
         reinforced = {"sku": "PRT-3914", "name": text["chain_new"], "quantity": "2", "unit": "EA",
                       "purchase_price": {"amount": "189", "currency": "EUR"}}
-        belt = [node(sku, pieces) for sku, pieces, _ in conveyor if sku != chain] + [reinforced]
-        components = [node(b["conveyor"], 1, "B", cad_revision="B.1", drawing_number="ZN-4018-B", components=belt)
-                      if sku == b["conveyor"] else node(sku, pieces, revision) for sku, pieces, revision in palletizer]
-        body = {"sku": machine, "name": names[machine], "revision": "C", "cad_revision": "C.1",
+        belt = [node(sku, pieces) for sku, pieces in conveyor if sku != chain] + [reinforced]
+        supply, dearer = supplies
+        changed = {"PRT-3905": ("PRT-3905", 600), supply: (dearer, 1)}
+        components = [node(b["conveyor"], 1, cad_revision="B.1", drawing_number="ZN-4018-B", components=belt)
+                      if sku == b["conveyor"] else node(*changed.get(sku, (sku, pieces)))
+                      for sku, pieces in palletizer]
+        body = {"sku": machine, "name": names[machine], "cad_revision": "C.1",
                 "drawing_number": "ZN-1902-000", "components": components}
         self.manufacturing.call("POST", IMPORT, body, expect=(200, 201, 409),
                                 headers={"Idempotency-Key": f"seed-{self.history.profile}-{machine}-C"})

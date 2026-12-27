@@ -152,10 +152,10 @@ def check(profile, summary):
     states = {key: (read(SALES, f"/v1/sales/orders/{order}").get("fulfillment") or {}).get("status")
               for key, order in orders.items()}
     assert states["partly-shipped"] == "partly_shipped" and states["shipped"] == "shipped", states
-    # Three machine families with a reference each; the palletizer's revision C came through the BOM import.
+    # Three machine families with a reference each; the palletizer's draft came through the BOM import.
     references = {item["sku"] for item in read(MANUFACTURING, "/v1/manufacturing/references")["items"]}
     assert {"MCH-1901", "MCH-1902"} <= references and len(references) >= 3, references
-    origin = read(MANUFACTURING, "/v1/manufacturing/boms/MCH-1902/C")["origin"]
+    origin = read(MANUFACTURING, "/v1/manufacturing/boms/MCH-1902/draft")["origin"]
     assert (origin["kind"], origin["cad_revision"], origin["drawing_number"]) == ("import", "C.1", "ZN-1902-000"), origin
     used = read(MANUFACTURING, "/v1/manufacturing/where-used/BG-4003?mode=direct")["items"]
     assert len(used) >= 3, used

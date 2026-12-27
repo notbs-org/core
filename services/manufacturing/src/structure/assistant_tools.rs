@@ -27,7 +27,7 @@ fn revision_param() -> Param {
     Param::new(
         "revision",
         ParamType::Text,
-        "The revision, for example B; without it the released revision that applies today",
+        "The version, for example v1.1; without it the released version that applies today",
     )
 }
 
@@ -53,7 +53,7 @@ fn where_used_spec() -> Spec {
         ],
         columns: vec![
             Column::new("sku", "SKU", ColumnType::Text),
-            Column::new("revision", "Revision", ColumnType::Text),
+            Column::new("revision", "Version", ColumnType::Text),
             Column::new("name", "Name", ColumnType::Text),
             Column::new("relation", "Relation", ColumnType::Text),
             Column::new("direct_quantity", "Directly in it", ColumnType::Quantity),
@@ -83,7 +83,7 @@ fn components_spec() -> Spec {
         ],
         columns: vec![
             Column::new("sku", "SKU", ColumnType::Text),
-            Column::new("revision", "Revision", ColumnType::Text),
+            Column::new("revision", "Version", ColumnType::Text),
             Column::new("name", "Name", ColumnType::Text),
             Column::new("quantity", "Quantity per piece", ColumnType::Quantity),
         ],
@@ -94,7 +94,7 @@ fn plausibility_spec() -> Spec {
     Spec {
         name: "bom_plausibility".into(),
         description: "Whether a bill of materials is plausible, compared with the closest \
-                      reference revision of its family: missing, extra or replaced parts, \
+                      reference version of its family: missing, extra or replaced parts, \
                       quantities far off, price and material cost differences, parts without \
                       price or supplier. Explain and prioritise only these findings, as a \
                       suggestion for a person to check."
@@ -180,12 +180,16 @@ async fn run(
     if !crate::bom::valid_sku(&sku) {
         return invalid("Invalid SKU");
     }
-    let revision = text("revision").map(|revision| revision.to_ascii_uppercase());
+    let revision = text("revision").map(|revision| {
+        Some(revision.to_ascii_lowercase())
+            .filter(|label| crate::bom::numbers(label).is_some())
+            .unwrap_or_else(|| revision.to_ascii_uppercase())
+    });
     if revision
         .as_deref()
         .is_some_and(|revision| !crate::bom::valid_revision(revision))
     {
-        return invalid("Invalid revision");
+        return invalid("Invalid version");
     }
     let rows = if spec.name == "bom_plausibility" {
         let revision = match revision {

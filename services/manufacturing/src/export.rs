@@ -56,7 +56,7 @@ fn tree(explosion: &Value, language: Language) -> Option<Table> {
         ("Position", "Position"),
         ("Level", "Ebene"),
         ("Article no.", "Artikelnummer"),
-        ("Revision", "Revision"),
+        ("Version", "Version"),
         ("Name", "Bezeichnung"),
         ("Kind", "Art"),
         ("Per assembly", "Je Baugruppe"),

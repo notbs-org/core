@@ -125,15 +125,15 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         first, second = str(uuid4()), str(uuid4())
         start = f"/stock-runs/{first}/posting"
         finish = f"/stock-runs/{second}/posting"
-        actuals = dict(sku="CUT-BLANK", revision="A", bom_version=blank["version"],
+        actuals = dict(sku="CUT-BLANK", revision="v1.0", bom_version=blank["version"],
                        warehouse_id=warehouse, location_id=location, unit="EA",
                        planned_output="10", good_output="7", unexplained_shortfall="3",
                        # One bar less than planned: what was really used counts.
                        inputs=[dict(sku=sku, revision=None, quantity=used)
                                for sku, used in (("Z-CAP", "10"), ("RAW-BAR", "9"))])
-        next_stage = dict(actuals, sku="FINISHED-SHAFT", revision="B", bom_version=finished["version"],
+        next_stage = dict(actuals, sku="FINISHED-SHAFT", revision="v1.0", bom_version=finished["version"],
                           planned_output="7", unexplained_shortfall="0",
-                          inputs=[dict(sku="CUT-BLANK", revision="A", quantity="7")])
+                          inputs=[dict(sku="CUT-BLANK", revision="v1.0", quantity="7")])
 
         inv(start, 404, method="POST")
         measure_expect(call, "POST", first, 403, actuals, subject=POSTER)
@@ -151,7 +151,7 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         measure_expect(call, "GET", first, 404, scope=(identity.TENANT, identity.OTHER_ORGANIZATION))
         measure_expect(call, "GET", first, 404, scope=(identity.OTHER_TENANT, identity.ORGANIZATION))
 
-        wrong_revision = dict(next_stage, inputs=[dict(sku="CUT-BLANK", revision="B", quantity="7")])
+        wrong_revision = dict(next_stage, inputs=[dict(sku="CUT-BLANK", revision="v2.0", quantity="7")])
         measure_expect(call, "POST", second, 422, wrong_revision)
         recorded_next = measure_expect(call, "POST", second, 201, next_stage)
         inv(finish, 409, method="POST")  # The intermediate has been measured, not stocked.
@@ -166,7 +166,7 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         status, _, recent = call("GET", "/v1/manufacturing/stock-runs?sku=CUT-BLANK", subject=SUPERVISOR)
         assert status == 200 and recent["items"] == [recorded], recent
         assert balance("RAW-BAR") == {"physical": "10", "available": "10", "reserved": "0"}
-        assert balance("CUT-BLANK", "A") is None
+        assert balance("CUT-BLANK") is None
         assert all(row["kind"] != "production-posting" for row in inv(root + "/stock-movements", 200)[1]["rows"])
 
         opened("Z-CAP", 2)
@@ -175,7 +175,7 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         assert sorted(status for status, _ in results) == [200, 201]
         posted = results[0][1]
         assert posted == results[1][1]
-        assert balance("CUT-BLANK", "A") == {"physical": "7", "available": "7", "reserved": "0"}
+        assert balance("CUT-BLANK") == {"physical": "7", "available": "7", "reserved": "0"}
         inv(start, 409, method="POST", subject=PEER_DENIED)
         inv(start, 404, organization=identity.OTHER_ORGANIZATION)
         inv(start, 404, tenant=identity.OTHER_TENANT)
@@ -183,16 +183,16 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         assert inv(start, 200, method="POST")[1] == posted
         assert inv(finish, 200, method="POST")[1] == final
         assert balance("RAW-BAR") == {"physical": "1", "available": "1", "reserved": "0"}
-        assert balance("CUT-BLANK", "A") == {"physical": "0", "available": "0", "reserved": "0"}
+        assert balance("CUT-BLANK") == {"physical": "0", "available": "0", "reserved": "0"}
         assert inv(root + "/stock?sku=Z-CAP", 200)[1]["total"]["physical"] == "0"
-        assert balance("FINISHED-SHAFT", "B") == {"physical": "7", "available": "7", "reserved": "0"}
+        assert balance("FINISHED-SHAFT") == {"physical": "7", "available": "7", "reserved": "0"}
 
         journal = [row for row in inv(root + "/stock-movements", 200)[1]["rows"]
                    if row["kind"] == "production-posting"]
         assert len(journal) == 5
         for posting, expected in (
-            (posted, {("RAW-BAR", None): "-9", ("Z-CAP", None): "-10", ("CUT-BLANK", "A"): "7"}),
-            (final, {("CUT-BLANK", "A"): "-7", ("FINISHED-SHAFT", "B"): "7"}),
+            (posted, {("RAW-BAR", None): "-9", ("Z-CAP", None): "-10", ("CUT-BLANK", None): "7"}),
+            (final, {("CUT-BLANK", None): "-7", ("FINISHED-SHAFT", None): "7"}),
         ):
             assert {(x["sku"], x["revision"]): x["quantity"] for x in posting["movements"]} == expected
             for movement in posting["movements"]:

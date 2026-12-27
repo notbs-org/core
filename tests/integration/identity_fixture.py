@@ -255,6 +255,7 @@ def initialize():
                 "manufacturing.plan.read", "manufacturing.bom-revision.draft", "manufacturing.bom-revision.release",
                 "manufacturing.assembly-order.read", "manufacturing.assembly-order.create",
                 "manufacturing.assembly-order.complete", "master-data.article.read", "inventory.reservation.read",
+                "master-data.article-lifecycle.write", "master-data.article-version.confirm",
                 # The assembly order names the Sales order by its number.
                 "sales.order.read",
             ]},
@@ -476,7 +477,8 @@ def initialize():
                  ["manufacturing.plan.read", "manufacturing.bom-revision.draft", "master-data.article.read"]),
                 ("synthetic-bom-releaser", "6f1d0e62-3b6c-4a55-9b0e-4d0a8a1c7e03",
                  ["manufacturing.plan.read", "manufacturing.bom-revision.draft",
-                  "manufacturing.bom-revision.release", "master-data.article.read", PURCHASE_PRICE]),
+                  "manufacturing.bom-revision.release", "master-data.article.read", PURCHASE_PRICE,
+                  "master-data.article-lifecycle.write", "master-data.article-version.confirm"]),
             )
         },
         "synthetic-procurement-observer": {

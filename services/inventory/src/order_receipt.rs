@@ -1299,6 +1299,36 @@ mod tests {
     }
 
     #[test]
+    fn a_component_takes_only_versions_that_fit() {
+        let version = |id: u128, label: &str| ArticleVersion {
+            article_id: Uuid::from_u128(1),
+            version_id: Uuid::from_u128(id),
+            label: label.into(),
+        };
+        let wanted = version(11, "v1.1");
+        let stock = [
+            version(10, "v1.0"),
+            wanted.clone(),
+            version(12, "v1.2"),
+            version(20, "v2.0"),
+        ];
+        let fits = |row: &Document| {
+            let takes = ArticleVersion::taken_by(row).unwrap();
+            stock
+                .iter()
+                .filter(|version| takes(Some(version)))
+                .map(|version| version.label.as_str())
+                .collect::<Vec<_>>()
+        };
+        let mut row = doc! { "offeredVersion": wanted.document() };
+        assert_eq!(fits(&row), ["v1.1", "v1.2"]);
+        row.insert("exactVersion", true);
+        assert_eq!(fits(&row), ["v1.1"]);
+        assert_eq!(stocked_under(Some("v1.1".into())), None);
+        assert_eq!(stocked_under(Some("A".into())), Some("A".into()));
+    }
+
+    #[test]
     fn expected_orders_are_consistent_or_unavailable() {
         let line = ExpectedLine {
             article_version: None,

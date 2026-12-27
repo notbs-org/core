@@ -67,7 +67,7 @@ def send(port, body, *, key=None, dry_run=False, subject=IMPORTER):
 
 def structure(servo_pieces="2"):
     return {
-        "sku": "NM-PACKER", "name": "Packaging station", "revision": "C",
+        "sku": "NM-PACKER", "name": "Packaging station",
         "drawing_number": "DRW-1000", "cad_revision": "C.2",
         "components": [
             {"sku": "NM-FRAME", "name": "Machine frame", "quantity": "1", "unit": "EA",
@@ -94,15 +94,15 @@ def checks(port, md, call):
     assert sorted(a["sku"] for a in dry["articles"]["created"]) == ["NM-BOLT-M8", "NM-FRAME", "NM-PACKER"], dry
     assert [c["field"] for c in dry["conflicts"] if c["sku"] == "NM-SERVO"] == ["name"], dry
     assert [r["outcome"] for r in dry["revisions"]] == ["created", "created"], dry
-    assert dry["plausibility"]["subject"]["identifier"] == "NM-PACKER/C", dry
-    assert call("GET", f"{BOMS}/NM-PACKER/C", subject=AUTHOR)[0] == 404
+    assert dry["plausibility"]["subject"]["identifier"] == "NM-PACKER/draft", dry
+    assert call("GET", f"{BOMS}/NM-PACKER/draft", subject=AUTHOR)[0] == 404
     assert md("GET", "/v1/articles:find-by-sku?sku=NM-BOLT-M8")[0] == 404
 
     # The import creates the Articles and the drafts, subassemblies first.
     status, report = send(port, structure(), key="cad-run-1")
     assert status == 201, (status, report)
     assert report["actor_name"] == IMPORTER_NAME and report["key"] == "cad-run-1"
-    assert [r["identifier"] for r in report["revisions"]] == ["NM-FRAME/B", "NM-PACKER/C"], report
+    assert [r["identifier"] for r in report["revisions"]] == ["NM-FRAME/draft", "NM-PACKER/draft"], report
     assert report["draft"] == {**report["revisions"][1], "status": "draft"}, report
     bolt = next(a for a in report["articles"]["created"] if a["sku"] == "NM-BOLT-M8")
     assert bolt["filled"] == ["kind", "purchase_price", "preferred_supplier"], report
@@ -115,9 +115,6 @@ def checks(port, md, call):
     assert send(port, structure(), key="cad-run-1") == (200, report)
     status, problem = send(port, structure("3"), key="cad-run-1")
     assert (status, problem["code"]) == (409, "idempotency_conflict"), problem
-    # Without a key the revision decides: other components for NM-PACKER/C are refused.
-    status, problem = send(port, structure("3"))
-    assert (status, problem["code"]) == (409, "revision_exists"), problem
     # The same structure without a key finds what exists and creates nothing new.
     status, again = send(port, structure())
     assert status == 201 and [r["outcome"] for r in again["revisions"]] == ["unchanged", "unchanged"], again
@@ -132,7 +129,7 @@ def checks(port, md, call):
 
     # Without the right to purchase prices the import works and says which prices it left out.
     unpriced = structure()
-    unpriced.update(sku="NM-PACKER-2", revision="A")
+    unpriced.update(sku="NM-PACKER-2")
     unpriced["components"][1]["purchase_price"]["amount"] = "98"
     status, dry = send(port, unpriced, dry_run=True)
     assert [c["stored"] for c in dry["conflicts"] if c["field"] == "purchase_price"] == ["99 EUR / 1 EA"], dry
@@ -145,35 +142,51 @@ def checks(port, md, call):
     kept = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-SERVO", subject="synthetic-writer")
     assert kept["commercial"]["purchase_price"]["amount"] == "99", kept
     # A report recorded with prices shows none to someone who may not see them.
-    unseen = call.ok(200, "GET", f"{BOMS}/NM-PACKER/C", subject=AUTHOR)["origin"]["report"]
+    unseen = call.ok(200, "GET", f"{BOMS}/NM-PACKER/draft", subject=AUTHOR)["origin"]["report"]
     assert "plausibility" not in unseen and '"stored": "99' not in json.dumps(unseen), unseen
 
     # The draft shows where it came from and the report.
-    detail = call.ok(200, "GET", f"{BOMS}/NM-PACKER/C", subject=AUTHOR)
+    detail = call.ok(200, "GET", f"{BOMS}/NM-PACKER/draft", subject=AUTHOR)
     origin = detail["origin"]
     assert (origin["kind"], origin["actor_name"], origin["cad_revision"], origin["drawing_number"]) == (
         "import", IMPORTER_NAME, "C.2", "DRW-1000"), origin
     assert origin["report"]["import_id"] == report["import_id"], origin
     assert [(line["sku"], line["pieces"], line.get("revision")) for line in detail["lines"]] == [
-        ("NM-FRAME", 1, "B"), ("NM-SERVO", 2, None)], detail
-    frame = call.ok(200, "GET", f"{BOMS}/NM-FRAME/B", subject=AUTHOR)
+        ("NM-FRAME", 1, "draft"), ("NM-SERVO", 2, None)], detail
+    frame = call.ok(200, "GET", f"{BOMS}/NM-FRAME/draft", subject=AUTHOR)
     assert [(line["sku"], line["pieces"]) for line in frame["lines"]] == [("NM-BOLT-M8", 8)], frame
-    exploded = call.ok(200, "GET", "/v1/manufacturing/explosions?sku=NM-PACKER&revision=C&quantity=1",
+    exploded = call.ok(200, "GET", "/v1/manufacturing/explosions?sku=NM-PACKER&revision=draft&quantity=1",
                        subject=AUTHOR)
     assert [(m["sku"], m["quantity"]) for m in exploded["materials"]] == [
         ("NM-BOLT-M8", "8"), ("NM-SERVO", "2")], exploded
 
     # People release it: subassemblies first.
-    status, _, blocked = call("POST", f"{BOMS}/NM-PACKER/C/release", {"expected_version": 1}, subject=RELEASER)
+    status, _, blocked = call("POST", f"{BOMS}/NM-PACKER/draft/release", {"expected_version": 1}, subject=RELEASER)
     assert status == 422 and "missing_assembly" in [i["code"] for i in blocked["issues"]], blocked
-    call.ok(200, "POST", f"{BOMS}/NM-FRAME/B/release", {"expected_version": 1}, subject=RELEASER)
-    released = call.ok(200, "POST", f"{BOMS}/NM-PACKER/C/release", {"expected_version": 1}, subject=RELEASER)
-    assert released["status"] == "released", released
+    call.ok(200, "POST", f"{BOMS}/NM-FRAME/draft/release", {"expected_version": 1}, subject=RELEASER)
+    # The release gives the frame its version, also in the draft that uses it.
+    released = call.ok(200, "POST", f"{BOMS}/NM-PACKER/draft/release", {"expected_version": 2}, subject=RELEASER)
+    assert (released["status"], released["revision"]) == ("released", "v1.0"), released
+    assert [(line["sku"], line.get("revision")) for line in released["lines"]] == [
+        ("NM-FRAME", "v1.0"), ("NM-SERVO", None)], released
+
+    # The next design state is the next draft; as long as nobody edited it, a newer import replaces
+    # it, and afterwards people decide.
+    status, changed = send(port, structure("3"))
+    assert status == 201 and [(r["identifier"], r["outcome"]) for r in changed["revisions"]] == [
+        ("NM-FRAME/v1.0", "unchanged"), ("NM-PACKER/draft", "created")], changed
+    status, changed = send(port, structure("4"))
+    assert status == 201 and changed["revisions"][1]["outcome"] == "created", changed
+    draft = call.ok(200, "GET", f"{BOMS}/NM-PACKER/draft", subject=AUTHOR)
+    assert [(line["sku"], line["pieces"]) for line in draft["lines"]] == [("NM-FRAME", 1), ("NM-SERVO", 4)], draft
+    call.ok(200, "PUT", f"{BOMS}/NM-PACKER/draft/lines/NM-SERVO",
+            {"expected_version": draft["version"], "pieces": 5}, subject=AUTHOR)
+    status, problem = send(port, structure("6"))
+    assert (status, problem["code"]) == (409, "draft_exists"), problem
 
     # Bad structures are refused as a whole; without the draft grant nothing happens.
     bad = structure()
     bad["components"][1]["unit"] = "KG"
-    bad["revision"] = "D"
     status, problem = send(port, bad)
     assert status == 422 and problem["code"] == "invalid_import", problem
     assert [i["code"] for i in problem["issues"]] == ["unsupported_unit"], problem

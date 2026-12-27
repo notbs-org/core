@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.18.0
+  version: 1.19.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -142,9 +142,10 @@ paths:
     post:
       operationId: createBomDraft
       description: >
-        Requires manufacturing.bom-revision.draft and master-data.article.read. Creates a mutable draft,
-        optionally copying the lines of an existing revision with based_on. Give either based_on or lines.
-        The pin must not exist in the legacy catalog or in the new BOM store. Body limit 32 KiB.
+        Requires manufacturing.bom-revision.draft and master-data.article.read. Creates the article's draft,
+        reached under the revision "draft", optionally copying the lines of an existing version with based_on.
+        Give either based_on or lines. An article has one draft at a time (409 draft_exists). Its release makes it
+        the bill of materials of one article version (v1.0, v1.1, v2.0). Body limit 32 KiB.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -155,8 +156,7 @@ paths:
             schema: { $ref: '#/components/schemas/CreateBomDraft' }
             example:
               sku: MACHINE-A
-              revision: B
-              based_on: A
+              based_on: v1.0
               valid_from: '2026-01-01'
       responses:
         '201': { $ref: '#/components/responses/BomDetail' }
@@ -227,14 +227,14 @@ paths:
         and a differing name, price or supplier is reported in conflicts, never overwritten. Without
         master-data.purchase-price.read no purchase price is applied or compared; conflicts names each
         one that was left out. Every assembly
-        (a node with components) becomes a draft revision at its revision, else at its CAD revision; drafts
-        are created subassemblies first and the top one pins them. An existing revision with the same
-        components is used as it is; one with other components answers 409 revision_exists and nothing is
-        written. Nothing is released: a person checks the draft and releases subassemblies first, then the
+        (a node with components) becomes its article's draft; drafts are created subassemblies first and the
+        top one uses them. A draft or newest released version with the same components is used as it is. A
+        draft of an earlier import that nobody changed is replaced; one that people work on answers 409
+        draft_exists and nothing is written. The CAD revision is kept as information; people give the version
+        when they release. Nothing is released: a person checks the draft and releases subassemblies first, then the
         top. Quantities are whole pieces (EA). The answer is the report, with the plausibility check of the
-        top revision. With dry_run=true nothing is written and the report says what would happen. The import
-        is idempotent: the same body with the same Idempotency-Key (or, without the header, for the same
-        top SKU and revision) answers the recorded report with 200; another body for that key answers 409
+        top draft. With dry_run=true nothing is written and the report says what would happen. The import
+        is idempotent: the same body with the same Idempotency-Key answers the recorded report with 200; another body for that key answers 409
         idempotency_conflict. The draft keeps its origin (import, sender from the access token, CAD revision
         and drawing number), shown on getBom with the report. Body limit 256 KiB, at most 1000 parts and 16 levels.
       parameters:
@@ -253,7 +253,6 @@ paths:
             example:
               sku: NM-PACKER
               name: Packaging station
-              revision: C
               drawing_number: DRW-1000
               cad_revision: C.2
               components:
@@ -346,8 +345,9 @@ paths:
       operationId: setBomDraftLine
       description: >
         Requires manufacturing.bom-revision.draft and master-data.article.read. Adds or changes one component
-        line of a draft. A supplied revision pins an existing assembly, released or draft (a draft is released
-        only once its subassemblies are); omit it for a purchased or raw component.
+        line of a draft. A supplied revision names an existing assembly's version or "draft" (a draft is
+        released only once its subassemblies are). A version stands for the newest one that replaces it: v1.1
+        takes v1.2, never v2.0. Omit it for a purchased or raw component.
         Quantities are whole EA. Self reference and cycles are rejected.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -419,8 +419,12 @@ paths:
       operationId: releaseBomRevision
       description: >
         Requires manufacturing.bom-revision.release and master-data.article.read. Releases a valid draft at the
-        expected_version. The revision then becomes immutable and is visible to requirements:preview and Inventory
-        planning. A blocking issue returns 409 release_blocked with the issues.
+        expected_version as the bill of materials of one article version; it is immutable from then on. The first
+        one belongs to the article's current version. Every later one releases a new article version, which also
+        requires master-data.article-lifecycle.write and master-data.article-version.confirm, and answers one
+        question in replaces_previous: can the new version replace the previous one everywhere? Yes gives the next
+        minor (v1.1), which every structure that uses the previous one then takes; no gives the next major (v2.0).
+        Without the answer it is 422 replaces_previous_missing. A blocking issue returns 409 release_blocked with the issues.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -430,7 +434,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/VersionToken' }
+            schema: { $ref: '#/components/schemas/ReleaseBom' }
       responses:
         '200': { $ref: '#/components/responses/BomDetail' }
         '400': { $ref: '#/components/responses/StructureProblem' }
@@ -570,8 +574,7 @@ paths:
         quantity (rounded once, commercially) and whether it has a preferred supplier, the cost of each
         assembly when all its parts are priced in one currency, and a cost summary. Prices and costs need
         master-data.purchase-price.read; without it they are left out and costs_withheld is true.
-        Without revision exactly one revision effective on as_of must exist, otherwise 409 ambiguous_revision
-        lists the candidates; the newest revision is never chosen silently. Limits: depth 16, 1024 edges.
+        Without revision the newest version effective on as_of counts. Limits: depth 16, 1024 edges.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -703,9 +706,9 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read and manufacturing.assembly-order.create; Inventory independently
         requires inventory.reservation.read for the same caller. Builds pieces of one Sales order line from the
-        released bill of materials of its article: the revision the line was sold at, otherwise the single revision
-        effective today; with several effective revisions the client names one in bom_revision (409
-        ambiguous_revision otherwise). Articles without a released BOM are bought, not assembled (422 no_released_bom).
+        released bill of materials of its article: the newest version that fits the version the line was sold at,
+        otherwise the newest one effective today. Components are taken in the version the bill of materials names or a
+        later one that replaces it. Articles without a released BOM are bought, not assembled (422 no_released_bom).
         A company that switched assembly off gets 409 assembly_off. Sales independently requires sales.order.read: the
         assembly order keeps the Sales order number once.
         Inventory reserves the direct components under the Sales order, so a missing component shows in the order's
@@ -762,8 +765,7 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read. For up to 50 SKUs, typically the lines of one Sales order:
         whether the article has a released bill of materials, so it is assembled, not bought, and an assembly order
-        can be created for its line, and its released revisions effective today, newest release first, to choose
-        bom_revision from. Answers in the order asked, each SKU once. While assembly is off, no article is
+        can be created for its line, and its released versions effective today, newest first. Answers in the order asked, each SKU once. While assembly is off, no article is
         assemblable.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -792,11 +794,11 @@ paths:
                         revisions:
                           type: array
                           maxItems: 100
-                          description: Released revisions effective today, newest release first; empty when not assemblable.
+                          description: Released versions effective today, newest first; empty when not assemblable.
                           items: { type: string }
               example:
                 items:
-                  - { sku: MACHINE-A, assemblable: true, revisions: [B, A] }
+                  - { sku: MACHINE-A, assemblable: true, revisions: [v1.1, v1.0] }
                   - { sku: SCREW-1, assemblable: false, revisions: [] }
         '400': { $ref: '#/components/responses/StructureProblem' }
         '401': { description: Missing or invalid access token }
@@ -1265,7 +1267,6 @@ components:
         sales_order_id: { type: string, format: uuid }
         line_id: { type: string, format: uuid }
         quantity: { $ref: '#/components/schemas/PositivePieces' }
-        bom_revision: { $ref: '#/components/schemas/BomRevisionCode', description: Defaults to the revision the line was sold at, else the released one effective today. }
     CompleteAssemblyOrder:
       type: object
       additionalProperties: false
@@ -1300,6 +1301,7 @@ components:
         article_name: { type: string, description: The finished article's name from the pinned BOM revision. }
         bom_revision: { $ref: '#/components/schemas/BomRevisionCode' }
         bom_version: { type: integer, minimum: 1 }
+        article_version: { $ref: '#/components/schemas/ArticleVersion', description: The version the finished pieces have. }
         quantity: { $ref: '#/components/schemas/AssemblyPieces' }
         completed: { $ref: '#/components/schemas/AssemblyPieces' }
         open: { $ref: '#/components/schemas/AssemblyPieces' }
@@ -1314,6 +1316,8 @@ components:
             properties:
               sku: { $ref: '#/components/schemas/ArticleSku' }
               revision: { oneOf: [{ $ref: '#/components/schemas/BomRevisionCode' }, { type: 'null' }] }
+              article_id: { type: string, format: uuid }
+              accepts: { $ref: '#/components/schemas/ArticleVersion', description: The lowest version that fits; later ones that replace it fit too. }
               name: { type: string }
               per_unit: { $ref: '#/components/schemas/AssemblyPieces' }
               quantity: { $ref: '#/components/schemas/AssemblyPieces' }
@@ -1400,7 +1404,15 @@ components:
       not: { enum: ['.', '..'] }
     ArticleSku:
       $ref: '../schemas/register-article-v1.json#/properties/sku'
+    ArticleVersion:
+      type: object
+      additionalProperties: false
+      required: [version_id, label]
+      properties:
+        version_id: { type: string, format: uuid }
+        label: { type: string, pattern: '^v[1-9][0-9]*\.[0-9]+$', example: v1.1 }
     BomRevisionCode:
+      description: The article version the bill of materials belongs to, such as v1.1, or draft. Seeded example structures carry their own code.
       $ref: '#/components/schemas/RunRevision'
       not: { enum: ['.', '..'] }
     VersionRequirement:
@@ -1536,9 +1548,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         quantity: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$', description: Whole pieces per parent, e.g. '4' or '4.0'. }
         unit: { type: string, description: Only EA is accepted. }
-        revision: { $ref: '#/components/schemas/BomRevisionCode', description: 'The BOM revision of an assembly, or the released revision a part without components pins.' }
         drawing_number: { $ref: '#/components/schemas/ImportText' }
-        cad_revision: { $ref: '#/components/schemas/ImportText', description: Used as BOM revision of an assembly without revision. }
+        cad_revision: { $ref: '#/components/schemas/ImportText', description: Information for the draft; no version is derived from it. }
         purchase_price:
           type: object
           additionalProperties: false
@@ -1565,11 +1576,10 @@ components:
       type: object
       additionalProperties: false
       required: [sku, name, components]
-      description: The top article and its structure. revision, else cad_revision, is the BOM revision.
+      description: The top article and its structure.
       properties:
         sku: { $ref: '#/components/schemas/ArticleSku' }
         name: { type: string, minLength: 1, maxLength: 120 }
-        revision: { $ref: '#/components/schemas/BomRevisionCode' }
         drawing_number: { $ref: '#/components/schemas/ImportText' }
         cad_revision: { $ref: '#/components/schemas/ImportText' }
         components:
@@ -1591,16 +1601,15 @@ components:
       required: [key, dry_run, imported_at, source, articles, revisions, draft, conflicts, drawings]
       properties:
         import_id: { type: string, format: uuid, description: Absent on a dry run. }
-        key: { type: string, description: The Idempotency-Key, else SKU/REVISION of the top revision. }
+        key: { type: string, description: The Idempotency-Key, else the import's own ID. }
         dry_run: { type: boolean }
         imported_at: { type: string, format: date-time }
         actor_name: { type: string, description: Who sent it, from the access token (the API access's name). }
         source:
           type: object
-          required: [sku, revision]
+          required: [sku]
           properties:
             sku: { type: string }
-            revision: { type: string }
             cad_revision: { type: string }
             drawing_number: { type: string }
         articles:
@@ -1668,10 +1677,9 @@ components:
     CreateBomDraft:
       type: object
       additionalProperties: false
-      required: [sku, revision]
+      required: [sku]
       properties:
         sku: { $ref: '#/components/schemas/ArticleSku' }
-        revision: { $ref: '#/components/schemas/BomRevisionCode' }
         based_on: { $ref: '#/components/schemas/BomRevisionCode' }
         lines:
           type: array
@@ -1685,7 +1693,7 @@ components:
       additionalProperties: false
       required: [expected_version, pieces]
       properties:
-        requirement: { $ref: '#/components/schemas/VersionRequirement', description: When omitted preserve the requirement of an existing line. A new line defaults to compatible with the current release. }
+        requirement: { $ref: '#/components/schemas/VersionRequirement', description: When omitted preserve the requirement of an existing line. A new line defaults to the current release or a later one that replaces it. }
         expected_version: { type: integer, minimum: 1 }
         pieces: { type: integer, minimum: 1, maximum: 1000000 }
         revision: { $ref: '#/components/schemas/BomRevisionCode' }
@@ -1703,6 +1711,13 @@ components:
       type: object
       properties:
         expected_version: { type: integer, minimum: 1 }
+    ReleaseBom:
+      type: object
+      additionalProperties: false
+      required: [expected_version]
+      properties:
+        expected_version: { type: integer, minimum: 1 }
+        replaces_previous: { type: boolean, description: The new version can be used wherever the previous one is. Required from the second release on. }
     ValidationReport:
       type: object
       required: [valid, version, issues]
@@ -1725,14 +1740,14 @@ components:
         code:
           type: string
           description: >
-            Examples: stale_revision, revision_released, pin_exists, release_blocked, ambiguous_revision (409);
+            Examples: stale_revision, revision_released, draft_exists, release_blocked (409);
             cycle, self_reference, article_missing, article_not_usable, missing_assembly, empty_assembly,
-            unsupported_unit, invalid_line, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
-            invalid_import, revision_exists, idempotency_conflict for an import (422, 409, 409);
+            unsupported_unit, invalid_line, replaces_previous_missing, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
+            invalid_import, draft_exists, idempotency_conflict for an import (422, 409, 409);
             invalid_query, invalid_body, invalid_identifier, invalid_idempotency_key (400); for assembly orders sales_order_line_not_found (404),
             assembly_order_exists, completion_exists, over_completion, inventory_refused, assembly_off,
             settings_changed (409), no_released_bom,
-            bom_revision_differs, invalid_assembly_order, invalid_completion (422).
+            invalid_assembly_order, invalid_completion (422).
         detail: { type: string }
         issues: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
         missing:

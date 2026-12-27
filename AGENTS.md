@@ -39,7 +39,7 @@ These parts stay as they are. Fix and extend them, but rebuild them only when th
 
 - the way from quotation to invoice, for goods and own assembly
 - the order file
-- bills of materials with revisions
+- one version, major.minor, for an article and its bill of materials
 - navigation, header and the page layout with key figures
 
 ## Checks

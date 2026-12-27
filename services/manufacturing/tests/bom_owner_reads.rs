@@ -1,17 +1,11 @@
 use axum::http::HeaderValue;
 use nabs_manufacturing::{
     ArticleStatus, AsyncClient, BomStatus, DetailInclude, DirectoryQuery, Error, ExplosionQuery,
-    ProblemCode, Scope, Unit, WhereUsedItem, WhereUsedQuery, WholeEa,
+    Scope, Unit, WhereUsedItem, WhereUsedQuery, WholeEa,
 };
 use nabs_owner_http::{AsyncScopedTransport, hyper_transport::Peer};
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    env,
-    fs::File,
-    num::NonZeroU64,
-    time::Duration,
-};
+use std::{collections::BTreeMap, env, fs::File, num::NonZeroU64, time::Duration};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -64,16 +58,16 @@ async fn scoped_sdk_reads() {
         ..Default::default()
     };
     let first = reader.directory(&directory, None).await.unwrap();
-    assert_eq!(first.items[0].summary.identifier, "MACHINE-B/A");
+    assert_eq!(first.items[0].summary.identifier, "MACHINE-B/v1.0");
     let second = reader
         .directory(&directory, Some(first.next_after.as_ref().unwrap()))
         .await
         .unwrap();
-    assert_eq!(second.items[0].summary.identifier, "MACHINE-B/B");
+    assert_eq!(second.items[0].summary.identifier, "MACHINE-B/v2.0");
     assert!(second.next_after.is_none());
 
     let detail = author
-        .detail("MACHINE-B", "B", Some(DetailInclude::ArticleStatus))
+        .detail("MACHINE-B", "v2.0", Some(DetailInclude::ArticleStatus))
         .await
         .unwrap();
     assert_eq!(detail.summary.status, BomStatus::Released);
@@ -84,20 +78,20 @@ async fn scoped_sdk_reads() {
             .iter()
             .map(|r| r.revision.as_str())
             .collect::<Vec<_>>(),
-        ["A", "B"]
+        ["v1.0", "v2.0"]
     );
     assert_eq!(detail.article_status, Some(ArticleStatus::Included));
     assert!(detail.lines.iter().all(|line| line.article.is_some()));
 
     let explosion = ExplosionQuery {
         sku: "MACHINE-A".into(),
-        revision: Some("A".into()),
+        revision: Some("v1.0".into()),
         quantity: Some(WholeEa::new(NonZeroU64::new(10).unwrap())),
         view: None,
         as_of: None,
     };
     let result = reader.explode(&explosion).await.unwrap();
-    assert_eq!(result.root.assembly.identifier, "MACHINE-A/A");
+    assert_eq!(result.root.assembly.identifier, "MACHINE-A/v1.0");
     assert_eq!(result.quantity.get(), 10);
     assert_eq!(result.unit, Unit::Each);
     let materials = result.materials.unwrap();
@@ -106,30 +100,22 @@ async fn scoped_sdk_reads() {
         .map(|row| (row.sku.as_str(), row.quantity.get()))
         .collect();
     assert_eq!(totals, BTreeMap::from([("MOTOR", 20), ("SCREW-M8", 360)]));
-    let ambiguous = ExplosionQuery {
+    let newest = ExplosionQuery {
         sku: "MACHINE-B".into(),
         revision: None,
         as_of: Some("2027-06-01".into()),
         ..explosion.clone()
     };
-    let Error::Conflict(Some(problem)) = reader.explode(&ambiguous).await.unwrap_err() else {
-        panic!("expected bounded ambiguity evidence from Manufacturing");
-    };
-    assert_eq!(problem.code, ProblemCode::AmbiguousRevision);
-    let revisions: BTreeSet<_> = problem
-        .issues
-        .iter()
-        .filter_map(|issue| issue.revision.as_deref())
-        .collect();
-    assert_eq!(revisions, BTreeSet::from(["A", "B"]));
+    let newest = reader.explode(&newest).await.unwrap();
+    assert_eq!(newest.root.assembly.identifier, "MACHINE-B/v2.0");
 
     let mut usage = WhereUsedQuery {
-        revision: Some("A".into()),
+        revision: Some("v1.0".into()),
         as_of: Some("2026-06-01".into()),
         limit: Some(1),
         ..Default::default()
     };
-    for (assembly, pieces) in [("MACHINE-A/A", 2), ("MACHINE-B/A", 1)] {
+    for (assembly, pieces) in [("MACHINE-A/v1.0", 2), ("MACHINE-B/v1.0", 1)] {
         let page = reader.where_used("DRIVE", &usage).await.unwrap();
         assert!(page.complete && page.incomplete_reason.is_none());
         let [
@@ -162,14 +148,14 @@ async fn scoped_sdk_reads() {
     ] {
         assert!(matches!(
             client(tenant, company, token)
-                .detail("MACHINE-A", "A", None)
+                .detail("MACHINE-A", "v1.0", None)
                 .await,
             Err(Error::Forbidden)
         ));
     }
     assert!(matches!(
         reader
-            .detail("MACHINE-A", "A", Some(DetailInclude::ArticleStatus))
+            .detail("MACHINE-A", "v1.0", Some(DetailInclude::ArticleStatus))
             .await,
         Err(Error::Forbidden)
     ));
