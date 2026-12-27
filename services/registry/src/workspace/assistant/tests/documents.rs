@@ -99,6 +99,7 @@ async fn a_figure_missing_from_the_passages_is_withheld() {
         tool("search_documents", &json!({"query": "torque"})),
         done("SM-48 has a max. torque of 15 Nm."),
         done("SM-48 has a max. torque of 15 Nm."),
+        done("The torque is 15 Nm."),
     ])
     .await;
     let gateway = Gateway::start_with_config(&READ, config(&documents, &model, true), None).await;

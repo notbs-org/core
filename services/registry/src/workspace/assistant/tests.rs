@@ -971,6 +971,7 @@ async fn an_answer_with_a_figure_absent_from_the_evidence_is_withheld() {
             tool("article_search", &json!({"query": "motor"})),
             done("Motor 24V has 9999 pieces in stock."),
             done("Motor 24V has 9999 pieces."),
+            done("There are 9999 pieces."),
         ],
         default_owner().await,
     )
@@ -1138,6 +1139,7 @@ async fn grounding_ignores_model_chosen_arguments_and_partial_token_matches() {
             Setup::new(),
             vec![
                 tool("article_search", &json!({"query": query})),
+                done(answer),
                 done(answer),
                 done(answer),
             ],

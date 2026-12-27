@@ -650,6 +650,11 @@ async fn a_refused_request_does_not_take_the_tools_from_the_next() {
             let (mut socket, _) = listener.accept().await.unwrap();
             let (_, request) = read_request(&mut socket).await;
             offered.push(request.get("tools").is_some());
+            // An endpoint without a temperature must still answer the second request.
+            assert_eq!(
+                request.get("temperature").is_some(),
+                request.get("tools").is_some()
+            );
             let reply = format!(
                 "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()

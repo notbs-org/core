@@ -47,19 +47,18 @@ fn text(value: &Value, pointer: &str) -> String {
     }
 }
 
-/// `2 × MCH-1001, 8 × Inbetriebnahme`: what the lines sell.
+/// `2 × MCH-1001 Fräsmaschine, 8 × Inbetriebnahme`: what the lines sell.
 fn sold(lines: Option<&Value>) -> Cell {
     let lines = lines.and_then(Value::as_array).into_iter().flatten();
     Cell::text(
         lines
             .map(|line| {
-                let sku = text(line, "/sku");
-                let name = if sku.is_empty() {
-                    text(line, "/name")
-                } else {
-                    sku
-                };
-                format!("{} × {name}", text(line, "/quantity/value"))
+                let what = [text(line, "/sku"), text(line, "/name")]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{} × {what}", text(line, "/quantity/value"))
             })
             .collect::<Vec<_>>()
             .join(", "),

@@ -2384,6 +2384,8 @@ paths:
         full count.
         order_costs (sales.calculation.read and sales.order.read) takes an order_number and has a row
         each for material, work, other and all costs: planned, so far and the difference.
+        recurring_invoices (sales.invoice.read) takes no arguments and lists up to 50 agreements with
+        the day they are billed until, the last invoice and the start of the next period.
         orders_to_bill (sales.order.read) takes no arguments and lists up to 50 orders with something
         delivered or a service done that no invoice bills yet, longest waiting first, with the full
         count; amount is what the lines come to as the order prices them (with VAT where its prices
@@ -2538,6 +2540,9 @@ components:
         remaining: { $ref: '#/components/schemas/Money', description: What the customer still has to pay; never below zero. }
         status: { type: string, enum: [open, partly_paid, paid, overdue, cancelled], description: 'paid: nothing is left to pay, also when the rest was credited.' }
         progress: { type: boolean, description: A progress invoice. Absent means false. }
+        final_invoice:
+          type: boolean
+          description: It billed everything that was open on the order then. Absent means false.
         credits:
           description: The credit notes over a part of the invoice, oldest first. Absent when there are none.
           type: array

@@ -30,6 +30,8 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// Above any caller's own deadline for one answer; a caller's deadline ends a call earlier.
 const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait before asking an overloaded endpoint again.
+/// Low, so that names, figures and spelling come out as read. Endpoints start at up to 1.
+const TEMPERATURE: f32 = 0.2;
 const PAUSES: [Duration; 3] = [
     Duration::from_millis(500),
     Duration::from_secs(2),
@@ -192,6 +194,9 @@ impl OpenAiProvider {
             messages,
             tools,
             max_completion_tokens: budget.max_output_tokens,
+            // Some endpoints take no temperature. They refuse it with the tools, and the same
+            // request then goes out without either.
+            temperature: (!tools.is_empty()).then_some(TEMPERATURE),
             stream: false,
             response_format: json_mode.then_some(ResponseFormat {
                 kind: "json_object",
@@ -459,6 +464,8 @@ struct ChatRequest<'a> {
     #[serde(skip_serializing_if = "<[Value]>::is_empty")]
     tools: &'a [Value],
     max_completion_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<ResponseFormat>,

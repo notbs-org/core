@@ -493,6 +493,7 @@ async fn a_german_reader_gets_a_sentence_for_an_unproven_answer() {
         tool("sales_order_by_number", &json!({"order_number": "15"})),
         done("Der Auftrag SO-00000015 hat 777 Teile."),
         done("Es sind 777 Teile."),
+        done("777 Teile."),
     ])
     .await;
     let setup = Setup::new();

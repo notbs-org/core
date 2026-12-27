@@ -413,6 +413,7 @@ mod tests {
                 remaining: eur(remaining),
                 status: Status::Open,
                 progress: false,
+                final_invoice: false,
                 cancellation: None,
                 credits: Vec::new(),
                 credited: None,

@@ -24,8 +24,8 @@ The provider talks to `POST /v1/chat/completions` (non-streaming) and `POST /v1/
 
 - `ModelRequest::Chat { system, user }` and plain text generation; `with_json_mode` adds
   `response_format: {"type":"json_object"}`. `ModelRequest::Converse { messages }` sends a whole
-  conversation with its tools in the protocol's own fields, never JSON mode. If the endpoint
-  refuses that, the same request goes out once more with the tools as text; the next request
+  conversation with its tools in the protocol's own fields and a low temperature, never JSON mode. If the endpoint
+  refuses that, the same request goes out once more with the tools as text and no temperature; the next request
   starts with the protocol's fields again.
 - `into_embedding(dimensions)` returns an embedding provider; the response must be one finite vector
   of that dimension. The adapter stores and searches nothing.

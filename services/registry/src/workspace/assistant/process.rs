@@ -1540,6 +1540,16 @@ async fn left_to_bill(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode>
         .into_iter()
         .any(|ids| ids.as_array().is_some_and(|ids| !ids.is_empty()));
     let (english, german) = match text(&order["status"]) {
+        _ if order["internal"] == true => (
+            format!(
+                "Order {number} is an internal order, a project of the company itself. It collects \
+                 hours and purchases and is never billed to a customer."
+            ),
+            format!(
+                "Auftrag {number} ist ein interner Auftrag, ein eigenes Projekt der Firma. Er \
+                 sammelt Stunden und Einkäufe und wird nie einem Kunden berechnet."
+            ),
+        ),
         Some("cancelled") => (
             format!("Order {number} is cancelled; there is nothing to bill."),
             format!("Auftrag {number} ist storniert; es gibt nichts zu berechnen."),
@@ -1590,14 +1600,17 @@ async fn left_to_bill(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode>
         ),
         _ => (
             format!(
-                "Nothing is delivered for order {number} yet. An invoice follows the delivery."
+                "Nothing is delivered or done for order {number} yet. An invoice follows that."
             ),
             format!(
-                "Für Auftrag {number} ist noch nichts geliefert. Die Rechnung folgt nach der Lieferung."
+                "Für Auftrag {number} ist noch nichts geliefert oder erledigt. Danach folgt die Rechnung."
             ),
         ),
     };
     run.say(english, german);
+    if order["internal"] == true {
+        return Ok(());
+    }
     if shipments + services > 0 {
         next_invoice(run, order).await;
     }
@@ -1667,13 +1680,20 @@ async fn invoices_so_far(run: &mut Run<'_>, number: &str, order: &Value) {
                 format!("noch {} offen", amount("remaining", de)),
             ),
         };
+        let (kind, art) = if item["final_invoice"] == true {
+            ("final invoice, ", "Schlussrechnung, ")
+        } else if item["progress"] == true {
+            ("progress invoice, ", "Abschlagsrechnung, ")
+        } else {
+            ("", "")
+        };
         run.say(
             format!(
-                "Billed so far: {invoice} over {} ({state}).",
+                "Billed so far: {invoice} over {} ({kind}{state}).",
                 amount("total", en)
             ),
             format!(
-                "Bisher berechnet: {invoice} über {} ({zustand}).",
+                "Bisher berechnet: {invoice} über {} ({art}{zustand}).",
                 amount("total", de)
             ),
         );

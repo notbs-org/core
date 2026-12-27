@@ -174,6 +174,12 @@ pub(super) fn named_right(answer: &str, question: &str, steps: &[Step]) -> Strin
         if first.chars().count() < 5 || !first.chars().all(char::is_alphabetic) || rest.len() < 5 {
             continue;
         }
+        // The name also counts without its legal form: "Wamentea Metallbearbeitung".
+        let rest = rest
+            .split(' ')
+            .next()
+            .filter(|word| word.len() >= 5)
+            .unwrap_or(rest);
         let rest = format!(" {rest}");
         let mut from = 0;
         while let Some(at) = answer[from..].find(&rest).map(|at| from + at) {
@@ -197,7 +203,58 @@ pub(super) fn named_right(answer: &str, question: &str, steps: &[Step]) -> Strin
     answer
 }
 
-/// At most two letters apart.
+/// The answer without the sentences that hold one of these words. `None` when its first
+/// sentence is one of them, since the rest only explains that one, or when little is left.
+pub(super) fn without(answer: &str, wrong: &[String]) -> Option<String> {
+    let mut first = true;
+    let mut lines = Vec::new();
+    for line in answer.lines() {
+        let mut kept: Vec<&str> = Vec::new();
+        for sentence in sentences(line) {
+            let holds = written(sentence)
+                .iter()
+                .any(|(word, _)| wrong.iter().any(|wrong| wrong == word));
+            if holds && first {
+                return None;
+            }
+            if !holds {
+                kept.push(sentence);
+            }
+            first = false;
+        }
+        if !kept.is_empty() || line.trim().is_empty() {
+            lines.push(kept.join(" "));
+        }
+    }
+    let kept = lines.join("\n").trim().to_owned();
+    // An answer that ends in the announcement of a list lost the list.
+    (kept.chars().count() >= 20 && !kept.ends_with(':') && kept != answer.trim()).then_some(kept)
+}
+
+/// The sentences of a line. The point in "am 27. Dezember" or "ca. 8" ends none.
+fn sentences(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (at, _) in line.match_indices(['.', '!', '?']) {
+        let rest = &line[at + 1..];
+        let word = line[start..at].split_whitespace().next_back().unwrap_or("");
+        if rest.starts_with(' ')
+            && rest.trim_start().starts_with(|c: char| c.is_uppercase())
+            && word.chars().count() > 3
+            && !word.ends_with(|c: char| c.is_ascii_digit())
+        {
+            found.push(line[start..=at].trim());
+            start = at + 1;
+        }
+    }
+    let rest = line[start..].trim();
+    if !rest.is_empty() {
+        found.push(rest);
+    }
+    found
+}
+
+/// At most two letters apart, in a long word three.
 fn near(a: &str, b: &str) -> bool {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
@@ -210,7 +267,7 @@ fn near(a: &str, b: &str) -> bool {
             row[j + 1] = changed.min(row[j] + 1).min(diagonal + 1);
         }
     }
-    row[b.len()] <= 2
+    row[b.len()] <= if b.len() >= 8 { 3 } else { 2 }
 }
 
 /// Whether a text names a record or an article by its number.
@@ -571,6 +628,23 @@ mod tests {
             sources: Vec::new(),
         };
         unsupported(answer, question, &[], Some(&[1]), &[step])
+    }
+
+    #[test]
+    fn a_sentence_with_a_wrong_figure_goes_and_the_rest_stays() {
+        let cut = |answer: &str, wrong: &str| without(answer, &[wrong.to_owned()]);
+        let answer = "Nein, am 15. Februar geht es nicht. Es fehlen 4 Ventile. Sie kosten 99,00 €.";
+        assert_eq!(
+            cut(answer, "99,00").as_deref(),
+            Some("Nein, am 15. Februar geht es nicht. Es fehlen 4 Ventile.")
+        );
+        assert_eq!(
+            cut("Zwei Aufträge sind offen:\n- SO-1 bis 7\n- SO-2 bis 9", "9").as_deref(),
+            Some("Zwei Aufträge sind offen:\n- SO-1 bis 7")
+        );
+        // The answer itself is wrong, or nothing of it is left.
+        assert_eq!(cut("Es fehlen 5 Ventile. Sie kommen später.", "5"), None);
+        assert_eq!(cut("Das sind die Aufträge:\n- SO-2 bis 9", "9"), None);
     }
 
     #[test]

@@ -151,6 +151,9 @@ pub(crate) struct Item {
     pub status: Status,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub progress: bool,
+    /// It billed everything that was open on the order then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub final_invoice: bool,
     /// The document that cancelled the invoice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<Cancellation>,
@@ -192,6 +195,7 @@ impl Invoice {
             remaining,
             status,
             progress: self.progress.is_some(),
+            final_invoice: self.final_invoice && !self.direct,
             cancellation: None,
             credits: Vec::new(),
             credited: None,

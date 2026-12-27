@@ -353,8 +353,8 @@ async fn an_invoice_is_written_on_the_order_the_answer_links() {
         (
             directory(),
             "Rechnung für Auftrag 42 erstellen",
-            "Für Auftrag SO-00000042 ist noch nichts geliefert. Die Rechnung folgt nach der \
-             Lieferung. Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück.",
+            "Für Auftrag SO-00000042 ist noch nichts geliefert oder erledigt. Danach folgt \
+             die Rechnung. Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück.",
         ),
         (
             open.clone(),

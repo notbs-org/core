@@ -66,7 +66,9 @@ pub(super) fn settled(step: &Step) -> Option<Value> {
     let mut records = records(step);
     let (_, record) = records.next().filter(|_| records.next().is_none())?;
     let state = text(&record["state"]).or_else(|| text(&record["status"]));
-    let note = if state == Some("cancelled") {
+    let note = if record["internal"] == true {
+        "An internal order: a project of the company itself, never billed to a customer."
+    } else if state == Some("cancelled") {
         "This order is cancelled: nothing will be delivered."
     } else if state == Some("received") {
         "Settled: everything on this purchase order was received, no delivery is left to ask for."
