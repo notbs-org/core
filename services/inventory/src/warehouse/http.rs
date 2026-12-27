@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod count;
 mod kanban;
+pub(super) use kanban::READ as KANBAN_READ;
 pub(crate) mod shelf;
 
 pub(super) const READ: &str = "inventory.warehouse.read";

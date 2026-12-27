@@ -190,6 +190,18 @@ pub(super) async fn snapshot_many(
     Ok(found)
 }
 
+/// What the company calls these warehouses.
+pub(crate) async fn names(
+    db: &Database,
+    scope: Scope,
+    warehouses: &[Uuid],
+) -> Result<HashMap<Uuid, String>> {
+    let mut session = db.client().start_session().await?;
+    let layouts = snapshot_many(db, scope, warehouses, &mut session).await?;
+    let named = layouts.into_iter();
+    Ok(named.map(|(id, own)| (id, own.warehouse.name)).collect())
+}
+
 pub(super) async fn snapshot(
     db: &Database,
     key: &Document,

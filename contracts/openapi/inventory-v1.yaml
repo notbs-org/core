@@ -1927,7 +1927,7 @@ paths:
       tags: [Assistant]
       description: >
         The assistant's typed read tools of this owner that the caller may run in the requested
-        scope (article_stock, stock_age, bin_usage, delivered_instances, instance_components, service_cases). An authenticated caller without any of their permissions gets an empty list.
+        scope (article_stock, stock_age, bin_usage, kanban_points, delivered_instances, instance_components, service_cases). An authenticated caller without any of their permissions gets an empty list.
       parameters:
         - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
@@ -1949,6 +1949,8 @@ paths:
         bin_usage requires both grants of readBinUsage. Optional warehouse code and limit
         (1–100, default 25). Lists active bins of active warehouses, fullest first;
         unset bins have status "No capacity set" instead of used and capacity quantities.
+        kanban_points requires inventory.kanban.read and takes no arguments: the refill points with
+        their bins, the quantity each time and how many requests wait.
         delivered_instances requires inventory.instance.read; filter by exact serial_number,
         customer_id or shipped version_id. A serial_number no unit has finds the units with such
         a part, named in found_by; details are what is kept about the unit. Returns up to 50 units (default 25), newest first,
@@ -2922,6 +2924,7 @@ components:
             required: [warehouse_id, in_stock, available, reserved, outstanding, on_order, orders, purchase_orders, shelves, unshelved]
             properties:
               warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
+              warehouse_name: { type: string, description: What the company calls the warehouse. }
               shelves:
                 description: Where the physical stock lies, each shelf with pieces in location code order. The shelves never hold more than in_stock.
                 type: array

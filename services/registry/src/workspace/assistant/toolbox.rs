@@ -659,6 +659,7 @@ fn told(step: &Step) -> Value {
         _ => {}
     }
     let mut told = json!({"data": step.data});
+    facts::one_date(&mut told["data"]);
     if step.data_truncated {
         told["shortened"] = true.into();
     }

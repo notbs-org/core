@@ -94,7 +94,7 @@ fn kind(tool: &str) -> &'static str {
         "partner_search" | "partner_get" => "search_partners",
         "search_documents" => "read_documents",
         "stock_below" | "stock_age" | "stock_count_effect" | "article_stock" | "bin_usage"
-        | "check_reorder" => "read_stock",
+        | "kanban_points" | "check_reorder" => "read_stock",
         "sales_order_by_number"
         | "open_quotations"
         | "overdue_orders"

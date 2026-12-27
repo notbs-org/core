@@ -1596,6 +1596,9 @@ async fn left_to_bill(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode>
     if shipments + services > 0 {
         next_invoice(run, order).await;
     }
+    if text(&order["status"]) == Some("confirmed") {
+        open_lines(run, order);
+    }
     if billed {
         invoices_so_far(run, number, order).await;
     }

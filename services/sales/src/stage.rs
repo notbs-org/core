@@ -227,8 +227,8 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
             let others = (supply.missing_parts.len() - 1).to_string();
             let more = match others.as_str() {
                 "0" => String::new(),
-                "1" => " (1 more part missing)".to_owned(),
-                _ => format!(" ({others} more parts missing)"),
+                "1" => " (1 more article missing)".to_owned(),
+                _ => format!(" ({others} more articles missing)"),
             };
             // The step names what is possible: assemble the line, set the article's supplier,
             // leave it to purchasing or order it from the purchase proposal.

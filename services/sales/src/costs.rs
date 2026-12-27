@@ -21,8 +21,10 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::get,
 };
+use nabs_assistant_tools::{money, quantity};
 use nabs_values::{Currency, Decimal, Money, Quantity};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 pub(crate) fn router() -> Router<Sales> {
@@ -95,6 +97,20 @@ enum Missing {
     /// The order is complete, but the calculated material or work was never booked.
     NothingUsed,
     NoHours,
+}
+
+impl Missing {
+    fn words(self) -> &'static str {
+        match self {
+            Self::PartPrice => "a part has no purchase price",
+            Self::Material => "the purchases could not be read or the person may not see them",
+            Self::WorkingTime => "the booked hours could not be read",
+            Self::HourlyCost => "hours are booked, but no cost of an hour is known",
+            Self::PlannedCost => "a line of the calculation has no cost",
+            Self::NothingUsed => "the material used was never booked",
+            Self::NoHours => "no hours are booked although work was planned",
+        }
+    }
 }
 
 /// The costs so far and why some of them are not known.
@@ -338,11 +354,111 @@ async fn costs(
     }))
 }
 
+/// The same figures for the assistant: a row each for material, work, other costs and all of
+/// them, with why one is not known.
+pub(crate) async fn rows(
+    app: &Sales,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<Vec<Map<String, Value>>, StatusCode> {
+    let Json(costs) = costs(State(app.clone()), headers.clone(), Path(id)).await?;
+    Ok(table(&costs, id))
+}
+
+type Figure = fn(&Figures) -> Option<Money>;
+
+fn table(costs: &OrderCosts, id: Uuid) -> Vec<Map<String, Value>> {
+    let (planned, so_far) = (costs.planned.as_ref(), &costs.so_far);
+    let eur = |amount: Money| money(&amount.amount(), &amount.currency().to_string());
+    let hours = |hours: &Quantity| quantity(&hours.value.to_string(), hours.unit.as_str());
+    let mut notes: Vec<&str> = costs.missing.iter().map(|reason| reason.words()).collect();
+    if planned.is_none() {
+        notes.push("no calculation belongs to this order, so there is no plan");
+    }
+    if !costs.complete {
+        notes.push("the order is not complete, more costs may follow");
+    }
+    let figures: [(&str, Figure); 4] = [
+        ("Material", |own| own.material),
+        ("Work", |own| own.labour),
+        ("Other costs", |own| own.other),
+        ("All costs", |own| own.cost),
+    ];
+    figures
+        .into_iter()
+        .map(|(item, figure)| {
+            let (plan, actual) = (planned.and_then(figure), figure(so_far));
+            let difference = plan.zip(actual).and_then(|(plan, actual)| {
+                Money::from_minor(actual.minor_units() - plan.minor_units(), Currency::EUR).ok()
+            });
+            let mut row = Map::from_iter([
+                ("item".to_owned(), Value::from(item)),
+                ("order_id".to_owned(), id.to_string().into()),
+            ]);
+            let mut cell = |key: &str, value: Option<Value>| {
+                if let Some(value) = value {
+                    row.insert(key.to_owned(), value);
+                }
+            };
+            if item == "Work" {
+                let plan = planned.and_then(|own| own.hours.as_ref());
+                cell("planned_hours", plan.map(hours));
+                cell("actual_hours", so_far.hours.as_ref().map(hours));
+            }
+            cell("planned", plan.map(eur));
+            cell("actual", actual.map(eur));
+            cell("difference", difference.map(eur));
+            if item == "All costs" && !notes.is_empty() {
+                cell("note", Some(notes.join("; ").into()));
+            }
+            row
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn the_assistant_reads_booked_hours_against_the_plan() {
+        let eur = |cents| Money::from_minor(cents, Currency::EUR).unwrap();
+        let hours = |text: &str| Some(Quantity::new(text.parse().unwrap(), HOURS.parse().unwrap()));
+        let figures = |worked, cents| Figures {
+            material: Some(eur(0)),
+            hours: hours(worked),
+            labour: Some(eur(cents)),
+            other: Some(eur(0)),
+            cost: Some(eur(cents)),
+            margin: None,
+            margin_percent: None,
+        };
+        let rows = table(
+            &OrderCosts {
+                net: eur(150_000),
+                complete: false,
+                quotation: None,
+                planned: Some(figures("16", 84_000)),
+                so_far: figures("18.5", 97_125),
+                other_as_planned: false,
+                missing: Vec::new(),
+                bought: Vec::new(),
+            },
+            Uuid::from_u128(1),
+        );
+        assert_eq!(
+            rows[1]["planned_hours"],
+            json!({"value": "16", "unit": "H"})
+        );
+        assert_eq!(
+            rows[1]["actual_hours"],
+            json!({"value": "18.5", "unit": "H"})
+        );
+        assert_eq!(rows[3]["difference"]["amount"], "131.25");
+        assert!(rows[3]["note"].as_str().unwrap().contains("not complete"));
+    }
 
     fn plan(costs: serde_json::Value) -> Plan {
         let input = serde_json::from_value(json!({

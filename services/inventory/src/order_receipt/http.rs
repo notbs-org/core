@@ -468,6 +468,8 @@ struct VersionBalance {
 #[derive(Debug, PartialEq, Serialize)]
 struct WarehouseStock {
     warehouse_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warehouse_name: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     versions: Vec<VersionBalance>,
     /// Physical stock; `null` where the pool does not track it.
@@ -665,6 +667,11 @@ async fn warehouses_of(
             Err(status) => return Ok(Err(status)),
         }
     }
+    let ids: Vec<Uuid> = warehouses.iter().map(|own| own.warehouse_id).collect();
+    let mut names = crate::warehouse::names(db, scope, &ids).await?;
+    for own in &mut warehouses {
+        own.warehouse_name = names.remove(&own.warehouse_id);
+    }
     Ok(Ok(warehouses))
 }
 
@@ -840,6 +847,7 @@ async fn warehouse_stock(
     let view = (|| {
         Ok(WarehouseStock {
             warehouse_id,
+            warehouse_name: None,
             versions: pool
                 .layers()
                 .iter()

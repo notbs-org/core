@@ -2382,6 +2382,8 @@ paths:
         overdue_orders (sales.order.read) takes no arguments and lists up to 50 confirmed orders
         whose delivery date has passed with goods not fully shipped, most overdue first, with the
         full count.
+        order_costs (sales.calculation.read and sales.order.read) takes an order_number and has a row
+        each for material, work, other and all costs: planned, so far and the difference.
         orders_to_bill (sales.order.read) takes no arguments and lists up to 50 orders with something
         delivered or a service done that no invoice bills yet, longest waiting first, with the full
         count; amount is what the lines come to as the order prices them (with VAT where its prices

@@ -330,6 +330,7 @@ async fn what_can_be_billed_comes_with_its_amounts_and_the_invoices_so_far() {
     assert!(
         answer.ends_with(
             "Diese Rechnung wäre 1.000,00 € netto plus 190,00 € USt., zusammen 1.190,00 € brutto. \
+             Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück. \
              Bisher berechnet: INV-00000008 über 595,00 € (noch 95,00 € offen)."
         ),
         "{answer}"
@@ -353,24 +354,27 @@ async fn an_invoice_is_written_on_the_order_the_answer_links() {
             directory(),
             "Rechnung für Auftrag 42 erstellen",
             "Für Auftrag SO-00000042 ist noch nichts geliefert. Die Rechnung folgt nach der \
-             Lieferung.",
+             Lieferung. Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück.",
         ),
         (
             open.clone(),
             "Erstelle bitte die Rechnung für Auftrag 42",
             "Auftrag SO-00000042: 1 Lieferschein und 1 erledigte Dienstleistung noch nicht \
-             berechnet. Öffne den Auftrag und erstelle die Rechnung dort im Abschnitt „Rechnung“.",
+             berechnet. Öffne den Auftrag und erstelle die Rechnung dort im Abschnitt „Rechnung“. \
+             Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück.",
         ),
         (
             open,
             "Create an invoice for order 42",
             "Order SO-00000042: 1 delivery note and 1 finished service can be billed. Open the \
-             order and create the invoice in the “Invoice” section.",
+             order and create the invoice in the “Invoice” section. Still to deliver: NM-1000 A \
+             2 pcs, NM-2000 A 4 pcs.",
         ),
         (
             billed,
             "Auftrag 42 in Rechnung stellen",
-            "Für Auftrag SO-00000042 ist alles Gelieferte schon berechnet.",
+            "Für Auftrag SO-00000042 ist alles Gelieferte schon berechnet. Noch zu liefern: NM-1000 A \
+             2 Stück, NM-2000 A 4 Stück.",
         ),
     ] {
         let owner = owner(vec![("/v1/sales/order-directory/combined", 200, page)]).await;

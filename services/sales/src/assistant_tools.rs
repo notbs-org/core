@@ -29,6 +29,7 @@ use uuid::Uuid;
 /// Confirmed orders one answer considers at most.
 const MAX_ORDERS: i64 = 5000;
 const PAYMENTS: &str = "invoice_payments";
+const ORDER_COSTS: &str = "order_costs";
 const BY_REVENUE: &str = "top_customers_by_revenue";
 const PERIODS: [&str; 5] = [
     "this_month",
@@ -137,7 +138,8 @@ fn orders_to_bill() -> Spec {
         description: "What can be billed now (abrechnen, noch nicht berechnet): sales orders of \
                       which something was delivered or a service done that no invoice bills yet, \
                       also partly delivered ones, and recurring invoices (Abos, Lizenzen, \
-                      Wartung) that are due. Longest waiting first, up to 50."
+                      Wartung) that are due. Only rows with a recurring_invoice are recurring; the others are \
+                      billed once. Longest waiting first, up to 50."
             .into(),
         permission: READ.into(),
         kind: "order".into(),
@@ -210,6 +212,7 @@ fn invoice_payments() -> Spec {
         columns: vec![
             Column::new("invoice_number", "Invoice", ColumnType::Text),
             Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("items", "Items billed", ColumnType::Text),
             Column::new("total", "Invoice total", ColumnType::Money),
             Column::new("paid_on", "Paid on", ColumnType::Date),
             Column::new("paid", "Payment", ColumnType::Money),
@@ -226,9 +229,15 @@ fn payment_rows(
     saved: &crate::store::invoice::SavedInvoice,
     today: Date,
 ) -> Result<Vec<Map<String, Value>>, StatusCode> {
-    let Ok(Value::Object(item)) = serde_json::to_value(saved.item(today)) else {
+    let Ok(Value::Object(mut item)) = serde_json::to_value(saved.item(today)) else {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
+    let names = saved.invoice.lines.iter().map(|line| line.name.as_str());
+    let items: String = names.collect::<Vec<_>>().join(", ");
+    item.insert(
+        "items".into(),
+        items.chars().take(200).collect::<String>().into(),
+    );
     let mut rows: Vec<_> = saved
         .payments
         .iter()
@@ -370,6 +379,38 @@ fn calculation_tools() -> [Spec; 3] {
             ],
         },
     ]
+}
+
+/// What one order was to cost and has cost so far.
+fn order_costs() -> Spec {
+    Spec {
+        name: ORDER_COSTS.into(),
+        description: "Planned and actual costs of one sales order (Soll/Ist, Nachkalkulation): \
+                      hours booked against hours calculated, material, labour, other costs and \
+                      what is more or less than planned. Internal, never for the customer."
+            .into(),
+        permission: crate::calculation::READ.into(),
+        kind: "calculation".into(),
+        parameters: vec![
+            Param::new(
+                "order_number",
+                ParamType::Text,
+                "The order number as the person or a result gives it",
+            )
+            .maximum(32)
+            .required(),
+        ],
+        columns: vec![
+            Column::new("item", "Item", ColumnType::Text),
+            Column::new("planned_hours", "Hours planned", ColumnType::Quantity),
+            Column::new("actual_hours", "Hours booked", ColumnType::Quantity),
+            Column::new("planned", "Planned", ColumnType::Money),
+            Column::new("actual", "So far", ColumnType::Money),
+            Column::new("difference", "Difference", ColumnType::Money),
+            Column::new("note", "Note", ColumnType::Text),
+            Column::new("order_id", "Order ID", ColumnType::Id),
+        ],
+    }
 }
 
 fn version_changes_tool() -> Spec {
@@ -811,6 +852,7 @@ fn specs() -> impl Iterator<Item = Spec> {
     .chain([invoice_payments()])
     .chain([version_changes_tool(), versions_tool()])
     .chain(calculation_tools())
+    .chain([order_costs()])
 }
 
 /// The tools the caller may run in the requested scope.
@@ -843,6 +885,22 @@ async fn run(
         .ok()
         .and_then(|arguments| spec.arguments(&arguments).ok())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    if spec.name == ORDER_COSTS {
+        // Both rights: the order's and the calculation's.
+        let orders = crate::scope(&app.auth, &headers, READ)?;
+        let given = arguments["order_number"].as_str().unwrap_or_default();
+        let number = given.trim().parse::<u32>().map_or_else(
+            |_| given.trim().to_uppercase(),
+            |own| format!("SO-{own:08}"),
+        );
+        let order = app.orders.order_by_number(orders, &number).await;
+        let rows = match order.map_err(crate::storage)? {
+            Some(order) => crate::costs::rows(&app, &headers, order.current().id).await?,
+            None => Vec::new(),
+        };
+        let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
+    }
     if [version_changes_tool().name, versions_tool().name].contains(&spec.name)
         || spec.permission == crate::calculation::READ
     {

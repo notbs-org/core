@@ -316,6 +316,57 @@ pub(super) async fn list_points(
     Ok(PointPage { rows, next_after })
 }
 
+/// A bin that is refilled, in words: what, from where, to where, and how many requests wait.
+pub(super) struct Refill {
+    pub sku: String,
+    pub source: String,
+    pub destination: String,
+    pub container: String,
+    pub active: bool,
+    pub waiting: usize,
+}
+
+/// The refilled bins, those somebody waits for first.
+pub(super) async fn refills(db: &Database, scope: Scope, limit: usize) -> Result<Vec<Refill>> {
+    let points = list_points(db, scope, None, limit).await?.rows;
+    let open = list(db, scope, None, Some(Status::Outstanding), None, limit).await?;
+    let mut warehouses: Vec<Uuid> = points
+        .iter()
+        .flat_map(|point| [point.terms.source, point.terms.destination])
+        .map(|bin| bin.warehouse_id)
+        .collect();
+    warehouses.sort_unstable();
+    warehouses.dedup();
+    let mut session = db.client().start_session().snapshot(true).await?;
+    let layouts = store::snapshot_many(db, scope, &warehouses, &mut session).await?;
+    let place = |bin: Bin| {
+        layouts
+            .get(&bin.warehouse_id)
+            .map_or_else(String::new, |layout| {
+                let code = layout.location(bin.location_id);
+                let code = code.map_or("", |location| location.code.as_str());
+                format!("{} {code}", layout.warehouse.name)
+            })
+    };
+    let mut refills: Vec<Refill> = points
+        .into_iter()
+        .map(|point| Refill {
+            source: place(point.terms.source),
+            destination: place(point.terms.destination),
+            waiting: open
+                .rows
+                .iter()
+                .filter(|row| row.request.point_id == point.point_id)
+                .count(),
+            sku: point.terms.sku,
+            container: point.terms.container_quantity,
+            active: point.active,
+        })
+        .collect();
+    refills.sort_by(|a, b| b.waiting.cmp(&a.waiting).then_with(|| a.sku.cmp(&b.sku)));
+    Ok(refills)
+}
+
 pub(super) async fn setup(
     db: &Database,
     scope: Scope,

@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-const READ: &str = "inventory.kanban.read";
+pub(in crate::warehouse) const READ: &str = "inventory.kanban.read";
 const SETUP: &str = "inventory.kanban.setup";
 const SIGNAL: &str = "inventory.kanban.signal";
 const FULFILL: &str = "inventory.kanban.fulfill";

@@ -78,6 +78,27 @@ pub(super) fn settled(step: &Step) -> Option<Value> {
     Some(json!(note))
 }
 
+/// Purchase orders name the day first asked for beside the day that counts. The model gets the
+/// one that counts, and where a missed one leaves the person.
+pub(super) fn one_date(data: &mut Value) {
+    match data {
+        Value::Array(items) => items.iter_mut().for_each(one_date),
+        Value::Object(record) => {
+            if record.contains_key("due_date_source") {
+                record.remove("expected_date");
+                if record.get("overdue") == Some(&Value::Bool(true)) {
+                    record.insert(
+                        "due_date_note".into(),
+                        "This day has passed and no newer one is known: ask the supplier.".into(),
+                    );
+                }
+            }
+            record.values_mut().for_each(one_date);
+        }
+        _ => {}
+    }
+}
+
 /// "SO-00000004: Kunde Max Mustermann, noch nicht versandt, …" for each order read, composed
 /// from the owners' data alone. Empty when no order was read.
 pub(super) fn read(steps: &[Step], language: Language) -> String {
@@ -207,6 +228,27 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn a_late_purchase_order_names_only_the_day_that_counts() {
+        let order = |overdue: bool| {
+            json!({"items": [{"due_date": "2026-12-21", "due_date_source": "confirmed",
+                "expected_date": "2027-01-24", "overdue": overdue}]})
+        };
+        let mut late = order(true);
+        one_date(&mut late);
+        assert_eq!(late["items"][0]["due_date"], "2026-12-21");
+        assert_eq!(late["items"][0]["expected_date"], Value::Null);
+        assert!(
+            late["items"][0]["due_date_note"]
+                .as_str()
+                .unwrap()
+                .contains("ask the supplier")
+        );
+        let mut waiting = order(false);
+        one_date(&mut waiting);
+        assert_eq!(waiting["items"][0]["due_date_note"], Value::Null);
     }
 
     #[test]

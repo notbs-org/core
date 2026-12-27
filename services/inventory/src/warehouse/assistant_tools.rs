@@ -3,7 +3,7 @@
 //! the stock directory and journal reads with the caller's own credentials.
 use super::{
     directory::{self, Filter, Order, Sku, Sort},
-    http, stock_age, store, usage,
+    http, kanban, stock_age, store, usage,
 };
 use crate::{
     query::Inventory,
@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use std::time::Duration;
 
 const DIRECTORY_READ: &str = "inventory.warehouse-stock.directory.read";
+const KANBAN: &str = "kanban_points";
 const JOURNAL_READ: &str = "inventory.warehouse-stock.journal.read";
 /// The bin usage reads at most this many warehouses.
 const MAX_WAREHOUSES: i64 = 20;
@@ -145,8 +146,29 @@ fn bin_spec() -> Spec {
     }
 }
 
-fn specs() -> [Spec; 6] {
+fn kanban_spec() -> Spec {
+    Spec {
+        name: KANBAN.into(),
+        description: "Kanban refill points (Nachschub): which article is refilled from which bin \
+                      to which, how much at a time, and how many refill requests are waiting."
+            .into(),
+        permission: http::KANBAN_READ.into(),
+        kind: "bin".into(),
+        parameters: vec![],
+        columns: vec![
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("destination", "Refilled bin", ColumnType::Text),
+            Column::new("source", "Taken from", ColumnType::Text),
+            Column::new("container", "Quantity each time", ColumnType::Quantity),
+            Column::new("waiting", "Requests waiting", ColumnType::Number),
+            Column::new("status", "Status", ColumnType::Text),
+        ],
+    }
+}
+
+fn specs() -> [Spec; 7] {
     [
+        kanban_spec(),
         stock_spec(),
         age_spec(),
         bin_spec(),
@@ -213,6 +235,24 @@ async fn run(
         return http::bounded(instances::search(&state.db, scope, &spec, arguments))
             .await
             .map(Json);
+    }
+    if spec.name == KANBAN {
+        let refills = http::bounded(kanban::refills(&state.db, scope, 100)).await?;
+        let rows: Vec<_> = refills
+            .into_iter()
+            .map(|own| {
+                row(json!({
+                    "sku": own.sku,
+                    "destination": own.destination,
+                    "source": own.source,
+                    "container": quantity(&own.container, count_unit()),
+                    "waiting": own.waiting,
+                    "status": if own.active { "active" } else { "paused" },
+                }))
+            })
+            .collect();
+        let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }
     if spec.name == "bin_usage" {
         state.auth.authorize(&headers, http::READ).map_err(denied)?;

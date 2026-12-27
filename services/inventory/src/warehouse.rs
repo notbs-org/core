@@ -25,7 +25,7 @@ pub(crate) use http::shelf as shelf_http;
 pub(crate) use one_stock::{RECHECK, join_first, keep_joined, migrate, waits};
 pub(crate) use stock::{draw_built, note_drawn, pool_row, return_built, serve_built, settle};
 pub(crate) use store::{
-    code_index, ensure_for_company, kept, lock_for_stock, of_company, provision,
+    code_index, ensure_for_company, kept, lock_for_stock, names, of_company, provision,
 };
 
 use serde::{Deserialize, Serialize};

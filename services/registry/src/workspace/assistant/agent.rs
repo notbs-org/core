@@ -71,6 +71,7 @@ async fn own_company(owners: &super::Owners, request: &Request<'_>) -> Option<St
 
 fn system(language: Language, company: Option<&str>) -> String {
     let today = OffsetDateTime::now_utc().date();
+    let tomorrow = today.next_day().unwrap_or(today);
     let speak = match language {
         Language::German => {
             "- Answer in German and say \"du\". Dates like 27.12.2026, amounts like 1.234,50 €."
@@ -83,7 +84,8 @@ fn system(language: Language, company: Option<&str>) -> String {
         .map(|name| format!("The person's own company is {name}. "))
         .unwrap_or_default();
     format!(
-        "{RULES}\n{speak}\n\n{company}Today is {}, {today}.\n\n{FIRST_LOOK}",
+        "{RULES}\n{speak}\n\n{company}Today is {}, {today}; tomorrow is \
+         {tomorrow}.\n\n{FIRST_LOOK}",
         today.weekday()
     )
 }
@@ -261,7 +263,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
             asked(request.question, request.previous),
         ));
 
-        let mut checked = false;
+        let mut checked = 0;
         let mut unreadable = 0;
         let mut done: Vec<ToolCall> = Vec::new();
         while usage.model_calls < limits.max_model_calls {
@@ -299,12 +301,15 @@ impl<P: ModelProvider + Sync> Assistant<P> {
             if calls.is_empty() {
                 let answer = reply.text.replace("**", "");
                 let steps = &desk.run.steps;
-                // Neither words nor a call: said once, never shown.
-                if answer.is_empty() || answer.starts_with(['{', '[', '`']) {
+                // Neither words nor a call, or words that stop halfway: said once, never shown.
+                if answer.is_empty()
+                    || answer.starts_with(['{', '[', '`'])
+                    || steps.is_empty() && broken_off(&answer)
+                {
                     tracing::warn!(
                         bytes = answer.len(),
                         call = usage.model_calls,
-                        "the model's reply was empty or could not be read"
+                        "the model's reply was empty, broken off or could not be read"
                     );
                     if unreadable == UNREADABLE || last {
                         return partial(
@@ -318,18 +323,24 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     unreadable += 1;
                     tell(
                         &mut said,
-                        "Your reply was empty or could not be read. Call a tool, or answer \
-                             in words."
+                        "Your reply was empty, broken off or could not be read. Call a tool, \
+                             or answer in whole sentences."
                             .into(),
                     );
                     continue;
                 }
                 let wrong = figures::unsupported(&answer, request.question, turns, None, steps);
-                if !checked
+                // Without a result there is nothing to fall back on, so it gets a second chance.
+                let chances = if steps.is_empty() && !wrong.is_empty() {
+                    2
+                } else {
+                    1
+                };
+                if checked < chances
                     && !last
                     && let Some(objection) = objection(&answer, &wrong, steps.is_empty())
                 {
-                    checked = true;
+                    checked += 1;
                     said.push(Said::new(ChatRole::Assistant, answer));
                     tell(&mut said, objection);
                     continue;
@@ -461,6 +472,17 @@ fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> Option<String> {
     None
 }
 
+/// One line that ends in the middle of a word or sentence.
+fn broken_off(answer: &str) -> bool {
+    let answer = answer.trim();
+    !answer.contains('\n')
+        && answer.split_whitespace().count() > 2
+        && answer
+            .chars()
+            .next_back()
+            .is_some_and(|last| last.is_lowercase() || last == ',')
+}
+
 fn problem(why: &str) -> Value {
     serde_json::json!({"error": why})
 }
@@ -559,4 +581,22 @@ fn finish(
         })
     }
     .with_steps(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::broken_off;
+
+    #[test]
+    fn a_reply_that_stops_halfway_is_noticed() {
+        assert!(broken_off("Welche Rechnung me"));
+        assert!(broken_off("Offen sind noch zwei,"));
+        for whole in [
+            "Welche Rechnung meinst du?",
+            "Ja, 12 Stück.",
+            "Offen:\n- INV-1 von heute",
+        ] {
+            assert!(!broken_off(whole), "{whole}");
+        }
+    }
 }

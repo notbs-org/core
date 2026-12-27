@@ -1344,6 +1344,7 @@ async fn the_model_reads_the_conversation_and_may_ask_back() {
         ask("Do you mean NM2-AUT-00002?"),
         ask("Do you mean NM2-AUT-00099?"),
         ask("Do you mean NM2-AUT-00099?"),
+        ask("Do you mean NM2-AUT-00099?"),
     ])
     .await;
     let owner = default_owner().await;
