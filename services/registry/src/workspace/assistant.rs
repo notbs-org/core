@@ -38,6 +38,7 @@ mod packages;
 mod partner;
 mod process;
 mod program;
+mod reading;
 mod records;
 mod register;
 mod reliability;

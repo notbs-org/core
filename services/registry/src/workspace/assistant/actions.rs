@@ -8,7 +8,7 @@ use super::{
     company::{self, Address},
     delivery, mail, offer,
     process::{Language, Run, chosen, de_date, part, quantity, text},
-    register::{self, Attached, Like, Role},
+    register::{self, ArticleFacts, Attached, Like, Role},
     service_case::{self, Reported},
     stock,
     tagging::{self, Subject},
@@ -430,6 +430,30 @@ impl Recognized {
             self.command,
             Command::Article { .. } | Command::Partner { .. }
         )
+    }
+
+    /// The file that names the articles to register, when the person's words name none.
+    pub(in crate::workspace) fn names_articles(&self) -> Option<&Attached> {
+        match &self.command {
+            Command::Article {
+                sku: None,
+                name: None,
+                attached: Some(attached),
+            } if !attached.text.trim().is_empty() => Some(attached),
+            _ => None,
+        }
+    }
+
+    /// The articles the model found in that file.
+    pub(in crate::workspace) fn with_articles(mut self, found: Vec<ArticleFacts>) -> Self {
+        if let Command::Article {
+            attached: Some(attached),
+            ..
+        } = &mut self.command
+        {
+            attached.articles = Some(found);
+        }
+        self
     }
 
     /// A new record from the text of a file the person attached.

@@ -38,6 +38,8 @@ pub(in crate::workspace) struct Attached {
     pub(in crate::workspace) sender: Option<String>,
     /// The version of an uploaded file that can be a logo: a PNG, JPEG or SVG picture.
     pub(in crate::workspace) picture: Option<u64>,
+    /// The articles the model read in it; `None` when no model did.
+    pub(in crate::workspace) articles: Option<Vec<ArticleFacts>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +72,7 @@ pub(super) enum Like {
     LastFor(String),
 }
 
-fn clean(text: &str) -> Option<String> {
+pub(super) fn clean(text: &str) -> Option<String> {
     let text = text
         .trim()
         .trim_matches(|c: char| matches!(c, '"' | '„' | '“' | '”' | '\'' | '.' | ':' | ','))
@@ -577,7 +579,7 @@ const LEAD_TIME_LABELS: &[&str] = &[
 const SUPPLIER_LABELS: &[&str] = &["lieferant", "anbieter", "supplier", "vendor"];
 
 /// The unit code a word names: "Stück", "Stk.", "pcs" are pieces (EA), "m", "kg", "l", "h".
-fn unit_code(word: &str) -> Option<&'static str> {
+pub(super) fn unit_code(word: &str) -> Option<&'static str> {
     let word = word
         .trim()
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -649,7 +651,7 @@ fn labelled_lines(text: &str) -> Vec<(String, String)> {
 }
 
 /// An amount in EUR as an exact decimal string: "12,50 €", "1.234,50 EUR", "EUR 12.50".
-fn euro(text: &str) -> Option<String> {
+pub(super) fn euro(text: &str) -> Option<String> {
     let lower = text.to_lowercase();
     if !(lower.contains('€') || lower.contains("eur")) {
         return None;
@@ -682,16 +684,16 @@ fn euro(text: &str) -> Option<String> {
 }
 
 /// The facts of an Article a datasheet or quotation names.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct ArticleFacts {
-    name: Option<String>,
-    number: Option<String>,
-    price: Option<String>,
-    manufacturer: Option<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::workspace) struct ArticleFacts {
+    pub(super) name: Option<String>,
+    pub(super) number: Option<String>,
+    pub(super) price: Option<String>,
+    pub(super) manufacturer: Option<String>,
     /// The company the file comes from: a supplier's quotation names it in its letterhead.
-    supplier: Option<String>,
-    unit: Option<&'static str>,
-    lead_time_days: Option<u32>,
+    pub(super) supplier: Option<String>,
+    pub(super) unit: Option<&'static str>,
+    pub(super) lead_time_days: Option<u32>,
 }
 
 pub(super) fn article_facts(text: &str) -> ArticleFacts {
@@ -706,6 +708,8 @@ pub(super) fn article_facts(text: &str) -> ArticleFacts {
             .map(str::trim)
             .filter(|line| line.chars().filter(|c| c.is_alphabetic()).count() >= 4)
             .filter(|line| !line.contains('@') && !line.to_lowercase().contains("angebot"))
+            // The letterhead names who sent the file, not what is in it.
+            .filter(|line| !names_company(line))
             .find_map(clean)
     });
     let price = labelled(text, PRICE_LABELS)
@@ -869,12 +873,18 @@ pub(super) async fn prepare_article(
     name: Option<String>,
     attached: Option<Attached>,
 ) -> Result<(), StatusCode> {
-    let mut facts = attached
+    let facts = attached
         .as_ref()
         .map(|attached| article_facts(&attached.text))
         .unwrap_or_default();
     if let Some(attached) = &attached {
         say_source(run, attached);
+    }
+    if let Some(articles) = attached
+        .as_ref()
+        .and_then(|attached| attached.articles.clone())
+    {
+        return prepare_first_new(run, articles, attached).await;
     }
     let unreadable = attached
         .as_ref()
@@ -910,6 +920,95 @@ pub(super) async fn prepare_article(
         );
         return Ok(());
     }
+    register_article(run, sku, name, facts, attached).await
+}
+
+/// The first article of a file with several that does not exist yet. The rest is named: asked
+/// again after the confirmation, the next one follows.
+async fn prepare_first_new(
+    run: &mut Run<'_>,
+    articles: Vec<ArticleFacts>,
+    attached: Option<Attached>,
+) -> Result<(), StatusCode> {
+    if articles.is_empty() {
+        run.say(
+            "I found no article in this file.".to_owned(),
+            "In dieser Datei habe ich keinen Artikel gefunden.".to_owned(),
+        );
+        return Ok(());
+    }
+    let mut existing = Vec::new();
+    let mut unnumbered = Vec::new();
+    let mut chosen = None;
+    let mut waiting = Vec::new();
+    for facts in articles {
+        let Some(name) = facts.name.clone() else {
+            continue;
+        };
+        let Some(sku) = facts.number.as_deref().and_then(sku_of) else {
+            unnumbered.push(name);
+            continue;
+        };
+        if chosen.is_some() {
+            waiting.push(format!("{sku} ({name})"));
+            continue;
+        }
+        let (outcome, _) = run.read(Tool::ArticleBySku, json!({"sku": sku})).await?;
+        if outcome == Outcome::Found {
+            existing.push(sku);
+        } else {
+            chosen = Some((sku, name, facts));
+        }
+    }
+    if !existing.is_empty() {
+        let list = existing.join(", ");
+        run.say(
+            format!("Already registered: {list}."),
+            format!("Schon angelegt: {list}."),
+        );
+    }
+    if let Some((sku, name, facts)) = chosen {
+        let mailed = attached
+            .as_ref()
+            .is_some_and(|attached| attached.sender.is_some());
+        register_article(run, sku, name, facts, attached).await?;
+        if !waiting.is_empty() {
+            let list = waiting.join(", ");
+            let (english, german) = if mailed {
+                (
+                    "choose \"Prepare proposals\" at the mail again",
+                    "wähl dann an der Mail noch einmal „Vorschläge vorbereiten“",
+                )
+            } else {
+                (
+                    "send me the file again",
+                    "schick mir die Datei dann noch einmal",
+                )
+            };
+            run.say(
+                format!("Also in the file: {list}. Confirm this one first, then {english}."),
+                format!("Außerdem in der Datei: {list}. Bestätige zuerst diesen und {german}."),
+            );
+        }
+    }
+    if let Some(name) = unnumbered.first() {
+        let list = unnumbered.join(", ");
+        run.say(
+            format!("Without an article number in the file: {list}. Tell me the SKU, e.g. \"Create article NM-2000 {name}\""),
+            format!("Ohne Artikelnummer in der Datei: {list}. Nenn mir die SKU, z. B. „Lege Artikel NM-2000 {name} an“"),
+        );
+    }
+    Ok(())
+}
+
+/// The proposal for one new Article with everything the file says about it.
+async fn register_article(
+    run: &mut Run<'_>,
+    sku: String,
+    name: String,
+    mut facts: ArticleFacts,
+    attached: Option<Attached>,
+) -> Result<(), StatusCode> {
     let alike = similar(run, Tool::ArticleSearch, json!({"query": name}), "sku").await?;
     let mut facts_shown = Vec::new();
     if let Some(number) = &facts.number {
@@ -933,8 +1032,16 @@ pub(super) async fn prepare_article(
         facts_shown.push(json!({"key": "supplier", "value": format!("{code} ({supplier_name})")}));
     }
     let attributes = match &attached {
-        Some(attached) => attribute_values(run, &attached.text).await,
-        None => Vec::new(),
+        // The values of a file with several articles belong to one of them only.
+        Some(attached)
+            if attached
+                .articles
+                .as_ref()
+                .is_none_or(|articles| articles.len() == 1) =>
+        {
+            attribute_values(run, &attached.text).await
+        }
+        _ => Vec::new(),
     };
     let words = [Some(name.as_str()), facts.manufacturer.as_deref()];
     let tags = suggested_tags(run, &words).await;
@@ -1671,6 +1778,7 @@ pub(in crate::workspace) async fn read_document(
         )
         .then(|| found["version"].as_u64())
         .flatten(),
+        articles: None,
     }))
 }
 
@@ -1680,6 +1788,13 @@ pub(in crate::workspace) struct MailRequest {
     pub(in crate::workspace) lines: Vec<String>,
     pub(in crate::workspace) attached: Option<Attached>,
     pub(in crate::workspace) body: String,
+}
+
+impl MailRequest {
+    /// What the person wrote themselves, above a forwarded mail.
+    pub(in crate::workspace) fn own_words(&self) -> &str {
+        offer::split_forwarded(&self.body).0
+    }
 }
 
 pub(in crate::workspace) async fn read_request(
@@ -1755,6 +1870,7 @@ pub(in crate::workspace) async fn read_request(
                 text: attachment["text"].as_str().unwrap_or_default().to_owned(),
                 sender: sender.clone(),
                 picture: None,
+                articles: None,
             }
         })
         // A supplier's offer forwarded as the mail itself.
@@ -1765,6 +1881,7 @@ pub(in crate::workspace) async fn read_request(
                 text: offer.to_owned(),
                 sender: sender.clone(),
                 picture: None,
+                articles: None,
             })
         });
     Ok(Some(MailRequest {
@@ -1851,6 +1968,7 @@ mod tests {
             text: text.into(),
             sender: None,
             picture: None,
+            articles: None,
         };
         let letter = "Beispiel Maschinen AG\nAn Muster GmbH\n\nAnfrage\nBitte senden Sie uns ein Angebot für:\n5 x NM-1000\n";
         assert_eq!(

@@ -141,13 +141,15 @@ paths:
                     proposed Article, a customer or supplier when the text asks for one, or a purchase order for
                     stock with the supplier's offered lines when it asks to order; "Use this logo" proposes a
                     picture as the company logo. Read with the caller's
-                    rights (GET /v1/documents/{id}/text).
+                    rights (GET /v1/documents/{id}/text). With allow_model the company's model reads the articles
+                    of an invoice or delivery note; values that are not in the file are dropped, the first article
+                    that does not exist yet is proposed and the others are named.
                 request_id:
                   type: string
                   format: uuid
                   description: Assistant only. A request the caller mailed to the assistant mailbox (Documents'
                     assistant requests). The first line of the mail that is a known command is prepared, else a
-                    record or purchase order from its attachment or forwarded offer; always with the caller's own rights, nothing is written before they
+                    record or purchase order from its attachment (read as for document_id) or forwarded offer; always with the caller's own rights, nothing is written before they
                     confirm.
       responses:
         '200':

@@ -28,7 +28,7 @@ const MAX_DISTANCE: usize = 20;
 const MAX_NAMED: usize = 10;
 
 /// The person's own words and what they forwarded below them.
-fn split_forwarded(text: &str) -> (&str, &str) {
+pub(super) fn split_forwarded(text: &str) -> (&str, &str) {
     let mut start = 0;
     for line in text.split_inclusive('\n') {
         let lower = line.trim_start().to_lowercase();
@@ -217,7 +217,7 @@ fn is_currency(word: &str) -> bool {
 }
 
 /// Whether the offer's amounts are in euro, and in nothing else.
-fn in_euro(offer: &str) -> bool {
+pub(super) fn in_euro(offer: &str) -> bool {
     let has = |codes: &[&str]| {
         offer
             .split(|c: char| !c.is_alphabetic())

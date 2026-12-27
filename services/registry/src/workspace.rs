@@ -684,6 +684,7 @@ async fn simple_goal(
         if !workspace.owners.serves(owner::Owner::Documents) {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
+        let mut words = question.to_owned();
         let recognized = match (goal.document_id.as_deref(), goal.request_id.as_deref()) {
             (Some(id), None) => {
                 let attached = assistant::read_document(
@@ -705,6 +706,7 @@ async fn simple_goal(
                 )
                 .await?
                 .ok_or(StatusCode::NOT_FOUND)?;
+                words = request.own_words().to_owned();
                 let asked = request.lines.iter().find_map(|line| {
                     assistant::recognize_command(line)
                         .filter(|command| command.served(&workspace.owners))
@@ -731,6 +733,9 @@ async fn simple_goal(
             }
             _ => return Err(StatusCode::BAD_REQUEST),
         };
+        // Rules read a data sheet; the model also reads the lines of an invoice.
+        let (recognized, source, away) =
+            read_file(workspace, grants.scope, goal, bearer, &words, recognized).await;
         let mut answer = assistant::prepare_exactly(
             recognized.in_language(language),
             &workspace.owners,
@@ -741,7 +746,11 @@ async fn simple_goal(
         )
         .await?;
         workspace.propose(grants.scope, &mut answer)?;
-        return Ok(answered(Source::Deterministic, answer, language));
+        let Json(body) = answered(source, answer, language);
+        return Ok(Json(match away {
+            Some(reason) => body.instead_of_the_model(reason, language),
+            None => body,
+        }));
     }
     if assistant_mode && let Some(change) = assistant::users::recognize(question) {
         if !grants.catalog.contains(&Catalog::ManageUsers) {
@@ -1008,6 +1017,54 @@ enum Modelled {
     Off,
 }
 
+/// The model this company uses: the one its administrator chose, kept in `managed`, or the
+/// installation's. `None` when it has none.
+async fn selected<'a>(
+    workspace: &'a Workspace,
+    scope: Scope,
+    managed: &'a mut Option<assistant::Assistant<model::Live>>,
+) -> Result<Option<&'a assistant::Assistant<model::Live>>, Clarification> {
+    let policy = workspace
+        .model
+        .as_ref()
+        .and_then(|model| model.policy.as_ref());
+    let Some(policy) = policy else {
+        return Ok(workspace.assistant());
+    };
+    *managed = match policy.read(scope).await {
+        Ok(snapshot) => policy.assistant(&snapshot),
+        Err(model::policy::Failure::Forbidden) => None,
+        Err(_) => return Err(Clarification::ModelUnavailable),
+    };
+    Ok(managed.as_ref())
+}
+
+/// Lets the model read the articles in a file. Without it the rules read the file, and the
+/// reason is told.
+async fn read_file(
+    workspace: &Workspace,
+    scope: Scope,
+    goal: &Goal,
+    bearer: &HeaderValue,
+    words: &str,
+    recognized: assistant::Recognized,
+) -> (assistant::Recognized, Source, Option<Clarification>) {
+    let Some(file) = recognized.names_articles().filter(|_| goal.allow_model) else {
+        return (recognized, Source::Deterministic, None);
+    };
+    let mut managed = None;
+    let found = match selected(workspace, scope, &mut managed).await {
+        Ok(Some(assistant)) => assistant.read_articles(scope, bearer, words, file).await,
+        Ok(None) => Err(Clarification::ModelDisabled),
+        Err(reason) => Err(reason),
+    };
+    match found {
+        Ok(found) => (recognized.with_articles(found), Source::Model, None),
+        Err(Clarification::ModelDisabled) => (recognized, Source::Deterministic, None),
+        Err(reason) => (recognized, Source::Deterministic, Some(reason)),
+    }
+}
+
 async fn assistant_goal(
     workspace: &Workspace,
     grants: &Grants,
@@ -1018,24 +1075,11 @@ async fn assistant_goal(
     progress: &events::Progress,
 ) -> Result<Modelled, StatusCode> {
     let session = goal.session()?;
-    let managed;
-    let selected = match workspace
-        .model
-        .as_ref()
-        .and_then(|model| model.policy.as_ref())
-    {
-        Some(policy) => {
-            managed = match policy.read(grants.scope).await {
-                Ok(snapshot) => policy.assistant(&snapshot),
-                Err(model::policy::Failure::Forbidden) => None,
-                Err(_) => return Ok(Modelled::Failed(Clarification::ModelUnavailable)),
-            };
-            managed.as_ref()
-        }
-        None => workspace.assistant(),
-    };
-    let Some(assistant) = selected else {
-        return Ok(Modelled::Off);
+    let mut managed = None;
+    let assistant = match selected(workspace, grants.scope, &mut managed).await {
+        Ok(Some(assistant)) => assistant,
+        Ok(None) => return Ok(Modelled::Off),
+        Err(reason) => return Ok(Modelled::Failed(reason)),
     };
     let typed = typed_tools(workspace, grants, bearer).await;
     let previous = workspace.memory.recall(grants.scope, session);

@@ -1,7 +1,7 @@
 //! New records from a file and tags on many records, through the real gateway: the proposal
 //! names what the file says, and only the confirmation writes, as the owners' own commands.
-use super::support::{Reply, exchange, serve};
-use super::{BEARER, Gateway, ORGANIZATION, TENANT};
+use super::support::{Reply, completion, exchange, model, serve};
+use super::{BEARER, Gateway, ORGANIZATION, Setup, TENANT};
 use serde_json::{Value, json};
 
 const DOCUMENT_ID: &str = "00000000-0000-4000-8000-0000000000e1";
@@ -9,6 +9,7 @@ const ARTICLE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
 const NEW_ID: &str = "00000000-0000-4000-8000-0000000000a9";
 const SUPPLIER_ID: &str = "00000000-0000-4000-8000-0000000000b9";
 const REQUEST_ID: &str = "00000000-0000-4000-8000-0000000000c1";
+const INVOICE_REQUEST_ID: &str = "00000000-0000-4000-8000-0000000000c2";
 const PICTURE_ID: &str = "00000000-0000-4000-8000-0000000000e2";
 const PERMISSIONS: [&str; 7] = [
     "master-data.article.read",
@@ -22,6 +23,11 @@ const PERMISSIONS: [&str; 7] = [
 const QUOTATION: &str = "Beispielantriebe GmbH\nWerkstraße 5\n12345 Beispielstadt\n\
     Angebot 4711\nBezeichnung: Servoantrieb SA-200\nArtikelnummer: SA 200\n\
     Einzelpreis: 412,50 € je Stück\nLieferzeit: 3 Wochen\nNennleistung: 2 kW\n";
+/// An invoice as its text comes out of a PDF: the sender first, then a table.
+const INVOICE: &str = "Beispielantriebe GmbH\nWerkstraße 5\n12345 Beispielstadt\n\
+    Rechnung 202600017\nPos Artikel Bezeichnung Menge Preis Gesamt\n\
+    1 LS-B16 Leitungsschutzschalter B16 4 Stk 12,50 € 50,00 €\n\
+    2 KL-25 Reihenklemme grau 100 Stk 0,85 € 85,00 €\nVersand 6,90 €\n";
 
 fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
     |seen| {
@@ -45,6 +51,19 @@ fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
                        "attachments_text": [{"file_name": "servo.jpg", "media_type": "image/jpeg",
                                              "text": null, "document_id": PICTURE_ID}]}),
             ),
+            ("GET", path)
+                if path == format!("/v1/documents/assistant/requests/{INVOICE_REQUEST_ID}") =>
+            {
+                (
+                    200,
+                    json!({"subject": "Fwd: Rechnung 202600017",
+                           "text": "Bitte die Artikel anlegen\n\nVon: rechnung@example.test\nRechnung anbei",
+                           "from": "boss@example.test",
+                           "attachments_text": [{"file_name": "rechnung.pdf",
+                                                 "media_type": "application/pdf",
+                                                 "text": INVOICE, "document_id": DOCUMENT_ID}]}),
+                )
+            }
             ("GET", "/v1/tags") => (
                 200,
                 json!({"items": [{"name": "Antrieb", "color": "blue"},
@@ -518,4 +537,49 @@ async fn an_inquiry_of_an_unknown_company_becomes_a_draft_without_a_customer() {
     assert_eq!(offer["lines"][0]["sku"], "NM-1000");
     let answer = body["answer"].as_str().unwrap();
     assert!(answer.contains("noch ohne Kunden"), "{answer}");
+}
+
+#[tokio::test]
+async fn the_articles_of_a_mailed_invoice_are_read_by_the_model() {
+    let owner = serve(owners()).await;
+    let read = r#"{"supplier":"Beispielantriebe GmbH","articles":[
+        {"name":"Leitungsschutzschalter B16","number":"LS-B16","price":"12,50 €","unit":"Stk"},
+        {"name":"Reihenklemme grau","number":"KL-25","price":"0,85 €","unit":"Stk"}]}"#;
+    let model = model(vec![completion(read, None)]).await;
+    let mut config = config(&owner);
+    config["model"] = Setup::new().model(model.addr);
+    let mut permissions = PERMISSIONS.to_vec();
+    permissions.push("master-data.purchase-price.read");
+    let gateway = Gateway::start_with_config(&permissions, config, None).await;
+    let goal = |allow: bool| {
+        json!({"text": "Fwd: Rechnung 202600017", "mode": "assistant_v1", "allow_model": allow,
+               "request_id": INVOICE_REQUEST_ID})
+    };
+    let (status, body) = gateway.send(TENANT, &goal(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let answer = body["answer"].as_str().unwrap();
+    for part in [
+        "Register article LS-B16 \"Leitungsschutzschalter B16\" as a draft",
+        "purchase price EUR 12.50 per piece",
+        "Also in the file: KL-25 (Reihenklemme grau)",
+    ] {
+        assert!(answer.contains(part), "{part}: {answer}");
+    }
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "article_registration");
+    assert_eq!(
+        proposal["details"]["source"],
+        json!({"kind": "document", "id": DOCUMENT_ID, "label": "Fwd: Rechnung 202600017"})
+    );
+    assert!(writes(&owner).is_empty());
+    // The model gets the person's own words and the file, not the mail below them.
+    let sent = &model.requests()[0].body;
+    assert!(sent.contains("Bitte die Artikel anlegen"), "{sent}");
+    assert!(!sent.contains("Rechnung anbei"), "{sent}");
+
+    // Without a model the sender's name is not taken for an article.
+    let (_, body) = gateway.send(TENANT, &goal(false)).await;
+    let answer = body["answer"].as_str().unwrap();
+    assert!(!answer.contains("\"Beispielantriebe GmbH\""), "{answer}");
+    assert!(body.get("proposal").is_none_or(Value::is_null), "{body}");
 }
