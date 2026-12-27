@@ -1083,8 +1083,12 @@ class History:
         """One export run of this month's customer invoices and one of the supplier invoices, as
         handed to the tax advisor."""
         period = {"from": self.today.replace(day=1).isoformat(), "to": self.day(0)}
+        # Invoices carry the date on the company's clocks, which after midnight is not yet the UTC day.
+        _, items = self.sales.call("GET", "/v1/sales/invoices/open-items")
+        day = items["as_of"]
         self.sales.call("POST", "/v1/sales/invoice-exports",
-                        {"command_id": self.uuid("export", "sales"), **period}, expect=(200, 201))
+                        {"command_id": self.uuid("export", "sales"), "from": f"{day[:8]}01", "to": day},
+                        expect=(200, 201))
         self.procurement.call("POST", "/v1/procurement/supplier-invoice-exports",
                               {"command_id": self.uuid("export", "purchases"), **period}, expect=(200, 201))
         self.count("export_runs", 2)
