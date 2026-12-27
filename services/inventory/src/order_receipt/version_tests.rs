@@ -89,6 +89,7 @@ async fn ship_the_received_release_against_an_older_offer() {
             version_id: None,
             quantity: 3,
             location_id: None,
+            lot: None,
         }],
     };
     let (received, created) = receive(&db, &receipt).await.unwrap();
@@ -366,6 +367,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
                 version_id: None,
                 quantity: ordered,
                 location_id: None,
+                lot: None,
             }],
         };
         (fact, receipt)

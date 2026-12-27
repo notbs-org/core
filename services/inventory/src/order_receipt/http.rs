@@ -235,9 +235,7 @@ impl Receive {
                 lot: line
                     .lot
                     .as_deref()
-                    .map(|lot| {
-                        crate::shipment::serial_number(lot).ok_or(StatusCode::BAD_REQUEST)
-                    })
+                    .map(|lot| crate::shipment::serial_number(lot).ok_or(StatusCode::BAD_REQUEST))
                     .transpose()?,
             });
         }
@@ -906,7 +904,8 @@ mod tests {
                 line_id: Uuid::from_u128(6),
                 version_id: None,
                 quantity: 2,
-                location_id: None
+                location_id: None,
+                lot: None,
             }]
         );
         for bad in [

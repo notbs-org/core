@@ -1028,7 +1028,7 @@ paths:
         Requires inventory.reservation.read and manufacturing.assembly-order.complete. In one transaction: books the
         components for the finished pieces out, books the finished article in and reserves it for the Sales order line,
         ready to ship; pieces of a line removed from its order go to stock. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
-        next free {SKU}-NNNNNN numbers. Too few reserved components is 409 with what is missing; nothing is booked then.
+        units whose product file was started and then the next free {SKU}-NNNNNN numbers. Too few reserved components is 409 with what is missing; nothing is booked then.
         With parts_later the pieces are finished anyway: what is reserved is booked out, the rest stays needed as late
         and is booked by fitLateParts once it is there.
         The same command_id, quantity, serial numbers and actor replays with 200.
@@ -1051,6 +1051,40 @@ paths:
         '415': { description: Expected application/json }
         '422': { description: Invalid quantity or serial numbers }
         '503': { description: Inventory storage unavailable }
+  /v1/inventory/assembly-orders/{assembly_order_id}/units:
+    post:
+      operationId: startAssemblyUnit
+      description: >
+        Requires inventory.reservation.read and manufacturing.assembly-order.complete. Starts the product file of one unit
+        while it is being built, so its parts can be recorded with recordInstanceChange (kind assembly). Only for a
+        serial-numbered article (Master Data), at most one file per piece still open. Without a serial number the unit gets
+        the next free one. A completion that names no serial numbers finishes the started units first, oldest first.
+        Optional: a finished piece without a started file gets one with its completion.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: assembly_order_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instance_id]
+              properties:
+                instance_id: { $ref: '#/components/schemas/CanonicalId', description: The new unit's ID; the same one again starts nothing new. }
+                serial_number: { $ref: '#/components/schemas/SerialNumber' }
+      responses:
+        '201': { description: File started, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '200': { description: Already started, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '400': { description: Invalid scope or body }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '404': { description: No such assembly order in the authorized scope }
+        '409': { description: 'The serial number is in use, or every open piece has its file' }
+        '422': { description: The article has no serial numbers }
+        '503': { description: Inventory or Master Data unavailable }
   /v1/inventory/assembly-orders/{assembly_order_id}/late-parts:
     post:
       operationId: fitLateParts
@@ -1461,6 +1495,7 @@ paths:
         serial_number; or (where-used) units containing an article and/or version, directly or
         inside a numbered part one level down. serial_number, contains_* and the list filters
         (customer_id, query, state, offset) exclude each other.
+        Units still in house show with a serial number, sku, query, contains_* or state=in_house only.
         Newest delivery first, at most 50; total counts all matches. Version, article and
         customer are omitted where the delivery recorded no evidence for them.
       parameters:
@@ -1468,7 +1503,7 @@ paths:
         - { in: query, name: sku, schema: { $ref: '#/components/schemas/ReceiptSku' } }
         - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: query, schema: { $ref: '#/components/schemas/SerialNumber' }, description: 'How the serial number or SKU starts, the serial number of a part that is or was in the unit, or a detail of the unit or of a part in it now.' }
-        - { in: query, name: state, schema: { $ref: '#/components/schemas/InstanceServiceState' } }
+        - { in: query, name: state, schema: { type: string, enum: [commissioning, in_warranty, warranty_over, in_house] }, description: 'in_house: built or being built here, not delivered and not inside another unit.' }
         - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
         - { in: query, name: contains_article_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: contains_version_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -1496,7 +1531,7 @@ paths:
       - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
     get:
       operationId: getDeliveredInstance
-      description: Requires inventory.instance.read. One delivered unit, with when it was built here where an assembly order recorded its serial number.
+      description: Requires inventory.instance.read. One unit, in house or delivered.
       responses:
         '200':
           description: The delivered unit
@@ -1508,6 +1543,33 @@ paths:
         '403': { description: Missing exact permission in this scope }
         '404': { description: No such delivered unit in this scope }
         '503': { description: Storage unavailable }
+  /v1/inventory/instances/{instance_id}/parts-to-record:
+    get:
+      operationId: listPartsToRecord
+      description: >
+        Requires inventory.instance.read and master-data.article.read. The planned parts of a unit built here whose serial
+        number or lot belongs in its file, with what is recorded and what is at hand. A suggestion only: nothing waits for
+        it. Empty for a unit that was not built here.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      responses:
+        '200':
+          description: Parts to record; empty when none.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/PartToRecord' } }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such unit in this scope }
+        '503': { description: Inventory or Master Data unavailable }
   /v1/inventory/instances/{instance_id}/document-attach-check:
     parameters:
       - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
@@ -1714,12 +1776,27 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [revision, delivered_components, current_components, details, items, next_after_revision]
+                required: [revision, delivered_components, current_components, details, units, items, next_after_revision]
                 properties:
                   revision: { type: integer, minimum: 0 }
                   delivered_components: { $ref: '#/components/schemas/InstanceParts' }
                   current_components: { $ref: '#/components/schemas/InstanceParts' }
                   details: { $ref: '#/components/schemas/InstanceDetails' }
+                  units:
+                    type: array
+                    maxItems: 400
+                    description: Every numbered unit inside the current parts, at any depth, with its own parts as they are now.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [instance_id, serial_number, sku, components, details]
+                      properties:
+                        instance_id: { $ref: '#/components/schemas/CanonicalId' }
+                        serial_number: { $ref: '#/components/schemas/SerialNumber' }
+                        sku: { $ref: '#/components/schemas/ReceiptSku' }
+                        version: { type: string }
+                        components: { $ref: '#/components/schemas/InstanceParts' }
+                        details: { $ref: '#/components/schemas/InstanceDetails' }
                   items: { type: array, maxItems: 25, items: { $ref: '#/components/schemas/InstanceChange' } }
                   next_after_revision: { type: [integer, 'null'], minimum: 1 }
         '400': { description: 'Invalid scope, ID or cursor' }
@@ -1734,6 +1811,10 @@ paths:
         service or retrofit entry with up to 50 removed and installed parts combined.
         The first expected revision is zero. A reason alone records service without
         a component change. New unnumbered parts require master-data.article.read.
+        kind assembly records a part that went in while the unit was built, also after its delivery;
+        its version must fit the bill of materials (409 inventory-version-does-not-fit). A part with
+        instance_id ties that unit to this one: it sits in one unit at a time (409
+        inventory-unit-installed-elsewhere) and never in itself (409 inventory-unit-inside-itself).
         No inventory movement is implied. The delivered unit retains its original version.
       requestBody:
         required: true
@@ -1951,7 +2032,7 @@ paths:
         unset bins have status "No capacity set" instead of used and capacity quantities.
         kanban_points requires inventory.kanban.read and takes no arguments: the refill points with
         their bins, the quantity each time and how many requests wait.
-        delivered_instances requires inventory.instance.read; filter by exact serial_number,
+        delivered_instances requires inventory.instance.read; state=in_house lists what is built here and not delivered, installed_in names the machine a unit sits in; filter by exact serial_number,
         customer_id or shipped version_id. A serial_number no unit has finds the units with such
         a part, named in found_by; details are what is kept about the unit. Returns up to 50 units (default 25), newest first,
         with instance_id, serial_number, sku, article_id, version_id, version, shipment_id,
@@ -2278,7 +2359,7 @@ components:
     AssemblyStock:
       type: object
       additionalProperties: false
-      required: [assembly_order_id, state, sales_order_id, line_id, sku, product_revision, quantity, completed, open, components, completions]
+      required: [assembly_order_id, state, sales_order_id, line_id, sku, product_revision, quantity, completed, open, components, completions, units]
       properties:
         assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
         state:
@@ -2319,6 +2400,18 @@ components:
               serial_numbers: { type: array, items: { type: string } }
               completed_by: { $ref: '#/components/schemas/CanonicalId' }
               completed_at: { type: string, format: date-time }
+        units:
+          type: array
+          maxItems: 200
+          description: The units with a product file, oldest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [instance_id, serial_number, finished]
+            properties:
+              instance_id: { $ref: '#/components/schemas/CanonicalId' }
+              serial_number: { $ref: '#/components/schemas/SerialNumber' }
+              finished: { type: boolean }
     SalesOrderUsedMaterial:
       type: object
       additionalProperties: false
@@ -2549,6 +2642,7 @@ components:
               version_id: { $ref: '#/components/schemas/CanonicalId', description: Actual release when the delivery differs. Requires read access to the ordered article in Master Data. }
               quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
               location_id: { $ref: '#/components/schemas/CanonicalId', description: 'The shelf (an active location of the warehouse layout) the pieces go onto. Left out, they lie on no shelf. An unknown or inactive shelf is refused (422, inventory-unknown-shelf).' }
+              lot: { $ref: '#/components/schemas/SerialNumber', description: 'The supplier''s lot, optional. Stock is not kept apart by lot.' }
     OrderedArticleVersion:
       description: Exact article release; an assembly is built from the bill of materials of the same release.
       type: object
@@ -2585,6 +2679,7 @@ components:
               quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
               received_total: { $ref: '#/components/schemas/ReceivedQuantity' }
               ordered: { $ref: '#/components/schemas/ReceivedQuantity' }
+              lot: { $ref: '#/components/schemas/SerialNumber', description: The supplier's lot. }
         allocations:
           type: array
           description: >
@@ -2689,7 +2784,7 @@ components:
         reason: { type: string, minLength: 1, maxLength: 500, description: Short text of the work. }
         kind:
           type: string
-          enum: [maintenance, repair, part_replaced, retrofit, inspection, commissioning, details]
+          enum: [assembly, maintenance, repair, part_replaced, retrofit, inspection, commissioning, details]
           description: >
             part_replaced needs at least one removed and one installed part. details is no work on
             the unit: a serial number or a detail was written down, by removing the part as it was
@@ -2724,6 +2819,7 @@ components:
           description: >
             The part's own number when it has no delivery record here, for example a bought drive.
             Not together with instance_id; unique per article within a unit.
+        lot: { $ref: '#/components/schemas/SerialNumber', description: The supplier's lot the part comes from. }
         components:
           type: array
           maxItems: 50
@@ -2743,14 +2839,15 @@ components:
     DeliveredInstance:
       type: object
       additionalProperties: false
-      required: [instance_id, serial_number, sku, shipment_id, sales_order_id, shipped_at]
+      description: A unit with a serial number. shipment_id and shipped_at are absent while it is in house.
+      required: [instance_id, serial_number, sku, sales_order_id]
       properties:
         instance_id: { $ref: '#/components/schemas/CanonicalId' }
         serial_number: { $ref: '#/components/schemas/SerialNumber' }
         sku: { $ref: '#/components/schemas/ReceiptSku' }
         article_id: { $ref: '#/components/schemas/CanonicalId' }
         version_id: { $ref: '#/components/schemas/CanonicalId' }
-        version: { type: string, description: Shipped version label, for example v1.1. }
+        version: { type: string, description: The version it was built or shipped in, for example v1.1. }
         shipment_id: { $ref: '#/components/schemas/CanonicalId' }
         sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
         customer_id: { $ref: '#/components/schemas/CanonicalId' }
@@ -2760,13 +2857,45 @@ components:
         accepted_on: { type: string, format: date, description: The day of the work that closed its commissioning case. }
         warranty_until: { type: string, format: date, description: 'The last day of the warranty: as agreed, else the company''s months from the acceptance or, without one, the delivery.' }
         warranty_agreed: { type: boolean, description: The end was agreed for this unit. }
+        installed_in: { $ref: '#/components/schemas/SerialNumber', description: 'The outermost unit it sits in, for example the machine.' }
+        installed_in_id: { $ref: '#/components/schemas/CanonicalId' }
+        installed_in_sku: { $ref: '#/components/schemas/ReceiptSku' }
         found_by: { type: string, description: 'Only with query: the part''s serial number or the detail that matched.' }
-        assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: 'Only when read by ID: the assembly order that built it here.' }
-        built_at: { type: string, format: date-time, description: 'Only when read by ID: when it was reported finished here.' }
+        assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: The assembly order that builds or built it here. }
+        built_at: { type: string, format: date-time, description: When it was reported finished here. }
+    PartToRecord:
+      type: object
+      additionalProperties: false
+      required: [article_id, version_id, sku, name, quantity, recorded, serial_numbered, lot_tracked, units, lots]
+      properties:
+        article_id: { $ref: '#/components/schemas/CanonicalId' }
+        version_id: { $ref: '#/components/schemas/CanonicalId', description: The lowest version that fits. }
+        version: { type: string }
+        sku: { $ref: '#/components/schemas/ReceiptSku' }
+        name: { type: string }
+        quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity', description: Planned per unit. }
+        recorded: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
+        serial_numbered: { type: boolean }
+        lot_tracked: { type: boolean }
+        units:
+          type: array
+          maxItems: 50
+          description: Finished units in house whose version fits and that are in no other unit.
+          items:
+            type: object
+            additionalProperties: false
+            required: [instance_id, serial_number, version_id, version]
+            properties:
+              instance_id: { $ref: '#/components/schemas/CanonicalId' }
+              serial_number: { $ref: '#/components/schemas/SerialNumber' }
+              version_id: { $ref: '#/components/schemas/CanonicalId' }
+              version: { type: string }
+        lots: { type: array, maxItems: 10, description: The lots received last., items: { $ref: '#/components/schemas/SerialNumber' } }
     InstanceServiceState:
       type: string
-      enum: [commissioning, in_warranty, warranty_over]
+      enum: [building, in_house, installed, commissioning, in_warranty, warranty_over]
       description: >
+        In house: building, then in_house, or installed while it sits in another unit. Delivered:
         commissioning while a commissioning case is open, else whether the warranty still runs. Absent while the
         company set no months and nothing was agreed.
     ServiceSettings:

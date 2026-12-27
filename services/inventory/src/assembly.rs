@@ -14,7 +14,7 @@ use crate::{
     preview,
     query::{Inventory, authorize},
     sales_order,
-    shipment::{self, OpenLine},
+    shipment::{self, OpenLine, building},
     stock_admission,
     stock_identity::CatalogStock,
     values::counted,
@@ -50,12 +50,13 @@ const ASSEMBLY_READ: &str = "manufacturing.assembly-order.read";
 /// The assembly orders of one Manufacturing page.
 const MAX_STATES: usize = 50;
 const COMPLETIONS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/completions";
+/// The product files of the units people build now.
+const UNITS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/units";
 const LATE_PARTS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/late-parts";
 const READ: &str = "inventory.reservation.read";
 const CREATE: &str = "manufacturing.assembly-order.create";
 const COMPLETE: &str = "manufacturing.assembly-order.complete";
 pub(crate) const RECORDS: &str = "assembly_orders";
-const SERIAL_NUMBERS: &str = "assembled_serial_numbers";
 const SEQUENCES: &str = "serial_number_sequences";
 const MAX_COMPONENTS: usize = 100;
 const SCHEMA_VERSION: i32 = 1;
@@ -202,44 +203,44 @@ fn records(db: &Database) -> Collection<Record> {
     db.collection(RECORDS)
 }
 
-/// The assembly order that built this serial number and when it was reported finished.
-pub(crate) async fn built(
-    db: &Database,
-    scope: Scope,
-    sku: &str,
-    serial: &str,
-) -> Result<Option<(String, String)>> {
-    let mut key = preview::scoped(scope.tenant, scope.organization);
-    key.insert("sku", sku);
-    key.insert("serialNumber", serial);
-    let Some(claim) = db
-        .collection::<Document>(SERIAL_NUMBERS)
-        .find_one(doc! {"_id": key})
-        .await?
-    else {
-        return Ok(None);
-    };
-    let order = claim.get_str("assemblyOrderId").map_err(Error::custom)?;
+/// A part the bill of materials of an assembly order asks for.
+pub(crate) struct Planned {
+    pub(crate) sku: String,
+    /// The lowest version that fits.
+    pub(crate) version: Option<ArticleVersion>,
+    pub(crate) per_unit: i32,
+    row: Document,
+}
+
+impl Planned {
+    /// Whether this version fits the line.
+    pub(crate) fn takes(&self, version: &ArticleVersion) -> Result<bool> {
+        Ok(ArticleVersion::taken_by(&self.row)?(Some(version)))
+    }
+}
+
+pub(crate) async fn planned(db: &Database, scope: Scope, order: &str) -> Result<Vec<Planned>> {
     let key = Key {
         tenant_id: scope.tenant.to_string(),
         organization_id: scope.organization.to_string(),
         assembly_order_id: order.to_owned(),
     };
     let Some(record) = records(db).find_one(doc! {"_id": key.bson()?}).await? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    record
-        .completions
-        .iter()
-        .find(|done| done.serial_numbers.iter().any(|number| number == serial))
-        .map(|done| {
-            let at = done
-                .completed_at
-                .try_to_rfc3339_string()
-                .map_err(Error::custom)?;
-            Ok((order.to_owned(), at))
-        })
-        .transpose()
+    let mut planned = Vec::with_capacity(record.components.len());
+    for component in &record.components {
+        planned.push(Planned {
+            sku: component.sku.clone(),
+            version: component.article_version.clone(),
+            per_unit: component.per_unit,
+            row: preview::reservations(db)
+                .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
+                .await?
+                .ok_or_else(inconsistent)?,
+        });
+    }
+    Ok(planned)
 }
 
 /// One component as the reservation request names it, validated.
@@ -657,7 +658,25 @@ fn component_row_key(scope: Scope, record: &Record, line: Uuid) -> Document {
     )
 }
 
-/// Serial numbers for `quantity` units: the ones named, or the next ones of the article.
+fn order_of(scope: Scope, record: &Record) -> building::Order<'_> {
+    building::Order {
+        scope,
+        id: &record.key.assembly_order_id,
+        sales_order: record.sales_order_id,
+        line: record.line_id,
+        sku: &record.sku,
+        version: record.article_version.as_ref(),
+    }
+}
+
+fn in_use(serial: &str) -> Error {
+    reject(Rejected::Conflict(format!(
+        "Serial number {serial} is already used for this article"
+    )))
+}
+
+/// Serial numbers for `quantity` units: the ones named, else the units people started, oldest
+/// first, and the next ones of the article. Each unit has its product file from then on.
 async fn serial_numbers(
     session: &mut ClientSession,
     db: &Database,
@@ -665,6 +684,7 @@ async fn serial_numbers(
     record: &Record,
     complete: &Complete,
     numbered: bool,
+    at: DateTime,
 ) -> Result<Vec<String>> {
     if !numbered {
         if !complete.serial_numbers.is_empty() {
@@ -674,38 +694,83 @@ async fn serial_numbers(
         }
         return Ok(Vec::new());
     }
+    let wanted = usize::try_from(complete.quantity).map_err(|_| inconsistent())?;
+    let mut started =
+        building::unfinished(session, db, scope, &record.key.assembly_order_id).await?;
     let numbers = if complete.serial_numbers.is_empty() {
-        next_numbers(session, db, scope, &record.sku, complete.quantity).await?
-    } else if usize::try_from(complete.quantity).ok() == Some(complete.serial_numbers.len()) {
+        started.truncate(wanted);
+        let missing = i32::try_from(wanted - started.len()).map_err(|_| inconsistent())?;
+        started.extend(next_numbers(session, db, scope, &record.sku, missing).await?);
+        started
+    } else if wanted == complete.serial_numbers.len() {
+        started.retain(|number| !complete.serial_numbers.contains(number));
+        let left = usize::try_from(record.open()).map_err(|_| inconsistent())? - wanted;
+        if let Some(number) = started.get(left) {
+            return Err(reject(Rejected::Conflict(format!(
+                "The product file of {number} is started; finish that unit"
+            ))));
+        }
         complete.serial_numbers.clone()
     } else {
         return Err(reject(Rejected::Invalid(
             "Enter one serial number per unit, or none to have them assigned".into(),
         )));
     };
-    let claims = db.collection::<Document>(SERIAL_NUMBERS);
+    let order = order_of(scope, record);
     for serial in &numbers {
-        let claimed = claims
-            .insert_one(doc! {
-                "_id": serial_key(scope, &record.sku, serial),
-                "salesOrderId": record.sales_order_id.to_string(),
-                "lineId": record.line_id.to_string(),
-                "assemblyOrderId": &record.key.assembly_order_id,
-                "commandId": complete.command_id.to_string(),
-            })
-            .session(&mut *session)
-            .await;
-        match claimed {
-            Ok(_) => {}
-            Err(error) if duplicate(&error) => {
-                return Err(reject(Rejected::Conflict(format!(
-                    "Serial number {serial} is already used for this article"
-                ))));
-            }
-            Err(error) => return Err(error),
+        if !building::finish(session, db, &order, serial, at).await? {
+            return Err(in_use(serial));
         }
     }
     Ok(numbers)
+}
+
+struct Start {
+    instance: Uuid,
+    serial: Option<String>,
+}
+
+/// Starts the product file of the next unit while it is being built.
+async fn start_once(
+    session: &mut ClientSession,
+    db: &Database,
+    (scope, id, start): (Scope, Uuid, &Start),
+) -> Result<(Record, bool)> {
+    let record = records(db)
+        .find_one(doc! {"_id": Key::new(scope, id).bson()?})
+        .session(&mut *session)
+        .await?
+        .ok_or_else(|| reject(Rejected::NotFound))?;
+    let order = &record.key.assembly_order_id;
+    match building::started(session, db, scope, order, start.instance).await? {
+        Some(true) => return Ok((record, false)),
+        Some(false) => {
+            return Err(reject(Rejected::Conflict(
+                "This unit ID is already used".into(),
+            )));
+        }
+        None => {}
+    }
+    let started = building::unfinished(session, db, scope, order).await?.len();
+    let open = usize::try_from(record.open()).map_err(|_| inconsistent())?;
+    if started >= open {
+        return Err(reject(Rejected::Left(
+            "Every unit still to build has its product file".into(),
+            0,
+        )));
+    }
+    let serial = match &start.serial {
+        Some(serial) => serial.clone(),
+        None => next_numbers(session, db, scope, &record.sku, 1)
+            .await?
+            .pop()
+            .ok_or_else(inconsistent)?,
+    };
+    let unit = (start.instance, serial.as_str());
+    if !building::start(session, db, &order_of(scope, &record), unit, None).await? {
+        return Err(in_use(&serial));
+    }
+    Ok((record, true))
 }
 
 /// The next free numbers of the article. A number somebody entered by hand is left out.
@@ -733,7 +798,7 @@ async fn next_numbers(
         let last = sequence.get_i64("last").map_err(|_| inconsistent())?;
         for n in last - missing + 1..=last {
             let number = format!("{sku}-{n:06}");
-            if !used(session, db, serial_key(scope, sku, &number)).await? {
+            if !used(session, db, shipment::serial_key(scope, sku, &number)).await? {
                 numbers.push(number);
             }
         }
@@ -741,41 +806,20 @@ async fn next_numbers(
     Ok(numbers)
 }
 
-/// Whether a unit with this serial number was assembled or shipped before.
+/// Whether a unit has this serial number.
 async fn used(session: &mut ClientSession, db: &Database, key: Document) -> Result<bool> {
-    for rows in [SERIAL_NUMBERS, shipment::SERIAL_NUMBERS] {
-        let found = db
-            .collection::<Document>(rows)
-            .find_one(doc! {"_id": &key})
-            .session(&mut *session)
-            .await?;
-        if found.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn serial_key(scope: Scope, sku: &str, serial: &str) -> Document {
-    let mut key = sequence_key(scope, sku);
-    key.insert("serialNumber", serial);
-    key
+    let found = db
+        .collection::<Document>(shipment::SERIAL_NUMBERS)
+        .find_one(doc! {"_id": &key})
+        .session(&mut *session)
+        .await?;
+    Ok(found.is_some())
 }
 
 fn sequence_key(scope: Scope, sku: &str) -> Document {
     let mut key = preview::scoped(scope.tenant, scope.organization);
     key.insert("sku", sku);
     key
-}
-
-fn duplicate(error: &Error) -> bool {
-    use mongodb::error::{ErrorKind, WriteFailure};
-    !error.contains_label("TransientTransactionError")
-        && match &*error.kind {
-            ErrorKind::Command(error) => error.code == 11000,
-            ErrorKind::Write(WriteFailure::WriteError(error)) => error.code == 11000,
-            _ => false,
-        }
 }
 
 /// Book the finished units into the stock of the Sales order line and reserve them for it;
@@ -923,8 +967,17 @@ async fn complete_once(
     }
     let version = (record.article_version.as_ref(), initial);
     book_finished(session, db, scope, &line, complete.quantity, version).await?;
-    let serials = serial_numbers(session, db, scope, &record, complete, numbered).await?;
     let completed_at = DateTime::now();
+    let serials = serial_numbers(
+        session,
+        db,
+        scope,
+        &record,
+        complete,
+        numbered,
+        completed_at,
+    )
+    .await?;
     let mut moved = vec![(&line.stock, complete.quantity)];
     for (row, _, used) in &rows {
         moved.push((
@@ -1073,6 +1126,8 @@ struct AssemblyView {
     open: Quantity,
     components: Vec<ComponentView>,
     completions: Vec<CompletionView>,
+    /// Units with a product file, oldest first.
+    units: Vec<building::UnitView>,
 }
 
 async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyView> {
@@ -1137,6 +1192,7 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
                 })
             })
             .collect::<Result<_>>()?,
+        units: building::of_order(db, scope, &record.key.assembly_order_id).await?,
     })
 }
 
@@ -1275,6 +1331,10 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
         .route(
             COMPLETIONS,
             post(complete).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+        .route(
+            UNITS,
+            post(start_unit).layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
         .route(LATE_PARTS, post(late_parts))
 }
@@ -1496,22 +1556,89 @@ async fn complete(
         None
     };
     if numbered && command.serial_numbers.is_empty() {
-        // Create the counter outside the transaction so concurrent first completions share it.
-        bounded(async {
-            db.collection::<Document>(SEQUENCES)
-                .update_one(
-                    doc! {"_id": sequence_key(scope, &record.sku)},
-                    doc! {"$setOnInsert": {"last": 0_i64}},
-                )
-                .upsert(true)
-                .await
-        })
-        .await?;
+        bounded(counter(db, scope, &record.sku)).await?;
     }
     let (record, created) = bounded(stock_admission::transaction(
         db,
         (db, (scope, assembly, &command, numbered), initial.as_ref()),
         |session, (db, command, initial)| complete_once(session, db, *command, *initial).boxed(),
+    ))
+    .await?;
+    let view = bounded(view(db, scope, &record)).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(view)))
+}
+
+/// Creates the counter outside the transaction so concurrent first numbers share it.
+async fn counter(db: &Database, scope: Scope, sku: &str) -> Result<()> {
+    db.collection::<Document>(SEQUENCES)
+        .update_one(
+            doc! {"_id": sequence_key(scope, sku)},
+            doc! {"$setOnInsert": {"last": 0_i64}},
+        )
+        .upsert(true)
+        .await
+        .map(|_| ())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartBody {
+    instance_id: Uuid,
+    #[serde(default)]
+    serial_number: Option<String>,
+}
+
+/// The product file of a unit starts with its assembly; without a number it gets the next one.
+async fn start_unit(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(assembly): Path<String>,
+    payload: std::result::Result<Json<StartBody>, JsonRejection>,
+) -> std::result::Result<(StatusCode, Json<AssemblyView>), Refusal> {
+    authorize(&state.auth, &headers, READ).map_err(refuse)?;
+    let scope = authorize(&state.auth, &headers, COMPLETE).map_err(refuse)?;
+    let assembly = id(&assembly).map_err(refuse)?;
+    let Json(body) = payload.map_err(|_| refuse(StatusCode::BAD_REQUEST))?;
+    if body.instance_id.is_nil() {
+        return Err(invalid("A unit needs an ID".into()));
+    }
+    let serial = body
+        .serial_number
+        .map(|value| {
+            shipment::serial_number(&value)
+                .ok_or_else(|| invalid("A serial number is 1 to 64 characters".into()))
+        })
+        .transpose()?;
+    let start = Start {
+        instance: body.instance_id,
+        serial,
+    };
+    let db = &state.db;
+    let sku = bounded(async {
+        records(db)
+            .find_one(doc! {"_id": Key::new(scope, assembly).bson()?})
+            .await?
+            .map(|record| record.sku)
+            .ok_or_else(|| reject(Rejected::NotFound))
+    })
+    .await?;
+    let numbered =
+        shipment::articles::serial_numbered(&headers, scope, BTreeSet::from([sku.clone()]))
+            .await
+            .map_err(refuse)?;
+    if !numbered.contains(&sku) {
+        return Err(invalid("This article has no serial numbers".into()));
+    }
+    bounded(counter(db, scope, &sku)).await?;
+    let (record, created) = bounded(stock_admission::transaction(
+        db,
+        (db, (scope, assembly, &start)),
+        |session, (db, command)| start_once(session, db, *command).boxed(),
     ))
     .await?;
     let view = bounded(view(db, scope, &record)).await?;
@@ -1719,11 +1846,12 @@ mod tests {
         )
         .await;
         // One typed in at an earlier completion, one shipped from purchased stock.
-        for (collection, serial) in [
-            (SERIAL_NUMBERS, "MCH-1-000002"),
-            (shipment::SERIAL_NUMBERS, "MCH-1-000003"),
-        ] {
-            row(collection, doc! {"_id": serial_key(scope, "MCH-1", serial)}).await;
+        for serial in ["MCH-1-000002", "MCH-1-000003"] {
+            row(
+                shipment::SERIAL_NUMBERS,
+                doc! {"_id": shipment::serial_key(scope, "MCH-1", serial), "instanceId": serial},
+            )
+            .await;
         }
         let mut session = client.start_session().await.unwrap();
         let mut numbers = async |quantity| {

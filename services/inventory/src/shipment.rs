@@ -16,6 +16,7 @@
 //! stays equal to it; the line ordered `requested + shipped`. A line held by other warehouse
 //! work (admission, material plan, fulfillment) does not ship here.
 pub(crate) mod articles;
+pub(crate) mod building;
 pub(crate) mod cases;
 pub(crate) mod changes;
 pub(crate) mod components;
@@ -42,7 +43,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 pub(crate) const SHIPMENTS: &str = "shipments";
-/// One row per shipped serial number; its key makes a number ship once per article.
+/// One row per numbered unit, built here or shipped; its key makes a number unique per article.
 pub(crate) const SERIAL_NUMBERS: &str = "shipped_serial_numbers";
 /// Bound on the serial numbers of one shipment.
 pub(crate) const MAX_SERIAL_NUMBERS: usize = 200;
@@ -634,8 +635,8 @@ fn serials_match(serial_numbered: bool, quantity: i32, serials: &[String]) -> Re
     Err(reject(Rejected::SerialNumbers(rule)))
 }
 
-/// Records each serial number of a line once per article; a number shipped before refuses the
-/// shipment.
+/// Records the delivery of each numbered unit. A unit built here has its file already and keeps
+/// what was written down; a number shipped before refuses the shipment.
 async fn claim_serial_numbers(
     session: &mut ClientSession,
     db: &Database,
@@ -644,17 +645,80 @@ async fn claim_serial_numbers(
     picks: &[Pick],
 ) -> Result<()> {
     let rows = db.collection::<Document>(SERIAL_NUMBERS);
-    for (serial, record) in delivery.records(line, picks)? {
-        let claimed = rows.insert_one(record).session(&mut *session).await;
-        match claimed {
-            Ok(_) => {}
-            Err(error) if duplicate(&error) => {
-                return Err(reject(Rejected::SerialShipped(serial)));
+    let scope = delivery.command.scope;
+    for shipped in delivery.records(line, picks)? {
+        let serial = shipped.names().1.to_owned();
+        let key = serial_key(scope, delivery.sku, &serial);
+        let known = rows
+            .find_one(doc! {"_id": &key})
+            .session(&mut *session)
+            .await?;
+        let Some(known) = known else {
+            building::link(
+                session,
+                db,
+                scope,
+                &shipped.instance_id,
+                (&[], &shipped.components),
+            )
+            .await
+            .map_err(taken_part)?;
+            let row = bson::to_document(&shipped).map_err(Error::custom)?;
+            match rows.insert_one(row).session(&mut *session).await {
+                Ok(_) => continue,
+                Err(error) if duplicate(&error) => {
+                    return Err(reject(Rejected::SerialShipped(serial)));
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        };
+        if known.contains_key("shipmentId") {
+            return Err(reject(Rejected::SerialShipped(serial)));
         }
+        if known.contains_key("installedIn") {
+            return Err(reject(Rejected::SerialNumbers(
+                "This unit is built into another one; take it out there first",
+            )));
+        }
+        if !shipped.components.is_empty() {
+            return Err(reject(Rejected::SerialNumbers(
+                "This unit was built here; write its parts down in its product file",
+            )));
+        }
+        let unit: instances::Instance = bson::from_document(known)?;
+        let parts = changes::current_in(session, db, scope, &unit.instance_id, unit.components)
+            .await?
+            .parts;
+        let mut set = bson::to_document(&shipped).map_err(Error::custom)?;
+        for kept in ["_id", "instanceId"] {
+            set.remove(kept);
+        }
+        if unit.article_version.is_some() {
+            set.remove("articleVersion");
+        }
+        set.insert("components", bson::to_bson(&parts).map_err(Error::custom)?);
+        rows.update_one(doc! {"_id": key}, doc! {"$set": set})
+            .session(&mut *session)
+            .await?;
     }
     Ok(())
+}
+
+fn taken_part(error: Error) -> Error {
+    if error.get_custom::<building::Refused>().is_some() {
+        reject(Rejected::SerialNumbers(
+            "A numbered part is built into another unit; take it out there first",
+        ))
+    } else {
+        error
+    }
+}
+
+pub(crate) fn serial_key(scope: nabs_identity::Scope, sku: &str, serial: &str) -> Document {
+    let mut key = preview::scoped(scope.tenant, scope.organization);
+    key.insert("sku", sku);
+    key.insert("serialNumber", serial);
+    key
 }
 
 fn duplicate(error: &Error) -> bool {

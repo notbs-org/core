@@ -1328,7 +1328,7 @@ paths:
         it Procurement proposes to reorder) if expected_revision matches, and increments the Article
         revision. Omitted prices or supplier are cleared; an omitted minimum_stock is kept and null
         clears it. serial_numbered (never for a service) makes Inventory ask for one serial number per
-        shipped unit; omitted, the stored value is kept. vat_percent (19, 7 or 0; absent means 19)
+        shipped unit; lot_tracked (never for a service) asks for the lot at receipt and assembly; omitted, the stored value is kept. vat_percent (19, 7 or 0; absent means 19)
         is the default VAT rate of the article's invoice lines; omitted keeps it, null resets it.
         sales_price_breaks and purchase_price_breaks (up to 10 each) are quantity breaks: from their
         quantity on, their price applies; omitted keeps them while their price is set, [] or null
@@ -1355,6 +1355,7 @@ paths:
               preferred_supplier: { partner_id: 7d0c7a3e-63a1-4d61-9a43-5f1f6c2b9e10, lead_time_days: 14, supplier_article_number: LG-20/7 }
               minimum_stock: { value: '20', unit: EA }
               serial_numbered: false
+              lot_tracked: false
               vat_percent: '19'
       responses:
         '200':

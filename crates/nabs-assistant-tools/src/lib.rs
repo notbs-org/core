@@ -524,7 +524,7 @@ impl Spec {
                     && param.choices.len() <= 20
                     && param.choices.iter().all(|choice| valid_name(choice))
             })
-            && (1..=16).contains(&self.columns.len())
+            && (1..=20).contains(&self.columns.len())
             && self
                 .columns
                 .iter()

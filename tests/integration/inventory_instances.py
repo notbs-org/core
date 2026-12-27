@@ -140,6 +140,88 @@ def prove_warranty(port, machine, legacy):
     find(port, 400, {"state": "in_warranty", "serial_number": "SN-2026-001"})
 
 
+def prove_building(port, mongo, db):
+    """A unit has its file while it is built. An assembly built beforehand is tied to it when it goes
+    in, only in a version that fits and in one unit at a time, and brings what is kept about it."""
+    scope = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION)
+    sales, order, line, drives = (str(uuid4()) for _ in range(4))
+    versions = {label: str(uuid4()) for label in ("v1.0", "v1.1", "v1.2", "v2.0")}
+
+    def version(label):
+        return dict(articleId=drives, versionId=versions[label], label=label)
+    stock = scope | dict(warehouseId=str(uuid4()), catalogSku="NM-DRIVES")
+    mongo(db + f"""const now = new Date();
+        dbi.reservations.insertOne({{_id: {json.dumps(scope | dict(orderId=sales, lineId=line))},
+            stock: {json.dumps(stock)}, offeredVersion: {json.dumps(version("v1.1"))}, assemblyOrderId: "{order}",
+            requested: NumberInt(1), reserved: NumberInt(0), outstanding: NumberInt(1)}});
+        dbi.assembly_orders.insertOne({{_id: {json.dumps(scope | dict(assemblyOrderId=order))},
+            schemaVersion: NumberInt(1), salesOrderId: "{sales}", lineId: "{uuid4()}", sku: "NM-PRESS",
+            productRevision: null, quantity: NumberInt(2), completed: NumberInt(0), completions: [],
+            actorId: "{uuid4()}", createdAt: now, components: [{{lineId: "{line}", sku: "NM-DRIVES",
+                productRevision: null, articleVersion: {json.dumps(version("v1.1"))}, perUnit: NumberInt(1)}}]}});""")
+
+    def unit(sku, serial, assembly, label=None):
+        id = str(uuid4())
+        document = dict(_id=scope | dict(sku=sku, serialNumber=serial), instanceId=id, salesOrderId=sales,
+                        lineId=line, assemblyOrderId=assembly)
+        dates = "startedAt: new Date()"
+        if label:
+            document["articleVersion"] = version(label)
+            dates += ", builtAt: new Date()"
+        mongo(db + f"dbi.shipped_serial_numbers.insertOne(Object.assign({json.dumps(document)}, {{{dates}}}));")
+        return id
+    press, second = unit("NM-PRESS", "PRESS-1", order), unit("NM-PRESS", "PRESS-2", order)
+    fits, old, other = (unit("NM-DRIVES", f"DRIVES-{label}", str(uuid4()), label) for label in ("v1.2", "v1.0", "v2.0"))
+
+    def part(id, label):
+        return dict(article_id=drives, version_id=versions[label], quantity={"value": "1", "unit": "EA"}, instance_id=id)
+
+    def record(target, expected, revision=0, **fields):
+        return call(port, expected, "POST", f"instances/{target}/changes",
+                    {"command_id": str(uuid4()), "expected_revision": revision, "kind": "assembly", "reason": "Built in"} | fields)
+
+    def refused(target, reason, **fields):
+        conn = HTTPConnection("127.0.0.1", port, timeout=8)
+        conn.request("POST", f"/v1/inventory/instances/{target}/changes",
+                     json.dumps({"command_id": str(uuid4()), "expected_revision": 0, "kind": "assembly", "reason": "Built in"} | fields),
+                     {"X-Nabs-Tenant": identity.TENANT, "X-Nabs-Organization": identity.ORGANIZATION,
+                      "Content-Type": "application/json",
+                      "Authorization": "Bearer " + identity.token(subject="synthetic-service-technician")})
+        response = conn.getresponse()
+        problem = json.loads(response.read())
+        conn.close()
+        assert response.status == 409 and problem["type"].endswith("/" + reason), problem
+
+    def row(id):
+        return call(port, 200, "GET", "instances/" + id)
+    assert press not in [item["instance_id"] for item in find(port, 200, {})["items"]]
+    house = {item["instance_id"]: item["state"] for item in find(port, 200, {"state": "in_house"})["items"]}
+    assert house == {press: "building", second: "building", fits: "in_house", old: "in_house", other: "in_house"}, house
+    for id, label in ((old, "v1.0"), (other, "v2.0")):
+        refused(press, "inventory-version-does-not-fit", installed=[part(id, label)])
+    record(press, 201, installed=[part(fits, "v1.2")])
+    refused(second, "inventory-unit-installed-elsewhere", installed=[part(fits, "v1.2")])
+    mongo(db + f"""dbi.shipped_serial_numbers.updateOne({{instanceId: "{press}"}},
+        {{$set: {{articleVersion: {json.dumps(version("v1.1"))}}}}});""")
+    refused(fits, "inventory-unit-inside-itself", installed=[part(press, "v1.1")])
+    inside = row(fits)
+    assert (inside["state"], inside["installed_in"], inside["installed_in_id"]) == ("installed", "PRESS-1", press), inside
+    # What people note on the assembly shows in the machine, and searching for it leads there.
+    record(fits, 201, kind="details", reason="Firmware", details=[{"name": "Firmware", "value": "7.4"}])
+    history = call(port, 200, "GET", f"instances/{press}/changes")
+    assert history["delivered_components"] == [] and history["current_components"] == [part(fits, "v1.2")], history
+    [drive_unit] = history["units"]
+    assert (drive_unit["serial_number"], drive_unit["version"], drive_unit["details"]) == (
+        "DRIVES-v1.2", "v1.2", [{"name": "Firmware", "value": "7.4"}]), drive_unit
+    [found] = find(port, 200, {"query": "7.4"})["items"]
+    assert (found["instance_id"], found["installed_in"]) == (fits, "PRESS-1"), found
+    table = call(port, 200, "POST", "/v1/assistant/tools/instance_components", {"serial_number": "PRESS-1"})
+    assert [(r["serial_number"], r["state"]) for r in table["rows"]] == [("DRIVES-v1.2", "in it now")], table
+    record(press, 201, revision=1, reason="Taken out again", removed=[part(fits, "v1.2")])
+    assert row(fits)["state"] == "in_house"
+    record(second, 201, installed=[part(fits, "v1.2")])
+
+
 def prove_instances(inventory, env, mongo, db):
     machine, legacy = str(uuid4()), str(uuid4())
     article, version, customer = str(uuid4()), str(uuid4()), str(uuid4())
@@ -216,6 +298,7 @@ def prove_instances(inventory, env, mongo, db):
             prove_service_cases(port, machine, customer)
             prove_warranty(port, machine, legacy)
             prove_details(port, machine, cabinet, drive, drive_v1)
+            prove_building(port, mongo, db)
             find(port, 403, {"serial_number": "SN-2026-001"}, subject="synthetic-planning-reader")
             find(port, 403, {"serial_number": "SN-2026-001"}, organization=identity.OTHER_ORGANIZATION)
     print("Delivered unit lookup by serial number, where-used, SKU, scope and missing evidence passed")

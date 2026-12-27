@@ -1,7 +1,10 @@
 //! A shipper identifies installed parts explicitly. A planned BOM or a second
 //! line on a delivery note does not establish that one part is inside another.
 use super::{Command, SERIAL_NUMBERS, articles, instances::Instance, shipment_key, shipments};
-use crate::{order_receipt::releases, values::counted};
+use crate::{
+    order_receipt::{ArticleVersion, releases},
+    values::counted,
+};
 use axum::http::{HeaderMap, StatusCode};
 use mongodb::{
     Database,
@@ -13,7 +16,7 @@ use nabs_identity::Scope;
 use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(super) const MAX: usize = 50;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
@@ -144,23 +147,30 @@ pub(super) fn flatten<'a>(parts: &[&'a Component]) -> Result<Vec<&'a Component>,
     Ok(flat)
 }
 
+pub(super) fn scoped(scope: Scope) -> Document {
+    doc! {"_id.tenantId": scope.tenant.to_string(), "_id.organizationId": scope.organization.to_string()}
+}
+
 pub(super) fn filter(scope: Scope, id: &str) -> Document {
-    doc! {"_id.tenantId":scope.tenant.to_string(), "_id.organizationId":scope.organization.to_string(), "instanceId":id}
+    let mut unit = scoped(scope);
+    unit.insert("instanceId", id);
+    unit
 }
 
 /// The parts may go in; `noted` are parts that are only described and are already in the unit, so
-/// an article version withdrawn since then does not matter.
+/// an article version withdrawn since then does not matter. Gives the version of each part.
 pub(super) async fn verify(
     db: &Database,
     headers: &HeaderMap,
     scope: Scope,
     parts: &[&Component],
     noted: &[&Component],
-) -> Result<(), StatusCode> {
+) -> Result<HashMap<String, ArticleVersion>, StatusCode> {
     let parts = flatten(parts)?;
     let mut wanted = BTreeMap::<_, BTreeSet<_>>::new();
     let mut children = BTreeSet::new();
     let mut numbers = BTreeSet::new();
+    let mut versions = HashMap::new();
     for part in parts {
         let article = canonical(&part.article_id).ok_or(INVALID)?;
         let version = canonical(&part.version_id).ok_or(INVALID)?;
@@ -193,12 +203,11 @@ pub(super) async fn verify(
                 .await
                 .map_err(|_| UNAVAILABLE)?
                 .ok_or(StatusCode::CONFLICT)?;
-            if !child
+            let known = child
                 .article_version
-                .is_some_and(|v| v.article_id == article && v.version_id == version)
-            {
-                return Err(StatusCode::CONFLICT);
-            }
+                .filter(|v| v.article_id == article && v.version_id == version)
+                .ok_or(StatusCode::CONFLICT)?;
+            versions.insert(part.version_id.clone(), known);
         } else if !noted
             .iter()
             .any(|known| known.article_id == part.article_id && known.version_id == part.version_id)
@@ -206,7 +215,7 @@ pub(super) async fn verify(
             wanted.entry(article).or_default().insert(version);
         }
     }
-    releases::resolve(
+    let released = releases::resolve(
         headers,
         nabs_owner_http::Scope {
             tenant_id: scope.tenant,
@@ -215,7 +224,12 @@ pub(super) async fn verify(
         wanted,
     )
     .await?;
-    Ok(())
+    versions.extend(
+        released
+            .into_iter()
+            .map(|(id, version)| (id.to_string(), version)),
+    );
+    Ok(versions)
 }
 
 pub(super) async fn verify_shipment(
@@ -239,7 +253,9 @@ pub(super) async fn verify_shipment(
         .iter()
         .flat_map(|l| l.components.iter().flatten())
         .collect();
-    verify(db, headers, command.scope, &parts, &[]).await
+    verify(db, headers, command.scope, &parts, &[])
+        .await
+        .map(|_| ())
 }
 
 pub(crate) const TOOL: &str = "instance_components";
@@ -247,12 +263,12 @@ pub(crate) const TOOL: &str = "instance_components";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Parts of a delivered product, by its serial_number, each with its status: in it at delivery (bei Auslieferung), now (heute verbaut), or both. delivered_quantity is the old quantity where it changed; changed_on the day a part was put in or taken out (Tausch), not that of a later check. within_serial_number names the part it sits in. details: firmware and other notes.".into(),
+        description: "Parts and lots (Chargen) of a product, also inside its assemblies, by serial_number, with their status: in it at delivery (bei Auslieferung), now (heute verbaut), or both. delivered_quantity: the old quantity; changed_on: day a part was put in or taken out (Tausch), not of a later check. within_serial_number: the part it sits in. details: firmware and notes.".into(),
         permission: "inventory.instance.read".into(),
         kind: "component".into(),
         parameters: vec![
-            Param::new("serial_number", ParamType::Text, "Serial number of the delivered product or of a part in it").maximum(64),
-            Param::new("instance_id", ParamType::Id, "Delivered unit, instead of the serial number"),
+            Param::new("serial_number", ParamType::Text, "Serial number of the product or of a part in it").maximum(64),
+            Param::new("instance_id", ParamType::Id, "Unit, instead of the serial number"),
         ],
         columns: vec![
             Column::new("product", "Product", ColumnType::Text),
@@ -281,16 +297,33 @@ pub(crate) async fn read(
 ) -> Result<Table, Error> {
     let mut rows = vec![];
     // Two articles can carry the same serial number, so every part names its product.
-    for (id, product, delivered) in super::instances::named(db, scope, &args).await? {
-        let was = flat(delivered, &product)?;
+    for unit in super::instances::named(db, scope, &args).await? {
+        let (id, product) = (unit.instance_id, unit.key.sku);
+        let mut now = unit.components.clone();
+        let was = flat(unit.components, &product)?;
         let mut is = was.clone();
         let mut swapped = Vec::new();
         for (day, parts) in super::changes::after_each(db, scope, &id).await? {
-            let next = flat(parts, &product)?;
-            swapped.push((day, differing(&is, &next)));
+            let next = flat(parts.clone(), &product)?;
+            now = parts;
+            if let Some(day) = day {
+                swapped.push((day, differing(&is, &next)));
+            }
             is = next;
         }
-        let mut found = compared(was, is);
+        let mut found = if unit.shipped_at.is_some() {
+            compared(was, is)
+        } else {
+            here(is)
+        };
+        let inside = super::building::inside(db, scope, &now).await?;
+        for row in &mut found {
+            if let Some(unit) = inside.iter().find(|unit| {
+                row.get("instance_id").and_then(Value::as_str) == Some(&unit.instance_id)
+            }) {
+                row.insert("serial_number".into(), unit.serial_number.as_str().into());
+            }
+        }
         for row in &mut found {
             let day = swapped
                 .iter()
@@ -300,6 +333,24 @@ pub(crate) async fn read(
             }
         }
         rows.extend(found);
+        // What an assembly built beforehand holds belongs to the product as well.
+        for unit in &inside {
+            let mut parts = here(flat(unit.components.clone(), &product)?);
+            for row in &mut parts {
+                if !row.contains_key("within_serial_number") {
+                    row.insert(
+                        "within_serial_number".into(),
+                        unit.serial_number.as_str().into(),
+                    );
+                }
+                if let Some(child) = inside.iter().find(|child| {
+                    row.get("instance_id").and_then(Value::as_str) == Some(&child.instance_id)
+                }) {
+                    row.insert("serial_number".into(), child.serial_number.as_str().into());
+                }
+            }
+            rows.extend(parts);
+        }
     }
     let total = rows.len() as u64;
     Ok(Table::new(spec, args, rows, total))
@@ -349,6 +400,14 @@ fn differing(
             .collect::<Vec<_>>()
     };
     [only(before, after), only(after, before)].concat()
+}
+
+/// The parts of a unit that has no delivery to compare with.
+fn here(mut rows: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
+    for row in &mut rows {
+        row.insert("state".into(), "in it now".into());
+    }
+    rows
 }
 
 /// What is in the unit now, then what was taken out, so that nobody has to compare two answers.

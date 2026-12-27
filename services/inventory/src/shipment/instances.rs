@@ -1,5 +1,5 @@
-//! The serial claim is also the immutable delivery record. Its existing key
-//! still prevents shipping a number again, including numbers claimed before versioning.
+//! One record per serial number of an article: started when a unit is built here, else when it
+//! ships. Its key keeps a number from being used twice.
 use super::components::Component;
 use super::warranty;
 use super::{ArticleVersion, Command, Pick, Rejected, SERIAL_NUMBERS, ShippedQuantity, reject};
@@ -41,6 +41,7 @@ pub(super) async fn indexes(db: &Database) -> Result<()> {
             by("components.article_id"),
             by("components.version_id"),
             by("components.components.article_id"),
+            by("assemblyOrderId"),
             IndexModel::builder()
                 .keys(doc! {"instanceId": 1})
                 .options(IndexOptions::builder().unique(true).sparse(true).build())
@@ -52,24 +53,40 @@ pub(super) async fn indexes(db: &Database) -> Result<()> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Key {
+pub(super) struct Key {
     tenant_id: String,
     organization_id: String,
-    sku: String,
-    serial_number: String,
+    pub(super) sku: String,
+    pub(super) serial_number: String,
+}
+
+impl Key {
+    pub(super) fn new(scope: Scope, sku: &str, serial: &str) -> Self {
+        Self {
+            tenant_id: scope.tenant.to_string(),
+            organization_id: scope.organization.to_string(),
+            sku: sku.to_owned(),
+            serial_number: serial.to_owned(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Instance {
     #[serde(rename = "_id")]
-    key: Key,
-    instance_id: String,
-    shipment_id: String,
-    sales_order_id: String,
-    line_id: String,
-    shipped_at: DateTime,
-    shipped_by: String,
+    pub(super) key: Key,
+    pub(super) instance_id: String,
+    /// Absent while the unit is in house.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) shipment_id: Option<String>,
+    /// The order it ships with, before that the one it was built for.
+    pub(super) sales_order_id: String,
+    pub(super) line_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) shipped_at: Option<DateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) shipped_by: Option<String>,
     // Old orders and unversioned stock may lack evidence. Never substitute
     // today's catalogue version or a guessed customer.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,12 +95,22 @@ pub(super) struct Instance {
     pub(super) article_version: Option<ArticleVersion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) components: Vec<Component>,
+    /// Set when it was built here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) assembly_order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) started_at: Option<DateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) built_at: Option<DateTime>,
+    /// The unit it sits in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) installed_in: Option<String>,
     /// What service added since the delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    service: Option<warranty::Service>,
+    pub(super) service: Option<warranty::Service>,
     /// Computed by a search, never stored.
     #[serde(default, skip_serializing)]
-    warranty_end: Option<String>,
+    pub(super) warranty_end: Option<String>,
 }
 
 impl Instance {
@@ -101,11 +128,7 @@ pub(super) struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
-    pub(super) fn records(
-        &self,
-        line: &ShippedQuantity,
-        picks: &[Pick],
-    ) -> Result<Vec<(String, Document)>> {
+    pub(super) fn records(&self, line: &ShippedQuantity, picks: &[Pick]) -> Result<Vec<Instance>> {
         let invalid = || {
             reject(Rejected::SerialNumbers(
                 "Assign each serial number to its actual picked version and check the counts",
@@ -140,28 +163,24 @@ impl Delivery<'_> {
             };
             let scope = self.command.scope;
             let instance = Instance {
-                key: Key {
-                    tenant_id: scope.tenant.to_string(),
-                    organization_id: scope.organization.to_string(),
-                    sku: self.sku.to_owned(),
-                    serial_number: serial.clone(),
-                },
+                key: Key::new(scope, self.sku, serial),
                 instance_id: Uuid::new_v4().to_string(),
-                shipment_id: self.command.shipment_id.to_string(),
+                shipment_id: Some(self.command.shipment_id.to_string()),
                 sales_order_id: self.command.order_id.to_string(),
                 line_id: line.line_id.to_string(),
-                shipped_at: self.shipped_at,
-                shipped_by: scope.actor.to_string(),
+                shipped_at: Some(self.shipped_at),
+                shipped_by: Some(scope.actor.to_string()),
                 customer_id: self.customer.map(|id| id.to_string()),
                 article_version: version,
                 components: line.components.get(index).cloned().unwrap_or_default(),
+                assembly_order_id: None,
+                started_at: None,
+                built_at: None,
+                installed_in: None,
                 service: None,
                 warranty_end: None,
             };
-            rows.push((
-                serial.clone(),
-                bson::to_document(&instance).map_err(Error::custom)?,
-            ));
+            rows.push(instance);
         }
         if remaining.iter().any(|pick| pick.quantity != 0) {
             return Err(invalid());
@@ -170,12 +189,12 @@ impl Delivery<'_> {
     }
 }
 
-/// The units a tool call names by serial number or ID: their ID, SKU and delivered parts.
+/// The units a tool call names by serial number or ID.
 pub(super) async fn named(
     db: &Database,
     scope: Scope,
     args: &Map<String, Value>,
-) -> Result<Vec<(String, String, Vec<Component>)>> {
+) -> Result<Vec<Instance>> {
     const MOST: i64 = 5;
     let mut filter = doc! {
         "_id.tenantId": scope.tenant.to_string(), "_id.organizationId": scope.organization.to_string(),
@@ -210,8 +229,7 @@ pub(super) async fn named(
         .await?;
     let mut units = Vec::new();
     while cursor.advance().await? {
-        let unit = cursor.deserialize_current()?;
-        units.push((unit.instance_id, unit.key.sku, unit.components));
+        units.push(cursor.deserialize_current()?);
     }
     Ok(units)
 }
@@ -238,7 +256,7 @@ pub(crate) const TOOL: &str = "delivered_instances";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Delivered products and their product file (Produktakte, Servicefälle) by serial, customer, shipped version, installed part or service state (Inbetriebnahme, Gewährleistung), with the acceptance day, the end of the warranty and details people keep, such as the software version. For parts use current=true after service, otherwise as delivered. Blank fields mean missing evidence.".into(),
+        description: "Products and their product file (Produktakte, Servicefälle) by serial, customer, version, installed part or state (Inbetriebnahme, Gewährleistung; in_house: hier gebaut, nicht ausgeliefert), with acceptance, warranty end, software version, details. installed_in: the machine it sits in. For parts use current=true after service, otherwise as delivered. Blank means missing evidence.".into(),
         permission: "inventory.instance.read".into(),
         kind: "instance".into(),
         parameters: vec![
@@ -249,14 +267,14 @@ pub(crate) fn spec() -> Spec {
             Param::new("contains_article_id", ParamType::Id, "Installed article, also inside a numbered part"),
             Param::new("contains_version_id", ParamType::Id, "Installed version"),
             Param::new("current", ParamType::Boolean, "Match parts after service changes"),
-            Param::new("state", ParamType::Choice, "Being commissioned, or the warranty runs or is over")
-                .choices(&["commissioning", "in_warranty", "warranty_over"]),
+            Param::new("state", ParamType::Choice, "Being commissioned, the warranty runs or is over, or built here and not delivered")
+                .choices(&["commissioning", "in_warranty", "warranty_over", "in_house"]),
             Param::new("limit", ParamType::Integer, "Newest deliveries first").maximum(50),
         ],
         columns: [
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
             ("customer_id", "Customer ID"), ("shipped_at", "Shipped at"),
-            ("state", "Service state"), ("accepted_on", "Accepted on"), ("warranty_until", "Warranty until"), ("open_cases", "Open service cases"),
+            ("state", "Service state"), ("installed_in", "Installed in"), ("accepted_on", "Accepted on"), ("warranty_until", "Warranty until"), ("open_cases", "Open service cases"),
             ("details", "Details"), ("found_by", "Found by"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
             ("instance_id", "Instance ID"), ("delivery_note", "Delivery note"),
@@ -420,6 +438,19 @@ async fn find(
             ],
         );
     }
+    // The list shows what customers have; whoever names a unit or a part also finds it in house.
+    let named = [
+        "serial_number",
+        "sku",
+        "instance_id",
+        "query",
+        "state",
+        "contains_article_id",
+        "contains_version_id",
+    ];
+    if !named.iter().any(|param| args.contains_key(*param)) {
+        filter.insert("shippedAt", doc! {"$exists": true});
+    }
     let commissioning = super::cases::commissioning(db, scope).await?;
     let today = warranty::today();
     pipeline.push(doc! {"$match": filter});
@@ -427,6 +458,11 @@ async fn find(
     match args.get("state").and_then(Value::as_str) {
         Some("commissioning") => {
             pipeline.push(doc! {"$match": {"instanceId": {"$in": &commissioning}}});
+        }
+        Some("in_house") => {
+            pipeline.push(doc! {"$match": {
+                "shippedAt": {"$exists": false}, "installedIn": {"$exists": false},
+            }});
         }
         Some(state) => {
             let day = if state == "in_warranty" {
@@ -450,7 +486,7 @@ async fn find(
     }
     pipeline.extend([
         doc! {"$facet": {
-            "units": [{"$sort": {"shippedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
+            "units": [{"$sort": {"shippedAt": -1, "startedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
             "counts": [{"$count": "total"}],
         }},
         doc! {"$project": {"units": 1, "total": {"$ifNull": [{"$first": "$counts.total"}, 0]}}},
@@ -470,6 +506,7 @@ async fn find(
     }
     let Matches { units, total } = bson::from_document(cursor.deserialize_current()?)?;
     let mut rows = Vec::new();
+    let mut parents = Vec::new();
     for instance in units {
         let found_by = text
             .filter(|text| {
@@ -487,17 +524,26 @@ async fn find(
             ("serial_number".into(), instance.key.serial_number.into()),
             ("sku".into(), instance.key.sku.into()),
             ("instance_id".into(), instance.instance_id.clone().into()),
-            ("shipment_id".into(), instance.shipment_id.into()),
             ("sales_order_id".into(), instance.sales_order_id.into()),
-            (
-                "shipped_at".into(),
-                instance
-                    .shipped_at
-                    .try_to_rfc3339_string()
-                    .map_err(Error::custom)?
-                    .into(),
-            ),
         ]);
+        let delivered = instance.shipped_at.is_some();
+        for (field, at) in [
+            ("shipped_at", instance.shipped_at),
+            ("built_at", instance.built_at),
+        ] {
+            if let Some(at) = at {
+                let at = at.try_to_rfc3339_string().map_err(Error::custom)?;
+                row.insert(field.into(), at.into());
+            }
+        }
+        for (field, id) in [
+            ("shipment_id", instance.shipment_id),
+            ("assembly_order_id", instance.assembly_order_id),
+        ] {
+            if let Some(id) = id {
+                row.insert(field.into(), id.into());
+            }
+        }
         warranty::describe(
             &mut row,
             commissioning.contains(&instance.instance_id),
@@ -505,6 +551,15 @@ async fn find(
             instance.warranty_end,
             &today,
         );
+        if !delivered {
+            let state = match (&instance.installed_in, instance.built_at) {
+                (Some(_), _) => "installed",
+                (None, Some(_)) => "in_house",
+                (None, None) => "building",
+            };
+            row.insert("state".into(), state.into());
+        }
+        parents.push(instance.installed_in);
         if let Some(found_by) = found_by {
             row.insert("found_by".into(), found_by.into());
         }
@@ -517,6 +572,14 @@ async fn find(
             row.insert("version".into(), version.label.into());
         }
         rows.push(row);
+    }
+    let above = super::building::outermost(db, scope, parents.iter().flatten().cloned()).await?;
+    for (row, parent) in rows.iter_mut().zip(parents) {
+        if let Some((id, number, sku)) = parent.and_then(|id| above.get(&id)) {
+            row.insert("installed_in_id".into(), id.as_str().into());
+            row.insert("installed_in".into(), number.as_str().into());
+            row.insert("installed_in_sku".into(), sku.as_str().into());
+        }
     }
     Ok((rows, total))
 }
@@ -600,8 +663,8 @@ struct Found {
     total: u64,
 }
 
-/// All delivered units, newest first, or those of a customer, with a serial number (exact or by
-/// how it starts) or containing an article or version (where-used), optionally of one SKU.
+/// All delivered units, newest first, or those of a customer; or any unit with a serial number
+/// (exact or by how it starts) or containing an article or version (where-used), optionally of one SKU.
 async fn lookup(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -700,7 +763,7 @@ async fn described(
     Ok((items, total))
 }
 
-/// One delivered unit by its ID, with when and by which assembly order it was built here.
+/// One unit by its ID.
 async fn one(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -720,17 +783,7 @@ pub(super) async fn unit(
     id: &str,
 ) -> Result<Option<Map<String, Value>>> {
     let args = Map::from_iter([("instance_id".into(), id.into())]);
-    let Some(mut unit) = described(db, scope, &args).await?.0.pop() else {
-        return Ok(None);
-    };
-    let name = |key: &str| unit[key].as_str().unwrap_or_default().to_owned();
-    if let Some((order, at)) =
-        crate::assembly::built(db, scope, &name("sku"), &name("serial_number")).await?
-    {
-        unit.insert("assembly_order_id".into(), order.into());
-        unit.insert("built_at".into(), at.into());
-    }
-    Ok(Some(unit))
+    Ok(described(db, scope, &args).await?.0.pop())
 }
 
 /// Whether the caller may tie documents and mail to this unit: who may record work on it.

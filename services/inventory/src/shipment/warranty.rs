@@ -46,6 +46,8 @@ pub(super) enum Stage {
     Commissioning,
     InWarranty,
     WarrantyOver,
+    /// Built here and not delivered.
+    InHouse,
 }
 
 impl Stage {
@@ -54,6 +56,7 @@ impl Stage {
             Self::Commissioning => "commissioning",
             Self::InWarranty => "in_warranty",
             Self::WarrantyOver => "warranty_over",
+            Self::InHouse => "in_house",
         }
     }
 }

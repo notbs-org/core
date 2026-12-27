@@ -373,11 +373,13 @@ def main():
     machine, spare = articles[MACHINE], articles[SPARE]
     set_commercial(MACHINE, kind=machine["kind"], sales_price=machine["sales_price"],
                    purchase_price=machine["purchase_price"], serial_numbered=True)
-    for sku, supplier, days in ((FILTER, drives, 3), (FRAME, frames, 7), (SPARE, drives, 7)):
+    # Frames have numbers of their own, filters come in lots.
+    for sku, supplier, days, kept in ((FILTER, drives, 3, {"lot_tracked": True}),
+                                      (FRAME, frames, 7, {"serial_numbered": True}), (SPARE, drives, 7, {})):
         article = articles[sku]
         set_commercial(sku, kind=article["kind"], sales_price=article["sales_price"],
                        purchase_price=article["purchase_price"],
-                       preferred_supplier={"partner_id": supplier["id"], "lead_time_days": days})
+                       preferred_supplier={"partner_id": supplier["id"], "lead_time_days": days}, **kept)
     bom = released_bom()
     assert [(line["sku"], line["pieces"]) for line in bom["lines"]] == [
         (FILTER, FILTERS_PER_MACHINE), (FRAME, FRAMES_PER_MACHINE)], bom
@@ -483,7 +485,8 @@ def main():
     # 6. Goods receipt: all filters and the spare part, but only one frame for now.
     def receive(draft, quantities):
         eventually(lambda: in_inventory(draft["purchase_order_id"]), "issued purchase order in Inventory")
-        received = [{"line_id": line["line_id"], "quantity": each(quantities[line["sku"]])}
+        received = [{"line_id": line["line_id"], "quantity": each(quantities[line["sku"]]),
+                     **({"lot": "LOT-7"} if line["sku"] == FILTER else {})}
                     for line in draft["lines"] if quantities.get(line["sku"])]
         status, _, receipt = inventory(f"/v1/inventory/purchase-orders/{draft['purchase_order_id']}/receipts",
                                        command(lines=received))
@@ -505,6 +508,26 @@ def main():
     assert [(c["sku"], c["needed"], c["reserved"], c["outstanding"], c["consumed"]) for c in view["components"]] == [
         (FILTER, each(8), each(8), each(0), each(0)), (FRAME, each(2), each(1), each(1), each(0))], view
 
+    # 6b. The product file starts with the assembly, and what is built in is written down meanwhile.
+    units = f"/v1/inventory/assembly-orders/{assembly_id}/units"
+    unit_id = str(uuid4())
+    status, _, started = inventory(units, {"instance_id": unit_id}, subject=ASSEMBLER)
+    assert status == 201 and [unit["finished"] for unit in started["units"]] == [False], (status, started)
+    started_serial = started["units"][0]["serial_number"]
+    assert inventory(units, {"instance_id": unit_id}, subject=ASSEMBLER)[0] == 200
+    technician = "synthetic-service-technician"
+    file = f"/v1/inventory/instances/{unit_id}"
+    status, _, wanted = inventory(f"{file}/parts-to-record", subject=technician)
+    asked = {item["sku"]: item for item in wanted["items"]}
+    assert status == 200 and set(asked) == {FILTER, FRAME}, (status, wanted)
+    assert (asked[FRAME]["serial_numbered"], asked[FILTER]["lot_tracked"], asked[FILTER]["lots"]) == (
+        True, True, ["LOT-7"]), asked
+    parts = [{**{key: asked[sku][key] for key in ("article_id", "version_id")}, "quantity": each(pieces), **number}
+             for sku, pieces, number in ((FRAME, 1, {"serial_number": "FR-1"}), (FILTER, 4, {"lot": "LOT-7"}))]
+    status, _, noted = inventory(f"{file}/changes", command(
+        expected_revision=0, kind="assembly", reason="Built in", installed=parts), subject=technician)
+    assert status == 201, (status, noted)
+
     # 7. Partial completion: one machine. Two would need a second frame.
     status, _, problem = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(2)})
     assert status == 409 and f"missing 1 {FRAME}" in problem["detail"], problem
@@ -515,7 +538,7 @@ def main():
     assert status == 201 and done["completed"] == each(1) and done["open"] == each(1), done
     [completion] = done["completions"]
     [first_serial] = completion["serial_numbers"]
-    assert first_serial.startswith(f"{MACHINE}-"), completion
+    assert first_serial.startswith(f"{MACHINE}-") and first_serial == started_serial, completion
     after_first = {sku: stock(sku) for sku in (MACHINE, FILTER, FRAME)}
     assert after_first[FILTER] == moved(filters, in_stock=-4, reserved=-4), after_first
     assert after_first[FRAME] == moved(frames_now, in_stock=-1, reserved=-1), after_first
@@ -558,6 +581,12 @@ def main():
     status, _, shipped = inventory(f"/v1/inventory/sales-orders/{order_id}/shipments", shipment, subject=SHIPPER)
     assert status == 201 and shipped["delivery_note_number"].startswith("DN-"), (status, shipped)
     assert stock(MACHINE) == start[MACHINE], stock(MACHINE)
+    # The machine takes its file along: what was built in is what was delivered.
+    status, _, history = inventory(f"{file}/changes", subject=technician)
+    assert status == 200 and history["delivered_components"] == history["current_components"] == parts, history
+    status, _, unit = inventory(file, subject=technician)
+    assert (unit["serial_number"], unit["shipment_id"], unit["assembly_order_id"]) == (
+        first_serial, shipment_id, assembly_id), unit
     sold = eventually(lambda: sales_order(order_id, "shipped", 1), "shipment in Sales")
 
     # What the material cost: the machines count with the components they consumed, each part at

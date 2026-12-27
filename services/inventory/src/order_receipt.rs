@@ -1476,6 +1476,7 @@ mod tests {
                 version_id: None,
                 quantity: 2,
                 location_id: None,
+                lot: None,
             }],
             lines: Vec::new(),
             completes_order: None,

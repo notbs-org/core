@@ -1,7 +1,7 @@
 //! Each service entry is a new row. The unique revision serializes competing
 //! changes, and its resulting parts let readers start at the latest entry.
 use super::{
-    SERIAL_NUMBERS,
+    SERIAL_NUMBERS, building,
     components::{self, Component, Detail},
     duplicate,
     instances::Instance,
@@ -14,17 +14,19 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
-    Database, IndexModel,
+    ClientSession, Database, IndexModel,
     bson::{self, DateTime, Document, doc},
     error::Error,
     options::IndexOptions,
 };
 use nabs_assistant_tools::canonical;
 use nabs_identity::Scope;
+use nabs_owner_http::problem::Problem;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
@@ -91,6 +93,8 @@ struct Command {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
+    /// A part that went in while the unit was built, also when it is written down later.
+    Assembly,
     Maintenance,
     Repair,
     PartReplaced,
@@ -147,7 +151,7 @@ struct InstanceChange {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Entry {
+pub(super) struct Entry {
     tenant: String,
     organization: String,
     instance_id: String,
@@ -162,6 +166,23 @@ pub(super) struct Current {
     pub(super) revision: u32,
     pub(super) parts: Vec<Component>,
     pub(super) details: Vec<Detail>,
+}
+
+impl Current {
+    pub(super) fn of(latest: Option<Entry>, delivered: Vec<Component>) -> Self {
+        latest.map_or(
+            Self {
+                revision: 0,
+                parts: delivered,
+                details: Vec::new(),
+            },
+            |entry| Self {
+                revision: entry.change.revision,
+                parts: entry.resulting,
+                details: entry.resulting_details,
+            },
+        )
+    }
 }
 
 fn filter(scope: Scope, id: &str) -> Document {
@@ -196,26 +217,33 @@ pub(super) async fn current(
         .find_one(filter(scope, id))
         .sort(doc! {"change.revision":-1})
         .await?;
-    Ok(latest.map_or(
-        Current {
-            revision: 0,
-            parts: delivered,
-            details: Vec::new(),
-        },
-        |entry| Current {
-            revision: entry.change.revision,
-            parts: entry.resulting,
-            details: entry.resulting_details,
-        },
-    ))
+    Ok(Current::of(latest, delivered))
 }
 
-/// What was in a unit after each recorded work, oldest first, with the day it was done.
+/// The same inside a transaction.
+pub(super) async fn current_in(
+    session: &mut ClientSession,
+    db: &Database,
+    scope: Scope,
+    id: &str,
+    delivered: Vec<Component>,
+) -> Result<Current, Error> {
+    let latest = db
+        .collection::<Entry>(CHANGES)
+        .find_one(filter(scope, id))
+        .sort(doc! {"change.revision":-1})
+        .session(session)
+        .await?;
+    Ok(Current::of(latest, delivered))
+}
+
+/// What was in a unit after each entry, oldest first, with the day of the work; building the
+/// unit has none.
 pub(super) async fn after_each(
     db: &Database,
     scope: Scope,
     id: &str,
-) -> Result<Vec<(String, Vec<Component>)>, Error> {
+) -> Result<Vec<(Option<String>, Vec<Component>)>, Error> {
     let entries: Vec<Entry> = db
         .collection(CHANGES)
         .find(filter(scope, id))
@@ -225,12 +253,15 @@ pub(super) async fn after_each(
         .await?;
     Ok(entries
         .into_iter()
-        .map(|entry| (day(&entry.change), entry.resulting))
+        .map(|entry| {
+            let worked = entry.change.command.kind != Some(Kind::Assembly);
+            (worked.then(|| day(&entry.change)), entry.resulting)
+        })
         .collect())
 }
 
 /// The last entry of each of these units.
-async fn latest(
+pub(super) async fn latest(
     db: &Database,
     scope: Scope,
     ids: &[&str],
@@ -376,10 +407,6 @@ async fn unit(db: &Database, scope: Scope, id: &str) -> Result<Instance, StatusC
         .ok_or(StatusCode::NOT_FOUND)
 }
 
-async fn delivered(db: &Database, scope: Scope, id: &str) -> Result<Vec<Component>, StatusCode> {
-    Ok(unit(db, scope, id).await?.components)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
@@ -394,6 +421,8 @@ struct History {
     current_components: Vec<Component>,
     /// What is kept about the unit itself, such as its software version.
     details: Vec<Detail>,
+    /// The numbered units among the current parts and inside them, each with its own parts.
+    units: Vec<building::Inside>,
     items: Vec<InstanceChange>,
     next_after_revision: Option<u32>,
 }
@@ -407,7 +436,7 @@ async fn history(
     let scope = authorize(&state.auth, &headers, READ)?;
     let db = &state.db;
     tokio::time::timeout(Duration::from_secs(8), async {
-        let initial = delivered(db, scope, &id).await?;
+        let initial = unit(db, scope, &id).await?.components;
         let Current {
             revision,
             parts,
@@ -440,11 +469,15 @@ async fn history(
             .last()
             .map(|item| item.revision)
             .filter(|last| *last < revision);
+        let units = building::inside(db, scope, &parts)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
         Ok(Json(History {
             revision,
             delivered_components: initial,
             current_components: parts,
             details,
+            units,
             items,
             next_after_revision,
         }))
@@ -538,22 +571,51 @@ async fn replay(
     Ok(Some(entry.change))
 }
 
-/// Writes the entry and closes its case together; `false` when that case is not open for the unit.
-async fn append(db: &Database, scope: Scope, entry: &Entry) -> Result<bool, Error> {
-    let Some(case) = entry.change.command.case_id.as_deref() else {
-        db.collection::<Entry>(CHANGES).insert_one(entry).await?;
-        return Ok(true);
-    };
-    let context = (db, scope, entry, case);
-    let written = stock_admission::transaction(db, context, |session, (db, scope, entry, case)| {
+/// Writes the entry, ties the units that went in or came out, and closes its case, together.
+/// `built` are the delivered parts when a part of the assembly was written down afterwards.
+async fn append(
+    db: &Database,
+    scope: Scope,
+    entry: &Entry,
+    built: Option<&[Component]>,
+) -> Result<(), Error> {
+    let built = built
+        .map(bson::to_bson)
+        .transpose()
+        .map_err(Error::custom)?;
+    let context = (db, scope, entry, built.as_ref());
+    stock_admission::transaction(db, context, |session, (db, scope, entry, built)| {
         async move {
             db.collection::<Entry>(CHANGES)
                 .insert_one(*entry)
                 .session(&mut *session)
                 .await?;
             let change = &entry.change;
-            let day = change
-                .command
+            // The unit itself names its last entry, so a shipment at the same moment starts over.
+            let mut set = doc! {"revision": i64::from(change.revision)};
+            if let Some(built) = built {
+                set.insert("components", (*built).clone());
+            }
+            db.collection::<Document>(SERIAL_NUMBERS)
+                .update_one(
+                    components::filter(*scope, &entry.instance_id),
+                    doc! {"$set": set},
+                )
+                .session(&mut *session)
+                .await?;
+            let command = &change.command;
+            building::link(
+                session,
+                db,
+                *scope,
+                &entry.instance_id,
+                (&command.removed, &command.installed),
+            )
+            .await?;
+            let Some(case) = command.case_id.as_deref() else {
+                return Ok(());
+            };
+            let day = command
                 .performed_on
                 .as_deref()
                 .unwrap_or(&change.changed_at[..10]);
@@ -561,7 +623,7 @@ async fn append(db: &Database, scope: Scope, entry: &Entry) -> Result<bool, Erro
                 revision: change.revision,
                 at: &change.changed_at,
                 day,
-                accepted: change.command.accepted,
+                accepted: command.accepted,
             };
             let closed =
                 super::cases::close(session, db, *scope, (case, &entry.instance_id), work).await?;
@@ -570,36 +632,61 @@ async fn append(db: &Database, scope: Scope, entry: &Entry) -> Result<bool, Erro
         }
         .boxed()
     })
-    .await;
-    match written {
-        Err(error) if error.get_custom::<NotOpen>().is_some() => Ok(false),
-        written => written.map(|()| true),
-    }
+    .await
 }
 
 struct NotOpen;
+
+/// A refusal; where the status does not say enough, with the reason.
+struct Refusal(Box<Problem>);
+
+impl From<StatusCode> for Refusal {
+    fn from(status: StatusCode) -> Self {
+        Self(Box::new(Problem::new(status)))
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        if self.0.detail.is_none() {
+            // Left to the route's own words for this status.
+            return StatusCode::from_u16(self.0.status)
+                .unwrap_or(UNAVAILABLE)
+                .into_response();
+        }
+        self.0.into_response()
+    }
+}
+
+fn because(code: &str, title: &str, detail: String) -> Refusal {
+    Refusal(Box::new(
+        Problem::new(CONFLICT)
+            .with_type(format!("https://notbs.org/problems/{code}"), title)
+            .with_detail(detail),
+    ))
+}
 
 async fn record(
     State(state): State<Inventory>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Result<Json<Command>, JsonRejection>,
-) -> Result<(StatusCode, Json<InstanceChange>), StatusCode> {
+) -> Result<(StatusCode, Json<InstanceChange>), Refusal> {
     let scope = authorize(&state.auth, &headers, WRITE)?;
     let reader = authorize(&state.auth, &headers, READ)?;
     if scope.actor.is_nil()
         || (reader.tenant, reader.organization, reader.actor)
             != (scope.tenant, scope.organization, scope.actor)
     {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
     let Json(command) = body.map_err(|e| e.status())?;
     if !command.valid(&id, time::OffsetDateTime::now_utc().date()) {
-        return Err(INVALID);
+        return Err(INVALID.into());
     }
     let db = &state.db;
     tokio::time::timeout(Duration::from_secs(10), async {
-        let initial = delivered(db, scope, &id).await?;
+        let unit = unit(db, scope, &id).await?;
         if let Some(existing) = replay(db, scope, &id, &command).await? {
             return Ok((StatusCode::OK, Json(existing)));
         }
@@ -607,14 +694,14 @@ async fn record(
             revision,
             parts,
             details,
-        } = current(db, scope, &id, initial)
+        } = current(db, scope, &id, unit.components.clone())
             .await
             .map_err(|_| UNAVAILABLE)?;
         if revision != command.expected_revision {
-            return replay(db, scope, &id, &command)
+            return Ok(replay(db, scope, &id, &command)
                 .await?
                 .map(|entry| (StatusCode::OK, Json(entry)))
-                .ok_or(CONFLICT);
+                .ok_or(CONFLICT)?);
         }
         let added: Vec<_> = command.installed.iter().collect();
         let noted: Vec<_> = if command.kind == Some(Kind::Details) {
@@ -625,7 +712,30 @@ async fn record(
         } else {
             Vec::new()
         };
-        components::verify(db, &headers, scope, &added, &noted).await?;
+        let versions = components::verify(db, &headers, scope, &added, &noted).await?;
+        let assembling = command.kind == Some(Kind::Assembly);
+        if assembling
+            && let Some(order) = &unit.assembly_order_id
+            && let Some((sku, version, low)) =
+                building::unfitting(db, scope, order, &added, &versions)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?
+        {
+            return Err(because(
+                "inventory-version-does-not-fit",
+                "Version does not fit",
+                format!("{sku} {version} does not fit; the bill of materials takes {low}"),
+            ));
+        }
+        // What was in it when it left the house is a fact: a part noted later joins it.
+        let built = if assembling && unit.shipped_at.is_some() {
+            if !command.removed.is_empty() {
+                return Err(INVALID.into());
+            }
+            Some(apply(unit.components, &command)?)
+        } else {
+            None
+        };
         let resulting = apply(parts, &command)?;
         let resulting_details = command.details.clone().unwrap_or(details);
         let entry = Entry {
@@ -643,14 +753,26 @@ async fn record(
             resulting,
             resulting_details,
         };
-        match append(db, scope, &entry).await {
-            Ok(false) => Err(CONFLICT),
-            Ok(true) => Ok((StatusCode::CREATED, Json(entry.change))),
-            Err(error) if duplicate(&error) => replay(db, scope, &id, &entry.change.command)
+        match append(db, scope, &entry, built.as_deref()).await {
+            Ok(()) => Ok((StatusCode::CREATED, Json(entry.change))),
+            Err(error) if error.get_custom::<NotOpen>().is_some() => Err(CONFLICT.into()),
+            Err(error) if duplicate(&error) => Ok(replay(db, scope, &id, &entry.change.command)
                 .await?
                 .map(|entry| (StatusCode::OK, Json(entry)))
-                .ok_or(CONFLICT),
-            Err(_) => Err(UNAVAILABLE),
+                .ok_or(CONFLICT)?),
+            Err(error) => Err(match error.get_custom::<building::Refused>() {
+                Some(building::Refused::Elsewhere) => because(
+                    "inventory-unit-installed-elsewhere",
+                    "Built in elsewhere",
+                    "This assembly is in another unit. Take it out there first.".into(),
+                ),
+                Some(building::Refused::Circle) => because(
+                    "inventory-unit-inside-itself",
+                    "Inside itself",
+                    "This assembly contains the unit it should go into.".into(),
+                ),
+                None => UNAVAILABLE.into(),
+            }),
         }
     })
     .await
