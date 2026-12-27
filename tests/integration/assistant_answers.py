@@ -49,6 +49,7 @@ FREE_QUESTION = "Where do we stand with order 42?"
 MODEL_ANSWER = "NM-1000 still waits for 2 EA; 1 EA is on purchase order PO-00000007."
 
 
+BUILT = {"id": "5d6e7f80-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "sku": "BG-4002", "name": "Drive unit"}
 CASE = {"id": str(uuid.uuid4()), "number": "SF-00000007", "problem": "Belt stops", "state": "open"}
 
 
@@ -135,6 +136,11 @@ def owner_facts(path, query):
                                                            "per": each(1)},
                        "net": {"amount": "2400.00", "currency": "EUR"}, "lead_time_days": 14}]}],
             "unresolved": []}
+    if path == f"/v1/articles/{BUILT['id']}" or path == "/v1/articles:find-by-sku" and query["sku"] == [BUILT["sku"]]:
+        return 200, BUILT
+    if path == "/v1/manufacturing/assemblable-articles":
+        return 200, {"items": [{"sku": sku, "assemblable": sku == BUILT["sku"], "revisions": []}
+                               for sku in query["skus"]]}
     if path == "/v1/articles:find-by-sku":
         return 200, {"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Linear module", "revision": 1}
     return 404, {}
@@ -330,7 +336,9 @@ def verify_permissions(port, seen):
                                 "am Lager noch bestellt. "
                                 "Noch zu liefern: NM-1000 A 3 Stück."), answer
     assert answer["missing_permissions"] == ["procurement.purchase-order.read",
-                                             "inventory.reservation.read"], answer
+                                             "inventory.reservation.read",
+                                             "manufacturing.assembly-order.create",
+                                             "manufacturing.assembly-order.read", "manufacturing.plan.read"], answer
     assert [path for _, path in seen[before:]] == ["/v1/sales/order-directory/combined",
                                                    f"/v1/sales/stage/sales-order/{ORDER_ID}"]
     before = len(seen)
@@ -511,6 +519,13 @@ def verify_working_time(port, writes):
     _, left = said("Feierabend")
     assert left["running"] is None, left
     proposal_call(port, "POST", f"{TIME}/{left['entry']['id']}/correct", (200,), body={"minutes": 0})
+    # An assembly built beforehand goes by its article number; a bought article is no work.
+    _, left = said("Ich arbeite jetzt an bg-4002")
+    assert left["running"]["subject"] == {"kind": "assembly", "id": BUILT["id"], "number": "BG-4002",
+                                          "label": "Drive unit"}, left
+    bought = {"id": str(uuid.uuid4()), "minutes": 30, "subject": {"kind": "assembly", "number": "NM-1000"}}
+    proposal_call(port, "POST", TIME, (404,), body=bought)
+    said("Feierabend")
     # Only one's own entries can be corrected; 0 minutes remove one.
     entry = f"{TIME}/{others['items'][0]['id']}/correct"
     proposal_call(port, "POST", entry, (404,), body={"minutes": 5}, subject="synthetic-reader")
@@ -571,7 +586,8 @@ def exercise(mongo_uri, directory):
     env = env | {"NABS_WORKSPACE_INTENT_CONFIG": str(config_file)}
     with owners() as (owner_port, seen, writes), model() as (model_port, prompts):
         address = f"127.0.0.1:{owner_port}"
-        config = {"master_data": address, "inventory": address, "procurement": address, "sales": address}
+        config = {"master_data": address, "inventory": address, "procurement": address, "sales": address,
+                  "manufacturing": address}
         # No model configured at all: exact lookups still answer.
         config_file.write_text(json.dumps(config))
         with registry(env) as (port, _):

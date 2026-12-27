@@ -40,6 +40,7 @@ TEXTS = {
                    ("PRT-3909", "Aderendhülse 1,5 mm² mit Kragen", "0.02", "0.05")),
         "opening": "Anfangsbestand",
         "drafted": "Etikettierstation ES 20",
+        "built_in": "Vormontiert",
         "worked": ("Vormontage", "Verdrahtung", "Inbetriebnahme im Haus"),
         "material": "Material für {package}",
         "calculations": {
@@ -80,6 +81,7 @@ TEXTS = {
                    ("PRT-3909", "Wire ferrule 1.5 mm² with collar", "0.02", "0.05")),
         "opening": "Opening stock",
         "drafted": "Labelling station LS 20",
+        "built_in": "Built beforehand",
         "worked": ("Pre-assembly", "Wiring", "Start-up in the workshop"),
         "material": "Material for {package}",
         "calculations": {
@@ -414,6 +416,57 @@ class Functions:
                 {"sku": part["sku"], "name": part["name"], "quantity": "2", "unit": "EA"}]}, expect=(201,))
         self.count("machines_only_drafted")
 
+    def product_files(self):
+        """A machine being built: its product file has started, the two drive units it needs were built
+        beforehand with files of their own. One of them is in the machine, the other still to go in."""
+        from demo_history import eventually
+        history, year = self.history, self.history.today.year
+        drive_unit, inside, screws = "BG-4002", ("BG-4005", "BG-4006"), "PRT-3905"
+        for sku in (drive_unit, *inside):
+            history.set_commercial(sku, serial_numbered=True)
+        history.set_commercial(screws, lot_tracked=True)
+        order = history.order("in-assembly", self.original, [{"sku": self.goods[0], "quantity": each(1)}], 28)
+        history.availability(order)
+        orders = "/v1/manufacturing/assembly-orders"
+
+        def build(key, line, pieces):
+            return history.manufacturing.call("POST", orders, {
+                "id": self.uuid("assembly", key), "sales_order_id": order["id"], "line_id": line,
+                "quantity": each(pieces)}, expect=(201,))[1]["id"]
+        machine = build("machine", order["lines"][0]["id"], 1)
+        needed = {}
+
+        def reserved():
+            lines = self.inventory.call("GET", f"/v1/inventory/sales-orders/{order['id']}/stock-coverage")[1]["lines"]
+            needed.update({line["sku"]: line["line_id"] for line in lines
+                           if line.get("assembly_order_id") == machine})
+            return drive_unit in needed
+        eventually(reserved, "the components of the machine")
+        drives = build("drives", needed[drive_unit], 2)
+        history.manufacturing.call("POST", f"{orders}/{drives}/completions", {
+            "command_id": self.uuid("completion", "drives"), "quantity": each(2), "parts_later": True}, expect=(201,))
+        started = self.uuid("instance", "machine")
+        self.inventory.call("POST", f"/v1/inventory/assembly-orders/{machine}/units", {"instance_id": started},
+                            expect=(201,))
+        items = self.inventory.call("GET", f"/v1/inventory/instances/{started}/parts-to-record")[1]["items"]
+        asked = {item["sku"]: item for item in items}
+
+        def record(unit, key, installed):
+            self.inventory.call("POST", f"/v1/inventory/instances/{unit}/changes", {
+                "command_id": self.uuid("built-in", key), "expected_revision": 0, "kind": "assembly",
+                "reason": self.text["built_in"], "installed": installed}, expect=(201,))
+        units = asked[drive_unit]["units"][:2]
+        for index, unit in enumerate(units):
+            record(unit["instance_id"], f"drive-{index}", [
+                history.part(sku, f"{prefix}-{year}-{number + index}")
+                for sku, prefix, number in zip(inside, ("AM", "GE"), (310, 1180))])
+        record(started, "machine", [
+            {"article_id": asked[drive_unit]["article_id"], "version_id": units[0]["version_id"],
+             "quantity": each(1), "instance_id": units[0]["instance_id"]},
+            {"article_id": asked[screws]["article_id"], "version_id": asked[screws]["version_id"],
+             "quantity": asked[screws]["quantity"], "lot": f"L-{year}-117"}])
+        self.count("product_files_in_assembly", 3)
+
     # -- documents -------------------------------------------------------------------------------
     def inbox(self):
         """Files nobody filed yet; the inquiry comes from a company that is no customer."""
@@ -442,6 +495,12 @@ class Functions:
                 "subject": {"kind": "sales_order", "id": self.history.uuid("order", order)}},
                 expect=(200, 201))
             self.count("working_times")
+        # The drive units were built beforehand: their hours are on the assembly itself.
+        status, _ = registry.call("POST", "/v1/workspace/working-time", {
+            "id": self.uuid("working-time", "assembly"), "day": self.history.day(-1), "minutes": 195,
+            "note": self.text["built_in"], "subject": {"kind": "assembly", "number": "BG-4002"}},
+            expect=(200, 201, 400, 404, 422))
+        self.count("working_times", int(status < 300))
 
     def run(self):
         offer = f"/v1/sales/quotations/{self.uuid('quotation', 'offer')}"
@@ -452,7 +511,7 @@ class Functions:
         if self.history.documents is not None:
             steps.append(self.inbox)
         if self.history.manufacturing is not None and not self.shop:
-            steps.append(self.drafted_machine)
+            steps += [self.drafted_machine, self.product_files]
         if self.history.registry is not None:
             steps.append(self.company_functions)
         # Each is an extra: an owner that refuses one leaves the others standing.

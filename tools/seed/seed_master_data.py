@@ -441,7 +441,8 @@ def seed(client, data, workers=4):
                                            "lead_time_days": supplier["lead_time_days"]}
         stored = current.get("commercial") or {}
         # Facts this data set does not name (minimum stock, serial numbers, VAT rate) stay as they are.
-        kept = {"updated_at", "updated_by", "minimum_stock", "serial_numbered", "vat_percent"}
+        kept = {"updated_at", "updated_by", "minimum_stock", "serial_numbered", "lot_tracked",
+                "vat_percent"}
         if {key: stored.get(key) for key in facts} != facts or set(facts) != set(stored) - kept:
             client.call("POST", f"/v1/articles/{current['id']}/set-commercial",
                         {"expected_revision": current["revision"], **facts})

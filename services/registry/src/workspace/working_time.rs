@@ -1,4 +1,4 @@
-//! Working time on orders, assembly orders, service cases or anything else: "I am working on
+//! Working time on orders, assembly orders, own assemblies or service cases: "I am working on
 //! this now", until the person says something else. One piece of work runs at a time; starting
 //! the next one ends it. It is there to know what an order cost, not to clock people in and
 //! out: everybody corrects their own entries at any time, and names are shown only to people
@@ -44,6 +44,8 @@ pub(super) enum SubjectKind {
     SalesOrder,
     AssemblyOrder,
     ServiceCase,
+    /// An article the company assembles itself, built without an order for it.
+    Assembly,
     /// Kept from before, when own words could be recorded; nothing new is.
     Other,
 }
@@ -54,6 +56,7 @@ impl SubjectKind {
             Self::SalesOrder => "sales.order.read",
             Self::AssemblyOrder => "manufacturing.assembly-order.read",
             Self::ServiceCase => "inventory.instance.read",
+            Self::Assembly => "master-data.article.read",
             Self::Other => RECORD,
         }
     }
@@ -573,12 +576,31 @@ pub(super) async fn resolve(
             Owner::Inventory,
             format!("/v1/inventory/service-cases/{id}"),
         ),
+        (SubjectKind::Assembly, Some(id)) => (Owner::MasterData, format!("/v1/articles/{id}")),
         _ => return Ok(None),
     };
     let Some(found) = owners.get(owner, &path, scope, bearer).await? else {
         return Ok(None);
     };
+    if named.kind == SubjectKind::Assembly && !built(owners, &found, scope, bearer).await? {
+        return Ok(None);
+    }
     Ok(recorded(named.kind, &found))
+}
+
+/// Whether the company assembles this article: it has a released bill of materials.
+async fn built(
+    owners: &Owners,
+    article: &Value,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> Result<bool, StatusCode> {
+    let sku = article["sku"].as_str().ok_or(UNAVAILABLE)?;
+    let path = format!("/v1/manufacturing/assemblable-articles?skus={sku}");
+    let answer = owners
+        .get(Owner::Manufacturing, &path, scope, bearer)
+        .await?;
+    Ok(answer.is_some_and(|answer| answer["items"][0]["assemblable"] == true))
 }
 
 /// The ID behind a record's number; its owner decides whether the person may see it.
@@ -612,6 +634,7 @@ async fn numbered(
             "/v1/inventory/service-cases?number=",
             "/items/0/id",
         ),
+        SubjectKind::Assembly => (Owner::MasterData, "/v1/articles:find-by-sku?sku=", "/id"),
         SubjectKind::Other => return Ok(None),
     };
     let page = match owners
@@ -652,6 +675,7 @@ pub(super) fn recorded(kind: SubjectKind, found: &Value) -> Option<Subject> {
                 .map(|(id, number)| Record { id, number }),
         ),
         SubjectKind::ServiceCase => (text(&found["number"])?, short(&found["problem"]), None),
+        SubjectKind::Assembly => (text(&found["sku"])?, short(&found["name"]), None),
         SubjectKind::Other => return None,
     };
     Some(Subject {
@@ -673,7 +697,7 @@ async fn subject(
         return Err(Refused::Said(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Name a record",
-            "Working time belongs to an order, an assembly order or a service case.",
+            "Working time belongs to an order, an assembly order, an own assembly or a service case.",
         ));
     }
     let bearer = super::tasks::bearer(headers)?;
@@ -682,7 +706,7 @@ async fn subject(
         .ok_or(Refused::Said(
             StatusCode::NOT_FOUND,
             "Unknown record",
-            "There is no such order, assembly order or service case.",
+            "There is no such order, assembly order, own assembly or service case.",
         ))
 }
 
@@ -1228,5 +1252,16 @@ mod tests {
         assert_eq!(subject.order.unwrap().number, "SO-00000012");
         assert_eq!(subject.label, "Packstation");
         assert_eq!(recorded(SubjectKind::SalesOrder, &json!({"id": "s"})), None);
+    }
+
+    #[test]
+    fn an_assembly_built_beforehand_goes_by_its_article() {
+        let found = json!({"id": "a", "sku": "BG-4002", "name": "Antriebseinheit"});
+        let subject = recorded(SubjectKind::Assembly, &found).unwrap();
+        assert_eq!(subject.number.as_deref(), Some("BG-4002"));
+        assert_eq!(
+            (subject.label.as_str(), subject.order),
+            ("Antriebseinheit", None)
+        );
     }
 }

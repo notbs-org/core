@@ -1134,7 +1134,7 @@ paths:
       name: kind
       required: true
       schema:
-        enum: [sales_order, assembly_order, service_case]
+        enum: [sales_order, assembly_order, service_case, assembly]
     - in: path
       name: id
       required: true
@@ -3439,10 +3439,10 @@ components:
       additionalProperties: false
       required: [kind]
       description: >-
-        A record by its id or number. `other` with its label only takes work in one's own words, recorded before, off the favourites; anything else refuses it.
+        A record by its id or number. `assembly` is an article with a released bill of materials, by its id or SKU, for assemblies built beforehand. `other` with its label only takes work in one's own words, recorded before, off the favourites; anything else refuses it.
       properties:
         kind:
-          enum: [sales_order, assembly_order, service_case, other]
+          enum: [sales_order, assembly_order, service_case, assembly, other]
         id:
           type: string
           format: uuid
@@ -3460,7 +3460,7 @@ components:
       required: [kind, label]
       properties:
         kind:
-          enum: [sales_order, assembly_order, service_case, other]
+          enum: [sales_order, assembly_order, service_case, assembly, other]
         id:
           type: string
           format: uuid

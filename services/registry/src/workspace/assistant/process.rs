@@ -1154,7 +1154,12 @@ impl Run<'_> {
             return true;
         }
         for permission in catalog.permissions() {
-            if !self.missing_permissions.contains(permission) {
+            // What another tool already works with is not missing.
+            let held = self
+                .granted
+                .iter()
+                .any(|has| has.permissions().contains(permission));
+            if !held && !self.missing_permissions.contains(permission) {
                 self.missing_permissions.push(permission);
             }
         }

@@ -300,7 +300,7 @@ fn record(text: &str) -> Option<About> {
         SubjectKind::SalesOrder => order_number(rest),
         SubjectKind::AssemblyOrder => assembly_number(rest),
         SubjectKind::ServiceCase => number(rest, "SF-"),
-        SubjectKind::Other => None,
+        SubjectKind::Assembly | SubjectKind::Other => None,
     }?;
     Some(About::Record(*kind, number))
 }
@@ -666,26 +666,45 @@ fn called(subject: &Subject) -> String {
 async fn found(run: &mut Run<'_>, about: &About) -> Result<Option<(Subject, Value)>, StatusCode> {
     let (kind, number) = match about {
         About::Else(label) => {
+            // An assembly built beforehand goes by its article number.
+            if let Some(sku) = nabs_article_code::normalize(label)
+                && let Some(found) = named(run, SubjectKind::Assembly, &sku).await?
+            {
+                return Ok(Some(found));
+            }
             run.say(
-                format!("Which order, assembly order or service case is \"{label}\" about? Tell me its number, for example SO-12."),
-                format!("Zu welchem Auftrag, Montageauftrag oder Servicefall gehört „{label}“? Sag mir die Nummer, zum Beispiel SO-12."),
+                format!("Which order, assembly order, assembly or service case is \"{label}\" about? Tell me its number, for example SO-12."),
+                format!("Zu welchem Auftrag, Montageauftrag, Servicefall oder welcher Baugruppe gehört „{label}“? Sag mir die Nummer, zum Beispiel SO-12."),
             );
             return Ok(None);
         }
         About::Record(kind, number) => (*kind, number),
     };
-    let named: Named =
-        serde_json::from_value(json!({"kind": kind, "number": number})).map_err(|_| UNAVAILABLE)?;
-    let subject = resolve(run.owners, named, run.scope, run.bearer).await?;
-    let Some(subject) = subject else {
+    let found = named(run, kind, number).await?;
+    if found.is_none() {
         run.say(
             format!("There is no {number} that you may see."),
             format!("Es gibt kein {number}, das du sehen darfst."),
         );
-        return Ok(None);
+    }
+    Ok(found)
+}
+
+async fn named(
+    run: &Run<'_>,
+    kind: SubjectKind,
+    number: &str,
+) -> Result<Option<(Subject, Value)>, StatusCode> {
+    let named: Named =
+        serde_json::from_value(json!({"kind": kind, "number": number})).map_err(|_| UNAVAILABLE)?;
+    let subject = match resolve(run.owners, named, run.scope, run.bearer).await {
+        Err(StatusCode::FORBIDDEN) if kind == SubjectKind::Assembly => None,
+        subject => subject?,
     };
-    let wanted = json!({"kind": kind, "id": subject.id});
-    Ok(Some((subject, wanted)))
+    Ok(subject.map(|subject| {
+        let wanted = json!({"kind": kind, "id": subject.id});
+        (subject, wanted)
+    }))
 }
 
 struct Mine {
@@ -913,7 +932,12 @@ fn meant(subject: &Subject, day: &str, of: Option<&About>, on: Option<Date>) -> 
             About::Record(kind, number) => {
                 subject.kind == *kind && subject.number.as_deref() == Some(number)
             }
-            About::Else(label) => subject.label.to_lowercase() == label.to_lowercase(),
+            About::Else(label) => {
+                let label = label.to_lowercase();
+                subject.label.to_lowercase() == label
+                    || (subject.kind == SubjectKind::Assembly
+                        && subject.number.as_ref().map(|sku| sku.to_lowercase()) == Some(label))
+            }
         })
 }
 
