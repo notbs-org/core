@@ -83,22 +83,10 @@ pub(super) async fn prepare(
             line
         })
         .collect();
-    let list = |piece: &str| -> String {
-        lines
-            .iter()
-            .map(|(part, name, pieces)| format!("{pieces} {piece} {part} {name}"))
-            .collect::<Vec<_>>()
-            .join("; ")
-    };
+    let (english, german) = named(&lines);
     run.say(
-        format!(
-            "Create the draft bill of materials of {sku} {name}: {}.",
-            list("pcs")
-        ),
-        format!(
-            "Stücklistenentwurf für {sku} {name} anlegen: {}.",
-            list("Stück")
-        ),
+        format!("Create the draft bill of materials of {sku} {name}: {english}."),
+        format!("Stücklistenentwurf für {sku} {name} anlegen: {german}."),
     );
     run.say(
         "It is not released; you do that in Manufacturing after checking it.".into(),
@@ -123,6 +111,34 @@ pub(super) async fn prepare(
     Ok(())
 }
 
+/// The lines in a sentence, English and German. A long list is read line by line below it, so
+/// only its first lines are named, with how many there are.
+fn named(lines: &[(String, String, u32)]) -> (String, String) {
+    const NAMED: usize = 5;
+    let first = if lines.len() > 2 * NAMED {
+        NAMED
+    } else {
+        lines.len()
+    };
+    let list = |piece: &str| -> String {
+        lines[..first]
+            .iter()
+            .map(|(part, name, pieces)| format!("{pieces} {piece} {part} {name}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let (mut english, mut german) = (list("pcs"), list("Stück"));
+    if first < lines.len() {
+        let (rest, all) = (lines.len() - first, lines.len());
+        let pieces: u64 = lines.iter().map(|(.., pieces)| u64::from(*pieces)).sum();
+        english.push_str(&format!("; and {rest} more ({all} lines, {pieces} pcs)"));
+        german.push_str(&format!(
+            "; und {rest} weitere ({all} Positionen, {pieces} Stück)"
+        ));
+    }
+    (english, german)
+}
+
 /// The version a line names of an assembly: what applies today, else the draft.
 pub(super) fn pin(versions: &[Value]) -> Option<&str> {
     versions
@@ -135,6 +151,19 @@ pub(super) fn pin(versions: &[Value]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_is_counted_in_the_sentence_not_spelled_out() {
+        let lines = |count: u32| -> Vec<(String, String, u32)> {
+            (1..=count)
+                .map(|line| (format!("P-{line}"), "Plate".to_owned(), 2))
+                .collect()
+        };
+        assert_eq!(named(&lines(2)).0, "2 pcs P-1 Plate; 2 pcs P-2 Plate");
+        assert!(named(&lines(10)).1.ends_with("2 Stück P-10 Plate"));
+        let german = named(&lines(100)).1;
+        assert!(german.ends_with("2 Stück P-5 Plate; und 95 weitere (100 Positionen, 200 Stück)"));
+    }
 
     #[test]
     fn a_line_names_the_released_version_of_an_assembly_before_its_draft() {

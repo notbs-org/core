@@ -244,7 +244,8 @@ fn proposal_status() -> Tool {
         name: PROPOSAL_STATUS.into(),
         purpose: "What became of a prepared change: pending (the person has not decided yet), \
                   confirmed with the numbers and IDs of the records, rejected with the reason, \
-                  cancelled by the person, or expired. Known for a day after it was decided."
+                  cancelled by the person, or expired; lines holds every line it would write. \
+                  Known for a day after it was decided."
             .into(),
         input: input.as_object().cloned().unwrap_or_default(),
         output: None,
@@ -315,8 +316,14 @@ impl Tools for Offer {
                     .filter(|_| arguments.len() == 1)
                     .and_then(|id| Uuid::try_parse(id).ok())
                     .ok_or(Refusal::InvalidArguments)?;
-                let report = self.workspace.proposals.report(id, caller.scope);
-                report.map(output).ok_or(Refusal::NotFound)
+                let proposals = &self.workspace.proposals;
+                let mut report = proposals
+                    .report(id, caller.scope)
+                    .ok_or(Refusal::NotFound)?;
+                if let Some(lines) = proposals.lines(id, caller.scope) {
+                    report["lines"] = lines;
+                }
+                Ok(output(report))
             }
             Entry::Waiting => {
                 if !arguments.is_empty() {

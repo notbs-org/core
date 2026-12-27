@@ -391,6 +391,15 @@ impl Proposals {
         Some(entry.report(id, OffsetDateTime::now_utc()))
     }
 
+    /// The lines one of the caller's proposals would write, for the program to compare them:
+    /// the summary of a long list names only the first.
+    pub(super) fn lines(&self, id: Uuid, scope: Scope) -> Option<Value> {
+        let entries = self.entries.lock().ok()?;
+        let entry = entries.get(&id).filter(|entry| same(entry.scope, scope))?;
+        let lines = &entry.prepared.details["lines"];
+        lines.is_array().then(|| lines.clone())
+    }
+
     /// The caller's proposals still waiting for confirmation: id and summary.
     pub(super) fn pending(&self, scope: Scope) -> Vec<(Uuid, String)> {
         let now = OffsetDateTime::now_utc();
