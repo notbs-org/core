@@ -543,7 +543,7 @@ def model_provider(tls=None, *, assistant=False, connection_test=False, pause_fi
                 return
             if question == FAILURE:
                 body = f"synthetic error echo: {TLS_TOKEN}".encode()
-                self.send_response(502)
+                self.send_response(501)  # A passing 502 would be asked again.
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
