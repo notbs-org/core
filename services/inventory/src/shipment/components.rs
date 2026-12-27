@@ -61,16 +61,17 @@ fn begins(value: &str, text: &str) -> bool {
     value.to_lowercase().starts_with(&text.to_lowercase())
 }
 
-fn every(parts: &[Component]) -> impl Iterator<Item = &Component> {
+pub(super) fn every(parts: &[Component]) -> impl Iterator<Item = &Component> {
     parts
         .iter()
         .flat_map(|part| std::iter::once(part).chain(&part.components))
 }
 
-/// The serial number of a part that starts like this.
+/// The serial number or the lot of a part that starts like this.
 pub(super) fn number_like(parts: &[Component], text: &str) -> Option<String> {
     every(parts)
-        .filter_map(|part| part.serial_number.as_deref())
+        .flat_map(|part| [&part.serial_number, &part.lot])
+        .filter_map(Option::as_deref)
         .find(|number| begins(number, text))
         .map(str::to_owned)
 }
@@ -94,6 +95,9 @@ pub(crate) struct Component {
     /// A bought part's own number, for parts without a delivery record here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) serial_number: Option<String>,
+    /// The supplier's lot the part comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) lot: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) details: Vec<Detail>,
     /// Parts inside a serial-numbered part; one level only.
@@ -108,6 +112,7 @@ impl Component {
             && self.version_id == other.version_id
             && self.instance_id == other.instance_id
             && self.serial_number == other.serial_number
+            && self.lot == other.lot
             && self.quantity.unit == other.quantity.unit
     }
 
@@ -160,6 +165,11 @@ pub(super) async fn verify(
         let article = canonical(&part.article_id).ok_or(INVALID)?;
         let version = canonical(&part.version_id).ok_or(INVALID)?;
         if !part.quantity.value.is_positive() {
+            return Err(INVALID);
+        }
+        if let Some(lot) = &part.lot
+            && super::serial_number(lot).as_ref() != Some(lot)
+        {
             return Err(INVALID);
         }
         if let Some(number) = &part.serial_number
@@ -256,6 +266,7 @@ pub(crate) fn spec() -> Spec {
             Column::new("changed_on", "Changed on", ColumnType::Date),
             Column::new("instance_id", "Installed unit", ColumnType::Id),
             Column::new("serial_number", "Serial number", ColumnType::Text),
+            Column::new("lot", "Lot", ColumnType::Text),
             Column::new("within_serial_number", "Inside", ColumnType::Text),
             Column::new("details", "Details", ColumnType::Text),
         ],
@@ -313,6 +324,7 @@ fn same(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
         "article_id",
         "version_id",
         "serial_number",
+        "lot",
         "within_serial_number",
     ]
     .iter()

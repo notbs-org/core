@@ -20,6 +20,8 @@ const PARALLEL_LOOKUPS: usize = 8;
 /// The parts of a Master Data Article Inventory reads.
 #[derive(Deserialize)]
 struct Article {
+    #[serde(default)]
+    id: Option<Uuid>,
     #[serde(with = "uuid::serde::hyphenated")]
     tenant_id: Uuid,
     #[serde(with = "uuid::serde::hyphenated")]
@@ -29,6 +31,13 @@ struct Article {
     name: String,
     #[serde(default)]
     commercial: Option<Commercial>,
+    #[serde(default)]
+    current_version: Option<Version>,
+}
+
+#[derive(Deserialize)]
+struct Version {
+    id: Uuid,
 }
 
 #[derive(Deserialize)]
@@ -36,13 +45,19 @@ struct Commercial {
     #[serde(default)]
     serial_numbered: bool,
     #[serde(default)]
+    lot_tracked: bool,
+    #[serde(default)]
     kind: String,
 }
 
 /// What Inventory needs to know about an article.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Known {
+    pub(crate) article: Option<Uuid>,
+    pub(crate) version: Option<Uuid>,
+    pub(crate) name: String,
     pub(crate) serial_numbered: bool,
+    pub(crate) lot_tracked: bool,
     /// Work by the hour or at a flat rate: nothing to put on a shelf.
     pub(crate) service: bool,
 }
@@ -169,11 +184,13 @@ fn checked(article: Article, scope: OwnerScope, sku: &str) -> Result<Known, Stat
     {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Ok(article
-        .commercial
-        .map(|commercial| Known {
-            serial_numbered: commercial.serial_numbered,
-            service: commercial.kind == "service",
-        })
-        .unwrap_or_default())
+    let commercial = article.commercial.as_ref();
+    Ok(Known {
+        article: article.id,
+        version: article.current_version.map(|version| version.id),
+        name: article.name,
+        serial_numbered: commercial.is_some_and(|known| known.serial_numbered),
+        lot_tracked: commercial.is_some_and(|known| known.lot_tracked),
+        service: commercial.is_some_and(|known| known.kind == "service"),
+    })
 }

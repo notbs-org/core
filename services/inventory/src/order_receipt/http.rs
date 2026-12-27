@@ -118,6 +118,8 @@ pub(crate) struct ReceiptLineView {
     quantity: Quantity,
     received_total: Quantity,
     ordered: Quantity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lot: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -168,6 +170,7 @@ impl ReceiptView {
                         quantity: pieces(line.quantity)?,
                         received_total: pieces(line.received_total)?,
                         ordered: pieces(line.ordered)?,
+                        lot: line.lot.clone(),
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -199,6 +202,8 @@ struct ReceiveLine {
     quantity: Quantity,
     #[serde(default)]
     location_id: Option<String>,
+    #[serde(default)]
+    lot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +232,13 @@ impl Receive {
                 version_id: line.version_id.as_deref().map(id).transpose()?,
                 quantity: counted(&line.quantity, MAX_PIECES).ok_or(StatusCode::BAD_REQUEST)?,
                 location_id: line.location_id.as_deref().map(id).transpose()?,
+                lot: line
+                    .lot
+                    .as_deref()
+                    .map(|lot| {
+                        crate::shipment::serial_number(lot).ok_or(StatusCode::BAD_REQUEST)
+                    })
+                    .transpose()?,
             });
         }
         Ok(lines)
