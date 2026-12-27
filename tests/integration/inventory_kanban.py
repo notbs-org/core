@@ -368,7 +368,7 @@ def prove_kanban(inventory, env, mongo, db):
             plain = local_terms | {"revision": None, "container_quantity": "30"}
             setup(port, plain_point, plain)
             signal(port, {"point_id": plain_point, "request_id": plain_id, "expected_point_revision": 1})
-            assert fulfill(port, plain_id, observe_snapshots(port, plain, 3))["terms"] == plain
+            assert fulfill(port, plain_id, observe_snapshots(port, plain, 3))[1]["terms"] == plain
             assert stock(port, local, None)["total"] == quantities(30)
             assert_rollback(port, terms | {"revision": "B", "container_quantity": "20"}, mongo, db)
     print("Managed Kanban signals, free-stock replenishment, scope, restart and linked journal passed")
