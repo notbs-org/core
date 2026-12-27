@@ -1,11 +1,7 @@
 //! Page text for the search index. Runs only inside the sandboxed worker
-//! process; lopdf decodes fonts and text operators. Unlike evidence, any page
-//! layout is accepted, so the text is a best effort without positions.
-use super::{PageText, PdfText};
-use lopdf::{
-    DecompressError, Document, Error, LoadOptions, Object,
-    content::{Content, Operation},
-};
+//! process; lopdf decodes fonts and operators, `layout` puts the lines together.
+use super::{PageText, PdfText, layout};
+use lopdf::{DecompressError, Document, Error, LoadOptions};
 
 pub(super) const MAX_PAGES: usize = 300;
 pub(super) const MAX_TEXT_BYTES: usize = 1024 * 1024;
@@ -17,7 +13,7 @@ pub(super) fn extract(bytes: &[u8]) -> PdfText {
         max_decompressed_size: Some(MAX_STREAM_BYTES),
         ..LoadOptions::default()
     };
-    let mut pdf = match Document::load_mem_with_options(bytes, options) {
+    let pdf = match Document::load_mem_with_options(bytes, options) {
         Ok(pdf) => pdf,
         Err(error) => return failure(&error),
     };
@@ -35,14 +31,9 @@ pub(super) fn extract(bytes: &[u8]) -> PdfText {
     let mut total = 0;
     for (number, id) in pages {
         // A page that cannot be read is skipped; the others stay searchable.
-        if mark_lines(&mut pdf, id).is_err() {
+        let Ok(text) = layout::text(&pdf, id, MAX_STREAM_BYTES) else {
             continue;
-        }
-        let text: String = pdf
-            .extract_text_chunks_with_limit(&[number], MAX_STREAM_BYTES)
-            .into_iter()
-            .filter_map(Result::ok)
-            .collect();
+        };
         let text = text.trim();
         if text.is_empty() {
             continue;
@@ -63,31 +54,6 @@ pub(super) fn extract(bytes: &[u8]) -> PdfText {
     }
 }
 
-/// lopdf starts a new line only for `T*`, `'`, `"` and `ET`. Positioned lines
-/// (`Td`, `TD`, `Tm` with a vertical move) would otherwise run together.
-fn mark_lines(pdf: &mut Document, id: lopdf::ObjectId) -> Result<(), Error> {
-    let content = pdf.get_page_content_with_limit(id, MAX_STREAM_BYTES)?;
-    let content = Content::decode(&content)?;
-    let moves_down = |op: &Operation| match (op.operator.as_str(), op.operands.as_slice()) {
-        ("Td" | "TD", [_, y]) => y.as_float().is_ok_and(|y| y != 0.0),
-        ("Tm", _) => true,
-        _ => false,
-    };
-    if !content.operations.iter().any(moves_down) {
-        return Ok(());
-    }
-    let mut operations = Vec::with_capacity(content.operations.len() * 2);
-    for op in content.operations {
-        let line = moves_down(&op);
-        operations.push(op);
-        if line {
-            operations.push(Operation::new("T*", Vec::<Object>::new()));
-        }
-    }
-    let encoded = Content { operations }.encode()?;
-    pdf.change_page_content(id, encoded)
-}
-
 fn failure(error: &Error) -> PdfText {
     match error {
         Error::InvalidPassword | Error::Decryption(_) | Error::UnsupportedSecurityHandler(_) => {
@@ -103,7 +69,11 @@ fn failure(error: &Error) -> PdfText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::{Stream, dictionary};
+    use lopdf::{
+        Object, Stream,
+        content::{Content, Operation},
+        dictionary,
+    };
 
     /// A synthetic two-page data sheet with positioned (`Td`) lines.
     fn data_sheet() -> Vec<u8> {
@@ -163,6 +133,82 @@ mod tests {
             pages[1].text
         );
         assert!(pages[1].text.contains("Rated speed: 3000 rpm"));
+    }
+
+    /// One page whose text stands where `at` says, each piece in a text object of its own.
+    fn page(pieces: &[(f32, f32, &str)]) -> Vec<u8> {
+        let mut bytes = data_sheet();
+        let mut pdf = Document::load_mem(&bytes).expect("own page");
+        let mut operations = Vec::new();
+        for (x, y, text) in pieces {
+            operations.extend([
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 10.into()]),
+                Operation::new(
+                    "Tm",
+                    vec![
+                        1.into(),
+                        0.into(),
+                        0.into(),
+                        1.into(),
+                        (*x).into(),
+                        (*y).into(),
+                    ],
+                ),
+                Operation::new("Tj", vec![Object::string_literal(*text)]),
+                Operation::new("ET", vec![]),
+            ]);
+        }
+        let content = Content { operations }.encode().expect("content");
+        let first = pdf.get_pages()[&1];
+        pdf.change_page_content(first, content).expect("page");
+        bytes.clear();
+        pdf.save_to(&mut bytes).expect("serialize");
+        bytes
+    }
+
+    fn first_page(bytes: &[u8]) -> String {
+        match extract(bytes) {
+            PdfText::Pages { mut pages } => pages.remove(0).text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn letters_set_one_by_one_are_words() {
+        // Where a printer driver puts them: every letter alone, a space only as room.
+        for spacing in [0.0, 2.5] {
+            let mut letters = Vec::new();
+            let mut x = 50.0;
+            let text = "Artikel 0815-0042 Menge 3";
+            let widths = [
+                667, 333, 278, 222, 500, 556, 222, 278, 556, 556, 556, 556, 333, 556, 556, 556,
+                556, 278, 833, 556, 556, 556, 556, 278, 556,
+            ];
+            for (index, width) in widths.iter().enumerate() {
+                let letter = &text[index..=index];
+                if letter != " " {
+                    letters.push((x, 700.0, letter));
+                }
+                x += *width as f32 / 100.0 + spacing;
+            }
+            assert_eq!(first_page(&page(&letters)), text, "{spacing}");
+        }
+    }
+
+    #[test]
+    fn the_cells_of_a_row_stay_apart_on_one_line() {
+        let cells = [
+            (50.0, 700.0, "1"),
+            (90.0, 700.0, "0815-0042"),
+            (170.0, 700.0, "Servoantrieb SA-200"),
+            (400.0, 700.0, "3"),
+            (50.0, 684.0, "2"),
+        ];
+        assert_eq!(
+            first_page(&page(&cells)),
+            "1  0815-0042  Servoantrieb SA-200  3\n2"
+        );
     }
 
     #[test]

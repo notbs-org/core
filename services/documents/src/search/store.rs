@@ -19,6 +19,9 @@ pub(crate) const RUNNING: &str = "running";
 pub(crate) const DONE: &str = "done";
 pub(crate) const FAILED: &str = "failed";
 
+/// How texts are read. After a change every document is read once more in the background.
+const READER: i32 = 2;
+
 /// One version waiting to be indexed. Its `_id` is the version's `_id`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct IndexJob {
@@ -35,6 +38,8 @@ pub(crate) struct IndexJob {
     pub(crate) outcome: Option<String>,
     pub(crate) chunks: Option<i32>,
     pub(crate) updated_at: DateTime,
+    #[serde(default)]
+    reader: i32,
 }
 
 impl IndexJob {
@@ -53,6 +58,7 @@ impl IndexJob {
             outcome: None,
             chunks: None,
             updated_at: now,
+            reader: READER,
         }
     }
 
@@ -148,6 +154,14 @@ impl Store {
                     )
                     .build(),
             ])
+            .await?;
+        self.index_jobs
+            .update_many(
+                doc! { "state": { "$in": [DONE, FAILED] }, "reader": { "$ne": READER } },
+                doc! { "$set": {
+                    "state": PENDING, "reader": READER, "attempts": 0, "due_at": DateTime::now(),
+                } },
+            )
             .await?;
         Ok(())
     }

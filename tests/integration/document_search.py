@@ -6,6 +6,7 @@ Runs the built Documents and Registry binaries against a disposable Mongo replic
 digest-pinned Garage object store. A synthetic owner authorizes the two article references:
 the reader may see the motor, not the confidential prototype, so its passages never reach
 them. One loopback model fixture serves embeddings to Documents and chat to Registry. Usage,
+from base64 import b64decode
 from the repository root:
 
     cargo build -p documents -p registry && python3 tests/integration/document_search.py
@@ -280,6 +281,10 @@ def pages(result):
     return [(p["document_id"], p["version"], p["page"]) for p in result["passages"]]
 
 
+# A picture of one dot.
+DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+
+
 def keyword_search(docs):
     """No embedding model: finalize returns at once, the indexer makes the text searchable."""
     sheet = docs.upload(data_sheet(12), "application/pdf", "sm-48.pdf", document={
@@ -296,6 +301,11 @@ def keyword_search(docs):
     assert best["download_grant_path"] == f"/v1/documents/{sheet}/versions/1/download-grants"
     assert {p["document_id"] for p in result["passages"]} == {sheet, terms}, result
     assert found and docs.search("payment days")["passages"][0]["page"] is None
+    # A file is found by its name, also one without any text.
+    drawing = docs.upload(base64.b64decode(DOT), "image/png", "bracket-7781.png", document={
+        "title": "Synthetic bracket", "references": [{"kind": "article", "id": PROTOTYPE}]})
+    named = eventually(lambda: docs.search("bracket-7781")["passages"], "the file name")
+    assert named[0]["document_id"] == drawing, named
     # Without a model, a question in other words finds nothing.
     assert docs.search(SEMANTIC)["passages"] == []
     return sheet, terms

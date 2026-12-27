@@ -120,17 +120,15 @@ async fn index(app: &App, job: &IndexJob) -> Result<Outcome, Retry> {
     if document.current_version > version.version {
         return Ok(Outcome::Superseded);
     }
-    let pages = match extract(app, &version).await? {
-        Text::Pages(pages) => pages,
-        Text::None => {
-            app.store.replace_chunks(job, &[]).await?;
-            return Ok(Outcome::NoText);
-        }
-        Text::Unsupported => {
-            app.store.replace_chunks(job, &[]).await?;
-            return Ok(Outcome::Unsupported);
-        }
+    let (mut pages, unread) = match extract(app, &version).await? {
+        Text::Pages(pages) => (pages, None),
+        Text::None => (vec![(None, String::new())], Some(Outcome::NoText)),
+        Text::Unsupported => (vec![(None, String::new())], Some(Outcome::Unsupported)),
     };
+    // A file is also found by its name and its sender, even when its text cannot be read.
+    if let Some((_, first)) = pages.first_mut() {
+        *first = format!("{}\n{first}", names(&document));
+    }
     let now = DateTime::now();
     let records: Vec<ChunkRecord> = chunks(&pages)
         .into_iter()
@@ -151,11 +149,24 @@ async fn index(app: &App, job: &IndexJob) -> Result<Outcome, Retry> {
         })
         .collect();
     app.store.replace_chunks(job, &records).await?;
+    if let Some(outcome) = unread {
+        return Ok(outcome);
+    }
     Ok(if records.is_empty() {
         Outcome::NoText
     } else {
         Outcome::Indexed(records.len())
     })
+}
+
+/// Title, file name and sender, each once.
+fn names(document: &crate::model::DocumentRecord) -> String {
+    let mut names = vec![document.title.as_str()];
+    if document.current.file_name != document.title {
+        names.push(&document.current.file_name);
+    }
+    names.extend(document.received_from.as_deref());
+    names.join("\n")
 }
 
 enum Text {
@@ -226,7 +237,7 @@ fn single(text: String) -> Text {
     }
 }
 
-/// Subject and first text body of a mail.
+/// Subject, sender and first text body of a mail.
 fn mail(bytes: &[u8]) -> Text {
     let parser = MessageParser::new()
         .max_depth(6)
@@ -236,6 +247,11 @@ fn mail(bytes: &[u8]) -> Text {
         return Text::Unsupported;
     };
     let mut text = message.subject().unwrap_or_default().to_owned();
+    if let Some(sender) = message.from().and_then(|from| from.first()) {
+        let who = [sender.name(), sender.address()];
+        text.push('\n');
+        text.push_str(&who.into_iter().flatten().collect::<Vec<_>>().join(" "));
+    }
     if let Some(body) = message.body_text(0) {
         text.push('\n');
         text.push_str(&body);
@@ -347,6 +363,10 @@ mod tests {
             panic!("text expected");
         };
         assert_eq!(pages[0].0, None);
-        assert!(pages[0].1.starts_with("Terms\nPayment within 30 days."));
+        assert!(
+            pages[0]
+                .1
+                .starts_with("Terms\na@example.invalid\nPayment within 30 days.")
+        );
     }
 }
