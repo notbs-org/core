@@ -54,8 +54,8 @@ or `area:X0N` label. ● = part of Goal 1.
 | 05 | Procurement and suppliers | ● |
 | 06 | Manufacturing, BOM and production | Goal 2 (done) |
 | 07 | Fulfillment, shipping and delivery | ● |
-| 08 | Resources, capacity and planning | |
-| 09 | Costing, actuals and forecasting | Calculation (done), actuals: Goal 5 (now) |
+| 08 | Resources, capacity and planning | Goal 7 |
+| 09 | Costing, actuals and forecasting | Calculation (done), actuals: Goal 5 (done) |
 | 10 | Projects, services and workforce | Goal 4 |
 | 11 | Finance and controlling | |
 | 12 | Quality and traceability | |
@@ -75,11 +75,12 @@ or `area:X0N` label. ● = part of Goal 1.
 
 The order from here:
 
-1. **Now:** goal 5, the actual costs of an order. Calculation, purchasing and working time are
-   there; the comparison is what is missing.
-2. **Next:** goal 4, service. Spare parts for a delivered product, then service reports on the phone
+1. **Now:** goal 4, service. The file of a product starts with its assembly, with serial numbers and
+   lots; then its spare parts and service reports on the phone
    ([#971](https://github.com/notbs-org/core/issues/971)).
-3. **Then:** goal 6, connections. A parcel service first, then design software.
+2. **Next:** goal 6, connections. A parcel service first, then design software.
+3. **Then:** goal 7, planning for a contract manufacturer: first bills of materials in metres and
+   kilograms, then the planning itself, together with a real manufacturer who tries it.
 
 Beside this, what is there keeps getting more stable: the way from a quotation to the invoice, own
 assembly, the assistant and the handbook. Fixes and simplifications always help.
@@ -95,15 +96,14 @@ New capabilities start as a published contract (API first); the UI and the assis
    submissions. When a supplier confirms a part two days late, the affected assembly and customer
    orders show one exception on Today with the reason and the next steps, with and without the
    assistant. The process bar shows two variants of the same company: trading goods and own assembly.
-   Assembly is switched on per company; without BOMs nothing of it shows. No routings, machine capacity
-   or shifts yet.
+   Assembly is switched on per company; without BOMs nothing of it shows.
 2. **Goal 3: A small bookstore** (stages 03, 16) — **done**
    ([end-to-end test](tests/integration/bookstore.py)): the test that the system is industry-neutral. Two
    people, sales floor and back room with shelves, books by ISBN with author and publisher as article
    attributes, receive, shelve, reserve for a customer, move between shelves, hand over, reorder below a
    threshold. Physical, reserved and available stock stay correct at every step. Nothing of
    manufacturing is needed or shown, and no bookstore-specific code is added to the services.
-3. **Goal 5: Actual costs per order** (stage 09) — **now**: planned against actual cost and margin
+3. **Goal 5: Actual costs per order** (stage 09) — **done**: planned against actual cost and margin
    on the order. The calculation of the quotation supplies the plan; what was bought, billed and
    taken from stock for the order and the working time recorded on it and its assembly orders supply
    the rest. Nobody types anything twice, a cost that is not known is named instead of counted as
@@ -118,12 +118,26 @@ New capabilities start as a published contract (API first); the UI and the assis
    services and no store. A parcel service comes first: a booked shipment is announced, the label and
    the tracking number come back. Then design software: it brings bills of materials, which works today,
    and shows prices, costs, stock and delivery times while someone designs.
+6. **Goal 7: Planning for a contract manufacturer** (stages 06, 08): where does it get tight, what
+   comes next, and can we take this enquiry by that date, and who would wait for it?
+   - First, bills of materials take metres and kilograms, not only pieces: bars and sheets are what
+     such a company works with.
+   - A module of the manufacturing service with its own switch; without it nothing shows. Machine
+     groups have hours per day. The hours of a job come from the calculation; there are no routings
+     to maintain. On the shop floor the only entry is "Done".
+   - Only the bottleneck is planned in sequence, starting with one machine group. All others show
+     their load per week. The plan is worked out anew each time and a person decides.
+   - "Can we do this?" on a quotation shows three ways: at the end of the queue, by the wished date
+     with the orders that would then be late, or with overtime. An enquiry kept in view blocks
+     nothing and expires by itself.
+   - Left out: plans to the minute, charts over all machines, shift models, plans per person and an
+     optimiser.
 
 Later, when a real business needs it: quality and complaints (stage 12), batches and recalls (stages
 03, 12), customs clearance (stage 07), Machinery Regulation hints in the
 assistant (stage 15, possibly earlier as a small slice because the regulation applies from 2027-01-20),
-and further integrations and localisation (stage 14); larger manufacturing with routings,
-machine capacity and shifts (stages 06, 08), measured quantities for a small sawmill (stage 06).
+and further integrations and localisation (stage 14); larger manufacturing with routings
+and shifts (stages 06, 08).
 
 ## How we decide
 
