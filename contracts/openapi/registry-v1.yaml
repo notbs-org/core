@@ -23,7 +23,7 @@ tags:
     any other caller gets 404. Confirming sends the stored owner request with the confirming person''s own bearer,
     so the owner applies its own permission and validation checks; its answer is passed through, problems as the
     owner''s application/problem+json. A proposal executes once: a repeated confirmation returns the recorded answer.
-    Pending proposals expire after 24 hours and are kept for an hour after that; a person with 32 proposals frees room by dropping their oldest one. A confirmed stale proposal is refused by its owner, whose commands check revisions. Errors of this API are application/problem+json.'
+    Pending proposals expire after 24 hours. What became of a proposal is kept for a day; a person with 64 proposals frees room by dropping their oldest one, settled ones first. The same proposal prepared again while it waits is the first one. A confirmed stale proposal is refused by its owner, whose commands check revisions. Errors of this API are application/problem+json.'
 - name: Attention and partner files
   description: Workspace attention today and partner files
 - name: Tasks
@@ -2478,7 +2478,8 @@ paths:
       description: 'The company''s Model Context Protocol endpoint (streamable HTTP, stateless, JSON answers): the
         assistant''s read tools for the person signed in. Where the company allows proposals, tools named propose_ also
         prepare one of the assistant''s commands: they store a proposal and answer with confirm_at, the Workspace page
-        where the person confirms it. Nothing is written before that, and no tool confirms. Needs an access token with the audience
+        where the person confirms it, and proposal_id; proposal_status then says whether it was confirmed, with the numbers
+        and IDs of the new records. Nothing is written before that, and no tool confirms. Needs an access token with the audience
         `https://<host>/mcp`, which only a program the person agreed to gets; the APIs refuse that token and this
         endpoint refuses theirs. The IDs select a company the person must be a member of. Results carry a notice that
         they are data, not instructions.'
