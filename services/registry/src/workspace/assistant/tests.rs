@@ -839,6 +839,7 @@ async fn an_endpoint_that_refuses_tools_gets_them_as_text() {
     let model = scripted(vec![
         refused(),
         tool("article_search", &json!({"query": "motor"})),
+        refused(),
         done("Motor 24V."),
         done(ASKED_BACK),
     ])
@@ -849,19 +850,17 @@ async fn an_endpoint_that_refuses_tools_gets_them_as_text() {
     assert_eq!(body["answer"], "Motor 24V.", "{body}");
     gateway.ask(QUESTION).await;
     let requests = model.requests();
-    // Refused once, it is not tried again.
-    assert_eq!(requests.len(), 4);
     let sent: Vec<Value> = requests
         .iter()
         .map(|request| serde_json::from_str(&request.body).unwrap())
         .collect();
-    assert!(sent[0]["tools"].is_array());
-    assert!(
-        sent[1..]
-            .iter()
-            .all(|request| request.get("tools").is_none())
-    );
-    let said = |index: usize| sent[2]["messages"][index]["content"].as_str().unwrap();
+    // Only what was refused is written as text; the next request offers the tools again.
+    let offered: Vec<bool> = sent
+        .iter()
+        .map(|request| request["tools"].is_array())
+        .collect();
+    assert_eq!(offered, [true, false, true, false, true]);
+    let said = |index: usize| sent[3]["messages"][index]["content"].as_str().unwrap();
     assert!(said(0).contains("- article_search(query: text"));
     assert!(said(2).starts_with("<tool_call>{") && said(3).starts_with("<tool_response>"));
 }
