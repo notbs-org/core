@@ -1,7 +1,7 @@
 //! Goods receipt for purchase orders and stock per article. Reads never write; a receipt is an
 //! explicit, idempotent command.
 use super::{
-    Allocation, Command, ExpectedOrder, MAX_LINES, MAX_PIECES, OrderState, Receipt,
+    Allocation, Command, ExpectedOrder, MAX_PARTS, MAX_PIECES, OrderState, Receipt,
     ReceivedQuantity, Rejected, delivery_dates, order_key, orders, pieces, priority, receipts,
     waiting_filter,
 };
@@ -34,8 +34,8 @@ const MAX_RECEIPTS: i64 = 100;
 const MAX_BALANCES: i64 = 10;
 /// Product revisions of one article listed together.
 const MAX_REVISIONS: i64 = 10;
-/// A receipt names up to 50 lines.
-const BODY_LIMIT: usize = 16 * 1024;
+/// A receipt names up to 100 parts of lines.
+const BODY_LIMIT: usize = 32 * 1024;
 const DB_TIME: Duration = Duration::from_secs(8);
 
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
@@ -219,17 +219,13 @@ struct Receive {
 
 impl Receive {
     fn lines(&self) -> Result<Vec<ReceivedQuantity>, StatusCode> {
-        if !(1..=MAX_LINES).contains(&self.lines.len()) {
+        if !(1..=MAX_PARTS).contains(&self.lines.len()) {
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut lines: Vec<ReceivedQuantity> = Vec::with_capacity(self.lines.len());
         for line in &self.lines {
-            let line_id = id(&line.line_id)?;
-            if lines.iter().any(|other| other.line_id == line_id) {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-            lines.push(ReceivedQuantity {
-                line_id,
+            let part = ReceivedQuantity {
+                line_id: id(&line.line_id)?,
                 version_id: line.version_id.as_deref().map(id).transpose()?,
                 quantity: counted(&line.quantity, MAX_PIECES).ok_or(StatusCode::BAD_REQUEST)?,
                 location_id: line.location_id.as_deref().map(id).transpose()?,
@@ -238,7 +234,19 @@ impl Receive {
                     .as_deref()
                     .map(|lot| crate::shipment::serial_number(lot).ok_or(StatusCode::BAD_REQUEST))
                     .transpose()?,
-            });
+            };
+            // One line may go onto several shelves or arrive in several lots.
+            if lines.iter().any(|other| {
+                (
+                    other.line_id,
+                    other.version_id,
+                    other.location_id,
+                    &other.lot,
+                ) == (part.line_id, part.version_id, part.location_id, &part.lot)
+            }) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            lines.push(part);
         }
         Ok(lines)
     }
@@ -912,7 +920,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_receipt_names_each_line_once_in_whole_pieces() {
+    fn a_receipt_names_each_part_once_in_whole_pieces() {
         let parse = |value: serde_json::Value| {
             serde_json::from_value::<Receive>(value)
                 .map_err(|_| StatusCode::BAD_REQUEST)
@@ -930,8 +938,16 @@ mod tests {
                 lot: None,
             }]
         );
+        let onto = |shelf: u128| {
+            let mut part = line("1");
+            part["location_id"] = serde_json::json!(Uuid::from_u128(shelf));
+            part
+        };
+        let split = parse(command(serde_json::json!([onto(7), onto(8), line("1")]))).unwrap();
+        assert_eq!(split.len(), 3);
         for bad in [
             command(serde_json::json!([])),
+            command(serde_json::json!([onto(7), onto(7)])),
             command(serde_json::json!([line("0")])),
             command(serde_json::json!([line("1.5")])),
             command(serde_json::json!([line("2"), line("1")])),

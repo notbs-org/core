@@ -36,6 +36,8 @@ const INBOX: &str = "purchase_order_inbox";
 pub(crate) const MAX_PIECES: i32 = 1_000_000;
 /// What one purchase order can have; Procurement issues no more either.
 pub(crate) const MAX_LINES: usize = 50;
+/// A line split over shelves is received in several parts.
+pub(crate) const MAX_PARTS: usize = 100;
 const SCHEMA_VERSION: i32 = 1;
 
 /// Why a receipt is refused.
@@ -1089,6 +1091,33 @@ fn receipt_key(command: &Command) -> Result<Bson> {
     .map_err(Error::custom)
 }
 
+/// The receipt as others learn it: one row per ordered line, whatever shelves it went onto.
+fn recorded_lines(lines: &[ReceiptLine]) -> Result<Vec<events::RecordedLine>> {
+    let mut whole: Vec<ReceiptLine> = Vec::with_capacity(lines.len());
+    for part in lines {
+        match whole.iter_mut().find(|line| line.line_id == part.line_id) {
+            Some(line) => {
+                line.quantity += part.quantity;
+                line.received_total = part.received_total;
+            }
+            None => whole.push(part.clone()),
+        }
+    }
+    whole
+        .into_iter()
+        .map(|line| {
+            Ok(events::RecordedLine {
+                quantity: pieces(line.quantity).ok_or_else(|| reject(Rejected::Inconsistent))?,
+                received_total: pieces(line.received_total)
+                    .ok_or_else(|| reject(Rejected::Inconsistent))?,
+                line_id: line.line_id,
+                sku: line.sku,
+                product_revision: line.product_revision,
+            })
+        })
+        .collect()
+}
+
 async fn receive_once(
     session: &mut ClientSession,
     db: &Database,
@@ -1207,20 +1236,7 @@ async fn receive_once(
             receipt_id: command.receipt_id,
             purchase_order_id: command.purchase_order_id,
             received_on: command.received_on.map(|day| day.to_string()),
-            lines: lines
-                .iter()
-                .map(|line| {
-                    Ok(events::RecordedLine {
-                        line_id: line.line_id,
-                        sku: line.sku.clone(),
-                        product_revision: line.product_revision.clone(),
-                        quantity: pieces(line.quantity)
-                            .ok_or_else(|| reject(Rejected::Inconsistent))?,
-                        received_total: pieces(line.received_total)
-                            .ok_or_else(|| reject(Rejected::Inconsistent))?,
-                    })
-                })
-                .collect::<Result<_>>()?,
+            lines: recorded_lines(&lines)?,
         },
     )
     .map_err(Error::custom)?;

@@ -2632,8 +2632,8 @@ components:
         lines:
           type: array
           minItems: 1
-          maxItems: 50
-          description: Each purchase order line at most once, with a positive quantity. The ordered release is the default.
+          maxItems: 100
+          description: What arrived, with a positive quantity. A purchase order line may appear several times, each time for another shelf, release or lot. The ordered release is the default.
           items:
             type: object
             additionalProperties: false
@@ -2667,7 +2667,8 @@ components:
         lines:
           type: array
           minItems: 1
-          maxItems: 50
+          maxItems: 100
+          description: As booked; a line split over shelves or lots appears once per part, and received_total runs along.
           items:
             type: object
             additionalProperties: false

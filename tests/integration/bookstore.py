@@ -272,7 +272,7 @@ def main():
     assert issued["state"] == "issued" and issued["purchase_order_number"], issued
     assert reorder_rows({book_sku, pen_sku})[0] == {}, "on order now"
 
-    # 3. Goods receipt in two deliveries onto shelves: two books and all pens first.
+    # 3. Goods receipt in one delivery: the books are split over two shelves.
     def expected_lines():
         status, _, body = back_room(INVENTORY, f"/v1/inventory/purchase-orders/{po_id}/receipts")
         return body if status == 200 else None
@@ -284,13 +284,12 @@ def main():
     assert refused[2]["type"].endswith("inventory-unknown-shelf"), refused
     first = {"command_id": str(uuid4()), "lines": [
         {"line_id": lines[book_sku], "quantity": each(2), "location_id": ids["VR-ROMANE"]},
-        {"line_id": lines[pen_sku], "quantity": each(5), "location_id": ids["VR-KASSE"]}]}
-    twice(lambda: back_room(INVENTORY, path, first))
-    expect(book_sku, 2, 0, 2, {"VR-ROMANE": 2})
-    expect(pen_sku, 5, 0, 5, {"VR-KASSE": 5})
-    second = {"command_id": str(uuid4()), "lines": [
+        {"line_id": lines[pen_sku], "quantity": each(5), "location_id": ids["VR-KASSE"]},
         {"line_id": lines[book_sku], "quantity": each(1), "location_id": ids["LAGER"]}]}
-    twice(lambda: back_room(INVENTORY, path, second))
+    received, _ = twice(lambda: back_room(INVENTORY, path, first))
+    assert [(line["quantity"], line["received_total"]) for line in received["lines"]] == [
+        (each(2), each(2)), (each(5), each(5)), (each(1), each(3))], received
+    expect(pen_sku, 5, 0, 5, {"VR-KASSE": 5})
     expect(book_sku, 3, 0, 3, {"VR-ROMANE": 2, "LAGER": 1})
 
     # 4. The copy from the back room goes onto the sales floor; more than lies there is refused.
