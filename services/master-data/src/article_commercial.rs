@@ -132,6 +132,9 @@ pub(crate) struct Facts {
     /// Each unit ships with its own serial number.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) serial_numbered: bool,
+    /// Goods arrive in lots: which one went into a product is written down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lot_tracked: bool,
     /// The VAT rate invoices default to for this article; absent means the standard 19%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vat_percent: Option<Decimal>,
@@ -264,6 +267,9 @@ impl Facts {
             if self.serial_numbered {
                 return Err("A service is not shipped: it has no serial numbers");
             }
+            if self.lot_tracked {
+                return Err("A service is not shipped: it has no lots");
+            }
             if self.tariff_number.is_some()
                 || self.origin_country.is_some()
                 || self.net_weight_kg.is_some()
@@ -341,6 +347,8 @@ struct SetCommercial {
     /// Absent keeps the stored flag, like `minimum_stock`.
     #[serde(default)]
     serial_numbered: Option<bool>,
+    #[serde(default)]
+    lot_tracked: Option<bool>,
     /// Absent keeps the stored rate; `null` resets it to the standard rate.
     #[serde(default, deserialize_with = "present")]
     vat_percent: Option<Option<Decimal>>,
@@ -399,6 +407,7 @@ async fn set(
     let stored = if hidden
         || command.minimum_stock.is_none()
         || command.serial_numbered.is_none()
+        || command.lot_tracked.is_none()
         || command.vat_percent.is_none()
         || command.tariff_number.is_none()
         || command.origin_country.is_none()
@@ -450,6 +459,9 @@ async fn set(
         serial_numbered: command
             .serial_numbered
             .unwrap_or_else(|| stored.as_ref().is_some_and(|stored| stored.serial_numbered)),
+        lot_tracked: command
+            .lot_tracked
+            .unwrap_or_else(|| stored.as_ref().is_some_and(|stored| stored.lot_tracked)),
         vat_percent: command
             .vat_percent
             .unwrap_or_else(|| stored.as_ref().and_then(|stored| stored.vat_percent)),

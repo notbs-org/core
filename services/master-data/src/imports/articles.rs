@@ -143,6 +143,7 @@ impl Patch {
                 .minimum_stock
                 .over(stored.and_then(|stored| stored.minimum_stock.as_ref())),
             serial_numbered: stored.is_some_and(|stored| stored.serial_numbered),
+            lot_tracked: stored.is_some_and(|stored| stored.lot_tracked),
             vat_percent: self
                 .vat_percent
                 .over(stored.and_then(|stored| stored.vat_percent.as_ref())),

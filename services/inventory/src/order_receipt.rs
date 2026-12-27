@@ -321,7 +321,7 @@ impl ExpectedOrder {
 }
 
 /// One line of a receipt command.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReceivedQuantity {
     #[serde(with = "uuid::serde::hyphenated")]
@@ -332,6 +332,9 @@ pub(crate) struct ReceivedQuantity {
     /// The shelf the pieces go onto; none leaves them on no shelf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_id: Option<Uuid>,
+    /// The supplier's lot. Stock is not kept apart by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lot: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -346,6 +349,8 @@ struct ReceiptLine {
     quantity: i32,
     received_total: i32,
     ordered: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lot: Option<String>,
 }
 
 /// Received stock given to a waiting Sales order line.
@@ -394,6 +399,36 @@ fn orders(db: &Database) -> Collection<ExpectedOrder> {
 
 fn receipts(db: &Database) -> Collection<Receipt> {
     db.collection(RECEIPTS)
+}
+
+/// The lots of an article that arrived last, the newest first.
+pub(crate) async fn lots(
+    db: &Database,
+    scope: nabs_identity::Scope,
+    sku: &str,
+) -> Result<Vec<String>> {
+    const SHOWN: usize = 10;
+    let mut cursor = receipts(db)
+        .find(doc! {
+            "_id.tenantId": scope.tenant.to_string(),
+            "_id.organizationId": scope.organization.to_string(),
+            "lines": {"$elemMatch": {"sku": sku, "lot": {"$exists": true}}},
+        })
+        .sort(doc! {"recordedAt": -1})
+        .limit(50)
+        .await?;
+    let mut lots: Vec<String> = Vec::new();
+    while let Some(receipt) = cursor.try_next().await? {
+        for line in receipt.lines.into_iter().filter(|line| line.sku == sku) {
+            if let Some(lot) = line.lot
+                && !lots.contains(&lot)
+                && lots.len() < SHOWN
+            {
+                lots.push(lot);
+            }
+        }
+    }
+    Ok(lots)
 }
 
 fn order_key(tenant: Uuid, organization: Uuid, purchase_order_id: Uuid) -> Result<Bson> {
@@ -1143,6 +1178,7 @@ async fn receive_once(
             quantity: received.quantity,
             received_total: total,
             ordered: line.ordered,
+            lot: received.lot.clone(),
         });
     }
     let state = if order.lines.iter().all(|line| line.received == line.ordered) {
