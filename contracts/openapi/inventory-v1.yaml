@@ -2412,6 +2412,7 @@ components:
               instance_id: { $ref: '#/components/schemas/CanonicalId' }
               serial_number: { $ref: '#/components/schemas/SerialNumber' }
               finished: { type: boolean }
+        serial_numbered: { const: true, description: 'Each piece has a serial number, so startAssemblyUnit works. Only on a read, when Master Data says so.' }
     SalesOrderUsedMaterial:
       type: object
       additionalProperties: false
@@ -2723,6 +2724,7 @@ components:
               ordered: { $ref: '#/components/schemas/ReceiptQuantity' }
               received: { $ref: '#/components/schemas/ReceiptQuantity' }
               open: { $ref: '#/components/schemas/ReceiptQuantity' }
+              lot_tracked: { const: true, description: 'Master Data tracks the article by lot, so the receipt line can take one.' }
         receipts: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/PurchaseReceipt' } }
     ShipSalesOrder:
       type: object

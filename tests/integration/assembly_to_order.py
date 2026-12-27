@@ -547,6 +547,7 @@ def main():
     assert status == 200, (status, view)
     assert [(c["sku"], c["needed"], c["reserved"], c["outstanding"], c["consumed"]) for c in view["components"]] == [
         (FILTER, each(8), each(8), each(0), each(0)), (FRAME, each(2), each(1), each(1), each(0))], view
+    assert view["serial_numbered"] is True and view["units"] == [], view
 
     # 6b. The product file starts with the assembly, and what is built in is written down meanwhile.
     units = f"/v1/inventory/assembly-orders/{assembly_id}/units"

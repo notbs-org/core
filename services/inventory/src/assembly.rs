@@ -1128,6 +1128,9 @@ struct AssemblyView {
     completions: Vec<CompletionView>,
     /// Units with a product file, oldest first.
     units: Vec<building::UnitView>,
+    /// Said when the order is read: each piece has a serial number, so its file can be started.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    serial_numbered: bool,
 }
 
 async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyView> {
@@ -1193,6 +1196,7 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
             })
             .collect::<Result<_>>()?,
         units: building::of_order(db, scope, &record.key.assembly_order_id).await?,
+        serial_numbered: false,
     })
 }
 
@@ -1427,15 +1431,20 @@ async fn read(
     let scope = authorize(&state.auth, &headers, READ).map_err(refuse)?;
     let assembly = id(&assembly).map_err(refuse)?;
     let db = &state.db;
-    bounded(async {
+    let mut found = bounded(async {
         let record = records(db)
             .find_one(doc! {"_id": Key::new(scope, assembly).bson()?})
             .await?
             .ok_or_else(|| reject(Rejected::NotFound))?;
         view(db, scope, &record).await
     })
-    .await
-    .map(Json)
+    .await?;
+    // Only a hint for people; the start of a file asks again.
+    found.serial_numbered =
+        shipment::articles::serial_numbered(&headers, scope, BTreeSet::from([found.sku.clone()]))
+            .await
+            .is_ok_and(|skus| !skus.is_empty());
+    Ok(Json(found))
 }
 
 #[derive(Deserialize)]

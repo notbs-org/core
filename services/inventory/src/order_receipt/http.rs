@@ -8,6 +8,7 @@ use super::{
 use crate::{
     preview,
     query::{Inventory, authorize, authorize_named},
+    shipment::articles,
     values::{count_unit, counted, past_day},
 };
 use axum::{
@@ -342,6 +343,9 @@ struct ExpectedLineView {
     ordered: Quantity,
     received: Quantity,
     open: Quantity,
+    /// The article is tracked by lot, so a receipt asks for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lot_tracked: bool,
 }
 
 /// What Inventory expects of a purchase order and what it received.
@@ -374,9 +378,26 @@ fn expected_lines(order: &ExpectedOrder) -> Result<Vec<ExpectedLineView>, Status
                 ordered: count(line.ordered)?,
                 received: count(line.received)?,
                 open: count(open)?,
+                lot_tracked: false,
             })
         })
         .collect()
+}
+
+/// Marks the articles tracked by lot. Without an answer from Master Data nobody is asked for one.
+async fn mark_lots(headers: &HeaderMap, scope: nabs_identity::Scope, receipts: &mut OrderReceipts) {
+    if receipts.state == OrderState::Cancelled {
+        return;
+    }
+    let skus = receipts.lines.iter().map(|line| line.sku.clone()).collect();
+    let known = articles::known(headers, scope, skus)
+        .await
+        .unwrap_or_default();
+    for line in &mut receipts.lines {
+        line.lot_tracked = known
+            .get(&line.sku)
+            .is_some_and(|article| article.lot_tracked);
+    }
 }
 
 async fn read_order(
@@ -387,7 +408,7 @@ async fn read_order(
     let scope = authorize(&state.auth, &headers, READ)?;
     let purchase_order_id = id(&purchase_order_id)?;
     let db = &state.db;
-    bounded(async {
+    let mut found = bounded(async {
         let Some(order) = orders(db)
             .find_one(doc! {"_id": order_key(scope.tenant, scope.organization, purchase_order_id)?})
             .await?
@@ -430,8 +451,9 @@ async fn read_order(
             receipts: views,
         }))
     })
-    .await?
-    .map(Json)
+    .await??;
+    mark_lots(&headers, scope, &mut found).await;
+    Ok(Json(found))
 }
 
 #[derive(Deserialize)]
