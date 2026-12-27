@@ -317,6 +317,16 @@ fn waiting_ahead(stock: Option<&ArticleStock>, queued: Option<(Uuid, Uuid)>) -> 
         .sum()
 }
 
+/// How many assembly orders the line at `index` feeds one after the other.
+fn depth(wanted: &[Wanted], index: usize) -> usize {
+    std::iter::successors(wanted.get(index), |line| {
+        let (_, builds) = line.component_of?;
+        wanted.iter().find(|other| other.line_id == Some(builds))
+    })
+    .take(wanted.len())
+    .count()
+}
+
 /// The assembly sources of the line at `index`: one per open assembly order that builds it,
 /// dated by that order's component lines.
 fn assembled_date(
@@ -681,6 +691,8 @@ async fn propose(
         });
         dates.push(dated);
     }
+    // An assembly built beforehand is dated before what it goes into.
+    assembled.sort_by_key(|index| std::cmp::Reverse(depth(&wanted, *index)));
     for index in assembled {
         let built = assembled_date(today, lead_time_days, &wanted, &dates, index);
         let (line, view) = (&mut dates[index], &mut lines[index]);
@@ -818,6 +830,8 @@ mod tests {
             dated(Some(today)),
         ];
         let sources = assembled_date(today, 2, &lines, &dates, 0).unwrap();
+        // A part that is itself in assembly is dated first.
+        assert!(depth(&lines, 1) > depth(&lines, 0));
         assert!(matches!(
             &sources[..],
             [Source::Assembly { date, parts_date, assembly_order_id, latest_part, .. }]

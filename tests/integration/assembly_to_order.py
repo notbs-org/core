@@ -323,6 +323,45 @@ def pinned_subassembly_keeps_its_date(customer, facts, supplier):
     assert status == 200, (status, cancelled)
 
 
+def frame_is_built_beforehand(order_id, machine_order, machines):
+    """The company builds the frame the machine still needs, for the same order. The finished one is
+    there for the machine, with its own product file to choose from."""
+    def frame_line():
+        status, _, coverage = inventory(f"/v1/inventory/sales-orders/{order_id}/stock-coverage")
+        assert status == 200, (status, coverage)
+        return next(line for line in coverage["lines"]
+                    if line["sku"] == FRAME and line.get("assembly_order_id") == machine_order)
+    before = frame_line()
+    pieces = int(before["outstanding"]["value"])
+    assert pieces >= 1, before
+    status, _, frames = manufacturing(ASSEMBLY, {"id": str(uuid4()), "sales_order_id": order_id,
+                                                 "line_id": before["line_id"], "quantity": each(pieces)})
+    assert status == 201, (status, frames)
+    assert frame_line()["in_assembly"] == each(pieces), frame_line()
+    status, _, done = manufacturing(f"{ASSEMBLY}/{frames['id']}/completions", {
+        "command_id": str(uuid4()), "quantity": each(pieces), "parts_later": True})
+    assert status == 201, (status, done)
+    after = frame_line()
+    assert (after["reserved"], after["outstanding"]) == (
+        each(int(before["reserved"]["value"]) + pieces), each(0)), (before, after)
+    machine = str(uuid4())
+    status, _, started = inventory(f"/v1/inventory/assembly-orders/{machine_order}/units",
+                                   {"instance_id": machine}, subject=ASSEMBLER)
+    assert status == 201, (status, started)
+    technician = "synthetic-service-technician"
+    status, _, wanted = inventory(f"/v1/inventory/instances/{machine}/parts-to-record", subject=technician)
+    [offered] = [part for part in wanted["items"] if part["sku"] == FRAME]
+    serial = done["completions"][0]["serial_numbers"][0]
+    [unit] = [unit for unit in offered["units"] if unit["serial_number"] == serial]
+    status, _, noted = inventory(f"/v1/inventory/instances/{machine}/changes", command(
+        expected_revision=0, kind="assembly", reason="Frame fitted", installed=[{
+            "article_id": offered["article_id"], "version_id": unit["version_id"], "quantity": each(1),
+            "instance_id": unit["instance_id"]}]), subject=technician)
+    assert status == 201, (status, noted)
+    status, _, frame = inventory(f"/v1/inventory/instances/{unit['instance_id']}", subject=technician)
+    assert (frame["state"], frame["installed_in_id"]) == ("installed", machine), frame
+
+
 def own_subassembly_is_built(customer, frame, supplier):
     """A component the company builds itself waits for its assembly, not for a supplier to be chosen."""
     path = f"/v1/manufacturing/boms/{FRAME}/v1.0"
@@ -352,6 +391,7 @@ def own_subassembly_is_built(customer, frame, supplier):
     assert proposed() == (True, None), proposed()
     set_commercial(FRAME, **facts)
     assert proposed() == (False, "assembled"), proposed()
+    frame_is_built_beforehand(order["id"], created["id"], short)
     pinned_subassembly_keeps_its_date(customer, facts, supplier)
     set_commercial(FRAME, **facts, preferred_supplier={"partner_id": supplier["id"], "lead_time_days": 7})
     status, _, cancelled = sales(f"{ORDERS}/{order['id']}/cancellation",

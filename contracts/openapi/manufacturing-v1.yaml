@@ -705,7 +705,9 @@ paths:
       operationId: createAssemblyOrder
       description: >
         Requires manufacturing.assembly-order.read and manufacturing.assembly-order.create; Inventory independently
-        requires inventory.reservation.read for the same caller. Builds pieces of one Sales order line from the
+        requires inventory.reservation.read for the same caller. Builds pieces of one Sales order line, or of a part of
+        another assembly order of that Sales order (an assembly built beforehand; its line_id is in the order's stock
+        coverage), from the
         released bill of materials of its article: the newest version that fits the version the line was sold at,
         otherwise the newest one effective today. Components are taken in the version the bill of materials names or a
         later one that replaces it. Articles without a released BOM are bought, not assembled (422 no_released_bom).

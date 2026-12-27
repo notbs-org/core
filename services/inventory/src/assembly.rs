@@ -432,7 +432,8 @@ struct OrderLine {
     product_revision: Option<String>,
 }
 
-/// The Sales order line an assembly order builds for, also when the order dropped it since.
+/// The line an assembly order builds for, also when its Sales order dropped it since: a line of
+/// the Sales order, or a part of another assembly order that the company builds beforehand.
 async fn order_line(
     session: &mut ClientSession,
     db: &Database,
@@ -449,7 +450,6 @@ async fn order_line(
         .find_one(doc! {"_id": key, "sourceEventId": {"$exists": true}})
         .session(&mut *session)
         .await?
-        .filter(|row| !row.contains_key("assemblyOrderId"))
         .ok_or_else(|| reject(Rejected::NotFound))?;
     let stock = row
         .get_document("stock")

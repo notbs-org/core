@@ -28,7 +28,7 @@ use uuid::Uuid;
 const ACTOR: &str = "inventory.sales-order";
 
 /// Reservation fields of a line no warehouse step has touched yet.
-const PLAIN_LINE: [&str; 16] = [
+const PLAIN_LINE: [&str; 18] = [
     "_id",
     "stock",
     "articleVersion",
@@ -45,6 +45,8 @@ const PLAIN_LINE: [&str; 16] = [
     "updatedAt",
     // A component row of an assembly order (see `assembly`).
     "assemblyOrderId",
+    "assembled",
+    "exactVersion",
     // Which of its pieces were built from a revision.
     stock::DRAWN,
 ];

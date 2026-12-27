@@ -623,8 +623,6 @@ struct CoverageLine {
     product_revision: Option<String>,
     #[serde(default)]
     offered_version: Option<Offered>,
-    #[serde(default)]
-    assembly_order_id: Option<Uuid>,
 }
 
 /// The article version Sales promised.
@@ -793,7 +791,7 @@ async fn create(
         let line = coverage
             .lines
             .into_iter()
-            .find(|line| line.line_id == create.line_id && line.assembly_order_id.is_none())
+            .find(|line| line.line_id == create.line_id)
             .ok_or_else(|| {
                 Api::new(
                     StatusCode::NOT_FOUND,
