@@ -276,6 +276,17 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
             json!({"items": [{"sku": "NM-3000", "revisions": [
                 {"revision": "v1.1", "status": "released", "effective": true}]}]}),
         ),
+        "/v1/manufacturing/bom-articles?skus=NM-1000" => (
+            200,
+            json!({"items": [{"sku": "NM-1000", "revisions": [
+                {"revision": "v1.0", "status": "released", "effective": true}]}]}),
+        ),
+        "/v1/manufacturing/boms/NM-1000/v1.0" => (
+            200,
+            json!({"sku": "NM-1000", "revision": "v1.0", "lines": [
+                {"position": 1, "sku": "NM-2000", "name": "Synthetic part", "pieces": 4},
+                {"position": 2, "sku": "NM-3000", "name": "Synthetic drive", "pieces": 1}]}),
+        ),
         "/v1/manufacturing/bom-articles?skus=NM-2000,NM-3000" => (
             200,
             json!({"items": [{"sku": "NM-2000", "revisions": [
@@ -402,6 +413,19 @@ async fn owners(refuse: Arc<AtomicBool>) -> Mock {
             }
             let body: Value = serde_json::from_str(&seen.body).unwrap();
             return Reply::json(201, &json!({"recorded": body}));
+        }
+        if seen.path == "/v1/imports" {
+            let bad = seen.body.contains("Doppelt");
+            return Reply::json(
+                201,
+                &json!({"id": IMPORT_ID, "kind": "articles", "status": "checked",
+                    "ignored_columns": [], "result": null, "check": {
+                        "counts": {"new": 2, "changed": 0, "unchanged": 0, "error": u8::from(bad),
+                                   "created": 0, "updated": 0},
+                        "rows": if bad { json!([{"row": 3, "key": "NEU-1", "status": "error",
+                                                 "errors": ["Repeats NEU-1 of row 2"]}]) }
+                                else { json!([]) }}}),
+            );
         }
         let (status, body) = read(seen);
         Reply::json(status, &body)
@@ -815,6 +839,67 @@ async fn a_part_of_a_delivery_is_booked_and_never_more_than_expected() {
     // Three are open.
     let body = prepared("propose_goods_receipt", &receipt(4)).await;
     assert!(body["proposal"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn a_parts_list_is_compared_without_changing_anything() {
+    let body = prepared(
+        "compare_parts_list",
+        &json!({"assembly": "NM-1000", "lines": [
+            {"article": "NM-2000", "quantity": 6}, {"article": "ZZ-9", "quantity": 2}]}),
+    )
+    .await;
+    assert!(body["proposal"].is_null(), "{body}");
+    let step = body["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["tool"] == "compare_parts_list")
+        .unwrap_or_else(|| panic!("{body}"));
+    let result = &step["data"];
+    assert_eq!(result["found"][0]["sku"], "NM-2000", "{step}");
+    // Nothing has that number, but something is alike: the person decides.
+    assert_eq!(result["unclear"][0]["article"], "ZZ-9", "{result}");
+    let bom = &result["bill_of_materials"];
+    assert_eq!(bom["version"], "v1.0");
+    assert_eq!(bom["other_quantity"][0]["in_bill_of_materials"], 4);
+    assert_eq!(bom["only_in_the_bill_of_materials"][0]["sku"], "NM-3000");
+}
+
+#[tokio::test]
+async fn several_articles_are_one_proposal() {
+    let articles = |second: &str| {
+        json!({"articles": [
+            {"sku": "neu-1", "name": "Halter 1/2\"", "purchase_price": "7.50",
+             "supplier": "SUP-WORKS", "lead_time_days": 14},
+            {"sku": second, "name": "Doppelt oder neu", "sales_price": "12.00", "kind": "goods"},
+            {"sku": "NM-1000", "name": "Gibt es"}]})
+    };
+    let body = prepared("propose_articles", &articles("NEU-1")).await;
+    assert!(body["proposal"].is_null(), "{body}");
+
+    let mut good = articles("NEU-2");
+    good["articles"][1]["name"] = json!("Winkel");
+    let body = prepared("propose_articles", &good).await;
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "master_data_import", "{body}");
+    assert_eq!(proposal["request"]["path"], WRITES[5]);
+    let shown = &proposal["details"]["articles"];
+    assert_eq!(shown.as_array().unwrap().len(), 2, "{shown}");
+    assert_eq!(shown[0]["sku"], "NEU-1");
+    assert_eq!(shown[0]["kind"], "bought_in_part");
+    assert_eq!(shown[0]["purchase_price"]["amount"], "7.5");
+    assert!(
+        shown[0]["supplier"]
+            .as_str()
+            .unwrap()
+            .starts_with("SUP-WORKS")
+    );
+    let summary = proposal["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("NM-1000") && summary.contains("2 "),
+        "{summary}"
+    );
 }
 
 #[tokio::test]

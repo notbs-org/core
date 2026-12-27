@@ -124,7 +124,7 @@ pub(super) async fn prepare(
 }
 
 /// The version a line names of an assembly: what applies today, else the draft.
-fn pin(versions: &[Value]) -> Option<&str> {
+pub(super) fn pin(versions: &[Value]) -> Option<&str> {
     versions
         .iter()
         .find(|row| row["status"] == "released" && row["effective"] == true)

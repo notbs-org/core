@@ -11,6 +11,7 @@
 //! duplicate is noticed before it exists. Nothing is written until the person confirms.
 use super::{
     actions::{self, Command, Item, Kind, Party, Prepared, Wanted},
+    article_list::{self, Listed},
     company, offer,
     process::{Language, Run, text},
     tools::{Outcome, Tool},
@@ -84,7 +85,7 @@ pub(super) fn clean(text: &str) -> Option<String> {
 }
 
 /// A SKU as Master Data accepts it: upper-case letters, digits and hyphens, at most 32.
-fn sku_of(text: &str) -> Option<String> {
+pub(super) fn sku_of(text: &str) -> Option<String> {
     let mut sku = String::new();
     for c in text.trim().chars() {
         let c = c.to_ascii_uppercase();
@@ -962,8 +963,9 @@ pub(super) async fn prepare_stated(
     register_article(run, sku, name, facts, None).await
 }
 
-/// The first article of a file with several that does not exist yet. The rest is named: asked
-/// again after the confirmation, the next one follows.
+/// The articles of a file that do not exist yet: all of them in one list. For a person who may not
+/// import, the first one, and the rest is named: asked again after the confirmation, the next one
+/// follows.
 async fn prepare_first_new(
     run: &mut Run<'_>,
     articles: Vec<ArticleFacts>,
@@ -974,6 +976,27 @@ async fn prepare_first_new(
             "I found no article in this file.".to_owned(),
             "In dieser Datei habe ich keinen Artikel gefunden.".to_owned(),
         );
+        return Ok(());
+    }
+    let numbered: Vec<Listed> = articles
+        .iter()
+        .filter_map(|facts| {
+            Some(Listed {
+                sku: facts.number.as_deref().and_then(sku_of)?,
+                name: facts.name.clone()?,
+                facts: facts.clone(),
+            })
+        })
+        .collect();
+    if numbered.len() > 1 && run.granted.contains(&intent::Catalog::MasterDataImport) {
+        let source = attached.map(|attached| attached.source);
+        article_list::prepare(run, numbered, Some(source.unwrap_or_default())).await?;
+        let unnumbered: Vec<String> = articles
+            .into_iter()
+            .filter(|facts| facts.number.as_deref().and_then(sku_of).is_none())
+            .filter_map(|facts| facts.name)
+            .collect();
+        say_unnumbered(run, &unnumbered);
         return Ok(());
     }
     let mut existing = Vec::new();
@@ -1030,6 +1053,11 @@ async fn prepare_first_new(
             );
         }
     }
+    say_unnumbered(run, &unnumbered);
+    Ok(())
+}
+
+fn say_unnumbered(run: &mut Run<'_>, unnumbered: &[String]) {
     if let Some(name) = unnumbered.first() {
         let list = unnumbered.join(", ");
         run.say(
@@ -1037,7 +1065,6 @@ async fn prepare_first_new(
             format!("Ohne Artikelnummer in der Datei: {list}. Nenn mir die SKU, z. B. „Lege Artikel NM-2000 {name} an“"),
         );
     }
-    Ok(())
 }
 
 /// The proposal for one new Article with everything the file says about it.

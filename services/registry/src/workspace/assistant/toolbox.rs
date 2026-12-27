@@ -2,7 +2,7 @@
 //! the program works out itself, exact calculation, and changes it can prepare. Each tool has
 //! one schema that both describes it and tidies what the model sends.
 use super::{
-    Outcome, SeenIds, Step, Tool, calculate, facts, lookup, perform,
+    Outcome, SeenIds, Step, Tool, calculate, compare, facts, lookup, perform,
     process::{self, Language, Question, Run},
     program::{self, Proposable},
     records, stage, tools, typed,
@@ -169,6 +169,7 @@ enum Entry {
     Typed(Offered),
     Record(Tool),
     Check(Check),
+    Compare,
     Calculate,
     Days,
     Prepare(Proposable),
@@ -196,6 +197,7 @@ impl Entry {
             Self::Typed(tool) => &tool.spec.name,
             Self::Record(tool) => tool.name(),
             Self::Check(check) => check.shape().0,
+            Self::Compare => compare::TOOL,
             Self::Calculate => "calculate",
             Self::Days => "days",
             Self::Prepare(command) => command.offer().0,
@@ -207,6 +209,7 @@ impl Entry {
             Self::Typed(tool) => &tool.spec.description,
             Self::Record(tool) => tool.purpose(),
             Self::Check(check) => check.shape().1,
+            Self::Compare => compare::PURPOSE,
             Self::Calculate => {
                 "Calculates exactly, for example totals, differences, percentages and margins."
             }
@@ -232,6 +235,7 @@ impl Entry {
             }
             Self::Record(tool) => Value::Object(input_schema(&tool.parameters())),
             Self::Check(check) => check.shape().2,
+            Self::Compare => program::parts_schema(),
             Self::Calculate => object(
                 json!({"expression": text("For example (2 * 1234.50 + 80) * 1.19")}),
                 &["expression"],
@@ -365,6 +369,9 @@ impl Toolbox {
                 .map(Entry::Record),
         );
         tools.extend(typed.into_iter().map(Entry::Typed));
+        if granted.contains(&Catalog::Article) {
+            tools.push(Entry::Compare);
+        }
         tools.push(Entry::Calculate);
         tools.push(Entry::Days);
         tools.extend(
@@ -409,6 +416,7 @@ impl Toolbox {
             Entry::Typed(tool) => read_list(tool, arguments, desk).await,
             Entry::Record(tool) => read_record(*tool, &arguments, desk).await,
             Entry::Check(check) => work_out(*check, arguments, desk).await,
+            Entry::Compare => compare_list(arguments, desk).await,
             Entry::Calculate => Ok(calculated(
                 tool.name(),
                 &arguments,
@@ -590,6 +598,34 @@ async fn work_out(
     push(
         desk,
         check.shape().0,
+        Value::Object(arguments),
+        told.clone(),
+        sources,
+    );
+    Ok(Done::Told(told, None))
+}
+
+async fn compare_list(
+    arguments: Map<String, Value>,
+    desk: &mut Desk<'_>,
+) -> Result<Done, StatusCode> {
+    let Some(asked) = compare::asked(&arguments) else {
+        return Ok(wrong("Each line needs an article and a whole quantity."));
+    };
+    let about = &desk.run;
+    let mut run = Run::new(
+        about.owners,
+        about.granted,
+        about.denied,
+        about.scope,
+        about.bearer,
+        about.language,
+    );
+    let told = compare::compare(&mut run, asked).await?;
+    let sources = super::cite(&run.steps);
+    push(
+        desk,
+        compare::TOOL,
         Value::Object(arguments),
         told.clone(),
         sources,

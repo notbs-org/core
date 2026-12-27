@@ -52,7 +52,7 @@ const LONGEST_CALL: Duration = Duration::from_secs(30);
 const REUSE: Duration = Duration::from_secs(60);
 /// Proposals that may wait for the person before a program can add another. It stays below what a
 /// person may keep, so that a program does not push out what the assistant prepared.
-const MAX_WAITING: usize = 20;
+const MAX_WAITING: usize = 48;
 const MAX_RESULT_BYTES: usize = 48 * 1024;
 const INSTRUCTIONS: &str = "Reads the business records of one company in Not Another Business \
     System with the rights of the person signed in: articles, prices, stock, customers and \
@@ -60,7 +60,8 @@ const INSTRUCTIONS: &str = "Reads the business records of one company in Not Ano
     documents. Tools named propose_ exist only where the company allows them. They prepare a \
     change and return a link; nothing is written until the person opens it and confirms, so \
     give them the link and never say that something was created, booked or sent. Ask \
-    proposal_status before the next step that builds on it. IDs \
+    proposal_status before the next step that builds on it, and open_proposals for what still \
+    waits. IDs \
     come from earlier results; money and quantities are exact decimals and must be repeated \
     exactly.";
 
@@ -151,10 +152,20 @@ enum Entry {
     Read(Readable),
     /// What became of a proposal.
     Status,
+    /// What still waits for the person.
+    Waiting,
     Propose(Proposable, Grants),
 }
 
 impl Offer {
+    /// Where the person confirms a proposal.
+    fn link(&self, scope: Scope, id: impl std::fmt::Display) -> String {
+        format!(
+            "{}/?proposal={id}&tenant={}&organization={}",
+            self.origin, scope.tenant, scope.organization
+        )
+    }
+
     /// Store the command for the person and say where they confirm it.
     async fn prepare(
         &self,
@@ -188,10 +199,7 @@ impl Offer {
             "answer": answer.text(),
         });
         if let Some((id, expires)) = answer.proposed() {
-            data["confirm_at"] = json!(format!(
-                "{}/?proposal={id}&tenant={}&organization={}",
-                self.origin, scope.tenant, scope.organization
-            ));
+            data["confirm_at"] = json!(self.link(scope, id));
             data["expires_at"] = json!(expires);
             data["proposal_id"] = json!(id);
         }
@@ -203,6 +211,23 @@ impl Offer {
 }
 
 const PROPOSAL_STATUS: &str = "proposal_status";
+const OPEN_PROPOSALS: &str = "open_proposals";
+
+/// How a program picks up where it, or another session, stopped.
+fn open_proposals() -> Tool {
+    let input = json!({"type": "object", "properties": {}, "additionalProperties": false});
+    Tool {
+        name: OPEN_PROPOSALS.into(),
+        purpose: "The prepared changes that still wait for the person's decision, newest first, \
+                  each with its proposal_id and the link to confirm it. Look here before \
+                  preparing something again."
+            .into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+        output: None,
+        permissions: Vec::new(),
+        effect: Effect::Read,
+    }
+}
 
 /// How a program learns that the person decided.
 fn proposal_status() -> Tool {
@@ -263,6 +288,7 @@ impl Tools for Offer {
             .collect();
         if caller.proposals {
             offered.push((proposal_status(), Entry::Status));
+            offered.push((open_proposals(), Entry::Waiting));
             for tool in proposable(&grants.catalog, &workspace.owners) {
                 offered.push((tool.describe(), Entry::Propose(tool, grants.clone())));
             }
@@ -291,6 +317,25 @@ impl Tools for Offer {
                     .ok_or(Refusal::InvalidArguments)?;
                 let report = self.workspace.proposals.report(id, caller.scope);
                 report.map(output).ok_or(Refusal::NotFound)
+            }
+            Entry::Waiting => {
+                if !arguments.is_empty() {
+                    return Err(Refusal::InvalidArguments);
+                }
+                let mut waiting = self.workspace.proposals.prepared_at(caller.scope);
+                waiting.sort_by(|a, b| b.2.cmp(&a.2));
+                let proposals: Vec<Value> = waiting
+                    .into_iter()
+                    .map(|(id, summary, at)| {
+                        json!({
+                            "proposal_id": id,
+                            "summary": summary.chars().take(300).collect::<String>(),
+                            "prepared_at": at,
+                            "confirm_at": self.link(caller.scope, id),
+                        })
+                    })
+                    .collect();
+                Ok(output(json!({"proposals": proposals})))
             }
             Entry::Propose(command, grants) => {
                 self.prepare(caller, command, grants, arguments).await

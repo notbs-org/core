@@ -448,6 +448,23 @@ impl Owners {
         Ok(Delivered { status, body })
     }
 
+    /// Have Master Data check a table of articles or partners as it checks an uploaded file:
+    /// nothing but the import itself is stored until it is applied.
+    pub(super) async fn check_table(
+        &self,
+        csv: String,
+        scope: Scope,
+        bearer: &HeaderValue,
+    ) -> Result<Value, StatusCode> {
+        let request = Request::post("/v1/imports").header(header::CONTENT_TYPE, "text/csv");
+        let request = scoped(self.master_data, request, csv.into(), scope, bearer)?;
+        match timeout(OWNER_TIMEOUT, deliver(self.master_data, request)).await {
+            Ok(Ok((StatusCode::CREATED, import))) => Ok(import),
+            Ok(Ok((status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), _))) => Err(status),
+            _ => Err(UNAVAILABLE),
+        }
+    }
+
     pub(super) fn read(&self, intent: Intent, warehouse: Option<Uuid>) -> Option<Read> {
         fn query(key: &str, value: &str) -> String {
             form_urlencoded::Serializer::new(String::new())

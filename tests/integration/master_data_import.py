@@ -168,6 +168,21 @@ def main():
     status, check = upload(xlsx(articles[:3]), XLSX)
     assert statuses(check["check"]) == {2: "unchanged", 3: "changed"}, check
     assert check["check"]["rows"][1]["changes"] == ["name"]
+    # The list Registry sends for several new Articles of the assistant or an AI program.
+    listed = [f"IMPL{number}-{run}" for number in range(3)]
+    table = "\n".join([
+        "sku,name,kind,unit,currency,sales_price,purchase_price,supplier_code,lead_time_days,supplier_article_number",
+        f'"{listed[0]}","Synthetic pipe 1/2"", blank","bought_in_part","EA","EUR","12","7.5","{supplier}","14","0012"',
+        f'"{listed[1]}","Synthetic hour","service","H","EUR","95","","","",""',
+        f'"{listed[2]}","Synthetic drawing","","","","","","","",""'])
+    status, check = upload(table.encode(), CSV)
+    assert set(statuses(check["check"]).values()) == {"new"}, check
+    assert set(statuses(apply(check["id"])[2]["result"]).values()) == {"created"}
+    pipe, hour, _ = [request(f"/v1/articles:find-by-sku?sku={sku}")[2] for sku in listed]
+    assert pipe["name"] == 'Synthetic pipe 1/2", blank', pipe
+    assert pipe["commercial"]["purchase_price"]["amount"] == "7.5", pipe
+    assert pipe["commercial"]["preferred_supplier"]["supplier_article_number"] == "0012", pipe
+    assert hour["commercial"]["sales_price"]["per"] == {"value": "1", "unit": "H"}, hour
     # The same Article on two shelves is one Article; another value for it stays an error.
     shelf = f"IMPS-{run}"
     status, check = upload(f"SKU;Name;Sales price;Quantity;Shelf\n{shelf};Synthetic clamp;5;6;R1\n"

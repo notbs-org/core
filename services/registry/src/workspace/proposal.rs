@@ -192,6 +192,11 @@ impl Entry {
         if let Phase::Answered { status, body } = &self.state {
             if status.is_success() {
                 report["records"] = named(body);
+                // An import says for each row what came of it.
+                if self.prepared.kind == super::assistant::Kind::MasterDataImport {
+                    report["records"]["counts"] = body["result"]["counts"].clone();
+                    report["records"]["rows"] = body["result"]["rows"].clone();
+                }
                 if !self.incomplete.is_empty() {
                     report["not_taken_over"] = json!(self.incomplete);
                 }
@@ -210,7 +215,10 @@ impl Entry {
     /// is new each time.
     fn does(&self, prepared: &Prepared) -> bool {
         self.prepared.kind == prepared.kind
-            && self.prepared.path == prepared.path
+            // A list is checked anew each time and gets another import ID.
+            && (self.prepared.path == prepared.path
+                || !prepared.details["articles"].is_null()
+                    && self.prepared.details["articles"] == prepared.details["articles"])
             && self.prepared.summary == prepared.summary
             && without_ids(&self.prepared.body) == without_ids(&prepared.body)
     }

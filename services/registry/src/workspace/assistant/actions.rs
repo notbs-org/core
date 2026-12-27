@@ -4,7 +4,9 @@
 //! tools as an answer. The result is the exact owner request a confirmation will send and a
 //! summary of what it does; nothing is written to an owner here.
 use super::{
-    amount, assembly,
+    amount,
+    article_list::{self, Listed},
+    assembly,
     company::{self, Address},
     confirmation, delivery, mail, offer,
     papers::{self, Paper},
@@ -392,6 +394,8 @@ pub(super) enum Command {
         of: String,
         lines: Vec<Wanted>,
     },
+    /// Several new Articles, confirmed as one.
+    NewArticles(Vec<Listed>),
     /// A new customer or supplier.
     Partner {
         role: Role,
@@ -430,7 +434,7 @@ impl Command {
             Self::PurchaseDrafts(_) => Kind::PurchaseOrderDrafts,
             Self::Receipt { .. } => Kind::GoodsReceipt,
             Self::Shipment(_) => Kind::Shipment,
-            Self::Import(_) => Kind::MasterDataImport,
+            Self::Import(_) | Self::NewArticles(_) => Kind::MasterDataImport,
             Self::StockCorrection { .. } => Kind::StockCorrection,
             Self::StockImport(_) => Kind::StockImport,
             Self::Remainder { .. } => Kind::OrderRemainderCancellation,
@@ -1317,6 +1321,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::BillOfMaterials { of, lines } => parts_list::prepare(run, of, lines).await,
         Command::Shipment(number) => prepare_shipment(run, &number).await,
         Command::Import(id) => prepare_import(run, id).await,
+        Command::NewArticles(articles) => article_list::prepare(run, articles, None).await,
         Command::StockCorrection {
             item,
             counted,
@@ -2398,7 +2403,7 @@ fn tally(counts: &Value, key: &str) -> u64 {
 }
 
 /// The first error rows of an import, as `row 4 (K-9: roles: customer, supplier or both)`.
-fn error_rows(rows: &Value, language: Language) -> String {
+pub(super) fn error_rows(rows: &Value, language: Language) -> String {
     const SHOWN: usize = 5;
     let rows: Vec<&Value> = rows.as_array().into_iter().flatten().collect();
     let word = match language {

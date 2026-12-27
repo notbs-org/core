@@ -2,7 +2,9 @@
 //! the same descriptions and the same runs. Commands ([`super::Kind`]) are another type and have
 //! no way in here.
 use super::{
-    Context, Offered, Outcome, SeenIds, Tool, select,
+    Context, Offered, Outcome, SeenIds, Tool, compare,
+    process::{Language, Run},
+    program, select,
     tools::{self, compact_to},
     typed::{self, Source},
 };
@@ -22,7 +24,7 @@ const MAX_DATA_BYTES: usize = 32 * 1024;
 /// colleagues (`active_users`), the installation's AI budget (`ai_spend`), whole tables as files
 /// (`table_export`) and everything about
 /// internal calculations, so that hours, costs, markup and margin stay in the house.
-const OFFERED: [&str; 41] = [
+const OFFERED: [&str; 42] = [
     // Articles, prices, stock and production
     "article_by_sku",
     "article_get",
@@ -33,6 +35,7 @@ const OFFERED: [&str; 41] = [
     "bom_components",
     "bom_plausibility",
     "bom_where_used",
+    compare::TOOL,
     "delivered_instances",
     "instance_components",
     "kanban_points",
@@ -84,6 +87,7 @@ pub(in crate::workspace) struct Readable(Read);
 enum Read {
     Typed(Offered),
     Record(Tool),
+    Compare,
 }
 
 /// Of the read tools the assistant would offer to its model for the same person, those a
@@ -98,6 +102,7 @@ pub(in crate::workspace) fn readable(
         .into_iter()
         .map(Read::Typed)
         .chain(records.into_iter().map(Read::Record))
+        .chain(granted.contains(&Catalog::Article).then_some(Read::Compare))
         .map(Readable)
         .filter(|tool| OFFERED.contains(&tool.name()))
         .collect()
@@ -108,6 +113,7 @@ impl Readable {
         match &self.0 {
             Read::Typed(tool) => &tool.spec.name,
             Read::Record(tool) => tool.name(),
+            Read::Compare => compare::TOOL,
         }
     }
 
@@ -128,6 +134,21 @@ impl Readable {
                 output: None,
                 permissions: tool
                     .catalog()
+                    .permissions()
+                    .iter()
+                    .map(|permission| (*permission).to_owned())
+                    .collect(),
+                effect: Effect::Read,
+            },
+            Read::Compare => Description {
+                name: compare::TOOL.into(),
+                purpose: compare::PURPOSE.into(),
+                input: program::parts_schema()
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                output: None,
+                permissions: Catalog::Article
                     .permissions()
                     .iter()
                     .map(|permission| (*permission).to_owned())
@@ -160,6 +181,21 @@ impl Readable {
                     }
                     table.rows.truncate(table.rows.len() / 2);
                 }
+            }
+            Read::Compare => {
+                let asked = compare::asked(&arguments).ok_or(Refusal::InvalidArguments)?;
+                let mut run = Run::new(owners, &[], &[], scope, bearer, Language::English);
+                let data =
+                    compare::compare(&mut run, asked)
+                        .await
+                        .map_err(|status| match status {
+                            StatusCode::FORBIDDEN => Refusal::Forbidden,
+                            _ => Refusal::Unavailable,
+                        })?;
+                Ok(Output {
+                    data,
+                    truncated: false,
+                })
             }
             Read::Record(tool) => {
                 // A program keeps its own earlier results; the owner looks every ID up in the
@@ -243,7 +279,7 @@ mod tests {
         let tools = readable(&[], &EVERYTHING, &owners());
         let described: Vec<Description> = tools.iter().map(Readable::describe).collect();
         let names: Vec<&str> = described.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 14);
         for tool in &described {
             assert_eq!(tool.effect, Effect::Read);
             assert!(!tool.permissions.is_empty() && !tool.purpose.is_empty());

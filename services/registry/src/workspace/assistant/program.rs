@@ -1,9 +1,10 @@
 //! The commands a model may prepare, the assistant's own and, for some of them, a person's own AI
 //! program over MCP, with arguments it can name in plain words. Preparing stores a proposal and writes nothing; the person
-//! confirms it in the Workspace. Users, roles, imports and the company's letterhead stay out.
+//! confirms it in the Workspace. Users, roles, uploaded files and the company's letterhead stay out.
 use super::{
     Answer, Kind,
     actions::{self, Command, Item, Party, Wanted},
+    article_list::{self, Listed},
     company,
     papers::{self, Paper},
     parts_list,
@@ -21,7 +22,7 @@ use serde_json::{Map, Value, json};
 /// One command a program may prepare for this person.
 pub(in crate::workspace) struct Proposable(Kind);
 
-const KINDS: [Kind; 25] = [
+const KINDS: [Kind; 26] = [
     Kind::SalesQuotation,
     Kind::SalesOrderFromQuotation,
     Kind::PurchaseOrderDrafts,
@@ -33,6 +34,7 @@ const KINDS: [Kind; 25] = [
     Kind::PurchaseOrderMail,
     Kind::ServiceCase,
     Kind::ArticleRegistration,
+    Kind::MasterDataImport,
     Kind::PartnerRegistration,
     Kind::QuotationIssue,
     Kind::QuotationDecision,
@@ -105,6 +107,74 @@ fn lines(most: usize) -> Value {
             "additionalProperties": false,
         },
     })
+}
+
+/// What a program may state about a new article.
+fn article_properties() -> Value {
+    json!({
+        "sku": text("The new article number", 32),
+        "name": text("Its name", 120),
+        "kind": {
+            "type": "string", "enum": ARTICLE_KINDS.map(|(kind, ..)| kind),
+            "description": "service: own work, never bought or stocked",
+        },
+        "unit": {
+            "type": "string", "enum": ["EA", "H", "LS"],
+            "description": "What the prices are for: a piece, or an hour or flat rate of a service",
+        },
+        "sales_price": price("What customers pay for one unit"),
+        "purchase_price": price("What the supplier asks for one unit"),
+        "supplier": text("The supplier's code or name", 120),
+        "lead_time_days": {"type": "integer", "minimum": 0, "maximum": 3650},
+        "supplier_article_number": text("The supplier's own article number", 64),
+    })
+}
+
+fn listed(articles: Option<&Value>) -> Result<Vec<Listed>, InvalidArguments> {
+    let properties = article_properties();
+    articles
+        .and_then(Value::as_array)
+        .filter(|articles| (1..=article_list::MAX_ARTICLES).contains(&articles.len()))
+        .ok_or(InvalidArguments)?
+        .iter()
+        .map(|article| {
+            let article = article
+                .as_object()
+                .filter(|article| article.keys().all(|key| properties.get(key).is_some()))
+                .ok_or(InvalidArguments)?;
+            Ok(Listed {
+                sku: said(article.get("sku"))?,
+                name: said(article.get("name"))?,
+                facts: facts(article)?,
+            })
+        })
+        .collect()
+}
+
+/// What a parts list to compare looks like.
+pub(super) fn parts_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "lines": lines(parts_list::MAX_LINES),
+            "assembly": text("SKU of the assembly it belongs to, to compare its bill of materials", 120),
+        },
+        "required": ["lines"],
+        "additionalProperties": false,
+    })
+}
+
+/// The assembly and the lines such a list names.
+pub(super) fn parts(arguments: &Map<String, Value>) -> Option<(Option<String>, Vec<Wanted>)> {
+    if arguments
+        .keys()
+        .any(|key| !["lines", "assembly"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    let assembly = optional(arguments, "assembly").ok()?;
+    let lines = wanted(arguments.get("lines"), parts_list::MAX_LINES).ok()?;
+    Some((assembly, lines))
 }
 
 impl Proposable {
@@ -189,24 +259,24 @@ impl Proposable {
                 "propose_article",
                 "A new article as a draft. Search first whether it already exists. Give only what \
                  the person or a paper says; prices are net in EUR.",
-                json!({
-                    "sku": text("The new article number", 32),
-                    "name": text("Its name", 120),
-                    "kind": {
-                        "type": "string", "enum": ARTICLE_KINDS.map(|(kind, ..)| kind),
-                        "description": "service: own work, never bought or stocked",
-                    },
-                    "unit": {
-                        "type": "string", "enum": ["EA", "H", "LS"],
-                        "description": "What the prices are for: a piece, or an hour or flat rate of a service",
-                    },
-                    "sales_price": price("What customers pay for one unit"),
-                    "purchase_price": price("What the supplier asks for one unit"),
-                    "supplier": text("The supplier's code or name", 120),
-                    "lead_time_days": {"type": "integer", "minimum": 0, "maximum": 3650},
-                    "supplier_article_number": text("The supplier's own article number", 64),
-                }),
+                article_properties(),
                 &["sku", "name"],
+            ),
+            Kind::MasterDataImport => (
+                "propose_articles",
+                "Several new articles, confirmed as one: use it instead of propose_article for \
+                 more than one. Existing ones are left as they are. Give only what the person or \
+                 a paper says; prices are net in EUR; a supplier needs its lead time.",
+                json!({"articles": {
+                    "type": "array", "minItems": 1, "maxItems": article_list::MAX_ARTICLES,
+                    "items": {
+                        "type": "object",
+                        "properties": article_properties(),
+                        "required": ["sku", "name"],
+                        "additionalProperties": false,
+                    },
+                }}),
+                &["articles"],
             ),
             Kind::QuotationIssue => (
                 "propose_quotation_issue",
@@ -431,6 +501,7 @@ impl Proposable {
                 name: of("name")?,
                 facts: Box::new(facts(arguments)?),
             },
+            Kind::MasterDataImport => Command::NewArticles(listed(arguments.get("articles"))?),
             Kind::QuotationIssue => Command::QuotationIssue {
                 quotation: Paper::parse(&of("quotation")?, "SQ-").ok_or(InvalidArguments)?,
                 until: papers::day(&of("valid_until")?).ok_or(InvalidArguments)?,
@@ -711,6 +782,7 @@ mod tests {
             for (key, schema) in tool.offer().2["properties"].as_object().unwrap() {
                 let value = match key.as_str() {
                     "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
+                    "articles" => json!([{"sku": "NM-1", "name": "Teil", "sales_price": "12.50"}]),
                     "due_on" | "valid_until" | "delivery_date" => json!("2026-12-24"),
                     "quotation" | "purchase_order" => json!("12"),
                     "sales_price" => json!("12.50"),
@@ -811,7 +883,6 @@ mod tests {
             Kind::AddUser,
             Kind::SetUserRoles,
             Kind::CompanyProfile,
-            Kind::MasterDataImport,
             Kind::StockImport,
         ] {
             assert!(!KINDS.contains(&kind));
