@@ -342,6 +342,15 @@ paths:
       responses:
         '200': { description: The request, content: { application/json: { schema: { $ref: '#/components/schemas/AssistantRequestDetail' } } } }
         default: { $ref: '#/components/responses/Failure' }
+    delete:
+      operationId: deleteAssistantRequest
+      description: >
+        Requires documents.document.read; the caller's own accepted request, or any with
+        documents.mail.configure. The mail leaves the log, its text is removed, and it moves to the trash
+        folder of the mailbox. Its attachments stay documents, because a record may refer to them.
+      responses:
+        '204': { description: Deleted }
+        default: { $ref: '#/components/responses/Failure' }
   /v1/documents/assistant/requests/{id}/done:
     parameters:
       - $ref: '#/components/parameters/Tenant'

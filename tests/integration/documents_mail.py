@@ -660,6 +660,21 @@ def exercise_assistant(call, ports):
     assert call.ok(200, "GET", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)["done_at"]
     open_items = call.ok(200, "GET", f"{listing}?open=true", scope=NO_MAILBOX)["items"]
     assert accepted["id"] not in {item["id"] for item in open_items}
+
+    # Deleted, a mail leaves the log for the trash folder; its file stays a document.
+    call.ok(204, "DELETE", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)
+    call.fails(404, "GET", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)
+    call.fails(404, "DELETE", f"{listing}/{accepted['id']}", scope=NO_MAILBOX)
+
+    def trashed():
+        with imaplib.IMAP4("127.0.0.1", ports["imap"], timeout=5) as imap:
+            imap.login(ASSISTANT, ASSISTANT_PASSWORD)
+            if imap.select("Trash", readonly=True)[0] != "OK":
+                return False
+            return len(imap.search(None, "ALL")[1][0].split()) == 1
+    eventually(trashed, "the deleted assistant mail in the trash folder")
+    assert call.download(kept["document_id"], 1, scope=NO_MAILBOX)[1] == 200
+    assert len(call.ok(200, "GET", listing, scope=NO_MAILBOX)["items"]) == 2
     call.ok(204, "DELETE", f"{path}/{created['id']}", scope=NO_MAILBOX)
 
 

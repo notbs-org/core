@@ -322,7 +322,9 @@ pub(crate) fn router(app: App) -> Router {
         )
         .route(
             "/v1/documents/assistant/requests/{id}",
-            get(crate::assistant_mail::get).route_layer(guard("documents.document.read")),
+            get(crate::assistant_mail::get)
+                .delete(crate::assistant_mail::delete)
+                .route_layer(guard("documents.document.read")),
         )
         .route(
             "/v1/documents/assistant/requests/{id}/done",

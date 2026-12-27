@@ -16,6 +16,7 @@ use crate::{
     http::{App, Reply, db_error, invalid, json, not_found, parse_json, require},
     mail::{self, Mailbox},
     mail_intake,
+    mail_work::{BACKGROUND_BATCH, TrashMove},
     model::rfc3339,
 };
 use axum::{
@@ -29,7 +30,7 @@ use futures_util::TryStreamExt;
 use lettre::Address;
 use mongodb::{
     Collection, Database, IndexModel,
-    bson::{DateTime, Document, doc},
+    bson::{Bson, DateTime, Document, doc, to_bson},
     options::IndexOptions,
 };
 use nabs_identity::Scope;
@@ -109,6 +110,9 @@ struct Request {
     /// When its person marked it done.
     #[serde(default)]
     done_at: Option<DateTime>,
+    /// Set once deleted: only the Message-ID stays, so the mail is not taken a second time.
+    #[serde(default)]
+    trash: Option<TrashMove>,
 }
 
 fn senders(database: &Database) -> Collection<SenderList> {
@@ -348,6 +352,7 @@ pub(crate) async fn take(app: &App, mailbox: &Mailbox, bytes: Vec<u8>) -> Result
         attachments,
         received_at: DateTime::now(),
         done_at: None,
+        trash: None,
     };
     match collection.insert_one(&request).await {
         Ok(_) => {}
@@ -684,6 +689,7 @@ fn visible(app: &App, headers: &HeaderMap, scope: Scope) -> Document {
     let mut filter = doc! {
         "tenant_id": scope.tenant.to_string(),
         "organization_id": scope.organization.to_string(),
+        "trash": Bson::Null,
     };
     if require(app, headers, CONFIGURE).is_err() {
         filter.insert("user_id", scope.actor.to_string());
@@ -705,7 +711,7 @@ pub(crate) async fn list(
     let mut filter = visible(&app, &headers, scope);
     if query.open {
         filter.insert("state", "accepted");
-        filter.insert("done_at", mongodb::bson::Bson::Null);
+        filter.insert("done_at", Bson::Null);
     }
     let items: Vec<Request> = requests(&app.store.database)
         .find(filter)
@@ -759,6 +765,7 @@ pub(crate) async fn done(
                 "organization_id": scope.organization.to_string(),
                 "user_id": scope.actor.to_string(),
                 "state": "accepted",
+                "trash": Bson::Null,
             },
             vec![doc! { "$set": { "done_at": { "$ifNull": ["$done_at", "$$NOW"] } } }],
         )
@@ -768,6 +775,99 @@ pub(crate) async fn done(
         return Err(not_found());
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `DELETE .../requests/{id}`: the mail leaves the log and moves to the trash folder of the
+/// mailbox. Its attachments stay documents: a record may already refer to them.
+pub(crate) async fn delete(
+    State(app): State<App>,
+    Extension(scope): Extension<Scope>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply {
+    let id = Uuid::try_parse(&id).map_err(|_| not_found())?;
+    let mut filter = visible(&app, &headers, scope);
+    filter.insert("_id", id.to_string());
+    let request = requests(&app.store.database)
+        .find_one(filter.clone())
+        .await
+        .map_err(db_error)?
+        .ok_or_else(not_found)?;
+    let trash = TrashMove::begin(true, &request.message_id);
+    requests(&app.store.database)
+        .update_one(
+            filter,
+            doc! { "$set": {
+                "trash": stored(&trash).ok_or_else(|| invalid("The mail could not be deleted"))?,
+                "from": "", "subject": "", "text": "", "attachments": [],
+            } },
+        )
+        .await
+        .map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn stored(trash: &TrashMove) -> Option<Bson> {
+    to_bson(trash).ok()
+}
+
+/// After a poll: moves the deleted mails to the trash folder, again on every poll after an error.
+pub(crate) async fn move_deleted(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> {
+    let Some(imap) = mailbox
+        .imap
+        .as_ref()
+        .filter(|_| mailbox.has(mail::Purpose::Assistant))
+    else {
+        return Ok(());
+    };
+    let collection = requests(&app.store.database);
+    let pending: Vec<Request> = collection
+        .find(doc! {
+            "tenant_id": mailbox.tenant_id.to_string(),
+            "organization_id": mailbox.organization_id.to_string(),
+            "mailbox_id": &mailbox.id,
+            "trash.state": "pending",
+        })
+        .limit(BACKGROUND_BATCH)
+        .await
+        .map_err(|_| "store")?
+        .try_collect()
+        .await
+        .map_err(|_| "store")?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut inbox = mail::Inbox::open(imap).await;
+    for request in &pending {
+        let outcome = match &mut inbox {
+            Ok(inbox) => inbox
+                .move_to_trash(&request.message_id, &imap.trash_folder)
+                .await
+                .map_err(mail::MailError::text),
+            Err(error) => Err(error.text()),
+        };
+        let Some(trash) = request
+            .trash
+            .as_ref()
+            .and_then(|trash| stored(&trash.tried(outcome)))
+        else {
+            continue;
+        };
+        collection
+            .update_one(
+                doc! { "_id": &request.id },
+                doc! { "$set": { "trash": trash } },
+            )
+            .await
+            .map_err(|_| "store")?;
+    }
+    match inbox {
+        Ok(inbox) => {
+            inbox.close().await;
+            Ok(())
+        }
+        Err(error) => Err(error.text()),
+    }
 }
 
 #[cfg(test)]

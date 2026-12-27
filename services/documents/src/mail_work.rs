@@ -48,7 +48,7 @@ use uuid::Uuid;
 
 const MAX_TRASH_ATTEMPTS: i32 = 10;
 const MAX_HANDOFF_ATTEMPTS: i32 = 5;
-const BACKGROUND_BATCH: i64 = 10;
+pub(crate) const BACKGROUND_BATCH: i64 = 10;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 const INTAKE_PATH: &str = "/internal/v1/procurement/supplier-invoices/from-mail";
 
@@ -73,6 +73,43 @@ pub(crate) struct TrashMove {
     #[serde(default)]
     error: Option<String>,
     updated_at: DateTime,
+}
+
+impl TrashMove {
+    /// A mail to move on the next poll, unless it cannot be found in the mailbox again.
+    pub(crate) fn begin(in_a_mailbox: bool, message_id: &str) -> Self {
+        let movable = in_a_mailbox && !message_id.starts_with("sha256:");
+        Self {
+            state: if movable {
+                TrashState::Pending
+            } else {
+                TrashState::Failed
+            },
+            attempts: 0,
+            error: (!movable).then(|| {
+                "This mail cannot be found in the mailbox again; delete it in the mail program"
+                    .to_owned()
+            }),
+            updated_at: DateTime::now(),
+        }
+    }
+
+    /// The state after one more attempt: tried again after an error until the attempts ran out.
+    pub(crate) fn tried(&self, outcome: Result<bool, &'static str>) -> Self {
+        let attempts = self.attempts + 1;
+        let (state, error) = match outcome {
+            Ok(true) => (TrashState::Moved, None),
+            Ok(false) => (TrashState::NotFound, None),
+            Err(error) if attempts >= MAX_TRASH_ATTEMPTS => (TrashState::Failed, Some(error)),
+            Err(error) => (TrashState::Pending, Some(error)),
+        };
+        Self {
+            state,
+            attempts,
+            error: error.map(str::to_owned),
+            updated_at: DateTime::now(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -689,20 +726,10 @@ pub(crate) async fn delete(
     work.state = WorkState::Deleted;
     let mut after = before.clone();
     after.work = Some(work);
-    let movable = before.mailbox_id.is_some() && !before.message_id.starts_with("sha256:");
-    after.trash = Some(TrashMove {
-        state: if movable {
-            TrashState::Pending
-        } else {
-            TrashState::Failed
-        },
-        attempts: 0,
-        error: (!movable).then(|| {
-            "This mail cannot be found in the mailbox again; delete it in the mail program"
-                .to_owned()
-        }),
-        updated_at: DateTime::now(),
-    });
+    after.trash = Some(TrashMove::begin(
+        before.mailbox_id.is_some(),
+        &before.message_id,
+    ));
     let removed = remove_attachments(&app, &before, &mut after.attachments).await?;
     let saved = save(
         &app,
@@ -919,6 +946,12 @@ pub(crate) async fn background(app: &App, mailbox: &Mailbox) {
             "Moving deleted mail to the trash folder is pending"
         );
     }
+    if let Err(error) = crate::assistant_mail::move_deleted(app, mailbox).await {
+        tracing::warn!(
+            reason = error,
+            "Moving deleted assistant mail to the trash folder is pending"
+        );
+    }
     if let Some(intake) = &app.mail.intake {
         hand_over_invoices(app, mailbox, intake).await;
     }
@@ -968,26 +1001,21 @@ async fn move_deleted(app: &App, mailbox: &Mailbox) -> Result<(), &'static str> 
 }
 
 async fn record_trash(app: &App, mail: &MailRecord, outcome: Result<bool, &'static str>) {
-    let attempts = mail.trash.as_ref().map_or(0, |trash| trash.attempts) + 1;
-    let (state, error, action) = match outcome {
-        Ok(true) => (TrashState::Moved, None, "moved_to_trash"),
-        Ok(false) => (TrashState::NotFound, None, "not_in_mailbox"),
-        Err(error) if attempts >= MAX_TRASH_ATTEMPTS => {
-            (TrashState::Failed, Some(error), "trash_failed")
-        }
-        Err(error) => (TrashState::Pending, Some(error), "trash_retry"),
+    let Some(before) = &mail.trash else {
+        return;
     };
-    let trash = TrashMove {
-        state,
-        attempts,
-        error: error.map(str::to_owned),
-        updated_at: DateTime::now(),
+    let trash = before.tried(outcome);
+    let action = match trash.state {
+        TrashState::Moved => "moved_to_trash",
+        TrashState::NotFound => "not_in_mailbox",
+        TrashState::Failed => "trash_failed",
+        TrashState::Pending => "trash_retry",
     };
     let mut update = doc! { "$set": { "trash": stored(&trash).unwrap_or(Bson::Null) } };
-    if state != TrashState::Pending || attempts == 1 {
+    if trash.state != TrashState::Pending || trash.attempts == 1 {
         update.insert(
             "$push",
-            doc! { "history": stored(&HistoryEntry::system(action, error.map(str::to_owned))).unwrap_or(Bson::Null) },
+            doc! { "history": stored(&HistoryEntry::system(action, trash.error.clone())).unwrap_or(Bson::Null) },
         );
     }
     if app
