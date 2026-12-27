@@ -3291,7 +3291,8 @@ components:
             it ties that mail to the new record (Documents' assign, with the confirming person's credentials). A
             proposal prepared over MCP names the person's AI program in program.
             A master_data_import that creates several new Articles lists them in articles (sku, name, kind, sales_price,
-            purchase_price, supplier).
+            purchase_price, supplier, class, attributes with name, before and after, tags). An entry marked existing
+            is there already and only gets its class, attributes or tags.
             article_registration and partner_registration include the record to register (article or partner),
             similar existing records found by name (similar) and their source ({kind document, assistant-request or
             sales-quotation, id, label}); an Article from an uploaded document also lists the facts read from it

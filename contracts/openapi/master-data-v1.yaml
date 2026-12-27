@@ -2770,6 +2770,12 @@ paths:
         before prices or a supplier. Decimals may use a decimal comma. A row with a `purchase_price` from a
         caller without master-data.purchase-price.read is an error row that says so; without the column the
         stored price stays.
+        `class` names one of the company's Article classes and `attributes` its values, such as
+        `Rated power: 1.5 kW; Material: Brass`, both by name, label or synonym regardless of case; `-` as
+        a value takes it away. Only classes and attributes that exist are taken: an error row says which
+        there are. An Article keeps its class, and attributes a row does not name stay. `tags`, separated
+        by commas, are added to the ones the Article has. Changing them needs
+        master-data.classification.assign and master-data.tag.assign.
 
 
         Partners are matched by code and Articles by SKU (both upper-cased), so the same file
@@ -3414,6 +3420,28 @@ components:
               - 'minimum_stock: cleared'
               - vat_percent
               - 'vat_percent: cleared'
+              - tariff_number
+              - 'tariff_number: cleared'
+              - origin_country
+              - 'origin_country: cleared'
+              - net_weight_kg
+              - 'net_weight_kg: cleared'
+              - class
+              - attributes
+              - tags
+        attributes:
+          type: array
+          description: >-
+            Each attribute the row sets, before and after. A new value has no `before`, one that is taken
+            away no `after`.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: { type: string }
+              before: { type: string }
+              after: { type: string }
         errors:
           type: array
           items: { type: string }

@@ -373,18 +373,18 @@ pub(super) struct Assignment {
     pub(super) class_id: Uuid,
     pub(super) class_revision: i32,
     #[serde(deserialize_with = "object_items")]
-    values: Vec<Value>,
+    pub(super) values: Vec<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Value {
+pub(super) struct Value {
     #[serde(with = "uuid::serde::hyphenated")]
-    attribute_id: Uuid,
-    nominal: Nominal,
+    pub(super) attribute_id: Uuid,
+    pub(super) nominal: Nominal,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Nominal {
     Text { value: String },
@@ -393,6 +393,19 @@ pub(super) enum Nominal {
     Decimal { value: String, unit: String },
     Enum { value: String },
     MultiSelect { values: Vec<String> },
+}
+
+/// As a person writes it: `400 V`.
+impl std::fmt::Display for Nominal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text { value } | Self::Enum { value } => f.write_str(value),
+            Self::Integer { value } => write!(f, "{value}"),
+            Self::Boolean { value } => write!(f, "{value}"),
+            Self::Decimal { value, unit } => write!(f, "{value} {unit}"),
+            Self::MultiSelect { values } => f.write_str(&values.join(", ")),
+        }
+    }
 }
 
 /// One bound is enough; a missing bound leaves that side open.
@@ -424,7 +437,7 @@ pub(super) enum CatalogFilter {
 #[derive(Serialize)]
 pub(super) struct SlotError {
     pub(super) reason: SlotReason,
-    attribute_id: Uuid,
+    pub(super) attribute_id: Uuid,
 }
 
 #[derive(Serialize)]
@@ -476,16 +489,9 @@ impl Assignment {
 
     /// Every value with the attribute it belongs to, as a person writes it: `400 V`.
     pub(super) fn written(&self) -> impl Iterator<Item = (Uuid, String)> {
-        self.values.iter().map(|slot| {
-            let value = match &slot.nominal {
-                Nominal::Text { value } | Nominal::Enum { value } => value.clone(),
-                Nominal::Integer { value } => value.to_string(),
-                Nominal::Boolean { value } => value.to_string(),
-                Nominal::Decimal { value, unit } => format!("{value} {unit}"),
-                Nominal::MultiSelect { values } => values.join(", "),
-            };
-            (slot.attribute_id, value)
-        })
+        self.values
+            .iter()
+            .map(|slot| (slot.attribute_id, slot.nominal.to_string()))
     }
 
     pub(super) fn has_multi_select(&self) -> bool {
@@ -525,10 +531,10 @@ impl Assignment {
         self.class_id == previous.class_id && self.class_revision >= previous.class_revision
     }
 
-    pub(super) fn validate_values(
+    pub(super) fn validate_values<'a>(
         &self,
         class: &Class,
-        definitions: &BTreeMap<Uuid, Attribute>,
+        definition: impl Fn(&Uuid) -> Option<&'a Attribute>,
     ) -> Result<(), SlotError> {
         let mut values = BTreeMap::new();
         for value in &self.values {
@@ -539,8 +545,7 @@ impl Assignment {
         for slot in &class.attributes {
             let id = slot.attribute_id;
             match values.remove(&id) {
-                Some(nominal) => definitions
-                    .get(&id)
+                Some(nominal) => definition(&id)
                     .ok_or(SlotReason::IncompatibleValue.at(id))?
                     .validate_nominal(nominal)
                     .map_err(|reason| reason.at(id))?,

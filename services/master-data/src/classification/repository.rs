@@ -599,20 +599,38 @@ pub(super) async fn attributes(
     scope: Scope,
     ids: impl Iterator<Item = Uuid>,
 ) -> Result<BTreeMap<Uuid, Attribute>> {
+    let definitions = definitions(store, scope, ids).await?;
+    Ok(definitions
+        .into_iter()
+        .map(|(id, record)| (id, record.body))
+        .collect())
+}
+
+/// Attribute definitions with their labels; a definition never gets a second revision.
+pub(super) async fn definitions(
+    store: &Store,
+    scope: Scope,
+    ids: impl Iterator<Item = Uuid>,
+) -> Result<BTreeMap<Uuid, Record<Attribute>>> {
+    records(&collection(store.database(), ATTRIBUTES), scope, ids).await
+}
+
+/// The records with these IDs, from a collection with one row per ID.
+pub(super) async fn records<T: DeserializeOwned + Send + Sync>(
+    target: &Collection<Record<T>>,
+    scope: Scope,
+    ids: impl Iterator<Item = Uuid>,
+) -> Result<BTreeMap<Uuid, Record<T>>> {
     let ids: Vec<_> = ids.map(|id| id.to_string()).collect();
     let mut selector = Store::scope_selector(scope);
     selector.insert("id", doc! { "$in": ids });
-    selector.insert("revision", 1);
-    let mut cursor = collection::<Attribute>(store.database(), ATTRIBUTES)
-        .find(selector)
-        .max_time(DB_TIMEOUT)
-        .await?;
-    let mut definitions = BTreeMap::new();
+    let mut cursor = target.find(selector).max_time(DB_TIMEOUT).await?;
+    let mut found = BTreeMap::new();
     while cursor.advance().await? {
         let record = cursor.deserialize_current()?.supported()?;
-        definitions.insert(record.id, record.body);
+        found.insert(record.id, record);
     }
-    Ok(definitions)
+    Ok(found)
 }
 
 /// The technical data of these Articles on one line each: `Voltage: 400 V; Software: EPLAN`.
@@ -621,27 +639,18 @@ pub(crate) async fn technical_data(
     scope: Scope,
     articles: impl Iterator<Item = Uuid>,
 ) -> Result<BTreeMap<Uuid, String>> {
-    let mut selector = Store::scope_selector(scope);
-    let ids: Vec<_> = articles.map(|id| id.to_string()).collect();
-    selector.insert("id", doc! { "$in": ids });
-    let mut cursor = collection::<Assignment>(store.database(), CURRENT_ASSIGNMENTS)
-        .find(selector)
-        .max_time(DB_TIMEOUT)
-        .await?;
-    let mut assigned = Vec::new();
-    while cursor.advance().await? {
-        assigned.push(cursor.deserialize_current()?.supported()?);
-    }
+    let current = collection::<Assignment>(store.database(), CURRENT_ASSIGNMENTS);
+    let assigned = records(&current, scope, articles).await?;
     let known = attributes(
         store,
         scope,
         assigned
-            .iter()
+            .values()
             .flat_map(|record| record.body.written().map(|(id, _)| id)),
     )
     .await?;
     Ok(assigned
-        .into_iter()
+        .into_values()
         .map(|record| {
             let line: Vec<String> = record
                 .body

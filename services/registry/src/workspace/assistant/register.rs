@@ -698,6 +698,17 @@ pub(in crate::workspace) struct ArticleFacts {
     /// What kind of article it is; a file does not say, a program may.
     pub(super) kind: Option<&'static str>,
     pub(super) sales_price: Option<String>,
+    /// The company's class, with the values of its attributes and tags, as a program names them.
+    pub(super) class: Option<String>,
+    pub(super) attributes: Vec<(String, String)>,
+    pub(super) tags: Vec<String>,
+}
+
+impl ArticleFacts {
+    /// Whether it says more than the commercial data.
+    pub(super) fn describes(&self) -> bool {
+        self.class.is_some() || !self.attributes.is_empty() || !self.tags.is_empty()
+    }
 }
 
 pub(super) fn article_facts(text: &str) -> ArticleFacts {

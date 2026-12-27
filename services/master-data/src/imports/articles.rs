@@ -6,9 +6,12 @@
 //! supplier: an empty cell keeps the stored number while the supplier stays the same. Where the
 //! purchase price is quoted in another way than the sales price, `purchase_currency`,
 //! `purchase_price_per` and `purchase_unit` say so.
-use super::{Report, Row, Status, decimal, repeated, whole};
+//! `class` and `attributes` (`Nennleistung: 2 kW; Spannung: 400 V`) name what the company has
+//! already defined; `tags` are added to the ones the Article has.
+use super::{Report, Rights, Row, Status, decimal, repeated, whole};
 use crate::{
     article_commercial::{self, Commercial, Facts, Kind, PreferredSupplier, PriceBreak},
+    classification::{self, Change, Classes, Planned},
     domain::{Article, RegisterArticle, Scope, validate_article_name, validate_sku},
     export::KINDS,
     http::SeesPurchasePrices,
@@ -40,10 +43,17 @@ pub(crate) const COLUMNS: &[&str] = &[
     "tariff_number",
     "origin_country",
     "net_weight_kg",
+    "class",
+    "attributes",
+    "tags",
 ];
 
 const PURCHASE_PRICE_REFUSED: &str =
     "purchase_price: you may not see or change purchase prices; leave this column out";
+
+const CLASSES_REFUSED: &str =
+    "class: you may not assign classes and attributes; leave these columns out";
+const TAGS_REFUSED: &str = "tags: you may not tag articles; leave this column out";
 
 /// The marker that clears a price or the preferred supplier.
 pub(crate) const CLEAR: &str = "-";
@@ -167,6 +177,7 @@ struct Wanted {
     sku: String,
     name: String,
     commercial: Patch,
+    tags: Vec<String>,
 }
 
 fn key(row: &Row) -> String {
@@ -196,7 +207,7 @@ fn kind(text: &str) -> Option<Kind> {
 
 /// The code of a unit given by its code or, for a standard unit, by its name ("Stück", "Piece");
 /// pieces also by what other programs write.
-fn unit(text: &str, registered: &[String]) -> Option<String> {
+pub(crate) fn unit(text: &str, registered: &[String]) -> Option<String> {
     let text = text.to_lowercase();
     STANDARD_UNITS
         .iter()
@@ -222,20 +233,40 @@ fn unit(text: &str, registered: &[String]) -> Option<String> {
 /// The row as wanted, with the preferred supplier resolved by its partner code.
 fn wanted(
     row: &Row,
+    current: Option<&Article>,
     suppliers: &BTreeMap<String, Uuid>,
     units: &[String],
-    SeesPurchasePrices(sees): SeesPurchasePrices,
+    rights: Rights,
 ) -> Result<Wanted, Vec<String>> {
     let mut errors = Vec::new();
     // Refused, not compared: "unchanged" would tell the stored price.
-    if !sees && row.get("purchase_price").is_some() {
+    if !rights.purchase_prices && row.get("purchase_price").is_some() {
         errors.push(PURCHASE_PRICE_REFUSED.to_owned());
     }
+    let tags = match row.get("tags") {
+        None => Vec::new(),
+        Some(text) => {
+            let tags: Option<Vec<String>> = text
+                .split([',', ';', '\n'])
+                .filter(|tag| !tag.trim().is_empty())
+                .map(nabs_record_tags::normalize)
+                .collect();
+            tags.unwrap_or_else(|| {
+                errors.push("tags: up to 40 characters each, separated by commas".to_owned());
+                Vec::new()
+            })
+        }
+    };
     let sku = key(row);
     if let Err(rule) = validate_sku(&sku) {
         errors.push(format!("sku: {rule}"));
     }
-    let name = row.get("name").unwrap_or_default().to_owned();
+    // Like every other empty cell: the name stays.
+    let name = row
+        .get("name")
+        .or(current.map(|current| current.name.as_str()))
+        .unwrap_or_default()
+        .to_owned();
     if let Err(rule) = validate_article_name(&name) {
         errors.push(format!("name: {rule}"));
     }
@@ -421,6 +452,7 @@ fn wanted(
             sku,
             name,
             commercial,
+            tags,
         })
     } else {
         Err(errors)
@@ -550,7 +582,7 @@ async fn register(
     scope: Scope,
     wanted: Wanted,
     facts: Option<Facts>,
-) -> Result<(), String> {
+) -> Result<Uuid, String> {
     let article = Article::register(
         scope,
         RegisterArticle {
@@ -568,10 +600,10 @@ async fn register(
         }
         Err(InsertError::Database(_)) => return Err(UNAVAILABLE.to_owned()),
     }
-    match facts {
-        Some(facts) => set_commercial(store, scope, article.id, article.revision, facts).await,
-        None => Ok(()),
+    if let Some(facts) = facts {
+        set_commercial(store, scope, article.id, article.revision, facts).await?;
     }
+    Ok(article.id)
 }
 
 async fn update(
@@ -601,11 +633,42 @@ async fn update(
     }
 }
 
+/// The class, attributes and tags of a row, after the Article itself is there.
+async fn describe(
+    store: &Store,
+    scope: Scope,
+    article: Uuid,
+    planned: Option<Planned>,
+    add: Vec<String>,
+) -> Result<(), String> {
+    if let Some(planned) = planned {
+        match classification::save_planned(store, scope, article, planned).await {
+            Ok(()) => {}
+            Err(InsertError::Conflict) => return Err(MEANWHILE.to_owned()),
+            Err(InsertError::Database(_)) => return Err(UNAVAILABLE.to_owned()),
+        }
+    }
+    if add.is_empty() {
+        return Ok(());
+    }
+    let change = nabs_record_tags::TagChange {
+        ids: vec![article.to_string()],
+        add,
+        remove: Vec::new(),
+    };
+    let tags = store.article_tags();
+    match tags.apply(scope.tenant, scope.organization, &change).await {
+        Ok(_) => Ok(()),
+        Err(nabs_record_tags::Refusal::Invalid(rule)) => Err(format!("tags: {rule}")),
+        Err(_) => Err(UNAVAILABLE.to_owned()),
+    }
+}
+
 /// Check (and with `write`, apply) every row against the Articles of the scope.
 pub(crate) async fn run(
     store: &Store,
     scope: Scope,
-    sees: SeesPurchasePrices,
+    rights: Rights,
     rows: &[Row],
     write: bool,
 ) -> mongodb::error::Result<Vec<Report>> {
@@ -627,6 +690,23 @@ pub(crate) async fn run(
         .collect();
     let suppliers = crate::partners::import::suppliers(store, scope, &codes).await?;
     let units = store.registered_unit_codes(scope, 500).await?;
+    let says = |columns: &[&str]| {
+        rows.iter()
+            .any(|row| columns.iter().any(|column| row.get(column).is_some()))
+    };
+    let ids = || existing.values().map(|article: &Article| article.id);
+    let classes: Option<Classes> = if says(&["class", "attributes"]) {
+        Some(classification::load_classes(store, scope, ids(), &units).await?)
+    } else {
+        None
+    };
+    let tagged = if says(&["tags"]) {
+        let ids = ids().map(|id| id.to_string());
+        let tags = store.article_tags();
+        tags.of(scope.tenant, scope.organization, ids).await?
+    } else {
+        BTreeMap::new()
+    };
     let mut first: BTreeMap<String, &Row> = BTreeMap::new();
     let mut reports = Vec::with_capacity(rows.len());
     for (row, (number, sku)) in rows.iter().zip(keys) {
@@ -639,6 +719,7 @@ pub(crate) async fn run(
                     key: sku,
                     status: Status::Unchanged,
                     changes: Vec::new(),
+                    attributes: Vec::new(),
                     errors: Vec::new(),
                 });
                 continue;
@@ -646,14 +727,65 @@ pub(crate) async fn run(
             reports.push(Report::error(number, &sku, vec![repeat.clone()]));
             continue;
         }
-        let wanted = match wanted(row, &suppliers, &units, sees) {
+        let current = existing.get(&sku);
+        let mut wanted = match wanted(row, current, &suppliers, &units, rights) {
             Ok(wanted) => wanted,
             Err(errors) => {
                 reports.push(Report::error(number, &sku, errors));
                 continue;
             }
         };
-        let current = existing.get(&sku);
+        let planned = classes.as_ref().map_or(Ok(None), |classes| {
+            let id = current.map(|current| current.id);
+            classes.plan(id, row.get("class"), row.get("attributes"))
+        });
+        let planned = match planned {
+            Ok(planned) if planned.is_none() || rights.classify => planned,
+            // An export imported again changes nothing; everything else needs the right.
+            _ if !rights.classify => {
+                reports.push(Report::error(
+                    number,
+                    &sku,
+                    vec![CLASSES_REFUSED.to_owned()],
+                ));
+                continue;
+            }
+            Ok(_) => None,
+            Err(errors) => {
+                reports.push(Report::error(number, &sku, errors));
+                continue;
+            }
+        };
+        let carried = current.and_then(|current| tagged.get(&current.id.to_string()));
+        let carried = carried.map_or(&[][..], Vec::as_slice);
+        let added = std::mem::take(&mut wanted.tags);
+        let new_tags = nabs_record_tags::changed(carried, &added, &[]).len();
+        if new_tags > carried.len() && !rights.tag {
+            reports.push(Report::error(number, &sku, vec![TAGS_REFUSED.to_owned()]));
+            continue;
+        }
+        if new_tags > nabs_record_tags::MAX_TAGS {
+            let rule = "tags: a record carries at most 20 tags".to_owned();
+            reports.push(Report::error(number, &sku, vec![rule]));
+            continue;
+        }
+        let described = [
+            ("class", planned.as_ref().is_some_and(|p| p.class.is_some())),
+            (
+                "attributes",
+                planned.as_ref().is_some_and(|p| !p.attributes.is_empty()),
+            ),
+            ("tags", new_tags > carried.len()),
+        ];
+        let described: Vec<String> = described
+            .iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        let attributes: Vec<Change> = planned
+            .as_ref()
+            .map(|planned| planned.attributes.clone())
+            .unwrap_or_default();
         let stored = current
             .and_then(|current| current.commercial.as_ref())
             .map(|commercial| &commercial.facts);
@@ -668,18 +800,28 @@ pub(crate) async fn run(
             None if write => (
                 Status::Created,
                 Vec::new(),
-                register(store, scope, wanted, facts).await,
+                match register(store, scope, wanted, facts).await {
+                    Ok(id) => describe(store, scope, id, planned, added).await,
+                    Err(error) => Err(error),
+                },
             ),
             None => (Status::New, Vec::new(), Ok(())),
             Some(current) => {
                 let changes = changes(stored, Some(&current.name), &wanted, facts.as_ref());
-                if changes.is_empty() {
-                    (Status::Unchanged, changes, Ok(()))
+                let all = [changes.as_slice(), described.as_slice()].concat();
+                if all.is_empty() {
+                    (Status::Unchanged, all, Ok(()))
                 } else if write {
-                    let outcome = update(store, scope, current, wanted, facts, &changes).await;
-                    (Status::Updated, changes, outcome)
+                    let outcome = match update(store, scope, current, wanted, facts, &changes).await
+                    {
+                        Ok(()) if !described.is_empty() => {
+                            describe(store, scope, current.id, planned, added).await
+                        }
+                        outcome => outcome,
+                    };
+                    (Status::Updated, all, outcome)
                 } else {
-                    (Status::Changed, changes, Ok(()))
+                    (Status::Changed, all, Ok(()))
                 }
             }
         };
@@ -689,6 +831,7 @@ pub(crate) async fn run(
                 key: sku,
                 status,
                 changes,
+                attributes,
                 errors: Vec::new(),
             },
             Err(error) => Report::error(number, &sku, vec![error]),
@@ -717,7 +860,12 @@ mod tests {
 
     fn wanted_of(cells: &[(&str, &str)]) -> Result<Wanted, Vec<String>> {
         let units = ["BAG-9".to_owned()];
-        wanted(&row(cells), &suppliers(), &units, SeesPurchasePrices(true))
+        let rights = Rights {
+            purchase_prices: true,
+            classify: true,
+            tag: true,
+        };
+        wanted(&row(cells), None, &suppliers(), &units, rights)
     }
 
     fn facts_of(cells: &[(&str, &str)], stored: Option<&Facts>) -> Result<Option<Facts>, String> {

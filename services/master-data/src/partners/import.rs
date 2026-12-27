@@ -450,6 +450,7 @@ pub(crate) async fn run(
                 key: code,
                 status,
                 changes,
+                attributes: Vec::new(),
                 errors: Vec::new(),
             },
             Err(error) => Report::error(number, &code, vec![error]),

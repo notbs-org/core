@@ -25,6 +25,9 @@ fn column(name: &str) -> &str {
         "tariff_number" => "Zolltarifnummer",
         "origin_country" => "Ursprungsland",
         "net_weight_kg" => "Nettogewicht in kg",
+        "class" => "Klasse",
+        "attributes" => "Merkmale",
+        "tags" => "Tags",
         other => other,
     }
 }
@@ -55,6 +58,48 @@ pub(super) fn german(error: &str) -> String {
     {
         let missing: Vec<&str> = missing.split(", ").map(column).collect();
         return format!("es fehlt: {}", missing.join(", "));
+    }
+    if let Some((said, names)) = error
+        .strip_prefix("class: ")
+        .and_then(|rest| rest.split_once(" is not a class; there are: "))
+    {
+        return format!("Klasse {said} gibt es nicht; es gibt: {names}");
+    }
+    if let Some(names) =
+        error.strip_prefix("class: name the class these attributes belong to; there are: ")
+    {
+        return format!("Klasse fehlt, zu der die Merkmale gehören; es gibt: {names}");
+    }
+    if error == "class: the Article already has another class, and that stays" {
+        return "der Artikel hat schon eine andere Klasse, und die bleibt".to_owned();
+    }
+    if error == "class: there are no classes yet; create one first" {
+        return "es gibt noch keine Klassen; leg zuerst eine an".to_owned();
+    }
+    if error == "class: you may not assign classes and attributes; leave these columns out" {
+        return "Klasse und Merkmale darfst du nicht zuordnen; lass sie weg".to_owned();
+    }
+    if error == "tags: you may not tag articles; leave this column out" {
+        return "Artikel darfst du nicht taggen; lass die Tags weg".to_owned();
+    }
+    if let Some((name, class, names)) = error.strip_prefix("attributes: ").and_then(|rest| {
+        let (name, rest) = rest.split_once(" is not an attribute of ")?;
+        let (class, names) = rest.split_once("; it has: ")?;
+        Some((name, class, names))
+    }) {
+        return format!("{name} ist kein Merkmal von {class}; es gibt: {names}");
+    }
+    if let Some((value, name)) = error
+        .strip_prefix("attributes: ")
+        .and_then(|rest| rest.split_once(" does not fit "))
+    {
+        return format!("{value} passt nicht zu {name}");
+    }
+    if let Some((class, name)) = error
+        .strip_prefix("attributes: ")
+        .and_then(|rest| rest.split_once(" needs a value for "))
+    {
+        return format!("{class} braucht einen Wert für {name}");
     }
     if error.starts_with("purchase_price: you may not see") {
         return "Einkaufspreis: Du darfst Einkaufspreise nicht sehen oder ändern; lass die Spalte weg"

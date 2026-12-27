@@ -127,6 +127,21 @@ fn article_properties() -> Value {
         "supplier": text("The supplier's code or name", 120),
         "lead_time_days": {"type": "integer", "minimum": 0, "maximum": 3650},
         "supplier_article_number": text("The supplier's own article number", 64),
+        "class": text("The company's class, e.g. Motor; an unknown one is answered with those there are", 120),
+        "attributes": {
+            "type": "array", "minItems": 1, "maxItems": 16,
+            "description": "Values of the class's attributes",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": text("The attribute", 120),
+                    "value": text("The value with its unit, e.g. 2 kW", 200),
+                },
+                "required": ["name", "value"],
+                "additionalProperties": false,
+            },
+        },
+        "tags": {"type": "array", "minItems": 1, "maxItems": 20, "items": text("Without #", 40)},
     })
 }
 
@@ -144,7 +159,7 @@ fn listed(articles: Option<&Value>) -> Result<Vec<Listed>, InvalidArguments> {
                 .ok_or(InvalidArguments)?;
             Ok(Listed {
                 sku: said(article.get("sku"))?,
-                name: said(article.get("name"))?,
+                name: optional(article, "name")?.unwrap_or_default(),
                 facts: facts(article)?,
             })
         })
@@ -265,14 +280,15 @@ impl Proposable {
             Kind::MasterDataImport => (
                 "propose_articles",
                 "Several new articles, confirmed as one: use it instead of propose_article for \
-                 more than one. Existing ones are left as they are. Give only what the person or \
-                 a paper says; prices are net in EUR; a supplier needs its lead time.",
+                 more than one, and to set class, attributes or tags of existing ones; nothing \
+                 else changes there. Give only what the person or a paper says; prices are net \
+                 in EUR; a supplier needs its lead time.",
                 json!({"articles": {
                     "type": "array", "minItems": 1, "maxItems": article_list::MAX_ARTICLES,
                     "items": {
                         "type": "object",
                         "properties": article_properties(),
-                        "required": ["sku", "name"],
+                        "required": ["sku"],
                         "additionalProperties": false,
                     },
                 }}),
@@ -496,11 +512,19 @@ impl Proposable {
                     None => Vec::new(),
                 },
             },
-            Kind::ArticleRegistration => Command::NewArticle {
-                sku: of("sku")?,
-                name: of("name")?,
-                facts: Box::new(facts(arguments)?),
-            },
+            Kind::ArticleRegistration => {
+                let (sku, name, facts) = (of("sku")?, of("name")?, facts(arguments)?);
+                // Class, attributes and tags are set together with the article by the import.
+                if facts.describes() {
+                    Command::NewArticles(vec![Listed { sku, name, facts }])
+                } else {
+                    Command::NewArticle {
+                        sku,
+                        name,
+                        facts: Box::new(facts),
+                    }
+                }
+            }
             Kind::MasterDataImport => Command::NewArticles(listed(arguments.get("articles"))?),
             Kind::QuotationIssue => Command::QuotationIssue {
                 quotation: Paper::parse(&of("quotation")?, "SQ-").ok_or(InvalidArguments)?,
@@ -665,6 +689,26 @@ fn optional(arguments: &Map<String, Value>, key: &str) -> Result<Option<String>,
 
 /// What a program states about a new article. A service is own work: it has a price per hour or
 /// flat rate and no supplier; everything else is counted in pieces.
+/// Attributes with their values, each on one line.
+fn pairs(attributes: Option<&Value>) -> Result<Vec<(String, String)>, InvalidArguments> {
+    let Some(attributes) = attributes else {
+        return Ok(Vec::new());
+    };
+    attributes
+        .as_array()
+        .filter(|attributes| (1..=16).contains(&attributes.len()))
+        .ok_or(InvalidArguments)?
+        .iter()
+        .map(|pair| {
+            let line = |key: &str| {
+                said(pair.get(key))
+                    .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            };
+            Ok((line("name")?, line("value")?))
+        })
+        .collect()
+}
+
 fn facts(arguments: &Map<String, Value>) -> Result<ArticleFacts, InvalidArguments> {
     let choice = |key: &str, known: &[&'static str]| match optional(arguments, key)? {
         Some(said) => known
@@ -696,6 +740,18 @@ fn facts(arguments: &Map<String, Value>) -> Result<ArticleFacts, InvalidArgument
                     .ok_or(InvalidArguments)
             })
             .transpose()?,
+        class: optional(arguments, "class")?,
+        attributes: pairs(arguments.get("attributes"))?,
+        tags: match arguments.get("tags") {
+            None => Vec::new(),
+            Some(tags) => tags
+                .as_array()
+                .filter(|tags| (1..=20).contains(&tags.len()))
+                .ok_or(InvalidArguments)?
+                .iter()
+                .map(|tag| super::tagging::nabs_tag(&said(Some(tag))?).ok_or(InvalidArguments))
+                .collect::<Result<_, _>>()?,
+        },
         ..ArticleFacts::default()
     };
     let service = facts.kind == Some("service");
@@ -788,6 +844,8 @@ mod tests {
                     "sales_price" => json!("12.50"),
                     // Its own test covers what does not go together.
                     "kind" | "unit" => continue,
+                    // With these an article goes the way of a list; tests/actions.rs covers it.
+                    "class" | "attributes" | "tags" => continue,
                     "purchase_price" => json!("7.25"),
                     "lead_time_days" => json!(14),
                     "country" => json!("DE"),

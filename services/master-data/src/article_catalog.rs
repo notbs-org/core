@@ -206,6 +206,10 @@ struct Item {
     commercial: Option<crate::http::CommercialView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     supplier_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attributes: Option<String>,
 }
 
 fn invalid(detail: &'static str) -> Response {
@@ -275,6 +279,7 @@ async fn catalog(
             }
         }
     };
+    let classified = auth.authorize(&headers, CLASSIFICATION_READ).is_ok();
     let text = query
         .as_deref()
         .map(str::trim)
@@ -298,6 +303,9 @@ async fn catalog(
         let mut page = with_primary_images(&store, scope, page).await?;
         if let (Ok(page), true) = (&mut page, exporting.is_some()) {
             with_commercial(&store, scope, sees, &mut page.items).await?;
+            if classified {
+                with_classes(&store, scope, &mut page.items).await?;
+            }
         }
         Ok(page)
     })
@@ -351,6 +359,23 @@ async fn with_commercial(
     Ok(())
 }
 
+/// Adds the class and the attributes, as the import reads them back.
+async fn with_classes(
+    store: &Store,
+    scope: Scope,
+    items: &mut [Item],
+) -> mongodb::error::Result<()> {
+    let ids = items.iter().map(|item| item.id);
+    let mut found = crate::classification::described(store, scope, ids).await?;
+    for item in items {
+        if let Some((class, attributes)) = found.remove(&item.id) {
+            item.class = Some(class);
+            item.attributes = Some(attributes);
+        }
+    }
+    Ok(())
+}
+
 /// Adds each item's primary image with one extra query for the whole page.
 async fn with_primary_images(
     store: &Store,
@@ -389,6 +414,8 @@ async fn with_primary_images(
             management: hit.management.unwrap_or_default().summary(),
             commercial: None,
             supplier_code: None,
+            class: None,
+            attributes: None,
         })
         .collect();
     Ok(Ok(Page {

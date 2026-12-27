@@ -112,6 +112,29 @@ pub(super) fn nabs_tag(text: &str) -> Option<String> {
     .then_some(tag)
 }
 
+/// The company's list of tags; none when it cannot be read.
+pub(super) async fn vocabulary(run: &Run<'_>) -> Option<Vec<String>> {
+    let list = run
+        .owners
+        .get(Owner::MasterData, "/v1/tags", run.scope, run.bearer)
+        .await
+        .ok()
+        .flatten()?;
+    let items = list["items"].as_array().into_iter().flatten();
+    Some(
+        items
+            .filter_map(|item| text(&item["name"]).map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// The tag as the company's list spells it.
+pub(super) fn known<'a>(vocabulary: &'a [String], tag: &str) -> Option<&'a String> {
+    vocabulary
+        .iter()
+        .find(|name| name.to_lowercase() == tag.to_lowercase())
+}
+
 /// (id, code, name) of each found record.
 async fn found(
     run: &mut Run<'_>,
@@ -206,21 +229,11 @@ pub(super) async fn prepare(
         );
         return Ok(());
     }
-    let vocabulary = run
-        .owners
-        .get(Owner::MasterData, "/v1/tags", run.scope, run.bearer)
-        .await
-        .ok()
-        .flatten();
-    let known = vocabulary.as_ref().and_then(|vocabulary| {
-        vocabulary["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| text(&item["name"]))
-            .find(|name| name.eq_ignore_ascii_case(&tag))
-            .map(str::to_owned)
-    });
+    let vocabulary = vocabulary(run).await;
+    let known = vocabulary
+        .as_ref()
+        .and_then(|vocabulary| known(vocabulary, &tag))
+        .cloned();
     let tag = known.clone().unwrap_or(tag);
     let list = rows
         .iter()

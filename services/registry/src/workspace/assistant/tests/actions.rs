@@ -415,6 +415,22 @@ async fn owners(refuse: Arc<AtomicBool>) -> Mock {
             return Reply::json(201, &json!({"recorded": body}));
         }
         if seen.path == "/v1/imports" {
+            if seen.body.contains("Motor") {
+                return Reply::json(
+                    201,
+                    &json!({"id": IMPORT_ID, "kind": "articles", "status": "checked",
+                        "ignored_columns": [], "result": null, "check": {
+                            "counts": {"new": 1, "changed": 1, "unchanged": 0, "error": 0,
+                                       "created": 0, "updated": 0},
+                            "rows": [
+                                {"row": 2, "key": "NEU-1", "status": "new",
+                                 "attributes": [{"name": "Nennleistung", "after": "2 KW"}]},
+                                {"row": 3, "key": "NM-1000", "status": "changed",
+                                 "changes": ["attributes"],
+                                 "attributes": [{"name": "Nennleistung", "before": "1.5 KW",
+                                                 "after": "2 KW"}]}]}}),
+                );
+            }
             let bad = seen.body.contains("Doppelt");
             return Reply::json(
                 201,
@@ -1651,4 +1667,29 @@ async fn without_a_model_free_phrasing_is_answered_with_the_fixed_sentences() {
     assert_eq!(super::reason(&body), "model_disabled");
     assert_eq!(body["examples"], json!(["Ship order 42"]), "{body}");
     assert!(writes(&owner).is_empty());
+}
+
+#[tokio::test]
+async fn class_attributes_and_tags_come_with_the_article() {
+    let power = json!([{"name": "Nennleistung", "value": "2 kW"}]);
+    let list = json!({"articles": [
+        {"sku": "NEU-1", "name": "Antrieb", "class": "Motor", "attributes": power, "tags": ["#Neu"]},
+        {"sku": "NM-1000", "attributes": power}]});
+    let body = prepared("propose_articles", &list).await;
+    let shown = &body["proposal"]["details"]["articles"];
+    assert_eq!(shown[0]["class"], "Motor", "{body}");
+    assert_eq!(shown[0]["tags"], json!(["Neu"]));
+    assert!(shown[0]["existing"].is_null());
+    // The person sees what the value was.
+    assert_eq!(shown[1]["existing"], true);
+    assert_eq!(shown[1]["attributes"][0]["before"], "1.5 KW");
+    assert_eq!(shown[1]["attributes"][0]["after"], "2 KW");
+
+    // One article with a class goes the same way; a number nobody has needs a name.
+    let one = json!({"sku": "NEU-1", "name": "Antrieb", "class": "Motor", "attributes": power});
+    let body = prepared("propose_article", &one).await;
+    assert_eq!(body["proposal"]["command"], "master_data_import", "{body}");
+    let nameless = json!({"articles": [{"sku": "NEU-1", "class": "Motor"}]});
+    let body = prepared("propose_articles", &nameless).await;
+    assert!(body["proposal"].is_null(), "{body}");
 }

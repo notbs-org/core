@@ -88,6 +88,16 @@ impl Localizations {
         Ok(())
     }
 
+    /// Every label and synonym.
+    pub(super) fn terms(&self) -> impl Iterator<Item = &String> {
+        [&self.de, &self.en]
+            .into_iter()
+            .flatten()
+            .flat_map(|translation| {
+                std::iter::once(&translation.label).chain(&translation.synonyms)
+            })
+    }
+
     pub(super) fn term_keys(&self) -> Vec<String> {
         [Locale::De, Locale::En]
             .into_iter()

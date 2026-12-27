@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 const READ: &str = "master-data.tag.read";
 const DEFINE: &str = "master-data.tag.define";
-const ASSIGN: &str = "master-data.tag.assign";
+pub(crate) const TAG_ASSIGN: &str = "master-data.tag.assign";
 const MAX_VOCABULARY: i64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +104,14 @@ pub(crate) fn routes(auth: &Auth) -> Router<Store> {
             "/v1/tags/{name}",
             put(define).delete(remove).layer(layer(DEFINE)),
         )
-        .route("/v1/articles:tag", post(tag_articles).layer(layer(ASSIGN)))
-        .route("/v1/partners:tag", post(tag_partners).layer(layer(ASSIGN)))
+        .route(
+            "/v1/articles:tag",
+            post(tag_articles).layer(layer(TAG_ASSIGN)),
+        )
+        .route(
+            "/v1/partners:tag",
+            post(tag_partners).layer(layer(TAG_ASSIGN)),
+        )
 }
 
 fn scoped(scope: Scope) -> Document {

@@ -9,17 +9,21 @@
 //! returns the recorded result.
 mod articles;
 
+pub(crate) use articles::unit;
+
 use crate::{
+    classification::{CLASSIFICATION_ASSIGN, Change},
     domain::Scope,
     http::{SeesPurchasePrices, authorize, problem, unavailable},
     store::Store,
+    tags::TAG_ASSIGN,
 };
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State, rejection::QueryRejection},
+    extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode, header},
-    middleware,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -41,12 +45,40 @@ pub(crate) const MAX_ROWS: usize = 2000;
 /// An apply that stopped half way (a restart) may be taken over after this long.
 const STALE_APPLY: Duration = Duration::from_secs(10 * 60);
 
+/// What the person may set through a file besides names and prices.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rights {
+    pub(crate) purchase_prices: bool,
+    pub(crate) classify: bool,
+    pub(crate) tag: bool,
+}
+
+impl Rights {
+    fn of(auth: &Auth, request: &Request) -> Self {
+        let may = |permission| auth.authorize(request.headers(), permission).is_ok();
+        let sees = request.extensions().get::<SeesPurchasePrices>();
+        Self {
+            purchase_prices: sees.is_some_and(|sees| sees.0),
+            classify: may(CLASSIFICATION_ASSIGN),
+            tag: may(TAG_ASSIGN),
+        }
+    }
+}
+
+async fn rights(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
+    let rights = Rights::of(&auth, &request);
+    request.extensions_mut().insert(rights);
+    next.run(request).await
+}
+
 pub(crate) fn routes(auth: &Auth) -> Router<Store> {
+    let rights = middleware::from_fn_with_state(auth.clone(), rights);
     Router::new()
         .route(
             "/v1/imports",
             post(check)
                 .layer(DefaultBodyLimit::max(MAX_FILE_BYTES))
+                .layer(rights.clone())
                 .layer(middleware::from_fn_with_state(
                     (auth.clone(), CHECK),
                     authorize,
@@ -61,10 +93,12 @@ pub(crate) fn routes(auth: &Auth) -> Router<Store> {
         )
         .route(
             "/v1/imports/{id}/apply",
-            post(apply).layer(middleware::from_fn_with_state(
-                (auth.clone(), APPLY),
-                authorize,
-            )),
+            post(apply)
+                .layer(rights)
+                .layer(middleware::from_fn_with_state(
+                    (auth.clone(), APPLY),
+                    authorize,
+                )),
         )
 }
 
@@ -126,6 +160,7 @@ impl Kind {
                 (Self::Articles, "ek" | "ek_preis" | "ek_netto") => Some("purchase_price"),
                 (Self::Articles, "einheit") => Some("unit"),
                 (Self::Articles, "nummer" | "number") => Some("sku"),
+                (Self::Articles, "artikelklasse" | "article_class") => Some("class"),
                 (Self::Articles, "zolltarifnr" | "warennummer" | "hs_code") => {
                     Some("tariff_number")
                 }
@@ -216,6 +251,9 @@ pub(crate) struct Report {
     pub(crate) status: Status,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) changes: Vec<String>,
+    /// Each attribute the row sets, before and after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attributes: Vec<Change>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) errors: Vec<String>,
 }
@@ -227,6 +265,7 @@ impl Report {
             key: key.to_owned(),
             status: Status::Error,
             changes: Vec::new(),
+            attributes: Vec::new(),
             errors,
         }
     }
@@ -411,20 +450,20 @@ fn rows_of(table: table::Table) -> Result<(Kind, Vec<String>, Vec<Row>), &'stati
 async fn plan(
     store: &Store,
     scope: Scope,
-    sees: SeesPurchasePrices,
+    rights: Rights,
     kind: Kind,
     rows: &[Row],
 ) -> mongodb::error::Result<Vec<Report>> {
     match kind {
         Kind::Partners => crate::partners::import::run(store, scope, rows, false).await,
-        Kind::Articles => articles::run(store, scope, sees, rows, false).await,
+        Kind::Articles => articles::run(store, scope, rights, rows, false).await,
     }
 }
 
 async fn check(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
-    Extension(sees): Extension<SeesPurchasePrices>,
+    Extension(rights): Extension<Rights>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -448,7 +487,7 @@ async fn check(
         Ok(parts) => parts,
         Err(detail) => return problem(StatusCode::UNPROCESSABLE_ENTITY, detail),
     };
-    let check = match plan(&store, scope, sees, kind, &rows).await {
+    let check = match plan(&store, scope, rights, kind, &rows).await {
         Ok(check) => check,
         Err(error) => return unavailable("check_import", error),
     };
@@ -543,7 +582,7 @@ async fn find(
 async fn apply(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
-    Extension(sees): Extension<SeesPurchasePrices>,
+    Extension(rights): Extension<Rights>,
     Path(id): Path<String>,
 ) -> Response {
     let Some(id) = import_id(&id) else {
@@ -583,7 +622,7 @@ async fn apply(
     };
     let rows = match import.kind {
         Kind::Partners => crate::partners::import::run(&store, scope, &import.rows, true).await,
-        Kind::Articles => articles::run(&store, scope, sees, &import.rows, true).await,
+        Kind::Articles => articles::run(&store, scope, rights, &import.rows, true).await,
     };
     let rows = match rows {
         Ok(rows) => rows,

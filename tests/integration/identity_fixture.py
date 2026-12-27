@@ -288,6 +288,14 @@ def initialize():
                 "master-data.import.check", "master-data.import.apply",
             ]},
         ]},
+        # The same, and describes them with class, attributes and tags.
+        "synthetic-article-describer": {"actor_id": "254474cf-c105-473e-9843-38dd023d8a42", "grants": [
+            {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [
+                "master-data.article.read", "master-data.article.register",
+                "master-data.article-commercial.write", "master-data.import.check", "master-data.import.apply",
+                CLASSIFICATION_READ, CLASSIFICATION_ASSIGN, "master-data.tag.read", "master-data.tag.assign",
+            ]},
+        ]},
         # Calculates, but may not see purchase prices: a role a company put together itself.
         "synthetic-calculator-without-prices": {"actor_id": "254474cf-c105-473e-9843-38dd023d8a41", "grants": [
             {"tenant_id": TENANT, "organization_id": ORGANIZATION, "permissions": [

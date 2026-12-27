@@ -26,7 +26,13 @@ pub(crate) const ARTICLE_LABELS: &[(&str, Label)] = &[
     ("tariff_number", TARIFF_NUMBER),
     ("origin_country", ORIGIN),
     ("net_weight_kg", WEIGHT),
+    ("class", CLASS),
+    ("attributes", ATTRIBUTES),
+    ("tags", TAGS),
 ];
+const CLASS: Label = label("Class", "Klasse");
+const ATTRIBUTES: Label = label("Attributes", "Merkmale");
+const TAGS: Label = label("Tags", "Tags");
 const SKU: Label = label("Article no.", "Artikelnummer");
 const NAME: Label = label("Name", "Bezeichnung");
 const KIND: Label = label("Kind", "Art");
@@ -337,6 +343,11 @@ const ARTICLES: &[Column] = &[
         "Images",
         "Bilder",
         Show::Number("/management/image_count"),
+    ),
+    named(sparse(column("kind", "", "", Show::Text("/class"))), CLASS),
+    named(
+        sparse(column("kind", "", "", Show::Text("/attributes"))),
+        ATTRIBUTES,
     ),
     column("tags", "Tags", "Tags", Show::Texts("/tags")),
 ];

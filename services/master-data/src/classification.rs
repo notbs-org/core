@@ -6,11 +6,15 @@ mod localized_reads;
 mod model;
 mod repository;
 mod search;
+mod written;
 
 pub(crate) use repository::{
     AssignedRevision, CURRENT_ASSIGNMENTS, ensure_indexes, technical_data,
 };
 pub(crate) use search::{ClassFilter, class_lookup};
+pub(crate) use written::{
+    Change, Classes, Planned, described, load as load_classes, save as save_planned,
+};
 
 use self::{
     model::{Assignment, Attribute, Class, Object, SlotError},
@@ -92,6 +96,7 @@ fn require_multi_select_opt_in(headers: &HeaderMap, has_multi_select: bool) -> R
 
 /// Reading what the attributes of an Article say.
 pub(crate) const CLASSIFICATION_READ: &str = READ;
+pub(crate) const CLASSIFICATION_ASSIGN: &str = ASSIGN;
 
 pub(crate) fn routes(auth: Auth) -> Router<Store> {
     let permit = |permission| middleware::from_fn_with_state((auth.clone(), permission), authorize);
@@ -480,9 +485,26 @@ async fn assign(
     let mut assignment = body(command)?;
     validate_assignment(&store, scope, id, revision, &headers, &assignment).await?;
     assignment.normalize();
+    let saved = store_assignment(&store, scope, id, revision, assignment).await?;
+    Ok(assignment_response(
+        StatusCode::CREATED,
+        id,
+        revision,
+        saved,
+    ))
+}
+
+/// Appends a checked assignment and keeps the search in step with its texts.
+async fn store_assignment(
+    store: &Store,
+    scope: Scope,
+    id: Uuid,
+    revision: i32,
+    assignment: Assignment,
+) -> std::result::Result<Assignment, InsertError> {
     let texts = assignment.texts();
     let saved = append_with_current(
-        &store,
+        store,
         scope,
         Record::new_assignment(scope, id, revision, assignment),
         (ASSIGNMENTS, CURRENT_ASSIGNMENTS),
@@ -491,13 +513,8 @@ async fn assign(
     store
         .set_attribute_texts(scope, id, texts)
         .await
-        .map_err(Rejection::Database)?;
-    Ok(assignment_response(
-        StatusCode::CREATED,
-        id,
-        revision,
-        saved,
-    ))
+        .map_err(InsertError::Database)?;
+    Ok(saved)
 }
 
 #[derive(Serialize)]
@@ -570,6 +587,6 @@ async fn validate_assignment(
         definitions.values().any(Attribute::is_multi_select),
     )?;
     assignment
-        .validate_values(&class.body, &definitions)
+        .validate_values(&class.body, |id| definitions.get(id))
         .map_err(Rejection::InvalidSlot)
 }

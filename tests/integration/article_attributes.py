@@ -130,6 +130,73 @@ def expected_screws(a, matches):
     return sorted(f"SCR-{i:04}" for i in range(SCREWS) if matches(i, dict((k, v) for k, v in screw_values(i, a))))
 
 
+def imported(call, table, apply=True, subject="synthetic-article-describer"):
+    """The rows of an imported table by SKU: applied, or only checked."""
+    check = call.ok(201, "POST", "/v1/imports", table.encode(), subject=subject, content_type="text/csv")
+    if apply:
+        check = call.ok(200, "POST", f"/v1/imports/{check['id']}/apply", {}, subject=subject)
+    return {row["key"]: row for row in (check["result"] if apply else check["check"])["rows"]}
+
+
+def stored_article(call, sku):
+    found = call.ok(200, "GET", f"/v1/articles:find-by-sku?sku={sku}", subject="synthetic-article-describer")
+    return call.ok(200, "GET", f"/v1/articles/{found['id']}", subject="synthetic-article-describer")
+
+
+def described_by_file(call):
+    """A list names class, attributes and tags; only what the company defined is taken."""
+    head = "sku,name,class,attributes,tags\n"
+    table = (head + 'IMP-M1,Drive motor,motors,"Pole pairs: 2; rated voltage: 400; Rated power: 1,5 kW","drive, #new"\n'
+             + "IMP-M2,Plain part,,,\n")
+    rows = imported(call, table)
+    assert {row["status"] for row in rows.values()} == {"created"}, rows
+    assert rows["IMP-M1"]["attributes"][0] == {"name": "Pole pairs", "after": "2"}, rows
+    article = stored_article(call, "IMP-M1")
+    assert article["tags"] == ["drive", "new"], article
+    stored = call.ok(200, "GET", f"/v1/articles/{article['id']}/classification", subject=READER)
+    assert [value["nominal"] for value in stored["values"] if value["nominal"]["type"] == "decimal"] == [
+        decimal("1.5", "KW")], stored
+    assert set(row["status"] for row in imported(call, table, apply=False).values()) == {"unchanged"}
+
+    # An existing Article: the name may be left out, one value changes, one is cleared, a tag is added.
+    change = "sku,attributes,tags\nIMP-M1,Rated voltage: 230; Rated power: -,spare\n"
+    row = imported(call, change)["IMP-M1"]
+    assert row["status"] == "updated" and row["changes"] == ["attributes", "tags"], row
+    assert row["attributes"] == [{"name": "Rated voltage", "before": "400", "after": "230"},
+                                 {"name": "Rated power", "before": "1.5 KW"}], row
+    after = stored_article(call, "IMP-M1")
+    assert after["name"] == "Drive motor" and after["tags"] == ["drive", "new", "spare"], after
+
+    # What does not fit is said with what there is, and nothing is written.
+    for cells, reason in (
+        ("IMP-X,Part,Pumps,,", "Pumps is not a class; there are: Motors, Screws, Timber"),
+        ("IMP-X,Part,,Rated voltage: 400,", "name the class these attributes belong to"),
+        ("IMP-X,Part,Motors,Colour: red,", "Colour is not an attribute of Motors; it has: Pole pairs (whole number)"),
+        ("IMP-X,Part,Motors,Pole pairs: 2; Rated voltage: 400; Rated power: 1500 W,", "1500 W does not fit Rated power (KW)"),
+        ("IMP-X,Part,Motors,Pole pairs: 2,", "Motors needs a value for Rated voltage"),
+        ("IMP-M1,Drive motor,Screws,,", "already has another class"),
+        ("IMP-X,Part,,," + "x" * 41, "tags: up to 40 characters"),
+    ):
+        [row] = imported(call, head + cells + "\n").values()
+        assert row["status"] == "error" and reason in row["errors"][0], (cells, row)
+    assert call("GET", "/v1/articles:find-by-sku?sku=IMP-X")[0] == 404
+
+    # Without the rights for them the columns are refused, and the rest can be imported without.
+    clerk = "synthetic-article-clerk"
+    [row] = imported(call, head + "IMP-X,Part,Motors,,drive\n", subject=clerk).values()
+    assert "may not assign classes" in row["errors"][0], row
+    [row] = imported(call, "sku,name,tags\nIMP-X,Part,drive\n", subject=clerk).values()
+    assert "may not tag" in row["errors"][0], row
+    assert imported(call, "sku,name\nIMP-X,Part\n", subject=clerk)["IMP-X"]["status"] == "created"
+    # An export names them, and imported again it changes nothing, whoever does it.
+    status, _, file = call("POST", "/v1/articles:catalog/export?format=csv&language=de", {"query": "IMP-M1"},
+                           subject="synthetic-article-describer")
+    text_ = file.decode("utf-8-sig")
+    assert status == 200 and "Klasse" in text_ and "Pole pairs: 2; Rated voltage: 230" in text_, text_
+    for subject in ("synthetic-article-describer", clerk):
+        assert imported(call, text_, apply=False, subject=subject)["IMP-M1"]["status"] == "unchanged"
+
+
 def main():
     with TemporaryDirectory() as directory, fixture_replica_set("master_data") as (uri, _mongo, _internal):
         identity.DIRECTORY = Path(directory) / "identity"
@@ -339,6 +406,7 @@ def main():
                 "criteria": [material_a4, thread_m8, length]}, subject=READER, sort="sku")] == snapshot["list"]
             assert {legacy[0]["sku"], legacy[1]["sku"]} <= {
                 item["sku"] for item in catalog_all(call, query="legacy", subject=READER)}
+            described_by_file(call)
     print("Master Data configurable classification, facets and typed catalog filters passed")
 
 
