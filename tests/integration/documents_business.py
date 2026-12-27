@@ -28,6 +28,8 @@ DATE = "2026-12-14T10:00:00Z"
 AUTHOR = doc.WHO["author"]
 READER = doc.WHO["reader"]
 BLIND_TO_PURCHASE = "synthetic-doc-without-purchase-read"
+# Reads the purchase order and books goods receipts, but orders nothing.
+RECEIVER = "synthetic-doc-goods-receiver"
 OWNER_ROUTES = {
     "sales-quotation": ("sales", "/v1/sales/quotations/{id}", ""),
     "sales-order": ("sales", "/v1/sales/orders/{id}", ""),
@@ -61,6 +63,9 @@ def fixture_policy():
             "permissions": [grant for grant in reader["permissions"] if grant != identity.PURCHASE_READ],
         }],
     }
+    # Who receives goods files the delivery note at the purchase order.
+    principals[RECEIVER] = {"actor_id": str(uuid4()), "grants": [{
+        **reader, "permissions": [*reader["permissions"], "inventory.purchase-receipt.write"]}]}
     path.write_text(json.dumps(policy))
 
 
@@ -331,6 +336,8 @@ def main():
                 status, headers, body = client("GET", check, subject=AUTHOR)
                 assert (status, headers["cache-control"], body) == (204, "no-store", b"")
                 client.ok(403, "GET", check, subject=READER)
+                receiver = client("GET", check, subject=RECEIVER)[0]
+                assert receiver == (204 if kind == "order-purchase-order" else 403), (kind, receiver)
                 for foreign in ((SCOPE[0], identity.OTHER_ORGANIZATION), (identity.OTHER_TENANT, SCOPE[1])):
                     client.ok(404, "GET", read, subject=AUTHOR, scope=foreign)
                     client.ok(404, "GET", check, subject=AUTHOR, scope=foreign)

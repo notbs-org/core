@@ -932,7 +932,7 @@ paths:
     parameters: *orderPurchaseParameters
     get:
       operationId: checkOrderPurchaseOrderDocumentAttachment
-      description: Requires procurement.purchase-order.read and procurement.purchase-order.issue. Documents asks this before it links a file to the purchase order. Does not change the purchase order or create a document link.
+      description: Requires procurement.purchase-order.read, and procurement.purchase-order.issue or inventory.purchase-receipt.write (who receives the goods files the delivery note). Documents asks this before it links a file to the purchase order. Does not change the purchase order or create a document link.
       responses:
         '204': { description: The caller may link a document to this purchase order. }
         '400': { description: Invalid scope selectors or order UUID. }

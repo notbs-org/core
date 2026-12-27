@@ -103,6 +103,7 @@ pub(super) fn routes() -> Router<Api> {
         )
 }
 
+const RECEIVE_GOODS_PERMISSION: &str = "inventory.purchase-receipt.write";
 /// Up to 50 dates and 50 reviewed quantity and price changes.
 const CONFIRMATION_BODY_LIMIT: usize = 24 * 1024;
 
@@ -524,7 +525,10 @@ async fn check_document_attachment(
     headers: HeaderMap,
     Path(order): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
-    let scope: Scope = purchase_identity(&api.auth, &headers, true)?.into();
+    let scope: Scope = purchase_identity(&api.auth, &headers, false)?.into();
+    // Who receives the goods holds the supplier's delivery note.
+    super::authorize(&api.auth, &headers, super::ISSUE_PURCHASE_PERMISSION)
+        .or_else(|_| super::authorize(&api.auth, &headers, RECEIVE_GOODS_PERMISSION))?;
     let order = id(&order)?;
     bounded(
         &api.operations.clone(),
