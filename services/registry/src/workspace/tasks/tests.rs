@@ -335,7 +335,7 @@ fn board_cards_become_confirm_blocked_and_at_risk_items() {
             "stage": stage,
             "severity": severity,
             "reasons": if severity == "ok" { json!([]) } else {
-                json!([{"severity": severity, "key": "sales-order.reason.missing-parts", "params": {"parts": "2"}, "text": "2 parts are neither in stock nor ordered"}])
+                json!([{"severity": severity, "key": "sales-order.reason.missing-parts", "params": {"parts": "2"}, "text": "2 articles are neither in stock nor ordered"}])
             },
             "due": "2026-03-30",
             "file": ""
@@ -380,7 +380,7 @@ fn a_blocked_order_keeps_its_date_risk_for_sales() {
         "severity": "blocked",
         "severity_since": "2026-12-01T10:00:00Z",
         "reasons": [
-            {"severity": "blocked", "key": "sales-order.reason.missing-parts", "params": {"parts": "4"}, "text": "4 parts are neither in stock nor ordered"},
+            {"severity": "blocked", "key": "sales-order.reason.missing-parts", "params": {"parts": "4"}, "text": "4 articles are neither in stock nor ordered"},
             {"severity": "at_risk", "key": "sales-order.reason.supply-after-due",
              "params": {"purchase_order": "PO-00000030", "supply_date": "2027-02-18", "due_date": "2027-02-15"},
              "text": "Purchase order PO-00000030 arrives 2027-02-18 after the delivery date 2027-02-15",

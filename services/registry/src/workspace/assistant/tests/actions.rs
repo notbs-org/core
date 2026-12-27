@@ -723,6 +723,33 @@ async fn the_model_proposes_what_was_asked_in_free_words() {
     assert!(writes(&owner).is_empty());
 }
 
+#[tokio::test]
+async fn what_waits_for_the_person_is_not_prepared_a_second_time() {
+    let owner = owners(Arc::default()).await;
+    let accept = || {
+        tool(
+            "propose_quotation_decision",
+            &json!({"quotation": "SQ-14", "decision": "accepted"}),
+        )
+    };
+    let waits = "Das Angebot SQ-00000014 wartet noch auf dich, oder?";
+    let model = scripted(vec![accept(), accept(), super::done(waits)]).await;
+    let setup = Setup::new();
+    let gateway = Gateway::start_with_config(
+        &WRITERS,
+        config(&owner, Some(setup.model(model.addr))),
+        None,
+    )
+    .await;
+    let session = Uuid::from_u128(5).to_string();
+    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
+    let (_, body) = gateway.send(TENANT, &say("SQ-14 ist angenommen")).await;
+    assert!(body["proposal"]["id"].is_string(), "{body}");
+    let (_, body) = gateway.send(TENANT, &say("Und danach?")).await;
+    assert_eq!(body["answer"], waits, "{body}");
+    assert!(body["proposal"].is_null(), "{body}");
+}
+
 /// What one command prepares, as the model or a person's own program names it.
 async fn prepared(command: &str, arguments: &Value) -> Value {
     let owner = owners(Arc::default()).await;

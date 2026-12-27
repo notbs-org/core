@@ -196,10 +196,12 @@ fn recurring_invoices() -> Spec {
 fn overdue_orders() -> Spec {
     Spec {
         name: "overdue_orders".into(),
-        description: "Overdue sales orders (überfällige Aufträge): confirmed orders past their \
+        description:
+            "Overdue sales orders of customers (überfällige Aufträge; not Bestellungen at \
+                      suppliers, see late_purchase_orders): confirmed orders past their \
                       requested or promised delivery date with goods not yet fully shipped. \
                       Most overdue first, up to 50."
-            .into(),
+                .into(),
         permission: READ.into(),
         kind: "order".into(),
         parameters: vec![],

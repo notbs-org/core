@@ -1373,6 +1373,36 @@ async fn the_model_reads_the_conversation_and_may_ask_back() {
 }
 
 #[tokio::test]
+async fn a_follow_up_may_rest_on_what_was_looked_up_a_moment_ago() {
+    let text = || done("Please deliver NM2-AUT-00002 earlier.");
+    let model = scripted(vec![
+        tool("article_search", &json!({"query": "motor"})),
+        done("Article NM2-AUT-00002 is Motor 24V."),
+        text(),
+        text(),
+        text(),
+        text(),
+    ])
+    .await;
+    let owner = default_owner().await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let session = Uuid::from_u128(5).to_string();
+    let say = |text: &str| json!({"text": text, "mode": "assistant_v1", "allow_model": true, "session_id": session});
+    gateway.send(TENANT, &say(QUESTION)).await;
+    // Neither thrown away nor marked as if nothing had been read.
+    let question = "What do I write to the supplier about NM2-AUT-00002?";
+    let (_, body) = gateway.send(TENANT, &say(question)).await;
+    assert_eq!(
+        body["answer"], "Please deliver NM2-AUT-00002 earlier.",
+        "{body}"
+    );
+    // A record no turn has read is still not answered from memory.
+    let question = "What do I write to the supplier about NM2-AUT-00077?";
+    let (_, body) = gateway.send(TENANT, &say(question)).await;
+    assert_eq!(body["kind"], "clarification", "{body}");
+}
+
+#[tokio::test]
 async fn an_answer_nothing_was_looked_up_for_is_held_against_that_once() {
     let owner = default_owner().await;
     let guess = || done("Because a part is missing.");
@@ -1593,7 +1623,7 @@ async fn long_results_are_shortened_until_the_next_call_fits() {
     )])
     .await;
     let mut setup = Setup::new();
-    setup.max_input_tokens = 2900;
+    setup.max_input_tokens = 3100;
     let ((_, body), model, _) = run(
         setup,
         vec![tool("article_search", &json!({"query": "m"})), done("A-0.")],

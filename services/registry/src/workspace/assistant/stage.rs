@@ -23,8 +23,9 @@ fn reason(title: &Value) -> Option<(String, String)> {
     let p = |name| param(title, name);
     let german = match text(&title["key"])? {
         "sales-order.reason.missing-parts" => match p("parts") {
-            "1" => "1 Teil ist weder am Lager noch bestellt".to_owned(),
-            parts => format!("{parts} Teile sind weder am Lager noch bestellt"),
+            // Counted are articles, not pieces; the next step says how many pieces.
+            "1" => "1 Artikel ist weder am Lager noch bestellt".to_owned(),
+            parts => format!("{parts} Artikel sind weder am Lager noch bestellt"),
         },
         "sales-order.reason.supply-after-due" => format!(
             "Bestellung {} kommt am {}, nach dem Liefertermin {}",
@@ -221,7 +222,7 @@ pub(super) fn at_risk_spec() -> Spec {
         name: AT_RISK.into(),
         description: "Orders at risk or blocked (gefährdete oder blockierte Aufträge) with the \
                       reason and the next step: missing parts, late supply, a missed delivery \
-                      date. Also for where are the problems (wo brennt es, wo klemmt es)."
+                      date, or delivered with an overdue invoice. Also for where are the problems (wo brennt es, wo klemmt es)."
             .into(),
         permission: "sales.order.read".into(),
         kind: "order".into(),
@@ -276,7 +277,12 @@ pub(super) async fn at_risk(
             add("order_number", &card["record"]["number"]);
             add("customer", &card["title"]);
             add("status", &card["severity"]);
-            add("delivery_date", &card["due"]);
+            // Delivered, with only money open: its delivery date holds nothing up any more.
+            if matches!(text(&card["stage"]), Some("invoicing" | "payment")) {
+                add("delivered", &json!(true));
+            } else {
+                add("delivery_date", &card["due"]);
+            }
             add("reason", &card["reasons"][0]["text"]);
             add("next_step", &card["next_step"]["text"]);
             // The facts behind both sentences, for the answer in German.
@@ -298,6 +304,16 @@ pub(super) fn present(rows: &mut [Map<String, Value>], german: bool) {
                 row.insert(key.into(), said.into());
             }
         }
+        if row.remove("delivered").is_some()
+            && let Some(reason) = row.get("reason").and_then(Value::as_str)
+        {
+            let all = if german {
+                "Alles ist geliefert"
+            } else {
+                "Everything is delivered"
+            };
+            row.insert("reason".into(), format!("{all}. {reason}").into());
+        }
         let status = match (row.get("status").and_then(Value::as_str), german) {
             (Some("blocked"), true) => "blockiert",
             (Some("at_risk"), true) => "gefährdet",
@@ -315,10 +331,10 @@ mod tests {
 
     #[test]
     fn reasons_and_steps_read_in_german_with_their_numbers() {
-        let missing = json!({"key": "sales-order.reason.missing-parts", "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"});
+        let missing = json!({"key": "sales-order.reason.missing-parts", "params": {"parts": "1"}, "text": "1 article is neither in stock nor ordered"});
         assert_eq!(
             reason(&missing).unwrap().1,
-            "1 Teil ist weder am Lager noch bestellt"
+            "1 Artikel ist weder am Lager noch bestellt"
         );
         let step = json!({"key": "sales-order.next.order-part", "params": {"sku": "MCH-1007", "missing": "1", "more_parts": "0"}, "text": "Order 1 x MCH-1007"});
         assert_eq!(

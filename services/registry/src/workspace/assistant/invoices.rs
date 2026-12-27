@@ -169,6 +169,16 @@ fn open_item(item: &Value, kind: &str) -> Option<Map<String, Value>> {
             item["overdue_days"].as_u64().unwrap_or(0).into(),
         ),
         ("status".into(), item["status"].as_str()?.into()),
+        // Only approved supplier invoices are open items.
+        (
+            "what_is_open".into(),
+            if kind == "supplier_invoice" {
+                "approved already; our payment to the supplier is open"
+            } else {
+                "the customer's payment is open"
+            }
+            .into(),
+        ),
         ("invoice_id".into(), id.to_string().into()),
     ]);
     if let Some(due) = item["due_date"].as_str() {

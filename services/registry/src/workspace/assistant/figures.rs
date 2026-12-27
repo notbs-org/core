@@ -282,6 +282,19 @@ pub(super) fn names_record(text: &str) -> bool {
         .any(|(word, forms)| word.contains('-') && matches!(forms[..], [Figure::Name(_)]))
 }
 
+/// Whether results of earlier turns name every record this text names.
+pub(super) fn read_before(text: &str, turns: &[Turn]) -> bool {
+    let told: Vec<String> = turns
+        .iter()
+        .flat_map(|turn| turn.read.iter())
+        .map(|read| read.told.to_string().to_lowercase())
+        .collect();
+    written(text)
+        .iter()
+        .filter(|(word, forms)| word.contains('-') && matches!(forms[..], [Figure::Name(_)]))
+        .all(|(word, _)| told.iter().any(|told| told.contains(&word.to_lowercase())))
+}
+
 /// Record numbers of an earlier turn that the answer carries over to a question about something
 /// else: the question names its own subject, no earlier turn names both, and nothing read for
 /// this question names the number.

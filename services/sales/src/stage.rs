@@ -552,8 +552,8 @@ fn stage_of(
                 health,
                 "sales-order.reason.missing-parts",
                 match supply.missing {
-                    1 => "1 part is neither in stock nor ordered".to_owned(),
-                    _ => format!("{missing} parts are neither in stock nor ordered"),
+                    1 => "1 article is neither in stock nor ordered".to_owned(),
+                    _ => format!("{missing} articles are neither in stock nor ordered"),
                 },
                 &[("parts", &missing)],
             ));
@@ -1451,7 +1451,7 @@ mod tests {
         );
         assert_eq!(
             card.reasons[0].title.text,
-            "1 part is neither in stock nor ordered"
+            "1 article is neither in stock nor ordered"
         );
         assert_eq!(
             card.reasons[1].record.as_ref().unwrap().number.as_deref(),

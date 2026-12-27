@@ -79,7 +79,7 @@ def owner_facts(path, query):
             "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
             "stage": "procurement", "severity": "blocked", "next_step": None,
             "reasons": [{"severity": "blocked", "key": "sales-order.reason.missing-parts",
-                         "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"}]}}
+                         "params": {"parts": "1"}, "text": "1 article is neither in stock nor ordered"}]}}
     if path == f"/v1/procurement/sales-orders/{ORDER_ID}/availability":
         return 200, {"sales_order_id": ORDER_ID, "order_state": "active", "sales_revision": 2,
                      "blocked": False, "parts": [{
@@ -267,7 +267,7 @@ def verify_exact(port, seen):
     assert answer["usage"]["model_calls"] == 0, answer
     assert answer["answer"] == (
         "Order SO-00000042 is confirmed and not shipped yet. "
-        "The order file shows SO-00000042 blocked: 1 part is neither in stock nor ordered. "
+        "The order file shows SO-00000042 blocked: 1 article is neither in stock nor ordered. "
         "Still waiting for stock: "
         "NM-1000 A: 2 pcs of 3 waiting, 1 pcs on order. "
         "Not yet reserved or ordered: NM-1000 A 1 pcs. "
@@ -321,7 +321,7 @@ def verify_permissions(port, seen):
     # The owner refuses: the answer says so instead of hiding the gap.
     answer = ask(port, "What is missing for order 42?", subject="synthetic-reader")
     assert answer["answer"] == ("Order SO-00000042 is confirmed and not shipped yet. "
-                                "The order file shows SO-00000042 blocked: 1 part is neither in "
+                                "The order file shows SO-00000042 blocked: 1 article is neither in "
                                 "stock nor ordered. "
                                 "You may not read the stock and availability of the parts, so they are "
                                 "not part of this answer. You may not read the purchase orders, so they "
@@ -332,7 +332,7 @@ def verify_permissions(port, seen):
     before = len(seen)
     answer = ask(port, "Was fehlt für Auftrag 42?", subject="synthetic-editor")
     assert answer["answer"] == ("Auftrag SO-00000042 ist bestätigt und noch nicht geliefert. "
-                                "Laut Auftragsakte ist SO-00000042 blockiert: 1 Teil ist weder "
+                                "Laut Auftragsakte ist SO-00000042 blockiert: 1 Artikel ist weder "
                                 "am Lager noch bestellt. "
                                 "Noch zu liefern: NM-1000 A 3 Stück."), answer
     assert answer["missing_permissions"] == ["procurement.purchase-order.read",

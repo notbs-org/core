@@ -133,7 +133,7 @@ fn stage() -> Value {
         "record": {"kind": "sales-order", "id": ORDER_ID, "number": "SO-00000042"},
         "title": "Synthetic Customer", "stage": "procurement", "severity": "blocked",
         "reasons": [{"severity": "blocked", "key": "sales-order.reason.missing-parts",
-                     "params": {"parts": "1"}, "text": "1 part is neither in stock nor ordered"}],
+                     "params": {"parts": "1"}, "text": "1 article is neither in stock nor ordered"}],
         "file": format!("/v1/sales/orders/{ORDER_ID}/file"),
         "next_step": {"key": "sales-order.next.order-part",
                       "params": {"sku": "NM-2000", "missing": "4", "more_parts": "0"},
@@ -226,7 +226,7 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
         assert_eq!(
             body["answer"],
             "Order SO-00000042 is confirmed and partly shipped. \
-             The order file shows SO-00000042 blocked: 1 part is neither in stock nor ordered. \
+             The order file shows SO-00000042 blocked: 1 article is neither in stock nor ordered. \
              Next step: Order 4 x NM-2000: nobody reserved or ordered it yet; create the purchase \
              order from the purchase proposal. Still waiting for stock: \
              NM-1000 A: 1 pcs of 2 waiting, 1 pcs on order; \
@@ -431,7 +431,7 @@ async fn reads_the_caller_may_not_make_are_left_out_and_named() {
     assert_eq!(
         body["answer"],
         "Auftrag SO-00000042 ist bestätigt und teilweise geliefert. \
-         Laut Auftragsakte ist SO-00000042 blockiert: 1 Teil ist weder am Lager noch bestellt. \
+         Laut Auftragsakte ist SO-00000042 blockiert: 1 Artikel ist weder am Lager noch bestellt. \
          Nächster Schritt: 4 × NM-2000 bestellen: aus dem Bestellvorschlag die Bestellung anlegen. \
          Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück."
     );
@@ -1074,7 +1074,8 @@ async fn orders_already_read_are_told_when_the_model_does_not_finish() {
     let slow = done("Late.").after(std::time::Duration::from_secs(5));
     let limits = json!({"deadline_ms": 1500});
     let (body, _) = asked(question, limits, vec![read(), slow], &owner).await;
-    assert_eq!(body["answer"], facts, "{body}");
+    let why = "The language model stopped answering in between; ask again in a moment.";
+    assert_eq!(body["answer"], format!("{facts} {why}"), "{body}");
 }
 
 #[tokio::test]

@@ -360,7 +360,7 @@ fn every_reason_of_a_blocked_order_shows_with_the_date_risk() {
          "severity": "blocked", "due": "2027-02-15",
          "reasons": [
             {"severity": "blocked", "key": "sales-order.reason.missing-parts", "params": {"parts": "4"},
-             "text": "4 parts are neither in stock nor ordered"},
+             "text": "4 articles are neither in stock nor ordered"},
             {"severity": "at_risk", "key": "sales-order.reason.supply-after-due",
              "params": {"purchase_order": "PO-00000030", "supply_date": "2027-02-18", "due_date": "2027-02-15"},
              "text": "Purchase order PO-00000030 arrives 2027-02-18 after the delivery date 2027-02-15"}],

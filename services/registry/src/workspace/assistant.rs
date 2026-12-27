@@ -680,6 +680,25 @@ fn partial(
     reason: Clarification,
 ) -> Result<Answer, Stop> {
     let facts = facts::read(&steps, language);
+    let why = match (reason, language) {
+        (
+            Clarification::ModelUnavailable
+            | Clarification::ModelTimedOut
+            | Clarification::ModelBusy
+            | Clarification::ModelBudget,
+            Language::German,
+        ) => {
+            " Das Sprachmodell hat zwischendurch nicht geantwortet; stell die Frage gleich noch einmal."
+        }
+        (
+            Clarification::ModelUnavailable
+            | Clarification::ModelTimedOut
+            | Clarification::ModelBusy
+            | Clarification::ModelBudget,
+            Language::English,
+        ) => " The language model stopped answering in between; ask again in a moment.",
+        _ => "",
+    };
     let table = tables.into_iter().last().map(|(_, table)| table);
     let Some((total, shown)) = table.as_ref().map(|table| (table.total, table.rows.len())) else {
         if facts.is_empty() {
@@ -689,7 +708,7 @@ fn partial(
             Language::German => "Die Frage ließ sich nicht vollständig auswerten.",
             Language::English => "I could not finish answering the question.",
         };
-        let mut answer = conversation::plain(format!("{unfinished} {facts}"));
+        let mut answer = conversation::plain(format!("{unfinished} {facts}{why}"));
         answer.sources = cite(&steps);
         answer.steps = steps;
         answer.usage = usage;
@@ -698,11 +717,11 @@ fn partial(
     let mut answer = match (language, u64::try_from(shown).ok() == Some(total)) {
         (Language::German, true) => format!(
             "Die Frage ließ sich nicht vollständig auswerten. Das zuletzt gelesene Ergebnis hat \
-             {}; sie stehen in der Tabelle.",
+             {} in der Tabelle.",
             if total == 1 {
-                "einen Eintrag".to_owned()
+                "einen Eintrag; er steht".to_owned()
             } else {
-                format!("{total} Einträge")
+                format!("{total} Einträge; sie stehen")
             }
         ),
         (Language::German, false) => format!(
@@ -722,6 +741,7 @@ fn partial(
         answer.push(' ');
         answer.push_str(&facts);
     }
+    answer.push_str(why);
     Ok(Answer {
         answer: Some(answer),
         grounding: Grounding::Verified,
