@@ -492,6 +492,127 @@ fn versions_tool() -> Spec {
     }
 }
 
+fn lines_tool() -> Spec {
+    Spec {
+        name: "quotation_lines".into(),
+        description: "What stands on one quotation as the customer sees it: every line with its \
+                      price, then the total; also a draft before it is issued. No internal \
+                      calculation."
+            .into(),
+        permission: crate::quotation::READ.into(),
+        kind: "quotation".into(),
+        parameters: vec![
+            Param::new(
+                "quotation",
+                ParamType::Text,
+                "Its number, or the ID of a draft from an earlier result",
+            )
+            .maximum(36)
+            .required(),
+        ],
+        columns: vec![
+            Column::new("position", "Position", ColumnType::Number),
+            Column::new("sku", "SKU", ColumnType::Text),
+            Column::new("item", "Item", ColumnType::Text),
+            Column::new("quantity", "Quantity", ColumnType::Quantity),
+            Column::new("unit_price", "Unit price", ColumnType::Text),
+            Column::new("amount", "Amount", ColumnType::Money),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("state", "State", ColumnType::Text),
+            Column::new("quotation_id", "Quotation ID", ColumnType::Id),
+        ],
+    }
+}
+
+/// The lines of the version that is written now, else of the valid one, and its total.
+async fn line_rows(
+    app: &Sales,
+    headers: &HeaderMap,
+    scope: nabs_identity::Scope,
+    named: &str,
+) -> Result<Vec<Map<String, Value>>, StatusCode> {
+    let named = named.trim();
+    let quotation = match Uuid::try_parse(named) {
+        Ok(id) => match crate::quotation::readable(app, headers, scope, id).await {
+            Ok(quotation) => quotation,
+            Err(StatusCode::NOT_FOUND) => return Ok(Vec::new()),
+            Err(status) => return Err(status),
+        },
+        Err(_) => {
+            let number = named.to_ascii_uppercase();
+            let digits = number.strip_prefix("SQ-").unwrap_or(&number);
+            let number = digits
+                .parse::<u64>()
+                .map_or_else(|_| number.clone(), |own| format!("SQ-{own:08}"));
+            let found = app.orders.quotation_by_number(scope, &number).await;
+            match found.map_err(crate::storage)? {
+                Some(quotation) => quotation,
+                None => return Ok(Vec::new()),
+            }
+        }
+    };
+    let version = quotation
+        .working()
+        .map_or(quotation.version(), |(version, _)| version);
+    let offer = crate::quotation::offer_of(app, scope, &quotation, version).await?;
+    let state = quotation
+        .versions(OffsetDateTime::now_utc())
+        .map_err(crate::storage)?
+        .into_iter()
+        .find(|summary| summary.version == version)
+        .map(|summary| standing(summary.status));
+    let id = Some(Value::from(quotation.id().to_string()));
+    let offer = serde_json::to_value(&offer).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|said| !said.is_empty())
+            .map(Value::from)
+    };
+    let mut rows: Vec<_> = (1u64..)
+        .zip(offer["lines"].as_array().into_iter().flatten())
+        .map(|(position, line)| {
+            cells([
+                ("position", Some(position.into())),
+                ("sku", text(&line["sku"])),
+                ("item", text(&line["title"]).or_else(|| text(&line["name"]))),
+                ("quantity", Some(line["quantity"].clone())),
+                ("unit_price", unit_price(&line["unit_price"])),
+                ("amount", Some(line["net"].clone())),
+                ("quotation_id", id.clone()),
+            ])
+        })
+        .collect();
+    let word = if offer["prices_include_vat"] == true {
+        "Total incl. VAT"
+    } else {
+        "Total net"
+    };
+    rows.push(cells([
+        ("item", Some(word.into())),
+        ("amount", Some(offer["total"].clone())),
+        ("customer", text(&offer["customer"]["name"])),
+        ("state", state.map(Value::from)),
+        ("quotation_id", id),
+    ]));
+    Ok(rows)
+}
+
+/// "12.5 EUR per 1 EA".
+fn unit_price(price: &Value) -> Option<Value> {
+    let said = |value: &Value| value.as_str().map(str::to_owned);
+    Some(
+        format!(
+            "{} {} per {} {}",
+            said(&price["amount"])?,
+            said(&price["currency"])?,
+            said(&price["per"]["value"])?,
+            said(&price["per"]["unit"])?
+        )
+        .into(),
+    )
+}
+
 /// What a version means for the customer, in words a model cannot misread.
 fn standing(status: crate::quotation::VersionStatus) -> &'static str {
     use crate::quotation::VersionStatus;
@@ -915,7 +1036,7 @@ fn specs() -> impl Iterator<Item = Spec> {
     .into_iter()
     .chain(invoice_tools())
     .chain([invoice_payments(), recurring_invoices()])
-    .chain([version_changes_tool(), versions_tool()])
+    .chain([lines_tool(), version_changes_tool(), versions_tool()])
     .chain(calculation_tools())
     .chain([order_costs()])
 }
@@ -963,6 +1084,17 @@ async fn run(
             Some(order) => crate::costs::rows(&app, &headers, order.current().id).await?,
             None => Vec::new(),
         };
+        let total = rows.len() as u64;
+        return Ok(Json(Table::new(&spec, arguments, rows, total)));
+    }
+    if spec.name == lines_tool().name {
+        let named = arguments["quotation"].as_str().unwrap_or_default();
+        let rows = tokio::time::timeout(
+            Duration::from_secs(5),
+            line_rows(&app, &headers, scope, named),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
         let total = rows.len() as u64;
         return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }

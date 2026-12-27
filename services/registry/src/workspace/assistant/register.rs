@@ -694,6 +694,9 @@ pub(in crate::workspace) struct ArticleFacts {
     pub(super) supplier: Option<String>,
     pub(super) unit: Option<&'static str>,
     pub(super) lead_time_days: Option<u32>,
+    /// What kind of article it is; a file does not say, a program may.
+    pub(super) kind: Option<&'static str>,
+    pub(super) sales_price: Option<String>,
 }
 
 pub(super) fn article_facts(text: &str) -> ArticleFacts {
@@ -730,6 +733,7 @@ pub(super) fn article_facts(text: &str) -> ArticleFacts {
         supplier: labelled(text, SUPPLIER_LABELS).or_else(|| partner_facts(text).name),
         unit: price_unit(text),
         lead_time_days: lead_days(text),
+        ..ArticleFacts::default()
     }
 }
 
@@ -923,6 +927,41 @@ pub(super) async fn prepare_article(
     register_article(run, sku, name, facts, attached).await
 }
 
+/// A new Article with what the person or their program states about it.
+pub(super) async fn prepare_stated(
+    run: &mut Run<'_>,
+    sku: String,
+    name: String,
+    facts: ArticleFacts,
+) -> Result<(), StatusCode> {
+    let Some(sku) = sku_of(&sku) else {
+        run.say(
+            "An article number has 1 to 32 letters, digits and hyphens.".to_owned(),
+            "Eine Artikelnummer hat 1 bis 32 Buchstaben, Ziffern und Bindestriche.".to_owned(),
+        );
+        return Ok(());
+    };
+    let (outcome, existing) = run.read(Tool::ArticleBySku, json!({"sku": sku})).await?;
+    if outcome == Outcome::Found {
+        let current = text(&existing["name"]).unwrap_or_default().to_owned();
+        run.say(
+            format!("Article {sku} already exists ({current}); nothing new is needed."),
+            format!("Den Artikel {sku} gibt es schon ({current}); ein neuer ist nicht nötig."),
+        );
+        return Ok(());
+    }
+    if let Some(named) = &facts.supplier
+        && known_supplier(run, named).await?.is_none()
+    {
+        run.say(
+            format!("I found no single supplier \"{named}\"; create the supplier first or name its code."),
+            format!("Einen eindeutigen Lieferanten „{named}“ habe ich nicht gefunden; leg ihn zuerst an oder nenn seine Nummer."),
+        );
+        return Ok(());
+    }
+    register_article(run, sku, name, facts, None).await
+}
+
 /// The first article of a file with several that does not exist yet. The rest is named: asked
 /// again after the confirmation, the next one follows.
 async fn prepare_first_new(
@@ -1052,8 +1091,8 @@ async fn register_article(
     if facts.price.is_some() && run.denied.contains(&intent::PURCHASE_PRICE_READ) {
         facts.price = None;
         run.say(
-            "I leave out the price in the file: you may not see or set purchase prices.".to_owned(),
-            "Den Preis aus der Datei übernehme ich nicht: Du darfst Einkaufspreise nicht sehen oder setzen.".to_owned(),
+            "I leave out the purchase price: you may not see or set purchase prices.".to_owned(),
+            "Den Einkaufspreis übernehme ich nicht: Du darfst Einkaufspreise nicht sehen oder setzen.".to_owned(),
         );
     }
     let commercial = commercial(&facts, supplier.as_ref());
@@ -1079,8 +1118,8 @@ async fn register_article(
     }
     if supplier.is_some() && facts.lead_time_days.is_none() {
         run.say(
-            "The file names no lead time; add the supplier with its lead time on the article.".to_owned(),
-            "Die Datei nennt keine Lieferzeit; den Lieferanten trägst du mit Lieferzeit am Artikel ein.".to_owned(),
+            "No lead time is given; add the supplier with its lead time on the article.".to_owned(),
+            "Eine Lieferzeit ist nicht angegeben; den Lieferanten trägst du mit Lieferzeit am Artikel ein.".to_owned(),
         );
     }
     if !attributes.is_empty() {
@@ -1166,7 +1205,11 @@ pub(super) async fn known_supplier(
     let rows: Vec<&Value> = found["matches"].as_array().into_iter().flatten().collect();
     let exact: Vec<&&Value> = rows
         .iter()
-        .filter(|row| text(&row["name"]).is_some_and(|name| name.eq_ignore_ascii_case(named)))
+        .filter(|row| {
+            ["name", "code"]
+                .iter()
+                .any(|key| text(&row[*key]).is_some_and(|known| known.eq_ignore_ascii_case(named)))
+        })
         .collect();
     let row = match (exact.as_slice(), rows.as_slice()) {
         ([row], _) => **row,
@@ -1185,12 +1228,17 @@ pub(super) async fn known_supplier(
 /// What `set-commercial` takes over after the Article exists: the purchase price and the
 /// preferred supplier with lead time and the supplier's number. Without either, nothing.
 fn commercial(facts: &ArticleFacts, supplier: Option<&(String, String, String)>) -> Option<Value> {
-    let mut body = json!({"kind": "bought_in_part"});
-    if let Some(price) = &facts.price {
-        body["purchase_price"] = json!({
-            "amount": price, "currency": "EUR",
-            "per": {"value": "1", "unit": facts.unit.unwrap_or("EA")},
-        });
+    let mut body = json!({"kind": facts.kind.unwrap_or("bought_in_part")});
+    for (key, price) in [
+        ("purchase_price", &facts.price),
+        ("sales_price", &facts.sales_price),
+    ] {
+        if let Some(price) = price {
+            body[key] = json!({
+                "amount": price, "currency": "EUR",
+                "per": {"value": "1", "unit": facts.unit.unwrap_or("EA")},
+            });
+        }
     }
     if let (Some((id, _, _)), Some(days)) = (supplier, facts.lead_time_days) {
         let mut preferred = json!({"partner_id": id, "lead_time_days": days});
@@ -1199,9 +1247,17 @@ fn commercial(facts: &ArticleFacts, supplier: Option<&(String, String, String)>)
         }
         body["preferred_supplier"] = preferred;
     }
-    (body.get("purchase_price").is_some() || body.get("preferred_supplier").is_some())
-        .then_some(body)
+    (facts.kind.is_some() || body.as_object().is_some_and(|body| body.len() > 1)).then_some(body)
 }
+
+/// The kinds Master Data knows, as a sentence names them.
+pub(super) const ARTICLE_KINDS: [(&str, &str, &str); 5] = [
+    ("bought_in_part", "bought-in part", "Zukaufteil"),
+    ("machine", "machine", "Maschine"),
+    ("spare_part", "spare part", "Ersatzteil"),
+    ("goods", "trading goods", "Handelsware"),
+    ("service", "service", "Dienstleistung"),
+];
 
 fn commercial_words(
     facts: &ArticleFacts,
@@ -1209,18 +1265,30 @@ fn commercial_words(
 ) -> (String, String) {
     let mut english = Vec::new();
     let mut german = Vec::new();
-    if let Some(price) = &facts.price {
-        let unit = facts.unit.unwrap_or("EA");
-        let (per_en, per_de) = match unit {
-            "EA" => ("piece".to_owned(), "Stück".to_owned()),
-            other => (other.to_lowercase(), other.to_lowercase()),
-        };
+    if let Some((_, said, gesagt)) = facts
+        .kind
+        .and_then(|kind| ARTICLE_KINDS.into_iter().find(|(known, ..)| *known == kind))
+    {
+        english.push(format!("the kind {said}"));
+        german.push(format!("die Art {gesagt}"));
+    }
+    let (per_en, per_de) = match facts.unit.unwrap_or("EA") {
+        "EA" => ("piece".to_owned(), "Stück".to_owned()),
+        "H" => ("hour".to_owned(), "Stunde".to_owned()),
+        "LS" => ("flat rate".to_owned(), "Pauschale".to_owned()),
+        other => (other.to_lowercase(), other.to_lowercase()),
+    };
+    for (price, said, gesagt) in [
+        (&facts.price, "purchase", "Einkaufspreis"),
+        (&facts.sales_price, "sales", "Verkaufspreis"),
+    ] {
+        let Some(price) = price else { continue };
         english.push(format!(
-            "the purchase price {} per {per_en}",
+            "the {said} price {} per {per_en}",
             super::amount::money(&cents(price), "EUR", Language::English)
         ));
         german.push(format!(
-            "den Einkaufspreis {} je {per_de}",
+            "den {gesagt} {} je {per_de}",
             super::amount::money(&cents(price), "EUR", Language::German)
         ));
     }

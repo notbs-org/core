@@ -6,7 +6,9 @@
 use super::{
     amount, assembly,
     company::{self, Address},
-    delivery, mail, offer,
+    confirmation, delivery, mail, offer,
+    papers::{self, Paper},
+    parts_list,
     process::{Language, Run, chosen, de_date, part, quantity, text},
     register::{self, ArticleFacts, Attached, Like, Role},
     service_case::{self, Reported},
@@ -23,6 +25,7 @@ use axum::http::StatusCode;
 use nabs_values::{Money, Quantity, Rounding, UnitPrice, line_net};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use time::Date;
 use uuid::Uuid;
 
 pub(super) const MAX_LINES: usize = 50;
@@ -76,6 +79,14 @@ pub(in crate::workspace) enum Kind {
     ServiceCase,
     /// Start, stop, add or correct the person's own working time.
     WorkingTime,
+    /// Issue a draft quotation.
+    QuotationIssue,
+    /// Record that the customer accepted or declined a quotation.
+    QuotationDecision,
+    /// Issue a draft purchase order.
+    PurchaseOrderIssue,
+    /// Create the draft of a bill of materials with its lines.
+    BillOfMaterials,
 }
 
 impl Kind {
@@ -113,6 +124,10 @@ impl Kind {
             Self::CompanyProfile => Catalog::CompanyProfile,
             Self::ServiceCase => Catalog::ServiceCase,
             Self::WorkingTime => Catalog::WorkingTime,
+            Self::QuotationIssue => Catalog::QuotationIssue,
+            Self::QuotationDecision => Catalog::QuotationDecision,
+            Self::PurchaseOrderIssue => Catalog::PurchaseOrderIssue,
+            Self::BillOfMaterials => Catalog::BillOfMaterials,
         }
     }
 
@@ -122,8 +137,11 @@ impl Kind {
             Self::SalesQuotation
             | Self::SalesOrderFromQuotation
             | Self::OrderRemainderCancellation
-            | Self::OrderDeliveryDate => Owner::Sales,
+            | Self::OrderDeliveryDate
+            | Self::QuotationIssue
+            | Self::QuotationDecision => Owner::Sales,
             Self::SupplierConfirmation
+            | Self::PurchaseOrderIssue
             | Self::PurchaseOrderDrafts
             | Self::ReorderPurchaseOrders
             | Self::StockPurchaseOrder => Owner::Procurement,
@@ -139,7 +157,9 @@ impl Kind {
             | Self::CompanyProfile => Owner::MasterData,
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
             Self::AddUser | Self::SetUserRoles | Self::WorkingTime => Owner::Registry,
-            Self::AssemblyOrder | Self::AssemblyCompletion => Owner::Manufacturing,
+            Self::AssemblyOrder | Self::AssemblyCompletion | Self::BillOfMaterials => {
+                Owner::Manufacturing
+            }
         }
     }
 
@@ -152,7 +172,10 @@ impl Kind {
     pub(super) fn served(self, owners: &Owners) -> bool {
         let needed: &[Owner] = match self {
             Self::SalesQuotation => &[Owner::MasterData, Owner::Sales, Owner::Manufacturing],
-            Self::SalesOrderFromQuotation => &[Owner::Sales],
+            Self::SalesOrderFromQuotation | Self::QuotationDecision => &[Owner::Sales],
+            Self::QuotationIssue => &[Owner::Sales, Owner::MasterData],
+            Self::PurchaseOrderIssue => &[Owner::Procurement, Owner::MasterData],
+            Self::BillOfMaterials => &[Owner::MasterData, Owner::Manufacturing],
             Self::PurchaseOrderDrafts => &[Owner::Sales, Owner::Procurement],
             Self::GoodsReceipt => &[Owner::Procurement, Owner::Inventory],
             Self::Shipment => &[Owner::Sales, Owner::Inventory],
@@ -173,7 +196,7 @@ impl Kind {
             Self::PurchaseOrderMail => &[Owner::Procurement, Owner::MasterData, Owner::Documents],
             Self::AddUser | Self::SetUserRoles => &[],
             Self::WorkingTime => return owners.time().is_some(),
-            Self::SupplierConfirmation => &[Owner::Procurement, Owner::Documents],
+            Self::SupplierConfirmation => &[Owner::Procurement],
             Self::AssemblyOrder => &[Owner::Sales, Owner::Inventory, Owner::Manufacturing],
             Self::AssemblyCompletion => &[Owner::Inventory, Owner::Manufacturing],
         };
@@ -226,6 +249,13 @@ impl Kind {
             Self::RecordTagging => ("tag records", "Datensätze taggen"),
             Self::ServiceCase => ("open service cases", "Servicefälle anlegen"),
             Self::WorkingTime => ("record working time", "Arbeitszeiten erfassen"),
+            Self::QuotationIssue => ("issue quotations", "Angebote ausgeben"),
+            Self::QuotationDecision => (
+                "record what customers decide",
+                "Entscheidungen zu Angeboten festhalten",
+            ),
+            Self::PurchaseOrderIssue => ("issue purchase orders", "Bestellungen auslösen"),
+            Self::BillOfMaterials => ("draft bills of materials", "Stücklisten entwerfen"),
             Self::CompanyProfile => (
                 "edit the company profile",
                 "Änderungen am Firmenprofil machen",
@@ -278,6 +308,10 @@ impl Wanted {
     pub(super) fn new(quantity: u32, item: Item) -> Self {
         Self { quantity, item }
     }
+
+    pub(super) fn parts(self) -> (u32, Item) {
+        (self.quantity, self.item)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -288,7 +322,11 @@ pub(super) enum Command {
     },
     Conversion(String),
     PurchaseDrafts(String),
-    Receipt(String),
+    /// What arrived of a purchase order; without lines everything still open.
+    Receipt {
+        number: String,
+        lines: Vec<Wanted>,
+    },
     Shipment(String),
     Import(Uuid),
     /// A count of one article; the reason is the person's own sentence.
@@ -327,6 +365,33 @@ pub(super) enum Command {
         name: Option<String>,
         attached: Option<Attached>,
     },
+    /// A new Article with what a program knows about it, stated rather than read from a file.
+    NewArticle {
+        sku: String,
+        name: String,
+        facts: Box<ArticleFacts>,
+    },
+    /// Issue a draft quotation, valid until a day.
+    QuotationIssue {
+        quotation: Paper,
+        until: Date,
+    },
+    QuotationDecision {
+        quotation: Paper,
+        accepted: bool,
+    },
+    PurchaseOrderIssue(Paper),
+    /// The delivery date a supplier confirmed for all of a purchase order.
+    SupplierDate {
+        purchase_order: Paper,
+        day: Date,
+        reference: Option<String>,
+    },
+    /// The draft of an article's bill of materials.
+    BillOfMaterials {
+        of: String,
+        lines: Vec<Wanted>,
+    },
     /// A new customer or supplier.
     Partner {
         role: Role,
@@ -363,7 +428,7 @@ impl Command {
             Self::Quotation { .. } => Kind::SalesQuotation,
             Self::Conversion(_) => Kind::SalesOrderFromQuotation,
             Self::PurchaseDrafts(_) => Kind::PurchaseOrderDrafts,
-            Self::Receipt(_) => Kind::GoodsReceipt,
+            Self::Receipt { .. } => Kind::GoodsReceipt,
             Self::Shipment(_) => Kind::Shipment,
             Self::Import(_) => Kind::MasterDataImport,
             Self::StockCorrection { .. } => Kind::StockCorrection,
@@ -377,7 +442,12 @@ impl Command {
             Self::PurchaseOrderMail(_) => Kind::PurchaseOrderMail,
             Self::Assembly(_) => Kind::AssemblyOrder,
             Self::AssemblyCompletion(_) => Kind::AssemblyCompletion,
-            Self::Article { .. } => Kind::ArticleRegistration,
+            Self::Article { .. } | Self::NewArticle { .. } => Kind::ArticleRegistration,
+            Self::QuotationIssue { .. } => Kind::QuotationIssue,
+            Self::QuotationDecision { .. } => Kind::QuotationDecision,
+            Self::PurchaseOrderIssue(_) => Kind::PurchaseOrderIssue,
+            Self::SupplierDate { .. } => Kind::SupplierConfirmation,
+            Self::BillOfMaterials { .. } => Kind::BillOfMaterials,
             Self::Partner { .. } => Kind::PartnerRegistration,
             Self::Like(_) | Self::Inquiry(_) => Kind::SalesQuotation,
             Self::Tagging { .. } => Kind::RecordTagging,
@@ -982,7 +1052,10 @@ pub(in crate::workspace) fn recognize(text: &str) -> Option<Recognized> {
             let command = match index {
                 0 => Command::Conversion(number),
                 1 => Command::PurchaseDrafts(number),
-                2 => Command::Receipt(number),
+                2 => Command::Receipt {
+                    number,
+                    lines: Vec::new(),
+                },
                 _ => Command::Shipment(number),
             };
             return Some(Recognized { command, language });
@@ -1144,9 +1217,6 @@ pub(super) fn validate(
         Kind::PurchaseOrderDrafts => {
             Command::PurchaseDrafts(number_of("order_number", order_number)?)
         }
-        Kind::GoodsReceipt => {
-            Command::Receipt(number_of("purchase_order_number", purchase_order_number)?)
-        }
         Kind::Shipment => Command::Shipment(number_of("order_number", order_number)?),
         Kind::QuotationMail => {
             Command::QuotationMail(number_of("quotation_number", quotation_number)?)
@@ -1173,7 +1243,12 @@ pub(super) fn validate(
         | Kind::ArticleRegistration
         | Kind::PartnerRegistration
         | Kind::RecordTagging
-        | Kind::CompanyProfile => {
+        | Kind::CompanyProfile
+        | Kind::GoodsReceipt
+        | Kind::QuotationIssue
+        | Kind::QuotationDecision
+        | Kind::PurchaseOrderIssue
+        | Kind::BillOfMaterials => {
             return Err(InvalidArguments);
         }
     })
@@ -1222,7 +1297,24 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::Quotation { customer, lines } => prepare_quotation(run, customer, lines).await,
         Command::Conversion(number) => prepare_conversion(run, &number).await,
         Command::PurchaseDrafts(number) => prepare_purchase_drafts(run, &number).await,
-        Command::Receipt(number) => prepare_receipt(run, &number).await,
+        Command::Receipt { number, lines } => prepare_receipt(run, &number, lines).await,
+        Command::NewArticle { sku, name, facts } => {
+            register::prepare_stated(run, sku, name, *facts).await
+        }
+        Command::QuotationIssue { quotation, until } => {
+            papers::issue_quotation(run, &quotation, until).await
+        }
+        Command::QuotationDecision {
+            quotation,
+            accepted,
+        } => papers::decide(run, &quotation, accepted).await,
+        Command::PurchaseOrderIssue(paper) => papers::issue_purchase_order(run, &paper).await,
+        Command::SupplierDate {
+            purchase_order,
+            day,
+            reference,
+        } => confirmation::prepare_date(run, &purchase_order, day, reference).await,
+        Command::BillOfMaterials { of, lines } => parts_list::prepare(run, of, lines).await,
         Command::Shipment(number) => prepare_shipment(run, &number).await,
         Command::Import(id) => prepare_import(run, id).await,
         Command::StockCorrection {
@@ -1396,7 +1488,10 @@ pub(super) async fn partner(
 }
 
 /// The article's SKU and name, or `None` after explaining why not.
-async fn article(run: &mut Run<'_>, item: Item) -> Result<Option<(String, String)>, StatusCode> {
+pub(super) async fn article(
+    run: &mut Run<'_>,
+    item: Item,
+) -> Result<Option<(String, String)>, StatusCode> {
     let row = match item {
         Item::Text(wanted) => {
             let sku = (!wanted.contains(char::is_whitespace)
@@ -1960,7 +2055,11 @@ async fn prepare_purchase_drafts(run: &mut Run<'_>, number: &str) -> Result<(), 
     Ok(())
 }
 
-async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
+async fn prepare_receipt(
+    run: &mut Run<'_>,
+    number: &str,
+    arrived: Vec<Wanted>,
+) -> Result<(), StatusCode> {
     let (outcome, page) = run
         .read(
             Tool::PurchaseOrderByNumber,
@@ -2018,6 +2117,17 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
     let mut body_lines = Vec::new();
     let mut said = Vec::new();
     let mut booked = Vec::new();
+    let everything = arrived.is_empty();
+    let mut counted: Vec<(String, u32)> = Vec::new();
+    for Wanted { quantity, item } in arrived {
+        let Some((sku, _)) = article(run, item).await? else {
+            return Ok(());
+        };
+        match counted.iter_mut().find(|(known, _)| *known == sku) {
+            Some((_, pieces)) => *pieces = pieces.saturating_add(quantity),
+            None => counted.push((sku, quantity)),
+        }
+    }
     for line in receipts["lines"].as_array().into_iter().flatten() {
         let (Some(line_id), Some(open)) = (canonical(&line["line_id"]), quantity(&line["open"]))
         else {
@@ -2026,9 +2136,51 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
         if !open.value.is_positive() {
             continue;
         }
-        said.push(format!("{open} {}", part(line)));
-        booked.push(line.clone());
-        body_lines.push(json!({"line_id": line_id, "quantity": line["open"]}));
+        if everything {
+            said.push(format!("{open} {}", part(line)));
+            booked.push(line.clone());
+            body_lines.push(json!({"line_id": line_id, "quantity": line["open"]}));
+            continue;
+        }
+        // An article on two lines fills the first one, then the next.
+        let Some((_, left)) = counted
+            .iter_mut()
+            .find(|(sku, left)| *left > 0 && Some(sku.as_str()) == text(&line["sku"]))
+        else {
+            continue;
+        };
+        let most = u32::try_from(open.value.units()).unwrap_or(u32::MAX);
+        let taken = if open.value.scale() == 0 {
+            most.min(*left)
+        } else {
+            0
+        };
+        if taken == 0 {
+            continue;
+        }
+        *left -= taken;
+        let mut line = line.clone();
+        line["quantity"] = count(taken);
+        said.push(format!(
+            "{} {}",
+            quantity(&line["quantity"]).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
+            part(&line)
+        ));
+        body_lines.push(json!({"line_id": line_id, "quantity": line["quantity"]}));
+        booked.push(line);
+    }
+    let too_many: Vec<String> = counted
+        .iter()
+        .filter(|(_, left)| *left > 0)
+        .map(|(sku, left)| format!("{left} × {sku}"))
+        .collect();
+    if !too_many.is_empty() {
+        let list = too_many.join(", ");
+        run.say(
+            format!("Purchase order {number} does not expect that much any more: {list} too many. Nothing was prepared; check the count and the purchase order."),
+            format!("So viel erwartet Bestellung {number} nicht mehr: {list} zu viel. Ich habe nichts vorbereitet; prüf die Menge und die Bestellung."),
+        );
+        return Ok(());
     }
     if body_lines.is_empty() {
         run.say(
@@ -2038,9 +2190,14 @@ async fn prepare_receipt(run: &mut Run<'_>, number: &str) -> Result<(), StatusCo
         return Ok(());
     }
     let list = said.join(", ");
+    let (english, german) = if everything {
+        ("everything still open on", "alles Offene aus")
+    } else {
+        ("what arrived of", "das Angekommene aus")
+    };
     run.say(
-        format!("Book the goods receipt of everything still open on purchase order {number} from {supplier}: {list}. Inventory adds it to stock and fills waiting reservations."),
-        format!("Wareneingang für alles Offene aus Bestellung {number} von {supplier} buchen: {list}. Das Lager bucht es ein und füllt wartende Reservierungen."),
+        format!("Book the goods receipt of {english} purchase order {number} from {supplier}: {list}. Inventory adds it to stock and fills waiting reservations."),
+        format!("Wareneingang für {german} Bestellung {number} von {supplier} buchen: {list}. Das Lager bucht es ein und füllt wartende Reservierungen."),
     );
     run.prepared = Some(Prepared {
         kind: Kind::GoodsReceipt,
@@ -2740,27 +2897,45 @@ mod tests {
             ),
             (
                 "Receive purchase order PO-00000007",
-                Command::Receipt("PO-00000007".into()),
+                Command::Receipt {
+                    number: "PO-00000007".into(),
+                    lines: Vec::new(),
+                },
             ),
             (
                 "Wareneingang für Bestellung 7 buchen",
-                Command::Receipt("PO-00000007".into()),
+                Command::Receipt {
+                    number: "PO-00000007".into(),
+                    lines: Vec::new(),
+                },
             ),
             (
                 "Wareneingang für PO-23",
-                Command::Receipt("PO-00000023".into()),
+                Command::Receipt {
+                    number: "PO-00000023".into(),
+                    lines: Vec::new(),
+                },
             ),
             (
                 "Buche den Wareneingang zu PO-00000023",
-                Command::Receipt("PO-00000023".into()),
+                Command::Receipt {
+                    number: "PO-00000023".into(),
+                    lines: Vec::new(),
+                },
             ),
             (
                 "Buche Wareneingang für PO-23",
-                Command::Receipt("PO-00000023".into()),
+                Command::Receipt {
+                    number: "PO-00000023".into(),
+                    lines: Vec::new(),
+                },
             ),
             (
                 "Goods receipt for PO-23",
-                Command::Receipt("PO-00000023".into()),
+                Command::Receipt {
+                    number: "PO-00000023".into(),
+                    lines: Vec::new(),
+                },
             ),
             ("Ship order #42", Command::Shipment("SO-00000042".into())),
             (
@@ -2840,17 +3015,26 @@ mod tests {
             ),
             (
                 "Wareneingang PO-00000007",
-                Command::Receipt("PO-00000007".into()),
+                Command::Receipt {
+                    number: "PO-00000007".into(),
+                    lines: Vec::new(),
+                },
                 Language::German,
             ),
             (
                 "Wareneingang 7 buchen",
-                Command::Receipt("PO-00000007".into()),
+                Command::Receipt {
+                    number: "PO-00000007".into(),
+                    lines: Vec::new(),
+                },
                 Language::German,
             ),
             (
                 "Goods receipt PO-00000007",
-                Command::Receipt("PO-00000007".into()),
+                Command::Receipt {
+                    number: "PO-00000007".into(),
+                    lines: Vec::new(),
+                },
                 Language::English,
             ),
             (

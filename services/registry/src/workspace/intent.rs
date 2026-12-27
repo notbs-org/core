@@ -94,6 +94,13 @@ pub(super) enum Catalog {
     ConfirmationReview,
     SupplierConfirmation,
     AmendPurchase,
+    /// Prepare issuing a quotation, and recording what the customer decided.
+    QuotationIssue,
+    QuotationDecision,
+    /// Prepare issuing a purchase order.
+    PurchaseOrderIssue,
+    /// Prepare the draft of a bill of materials.
+    BillOfMaterials,
 }
 
 /// What Procurement needs to propose a delivery date: the grants of the purchase proposal.
@@ -193,8 +200,24 @@ impl Catalog {
             Self::ConfirmationReview => &["documents.mail.read", "procurement.purchase-order.read"],
             Self::SupplierConfirmation => &[
                 "procurement.purchase-order.confirmation.write",
-                "documents.mail.read",
                 "procurement.purchase-order.read",
+            ],
+            Self::QuotationIssue => &[
+                "sales.quotation.issue",
+                "sales.quotation.read",
+                "master-data.company-profile.read",
+            ],
+            Self::QuotationDecision => &["sales.quotation.record-decision", "sales.quotation.read"],
+            Self::PurchaseOrderIssue => &[
+                "procurement.purchase-order.issue",
+                "procurement.purchase-order.read",
+                "master-data.company-profile.read",
+                "master-data.partner.read",
+            ],
+            Self::BillOfMaterials => &[
+                "manufacturing.bom-revision.draft",
+                "manufacturing.plan.read",
+                "master-data.article.read",
             ],
             Self::AmendPurchase => &[
                 "procurement.purchase-order.issue",
@@ -276,6 +299,10 @@ impl Catalog {
             | Self::ConfirmationReview
             | Self::SupplierConfirmation
             | Self::AmendPurchase
+            | Self::QuotationIssue
+            | Self::QuotationDecision
+            | Self::PurchaseOrderIssue
+            | Self::BillOfMaterials
             | Self::PurchaseOrderMail
             | Self::AssemblyOrder
             | Self::AssemblyCompletion

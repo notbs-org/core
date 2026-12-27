@@ -1,8 +1,9 @@
 //! Read a forwarded confirmation from the existing inbox. Message content is data,
 //! never a goal, a URL, or an instruction to a model.
 use super::{
-    Answer, Catalog, Kind, Outcome, Owners, Prepared, Step,
-    process::{Language, Run, one_period},
+    Answer, Catalog, Kind, Owners, Prepared,
+    papers::{self, Paper, get},
+    process::{Language, Run, de_date, one_period},
 };
 use crate::workspace::{Grants, intent, owner::Owner};
 use axum::http::{HeaderValue, StatusCode};
@@ -64,6 +65,9 @@ struct Line {
     supplier_article_number: Option<String>,
     #[serde(default)]
     sku: Option<String>,
+    /// What a line without an article says.
+    #[serde(default)]
+    name: Option<String>,
     quantity: Quantity,
     unit_price: UnitPrice,
 }
@@ -275,7 +279,13 @@ fn date_only(order: &Order, text: &str, today: Date) -> Option<Vec<Comparison>> 
     let [confirmed] = found.as_slice() else {
         return None;
     };
-    let confirmed = confirmed.to_string();
+    on_day(order, *confirmed)
+}
+
+/// Every line as ordered, but on another day.
+fn on_day(order: &Order, day: Date) -> Option<Vec<Comparison>> {
+    let ordered = date(&order.expected_date)?;
+    let confirmed = day.to_string();
     order
         .lines
         .iter()
@@ -290,7 +300,8 @@ fn date_only(order: &Order, text: &str, today: Date) -> Option<Vec<Comparison>> 
                 supplier_article_number: line
                     .supplier_article_number
                     .clone()
-                    .or_else(|| line.sku.clone())?,
+                    .or_else(|| line.sku.clone())
+                    .or_else(|| line.name.clone())?,
                 confirmed: Terms {
                     delivery_date: confirmed.clone(),
                     ..terms.clone()
@@ -315,7 +326,15 @@ fn describe(t: &Terms) -> String {
     )
 }
 
-fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) -> bool {
+/// Where a confirmation came from.
+#[derive(Clone, Copy)]
+enum From<'a> {
+    Mail(&'a str),
+    /// The person said it, with the supplier's own number if they have one.
+    Person(Option<&'a str>),
+}
+
+fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison], from: From<'_>) -> bool {
     let Some(latest) = lines.iter().map(|line| &line.confirmed.delivery_date).max() else {
         return false;
     };
@@ -365,21 +384,32 @@ fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) 
         return false;
     }
     // The mail it came with, so every reader can say the date was confirmed by mail.
-    let mut body = json!({"command_id":Uuid::new_v4(),"expected_revision":order.revision,"delivery_date":latest,"lines":dates,"mail_id":mail});
-    if let Some(reference) = order
-        .confirmation
-        .as_ref()
-        .and_then(|c| c.supplier_reference.as_ref())
-    {
+    let mut body = json!({"command_id":Uuid::new_v4(),"expected_revision":order.revision,"delivery_date":latest,"lines":dates});
+    let mut said = None;
+    match from {
+        From::Mail(mail) => body["mail_id"] = json!(mail),
+        From::Person(reference) => said = reference,
+    }
+    let before = order.confirmation.as_ref();
+    if let Some(reference) = said.or_else(|| before.and_then(|c| c.supplier_reference.as_deref())) {
         body["supplier_reference"] = json!(reference);
     }
     if !amendments.is_empty() {
         body["amendments"] = Value::Array(amendments);
     }
-    run.say(
-        "Record the supplier’s delivery dates.".into(),
-        "Die Liefertermine des Lieferanten übernehmen.".into(),
-    );
+    match from {
+        From::Mail(_) => run.say(
+            "Record the supplier’s delivery dates.".into(),
+            "Die Liefertermine des Lieferanten übernehmen.".into(),
+        ),
+        From::Person(_) => {
+            let (number, supplier) = (&order.purchase_order_number, &order.supplier.name);
+            run.say(
+                format!("Record that {supplier} delivers all of {number} on {latest}; quantities and prices stay as ordered."),
+                format!("Festhalten, dass {supplier} alles aus {number} am {} liefert; Mengen und Preise bleiben wie bestellt.", de_date(latest)),
+            );
+        }
+    }
     if quantity {
         run.say(
             "The quantity differs and will change on the order.".into(),
@@ -403,30 +433,6 @@ fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) 
         details: json!({"purchase_order":{"purchase_order_number":order.purchase_order_number},"supplier":order.supplier,"lines":lines}),
     });
     true
-}
-
-async fn get(
-    run: &mut Run<'_>,
-    owner: Owner,
-    path: String,
-    tool: &str,
-) -> Result<Value, StatusCode> {
-    let result = run.owners.get(owner, &path, run.scope, run.bearer).await?;
-    run.steps.push(Step {
-        step: run.steps.len() as u8 + 1,
-        tool: tool.into(),
-        arguments: json!({}),
-        evidence: path,
-        outcome: if result.is_some() {
-            Outcome::Found
-        } else {
-            Outcome::NoMatch
-        },
-        data: Value::Null,
-        data_truncated: false,
-        sources: vec![],
-    });
-    Ok(result.unwrap_or_default())
 }
 
 async fn lookup(
@@ -578,7 +584,7 @@ fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) {
             format!("Die E-Mail nennt den {} als neuen Liefertermin für {}; Mengen und Preise bleiben wie bestellt. Gleiche ihn vor dem Bestätigen mit dem Anhang ab.", super::process::de_date(day), order.purchase_order_number),
         );
     }
-    if proposal(run, order, lines, mail) {
+    if proposal(run, order, lines, From::Mail(mail)) {
         return;
     }
     run.sentences.push(one_period(format!(
@@ -599,6 +605,41 @@ fn present(run: &mut Run<'_>, order: &Order, lines: &[Comparison], mail: &str) {
             run.say("Price differs.".into(), "Der Preis weicht ab.".into());
         }
     }
+}
+
+/// Proposes the delivery date a supplier gave by phone, on paper or in a program's own inbox.
+pub(super) async fn prepare_date(
+    run: &mut Run<'_>,
+    paper: &Paper,
+    day: Date,
+    reference: Option<String>,
+) -> Result<(), StatusCode> {
+    let Some(found) = papers::purchase_order(run, paper).await? else {
+        return Ok(());
+    };
+    if !matches!(found["state"].as_str(), Some("issued" | "partly_received")) {
+        run.say(
+            "Only an issued purchase order that still waits for goods gets a delivery date.".into(),
+            "Einen Liefertermin bekommt nur eine ausgelöste Bestellung, auf die noch Ware kommt."
+                .into(),
+        );
+        return Ok(());
+    }
+    if found["prices_withheld"] == true {
+        run.missing_permissions.push(intent::PURCHASE_PRICE_READ);
+        run.say(
+            "A confirmation shows the prices of the order, and you may not see purchase prices."
+                .into(),
+            "Eine Bestätigung zeigt die Preise der Bestellung, und Einkaufspreise darfst du nicht \
+             sehen."
+                .into(),
+        );
+        return Ok(());
+    }
+    let order: Order = serde_json::from_value(found).map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let lines = on_day(&order, day).ok_or(StatusCode::BAD_GATEWAY)?;
+    proposal(run, &order, &lines, From::Person(reference.as_deref()));
+    Ok(())
 }
 
 #[cfg(test)]

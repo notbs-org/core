@@ -29,7 +29,7 @@ use axum::{
 };
 use limits::{Limiter, Turns};
 use nabs_identity::{Auth, ORGANIZATION_HEADER, Scope, Session, TENANT_HEADER};
-use nabs_mcp::{Called, Output, Refusal, Server, Tool, Tools};
+use nabs_mcp::{Called, Effect, Output, Refusal, Server, Tool, Tools};
 use nabs_owner_http::problem::Problem;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -59,7 +59,8 @@ const INSTRUCTIONS: &str = "Reads the business records of one company in Not Ano
     suppliers, quotations, orders, purchase orders, invoices, open items, revenue and \
     documents. Tools named propose_ exist only where the company allows them. They prepare a \
     change and return a link; nothing is written until the person opens it and confirms, so \
-    give them the link and never say that something was created, booked or sent. IDs \
+    give them the link and never say that something was created, booked or sent. Ask \
+    proposal_status before the next step that builds on it. IDs \
     come from earlier results; money and quantities are exact decimals and must be repeated \
     exactly.";
 
@@ -148,6 +149,8 @@ struct Offer {
 
 enum Entry {
     Read(Readable),
+    /// What became of a proposal.
+    Status,
     Propose(Proposable, Grants),
 }
 
@@ -190,11 +193,38 @@ impl Offer {
                 self.origin, scope.tenant, scope.organization
             ));
             data["expires_at"] = json!(expires);
+            data["proposal_id"] = json!(id);
         }
         if !answer.candidates().is_empty() {
             data["candidates"] = json!(answer.candidates());
         }
         Ok(output(data))
+    }
+}
+
+const PROPOSAL_STATUS: &str = "proposal_status";
+
+/// How a program learns that the person decided.
+fn proposal_status() -> Tool {
+    let input = json!({
+        "type": "object",
+        "properties": {"proposal_id": {
+            "type": "string", "format": "uuid",
+            "description": "The proposal_id a propose_ tool returned",
+        }},
+        "required": ["proposal_id"],
+        "additionalProperties": false,
+    });
+    Tool {
+        name: PROPOSAL_STATUS.into(),
+        purpose: "What became of a prepared change: pending (the person has not decided yet), \
+                  confirmed with the numbers and IDs of the records, rejected with the reason, \
+                  cancelled by the person, or expired. Known for a day after it was decided."
+            .into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+        output: None,
+        permissions: Vec::new(),
+        effect: Effect::Read,
     }
 }
 
@@ -232,6 +262,7 @@ impl Tools for Offer {
             .map(|tool| (tool.describe(), Entry::Read(tool)))
             .collect();
         if caller.proposals {
+            offered.push((proposal_status(), Entry::Status));
             for tool in proposable(&grants.catalog, &workspace.owners) {
                 offered.push((tool.describe(), Entry::Propose(tool, grants.clone())));
             }
@@ -250,6 +281,16 @@ impl Tools for Offer {
                 let owners = &self.workspace.owners;
                 tool.run(owners, arguments, caller.scope, &caller.bearer)
                     .await
+            }
+            Entry::Status => {
+                let id = arguments
+                    .get("proposal_id")
+                    .and_then(Value::as_str)
+                    .filter(|_| arguments.len() == 1)
+                    .and_then(|id| Uuid::try_parse(id).ok())
+                    .ok_or(Refusal::InvalidArguments)?;
+                let report = self.workspace.proposals.report(id, caller.scope);
+                report.map(output).ok_or(Refusal::NotFound)
             }
             Entry::Propose(command, grants) => {
                 self.prepare(caller, command, grants, arguments).await

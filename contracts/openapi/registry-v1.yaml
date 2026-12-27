@@ -3260,6 +3260,10 @@ components:
           - company_profile
           - service_case
           - working_time
+          - quotation_issue
+          - quotation_decision
+          - purchase_order_issue
+          - bill_of_materials
         status:
           enum:
           - pending
@@ -3293,6 +3297,10 @@ components:
             or partner) and the records found (id, code, name). company_profile names the new address and
             the previous_address, or the new logo (document_id, version), whose file is its source and which
             confirming links to the company profile; the rest of the profile is sent back unchanged.
+            quotation_issue and quotation_decision name the quotation (id, revision, and quotation_number once it
+            has one), customer, lines and total. purchase_order_issue names the draft (purchase_order.id),
+            supplier, lines and total. bill_of_materials names the article built and the lines (sku, name,
+            quantity) of its new draft. A goods_receipt of a part names the quantity that arrived per line.
         request:
           type: object
           additionalProperties: false
@@ -3311,6 +3319,7 @@ components:
               - inventory
               - master-data
               - documents
+              - manufacturing
               - registry
             method:
               enum:

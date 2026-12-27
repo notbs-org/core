@@ -17,12 +17,15 @@ their own rights. The program speaks the
   installation's AI budget and internal calculations (hours, costs, markup, margin) are not on it.
   The SDK crate `nabs-mcp` turns a description into the protocol with the official Rust library.
 - **A program prepares, a person confirms.** Tools named `propose_…` (`assistant/program.rs`) run the
-  assistant's own preparation for quotations, orders, purchase orders, goods receipts, shipments,
-  mails with documents, service cases, articles and partners. They store the same proposal as the
-  assistant and answer with a link. Only the person confirms, in the Workspace, where the proposal
+  assistant's own preparation, from the article and its draft bill of materials to the quotation,
+  the order, purchasing, assembly, receipt and shipment. They store the same proposal as the
+  assistant and answer with its ID and a link. `proposal_status` says whether the person confirmed or
+  discarded it or it expired, and the number and ID of what came out, so that the program can go on.
+  The same proposal again while the first one waits is that first one. Only the person confirms, in the Workspace, where the proposal
   names the program; the endpoint has no tool for it and the program's token opens no other API.
   A program reads text from outside the company, such as mails, so an instruction hidden there may
-  at worst leave an unwanted proposal. Users, roles, imports and the letterhead are not offered. At
+  at worst leave an unwanted proposal. Users, roles, imports and the letterhead are not offered, nor is
+  the release of a bill of materials. At
   most 20 proposals wait per person before a program can add another.
 - **Two tokens.** The program's token has the audience `https://<host>/mcp` and opens nothing else;
   the APIs refuse it, and the endpoint refuses API tokens. Registry exchanges it at Keycloak (OAuth

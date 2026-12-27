@@ -15,6 +15,7 @@ const OTHER_CUSTOMER_ID: &str = "00000000-0000-4000-8000-0000000000b2";
 const ARTICLE_ID: &str = "00000000-0000-4000-8000-0000000000a1";
 const QUOTATION_ID: &str = "00000000-0000-4000-8000-0000000000e1";
 const ORDER_ID: &str = "00000000-0000-4000-8000-0000000000c1";
+const DRAFT_ID: &str = "00000000-0000-4000-8000-0000000000e9";
 const LINE_ID: &str = "00000000-0000-4000-8000-0000000000c2";
 const SUPPLIER_ID: &str = "00000000-0000-4000-8000-0000000000b9";
 const PURCHASE_ORDER_ID: &str = "00000000-0000-4000-8000-0000000000d1";
@@ -24,7 +25,15 @@ const APPLIED_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f2";
 const STOCK_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f4";
 const SHIPPED_ORDER_ID: &str = "00000000-0000-4000-8000-0000000000c5";
 const SECOND_LINE_ID: &str = "00000000-0000-4000-8000-0000000000c6";
-const WRITERS: [&str; 22] = [
+const WRITERS: [&str; 30] = [
+    "sales.quotation.issue",
+    "sales.quotation.record-decision",
+    "procurement.purchase-order.issue",
+    "procurement.purchase-order.confirmation.write",
+    "manufacturing.bom-revision.draft",
+    "master-data.company-profile.read",
+    "master-data.article.register",
+    "master-data.purchase-price.read",
     "sales.invoice.read",
     "sales.quotation.draft.write",
     "sales.quotation.read",
@@ -148,6 +157,15 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
             200,
             json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM", "revision": 1}),
         ),
+        "/v1/articles:find-by-sku?sku=NM-2000" => (
+            200,
+            json!({"article_id": ORDER_ID, "sku": "NM-2000", "name": "Spare", "revision": 1}),
+        ),
+        "/v1/articles:find-by-sku?sku=NM-3000" => (
+            200,
+            json!({"article_id": SHIPPED_ORDER_ID, "sku": "NM-3000", "name": "Seal kit",
+                   "revision": 1}),
+        ),
         "/v1/articles:find-by-sku?sku=NM-1000" => (
             200,
             json!({"article_id": ARTICLE_ID, "sku": "NM-1000", "name": "Machine NM",
@@ -213,6 +231,51 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
                 "purchase_order_number": "PO-00000007", "sales_order_id": ORDER_ID,
                 "state": "issued", "supplier": {"id": SUPPLIER_ID, "code": "SUP-WORKS",
                 "name": "Synthetic Supply"}}], "next_cursor": null}),
+        ),
+        "/v1/sales/quotations/00000000-0000-4000-8000-0000000000e9" => (
+            200,
+            json!({"id": DRAFT_ID, "revision": 1, "status": "draft", "version": 1, "offer": {
+                "customer": {"id": CUSTOMER_ID, "code": "CUST-SYN", "name": "Synthetic Works"},
+                "lines": [{"sku": "NM-1000", "name": "Machine NM", "quantity": each(2),
+                           "net": eur("2400.00")}],
+                "total": eur("2400.00")}}),
+        ),
+        "/v1/sales/quotations?quotation_number=SQ-00000014&limit=1" => (
+            200,
+            json!({"items": [{"id": DRAFT_ID, "revision": 2, "status": "issued", "version": 1,
+                "quotation_number": "SQ-00000014", "offer": {
+                "customer": {"id": CUSTOMER_ID, "code": "CUST-SYN", "name": "Synthetic Works"},
+                "lines": [{"sku": "NM-1000", "name": "Machine NM", "quantity": each(2),
+                           "net": eur("2400.00")}],
+                "total": eur("2400.00")}}]}),
+        ),
+        "/v1/procurement/order-purchase-orders/00000000-0000-4000-8000-0000000000e9" => (
+            200,
+            json!({"purchase_order_id": DRAFT_ID, "purchase_order_number": null, "revision": 1,
+                "state": "draft", "supplier": {"id": SUPPLIER_ID, "code": "SUP-WORKS",
+                "name": "Synthetic Supply"}, "lines": [{"line_id": PURCHASE_LINE_ID,
+                "sku": "NM-2000", "name": "Spare", "quantity": each(10), "net": eur("50.00")}],
+                "total": eur("50.00")}),
+        ),
+        "/v1/procurement/order-purchase-orders?purchase_order_number=PO-00000008&limit=1" => (
+            200,
+            json!({"items": [{"purchase_order_id": DRAFT_ID,
+                "purchase_order_number": "PO-00000008", "revision": 2, "state": "issued",
+                "expected_date": "2026-12-29", "confirmation": null,
+                "supplier": {"id": SUPPLIER_ID, "code": "SUP-WORKS", "name": "Synthetic Supply"},
+                "lines": [{"line_id": PURCHASE_LINE_ID, "sku": "NM-2000", "name": "Spare",
+                "supplier_article_number": null, "received": each(0), "quantity": each(10),
+                "unit_price": {"amount": "5", "currency": "EUR", "per": each(1)}}]}]}),
+        ),
+        "/v1/manufacturing/bom-articles?skus=NM-1000,NM-2000,NM-3000" => (
+            200,
+            json!({"items": [{"sku": "NM-3000", "revisions": [
+                {"revision": "v1.1", "status": "released", "effective": true}]}]}),
+        ),
+        "/v1/manufacturing/bom-articles?skus=NM-2000,NM-3000" => (
+            200,
+            json!({"items": [{"sku": "NM-2000", "revisions": [
+                {"revision": "draft", "status": "draft", "effective": false}]}]}),
         ),
         "/v1/inventory/purchase-orders/00000000-0000-4000-8000-0000000000d1/receipts" => (
             200,
@@ -614,6 +677,140 @@ async fn the_model_proposes_what_was_asked_in_free_words() {
     let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
     assert!(request["tools"].to_string().contains("propose_shipment"));
     assert!(writes(&owner).is_empty());
+}
+
+/// What one command prepares, as the model or a person's own program names it.
+async fn prepared(command: &str, arguments: &Value) -> Value {
+    let owner = owners(Arc::default()).await;
+    let model = scripted(vec![tool(command, arguments), super::done("Was noch?")]).await;
+    let setup = Setup::new();
+    let gateway = Gateway::start_with_config(
+        &WRITERS,
+        config(&owner, Some(setup.model(model.addr))),
+        None,
+    )
+    .await;
+    // Numbers a call names must come from the person.
+    let (status, body) = gateway
+        .ask("PO-00000007, PO-00000008, SQ-00000014: mach den nächsten Schritt")
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(writes(&owner).is_empty());
+    body
+}
+
+#[tokio::test]
+async fn a_quotation_and_a_purchase_order_go_on_from_their_drafts() {
+    let id = json!(DRAFT_ID);
+    let body = prepared(
+        "propose_quotation_issue",
+        &json!({"quotation": id, "valid_until": "2099-01-31"}),
+    )
+    .await;
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "quotation_issue", "{body}");
+    assert_eq!(proposal["permission"], "sales.quotation.issue");
+    assert_eq!(
+        proposal["request"]["body"],
+        json!({"expected_revision": 1, "valid_until": "2099-01-31"})
+    );
+    let body = prepared(
+        "propose_quotation_issue",
+        &json!({"quotation": id, "valid_until": "2020-01-31"}),
+    )
+    .await;
+    assert!(body["proposal"].is_null(), "{body}");
+    let body = prepared(
+        "propose_quotation_decision",
+        &json!({"quotation": "SQ-14", "decision": "accepted"}),
+    )
+    .await;
+    assert_eq!(
+        body["proposal"]["request"]["path"],
+        format!("/v1/sales/quotations/{DRAFT_ID}/accept"),
+        "{body}"
+    );
+    let body = prepared(
+        "propose_purchase_order_issue",
+        &json!({"purchase_order": id}),
+    )
+    .await;
+    assert_eq!(
+        body["proposal"]["request"]["path"],
+        format!("/v1/procurement/order-purchase-orders/{DRAFT_ID}/issue"),
+        "{body}"
+    );
+    let body = prepared(
+        "propose_supplier_date",
+        &json!({"purchase_order": "PO-8", "delivery_date": "2027-01-15", "reference": "AB-77"}),
+    )
+    .await;
+    let request = &body["proposal"]["request"]["body"];
+    assert_eq!(request["delivery_date"], "2027-01-15", "{body}");
+    assert_eq!(request["supplier_reference"], "AB-77");
+    assert_eq!(
+        request["lines"],
+        json!([{"line_id": PURCHASE_LINE_ID, "delivery_date": "2027-01-15"}])
+    );
+    assert!(request.get("amendments").is_none() && request.get("mail_id").is_none());
+}
+
+#[tokio::test]
+async fn a_part_of_a_delivery_is_booked_and_never_more_than_expected() {
+    let receipt = |pieces: u32| {
+        json!({"purchase_order_number": "PO-7",
+               "lines": [{"article": "NM-2000", "quantity": pieces}]})
+    };
+    let body = prepared("propose_goods_receipt", &receipt(2)).await;
+    assert_eq!(
+        body["proposal"]["request"]["body"]["lines"],
+        json!([{"line_id": PURCHASE_LINE_ID, "quantity": each(2)}]),
+        "{body}"
+    );
+    // Three are open.
+    let body = prepared("propose_goods_receipt", &receipt(4)).await;
+    assert!(body["proposal"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn an_article_and_a_bill_of_materials_are_prepared_with_everything_known() {
+    let body = prepared(
+        "propose_article",
+        &json!({"sku": "PS-2026-0099", "name": "Halter", "kind": "bought_in_part",
+                "purchase_price": "7.50", "sales_price": "12.00",
+                "supplier": "SUP-WORKS", "lead_time_days": 14}),
+    )
+    .await;
+    assert_eq!(
+        body["proposal"]["details"]["commercial"],
+        json!({"kind": "bought_in_part",
+               "purchase_price": {"amount": "7.5", "currency": "EUR",
+                                  "per": {"value": "1", "unit": "EA"}},
+               "sales_price": {"amount": "12", "currency": "EUR",
+                               "per": {"value": "1", "unit": "EA"}},
+               "preferred_supplier": {"partner_id": SUPPLIER_ID, "lead_time_days": 14}}),
+        "{body}"
+    );
+    let lines =
+        json!([{"article": "NM-2000", "quantity": 8}, {"article": "NM-3000", "quantity": 1}]);
+    let body = prepared(
+        "propose_bill_of_materials",
+        &json!({"article": "NM-1000", "lines": lines}),
+    )
+    .await;
+    assert_eq!(
+        body["proposal"]["request"]["body"],
+        json!({"sku": "NM-1000", "lines": [
+            {"sku": "NM-2000", "pieces": 8}, {"sku": "NM-3000", "pieces": 1, "revision": "v1.1"}]}),
+        "{body}"
+    );
+    // One draft per article: the same again finds it.
+    let body = prepared(
+        "propose_bill_of_materials",
+        &json!({"article": "NM-2000", "lines": [{"article": "NM-3000", "quantity": 1}]}),
+    )
+    .await;
+    assert!(body["proposal"].is_null(), "{body}");
 }
 
 #[tokio::test]

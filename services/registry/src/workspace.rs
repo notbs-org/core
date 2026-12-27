@@ -427,6 +427,10 @@ impl Grants {
             Catalog::ConfirmationReview,
             Catalog::SupplierConfirmation,
             Catalog::AmendPurchase,
+            Catalog::QuotationIssue,
+            Catalog::QuotationDecision,
+            Catalog::PurchaseOrderIssue,
+            Catalog::BillOfMaterials,
         ] {
             if operation == Catalog::Quote && !quote_enabled {
                 continue;

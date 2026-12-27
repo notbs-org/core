@@ -5,8 +5,10 @@ use super::{
     Answer, Kind,
     actions::{self, Command, Item, Party, Wanted},
     company,
+    papers::{self, Paper},
+    parts_list,
     process::{Language, Run},
-    register::Role,
+    register::{ARTICLE_KINDS, ArticleFacts, Role},
     tagging,
     tools::InvalidArguments,
 };
@@ -19,7 +21,7 @@ use serde_json::{Map, Value, json};
 /// One command a program may prepare for this person.
 pub(in crate::workspace) struct Proposable(Kind);
 
-const KINDS: [Kind; 12] = [
+const KINDS: [Kind; 25] = [
     Kind::SalesQuotation,
     Kind::SalesOrderFromQuotation,
     Kind::PurchaseOrderDrafts,
@@ -32,10 +34,11 @@ const KINDS: [Kind; 12] = [
     Kind::ServiceCase,
     Kind::ArticleRegistration,
     Kind::PartnerRegistration,
-];
-
-/// Only for the assistant: the person sees the conversation the command came from.
-const ASSISTANT_ONLY: [Kind; 9] = [
+    Kind::QuotationIssue,
+    Kind::QuotationDecision,
+    Kind::PurchaseOrderIssue,
+    Kind::SupplierConfirmation,
+    Kind::BillOfMaterials,
     Kind::OrderDeliveryDate,
     Kind::OrderRemainderCancellation,
     Kind::ReorderPurchaseOrders,
@@ -44,8 +47,10 @@ const ASSISTANT_ONLY: [Kind; 9] = [
     Kind::StockCorrection,
     Kind::WorkingTime,
     Kind::RecordTagging,
-    Kind::CompanyProfile,
 ];
+
+/// Only for the assistant: the company's own letterhead stays in the house.
+const ASSISTANT_ONLY: [Kind; 1] = [Kind::CompanyProfile];
 
 /// Everything the assistant's model may prepare for this person.
 pub(super) fn for_the_assistant(granted: &[Catalog], owners: &Owners) -> Vec<Proposable> {
@@ -68,13 +73,28 @@ pub(in crate::workspace) fn proposable(granted: &[Catalog], owners: &Owners) -> 
         .collect()
 }
 
+/// A draft has no number yet.
+const PAPER: &str = "Its number, or the ID of a draft from an earlier result";
+
+fn described(mut schema: Value, description: &str) -> Value {
+    schema["description"] = json!(description);
+    schema
+}
+
+fn price(description: &str) -> Value {
+    json!({
+        "type": "string", "pattern": "^\\d{1,12}(\\.\\d{1,4})?$",
+        "description": format!("{description}, for example 12.50"),
+    })
+}
+
 fn text(description: &str, most: usize) -> Value {
     json!({"type": "string", "minLength": 1, "maxLength": most, "description": description})
 }
 
-fn lines() -> Value {
+fn lines(most: usize) -> Value {
     json!({
-        "type": "array", "minItems": 1, "maxItems": actions::MAX_LINES,
+        "type": "array", "minItems": 1, "maxItems": most,
         "items": {
             "type": "object",
             "properties": {
@@ -94,18 +114,18 @@ impl Proposable {
             Kind::SalesQuotation => (
                 "propose_quotation",
                 "A draft quotation at today's sales prices.",
-                json!({"customer": text("The customer's code or exact name", 120), "lines": lines()}),
+                json!({"customer": text("The customer's code or exact name", 120), "lines": lines(actions::MAX_LINES)}),
                 &["customer", "lines"],
             ),
             Kind::StockPurchaseOrder => (
                 "propose_stock_purchase",
                 "A draft purchase order for stock from one supplier.",
-                json!({"supplier": text("The supplier's code or exact name", 120), "lines": lines()}),
+                json!({"supplier": text("The supplier's code or exact name", 120), "lines": lines(actions::MAX_LINES)}),
                 &["supplier", "lines"],
             ),
             Kind::SalesOrderFromQuotation => (
                 "propose_order_from_quotation",
-                "The Sales order from an accepted quotation.",
+                "The confirmed Sales order from an accepted quotation; no further step confirms it.",
                 json!({"quotation_number": text("The number as the person or a result gives it", 24)}),
                 &["quotation_number"],
             ),
@@ -117,8 +137,15 @@ impl Proposable {
             ),
             Kind::GoodsReceipt => (
                 "propose_goods_receipt",
-                "Book the receipt of everything still open on an issued purchase order.",
-                json!({"purchase_order_number": text("The number as the person or a result gives it", 24)}),
+                "Book what arrived of an issued purchase order: the counted pieces, or everything \
+                 still open.",
+                json!({
+                    "purchase_order_number": text("The number as the person or a result gives it", 24),
+                    "lines": described(
+                        lines(actions::MAX_LINES),
+                        "Only if not everything arrived: the articles with the pieces that did",
+                    ),
+                }),
                 &["purchase_order_number"],
             ),
             Kind::Shipment => (
@@ -160,9 +187,76 @@ impl Proposable {
             ),
             Kind::ArticleRegistration => (
                 "propose_article",
-                "A new article as a draft. Search first whether it already exists.",
-                json!({"sku": text("The new article number", 32), "name": text("Its name", 120)}),
+                "A new article as a draft. Search first whether it already exists. Give only what \
+                 the person or a paper says; prices are net in EUR.",
+                json!({
+                    "sku": text("The new article number", 32),
+                    "name": text("Its name", 120),
+                    "kind": {
+                        "type": "string", "enum": ARTICLE_KINDS.map(|(kind, ..)| kind),
+                        "description": "service: own work, never bought or stocked",
+                    },
+                    "unit": {
+                        "type": "string", "enum": ["EA", "H", "LS"],
+                        "description": "What the prices are for: a piece, or an hour or flat rate of a service",
+                    },
+                    "sales_price": price("What customers pay for one unit"),
+                    "purchase_price": price("What the supplier asks for one unit"),
+                    "supplier": text("The supplier's code or name", 120),
+                    "lead_time_days": {"type": "integer", "minimum": 0, "maximum": 3650},
+                    "supplier_article_number": text("The supplier's own article number", 64),
+                }),
                 &["sku", "name"],
+            ),
+            Kind::QuotationIssue => (
+                "propose_quotation_issue",
+                "Issue a draft quotation or its next version: it gets its number and is fixed. \
+                 Nothing is sent.",
+                json!({
+                    "quotation": text(PAPER, 36),
+                    "valid_until": {
+                        "type": "string", "format": "date",
+                        "description": "The last day the customer can accept it",
+                    },
+                }),
+                &["quotation", "valid_until"],
+            ),
+            Kind::QuotationDecision => (
+                "propose_quotation_decision",
+                "Record that the customer accepted or declined an issued quotation. Only when \
+                 the customer said so.",
+                json!({
+                    "quotation": text(PAPER, 36),
+                    "decision": {"type": "string", "enum": ["accepted", "declined"]},
+                }),
+                &["quotation", "decision"],
+            ),
+            Kind::PurchaseOrderIssue => (
+                "propose_purchase_order_issue",
+                "Issue a draft purchase order: it gets its number and the warehouse expects the \
+                 goods. Nothing is sent.",
+                json!({"purchase_order": text(PAPER, 36)}),
+                &["purchase_order"],
+            ),
+            Kind::SupplierConfirmation => (
+                "propose_supplier_date",
+                "Record the delivery date the supplier confirmed for an issued purchase order.",
+                json!({
+                    "purchase_order": text(PAPER, 36),
+                    "delivery_date": {"type": "string", "format": "date"},
+                    "reference": text("The number of the supplier's confirmation", 64),
+                }),
+                &["purchase_order", "delivery_date"],
+            ),
+            Kind::BillOfMaterials => (
+                "propose_bill_of_materials",
+                "The draft bill of materials of an article, all lines at once in whole pieces. \
+                 Create missing articles first; a service is no part. A person releases it.",
+                json!({
+                    "article": text("SKU of the article that is built", 120),
+                    "lines": lines(parts_list::MAX_LINES),
+                }),
+                &["article", "lines"],
             ),
             Kind::OrderDeliveryDate => (
                 "propose_order_delivery_date",
@@ -318,16 +412,52 @@ impl Proposable {
         let command = match self.0 {
             Kind::SalesQuotation => Command::Quotation {
                 customer: Party::Name(of("customer")?),
-                lines: wanted(arguments.get("lines"))?,
+                lines: wanted(arguments.get("lines"), actions::MAX_LINES)?,
             },
             Kind::StockPurchaseOrder => Command::StockPurchase {
                 supplier: of("supplier")?,
-                lines: wanted(arguments.get("lines"))?,
+                lines: wanted(arguments.get("lines"), actions::MAX_LINES)?,
             },
-            Kind::ArticleRegistration => Command::Article {
-                sku: Some(of("sku")?),
-                name: Some(of("name")?),
-                attached: None,
+            Kind::GoodsReceipt => Command::Receipt {
+                number: actions::number(&of("purchase_order_number")?, "PO-")
+                    .ok_or(InvalidArguments)?,
+                lines: match arguments.get("lines") {
+                    Some(lines) => wanted(Some(lines), actions::MAX_LINES)?,
+                    None => Vec::new(),
+                },
+            },
+            Kind::ArticleRegistration => Command::NewArticle {
+                sku: of("sku")?,
+                name: of("name")?,
+                facts: Box::new(facts(arguments)?),
+            },
+            Kind::QuotationIssue => Command::QuotationIssue {
+                quotation: Paper::parse(&of("quotation")?, "SQ-").ok_or(InvalidArguments)?,
+                until: papers::day(&of("valid_until")?).ok_or(InvalidArguments)?,
+            },
+            Kind::QuotationDecision => Command::QuotationDecision {
+                quotation: Paper::parse(&of("quotation")?, "SQ-").ok_or(InvalidArguments)?,
+                accepted: match of("decision")?.as_str() {
+                    "accepted" => true,
+                    "declined" => false,
+                    _ => return Err(InvalidArguments),
+                },
+            },
+            Kind::PurchaseOrderIssue => Command::PurchaseOrderIssue(
+                Paper::parse(&of("purchase_order")?, "PO-").ok_or(InvalidArguments)?,
+            ),
+            Kind::SupplierConfirmation => Command::SupplierDate {
+                purchase_order: Paper::parse(&of("purchase_order")?, "PO-")
+                    .ok_or(InvalidArguments)?,
+                day: papers::day(&of("delivery_date")?).ok_or(InvalidArguments)?,
+                reference: optional(arguments, "reference")?
+                    .map(|number| (number.chars().count() <= 64).then_some(number))
+                    .map(|number| number.ok_or(InvalidArguments))
+                    .transpose()?,
+            },
+            Kind::BillOfMaterials => Command::BillOfMaterials {
+                of: of("article")?,
+                lines: wanted(arguments.get("lines"), parts_list::MAX_LINES)?,
             },
             Kind::PartnerRegistration => Command::Partner {
                 role: match of("role")?.as_str() {
@@ -336,10 +466,7 @@ impl Proposable {
                     _ => return Err(InvalidArguments),
                 },
                 name: Some(of("name")?),
-                contact: arguments
-                    .contains_key("contact")
-                    .then(|| of("contact"))
-                    .transpose()?,
+                contact: optional(arguments, "contact")?,
                 address: address(arguments)?,
                 attached: None,
             },
@@ -460,15 +587,90 @@ fn said(value: Option<&Value>) -> Result<String, InvalidArguments> {
         .ok_or(InvalidArguments)
 }
 
+fn optional(arguments: &Map<String, Value>, key: &str) -> Result<Option<String>, InvalidArguments> {
+    let given = arguments.get(key);
+    given.map(|value| said(Some(value))).transpose()
+}
+
+/// What a program states about a new article. A service is own work: it has a price per hour or
+/// flat rate and no supplier; everything else is counted in pieces.
+fn facts(arguments: &Map<String, Value>) -> Result<ArticleFacts, InvalidArguments> {
+    let choice = |key: &str, known: &[&'static str]| match optional(arguments, key)? {
+        Some(said) => known
+            .iter()
+            .copied()
+            .find(|known| *known == said)
+            .map(Some)
+            .ok_or(InvalidArguments),
+        None => Ok(None),
+    };
+    let price = |key: &str| {
+        optional(arguments, key)?
+            .map(|said| canonical_price(&said).ok_or(InvalidArguments))
+            .transpose()
+    };
+    let facts = ArticleFacts {
+        kind: choice("kind", &ARTICLE_KINDS.map(|(kind, ..)| kind))?,
+        unit: choice("unit", &["EA", "H", "LS"])?,
+        sales_price: price("sales_price")?,
+        price: price("purchase_price")?,
+        supplier: optional(arguments, "supplier")?,
+        number: optional(arguments, "supplier_article_number")?,
+        lead_time_days: arguments
+            .get("lead_time_days")
+            .map(|days| {
+                days.as_u64()
+                    .filter(|days| *days <= 3650)
+                    .and_then(|days| u32::try_from(days).ok())
+                    .ok_or(InvalidArguments)
+            })
+            .transpose()?,
+        ..ArticleFacts::default()
+    };
+    let service = facts.kind == Some("service");
+    let fits = if service {
+        facts.unit != Some("EA")
+            && (facts.unit.is_some() || facts.sales_price.is_none())
+            && facts.price.is_none()
+            && facts.supplier.is_none()
+    } else {
+        matches!(facts.unit, None | Some("EA"))
+    };
+    fits.then_some(facts).ok_or(InvalidArguments)
+}
+
+/// "12.50" as Master Data writes it: "12.5".
+fn canonical_price(said: &str) -> Option<String> {
+    let (whole, fraction) = said.split_once('.').unwrap_or((said, ""));
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty()
+        || whole.len() > 12
+        || fraction.len() > 4
+        || said.ends_with('.')
+        || !digits(whole)
+        || !digits(fraction)
+    {
+        return None;
+    }
+    let whole = match whole.trim_start_matches('0') {
+        "" => "0",
+        whole => whole,
+    };
+    Some(match fraction.trim_end_matches('0') {
+        "" => whole.to_owned(),
+        fraction => format!("{whole}.{fraction}"),
+    })
+}
+
 fn number_of(arguments: &Map<String, Value>, prefix: &str) -> Result<String, InvalidArguments> {
     let said = said(arguments.get("order_number"))?;
     actions::number(&said, prefix).ok_or(InvalidArguments)
 }
 
-fn wanted(lines: Option<&Value>) -> Result<Vec<Wanted>, InvalidArguments> {
+fn wanted(lines: Option<&Value>, most: usize) -> Result<Vec<Wanted>, InvalidArguments> {
     lines
         .and_then(Value::as_array)
-        .filter(|lines| (1..=actions::MAX_LINES).contains(&lines.len()))
+        .filter(|lines| (1..=most).contains(&lines.len()))
         .ok_or(InvalidArguments)?
         .iter()
         .map(|line| {
@@ -509,7 +711,13 @@ mod tests {
             for (key, schema) in tool.offer().2["properties"].as_object().unwrap() {
                 let value = match key.as_str() {
                     "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
-                    "due_on" => json!("2026-12-24"),
+                    "due_on" | "valid_until" | "delivery_date" => json!("2026-12-24"),
+                    "quotation" | "purchase_order" => json!("12"),
+                    "sales_price" => json!("12.50"),
+                    // Its own test covers what does not go together.
+                    "kind" | "unit" => continue,
+                    "purchase_price" => json!("7.25"),
+                    "lead_time_days" => json!(14),
                     "country" => json!("DE"),
                     "quotation_number"
                     | "order_number"
@@ -559,6 +767,41 @@ mod tests {
             json!("SPR-2001"),
         ] {
             assert!(of(lines).is_err());
+        }
+    }
+
+    #[test]
+    fn a_new_article_says_what_goes_together() {
+        let article = Proposable(Kind::ArticleRegistration);
+        let of = |more: Value| {
+            let mut given = arguments(json!({"sku": "NM-1", "name": "Teil"}));
+            given.extend(arguments(more));
+            article.command(&given).is_ok()
+        };
+        assert!(of(json!({})));
+        assert!(of(
+            json!({"kind": "bought_in_part", "purchase_price": "7.25", "supplier": "SUP-A"})
+        ));
+        assert!(of(
+            json!({"kind": "service", "unit": "H", "sales_price": "95.00"})
+        ));
+        for wrong in [
+            json!({"kind": "service", "sales_price": "95"}),
+            json!({"kind": "service", "unit": "H", "supplier": "SUP-A"}),
+            json!({"kind": "goods", "unit": "H"}),
+            json!({"kind": "gadget"}),
+            json!({"sales_price": "95,00"}),
+            json!({"sales_price": 95}),
+        ] {
+            assert!(!of(wrong.clone()), "{wrong}");
+        }
+        for (said, kept) in [
+            ("12.50", "12.5"),
+            ("007", "7"),
+            ("0.10", "0.1"),
+            ("3.000", "3"),
+        ] {
+            assert_eq!(canonical_price(said).as_deref(), Some(kept));
         }
     }
 

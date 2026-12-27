@@ -43,9 +43,10 @@ the columns `level,sku,name,qty,unit` this way.
 
 This is not an API access: a person signs in, and the program reads with that person's rights over
 the Model Context Protocol. If the company allows it, the program also prepares changes such as a
-quotation or a new article. Nothing is written until the person opens the link and confirms.
+quotation, a new article or a draft bill of materials, and learns what became of it. Nothing is
+written until the person opens the link and confirms.
 
-1. An administrator switches it on in *Administration → Companies*
+1. An administrator switches it on in *Administration → API & AI programs*
    (`registry.mcp.manage`). It is off by default, because what a program reads goes to the model
    configured in that program. Preparing changes is a second switch there.
 2. Each person copies the address from *Own AI programs* in the account menu into their program as a remote

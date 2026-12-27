@@ -121,6 +121,7 @@ impl<'a> File<'a> {
                     supplier: supplier.clone(),
                     unit: named.unit.as_deref().and_then(unit_code),
                     lead_time_days: whole.lead_time_days,
+                    ..ArticleFacts::default()
                 })
             })
             .collect()

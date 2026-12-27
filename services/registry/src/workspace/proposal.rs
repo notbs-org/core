@@ -39,10 +39,11 @@ use uuid::Uuid;
 
 /// How long a person has to confirm.
 const LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long a confirmed or cancelled proposal still answers a repeated request.
-const KEPT: Duration = Duration::from_secs(60 * 60);
+/// How long a settled or expired proposal still says what became of it, to a repeated request and
+/// to the program that prepared it.
+const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_PROPOSALS: usize = 4096;
-const MAX_PER_ACTOR: usize = 32;
+const MAX_PER_ACTOR: usize = 64;
 const PROBLEM: &str = "https://notbs.org/problems/workspace-proposal";
 
 #[derive(Clone)]
@@ -66,6 +67,8 @@ struct Entry {
     deadline: OffsetDateTime,
     /// When it was confirmed or cancelled.
     settled: Option<OffsetDateTime>,
+    /// What the new record did not take over: `commercial`, `tags` or `document`.
+    incomplete: Vec<String>,
 }
 
 impl Entry {
@@ -112,6 +115,7 @@ impl Entry {
             "details": self.prepared.details.to_string(),
             "cancelled": matches!(self.state, Phase::Cancelled),
             "answer": answer,
+            "incomplete": &self.incomplete,
             "deadline": stored(self.deadline),
             "settled": self.settled.map(stored),
             "delete_at": stored(delete_at),
@@ -148,6 +152,12 @@ impl Entry {
             state,
             deadline: read(row.get_datetime("deadline").ok()?)?,
             settled: row.get_datetime("settled").ok().and_then(read),
+            incomplete: row
+                .get_array("incomplete")
+                .into_iter()
+                .flatten()
+                .filter_map(|part| Some(part.as_str()?.to_owned()))
+                .collect(),
         };
         Some((id("_id")?, entry))
     }
@@ -171,6 +181,80 @@ impl Entry {
             "confirm": format!("/v1/workspace/proposals/{id}/confirmation"),
         })
     }
+
+    /// What became of it, for the program that prepared it.
+    fn report(&self, id: Uuid, now: OffsetDateTime) -> Value {
+        let mut report = json!({
+            "proposal_id": id,
+            "status": self.status(now),
+            "summary": self.prepared.summary,
+        });
+        if let Phase::Answered { status, body } = &self.state {
+            if status.is_success() {
+                report["records"] = named(body);
+                if !self.incomplete.is_empty() {
+                    report["not_taken_over"] = json!(self.incomplete);
+                }
+            } else {
+                for key in ["title", "detail", "error"] {
+                    if let Some(said) = body[key].as_str() {
+                        report["reason"][key] = json!(said);
+                    }
+                }
+            }
+        }
+        report
+    }
+
+    /// Whether `prepared` would do exactly what this one does. Only its own command or record ID
+    /// is new each time.
+    fn does(&self, prepared: &Prepared) -> bool {
+        self.prepared.kind == prepared.kind
+            && self.prepared.path == prepared.path
+            && self.prepared.summary == prepared.summary
+            && without_ids(&self.prepared.body) == without_ids(&prepared.body)
+    }
+}
+
+/// The body without the ID its preparation made up.
+fn without_ids(body: &Value) -> Value {
+    let mut body = body.clone();
+    if let Some(fields) = body.as_object_mut() {
+        fields.retain(|key, _| !["command_id", "id", "order_id"].contains(&key.as_str()));
+    }
+    body
+}
+
+/// Numbers, IDs and states of the records in an owner's answer: what the next step needs, and
+/// none of their content.
+fn named(body: &Value) -> Value {
+    const NAMES: [&str; 9] = [
+        "id", "number", "sku", "code", "revision", "version", "status", "state", "error",
+    ];
+    const HIDDEN: [&str; 4] = ["command_id", "tenant_id", "organization_id", "actor_id"];
+    let Some(fields) = body.as_object() else {
+        return json!({});
+    };
+    fields
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = NAMES.contains(&key.as_str())
+                || (key.ends_with("_id") || key.ends_with("_number"))
+                    && !HIDDEN.contains(&key.as_str());
+            if name && (value.is_string() || value.is_number()) {
+                return Some((key.clone(), value.clone()));
+            }
+            let rows: Vec<Value> = value
+                .as_array()?
+                .iter()
+                .take(20)
+                .map(named)
+                .filter(|row| row.as_object().is_some_and(|row| !row.is_empty()))
+                .collect();
+            (!rows.is_empty()).then(|| (key.clone(), json!(rows)))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 fn stored(time: OffsetDateTime) -> DateTime {
@@ -251,20 +335,27 @@ impl Proposals {
         }
     }
 
-    /// Store a prepared command for the caller and return how a client shows it.
+    /// Store a prepared command for the caller and return how a client shows it. Asked for the
+    /// same again while it waits, the person still has one proposal to decide on.
     pub(super) fn store(&self, scope: Scope, prepared: Prepared) -> Result<Value, Full> {
         let now = OffsetDateTime::now_utc();
         let mut entries = self.entries.lock().map_err(|_| Full)?;
         entries.retain(|_, entry| entry.kept(now));
-        let mine: Vec<(OffsetDateTime, Uuid)> = entries
+        if let Some((id, entry)) = entries.iter().find(|(_, entry)| {
+            same(entry.scope, scope) && entry.status(now) == "pending" && entry.does(&prepared)
+        }) {
+            return Ok(entry.view(*id, now));
+        }
+        let mine: Vec<(bool, OffsetDateTime, Uuid)> = entries
             .iter()
             .filter(|(_, entry)| same(entry.scope, scope))
             .filter(|(_, entry)| !matches!(entry.state, Phase::Sending))
-            .map(|(id, entry)| (entry.deadline, *id))
+            .map(|(id, entry)| (entry.status(now) == "pending", entry.deadline, *id))
             .collect();
-        // The person's oldest proposal makes room: a day of questions must not lock them out.
+        // What is settled makes room first, then the oldest: a day of questions must not lock
+        // the person out.
         if mine.len() >= MAX_PER_ACTOR
-            && let Some((_, oldest)) = mine.iter().min()
+            && let Some((_, _, oldest)) = mine.iter().min()
         {
             entries.remove(oldest);
         }
@@ -278,10 +369,18 @@ impl Proposals {
             state: Phase::Pending,
             deadline: now + LIFETIME,
             settled: None,
+            incomplete: Vec::new(),
         };
         let view = entry.view(id, now);
         entries.insert(id, entry);
         Ok(view)
+    }
+
+    /// What became of one of the caller's proposals.
+    pub(super) fn report(&self, id: Uuid, scope: Scope) -> Option<Value> {
+        let entries = self.entries.lock().ok()?;
+        let entry = entries.get(&id).filter(|entry| same(entry.scope, scope))?;
+        Some(entry.report(id, OffsetDateTime::now_utc()))
     }
 
     /// The caller's proposals still waiting for confirmation: id and summary.
@@ -449,14 +548,7 @@ enum Step {
     Answer(Response),
 }
 
-fn answered(
-    id: Uuid,
-    entry: &Entry,
-    status: StatusCode,
-    body: &Value,
-    replayed: bool,
-    incomplete: &[&str],
-) -> Response {
+fn answered(id: Uuid, entry: &Entry, status: StatusCode, body: &Value, replayed: bool) -> Response {
     if status.is_success() {
         let mut view = entry.view(id, OffsetDateTime::now_utc());
         view["status"] = json!("confirmed");
@@ -469,8 +561,8 @@ fn answered(
                 "body": body,
             },
         });
-        if !incomplete.is_empty() {
-            result["incomplete"] = json!(incomplete);
+        if !entry.incomplete.is_empty() {
+            result["incomplete"] = json!(entry.incomplete);
         }
         let status = if replayed { StatusCode::OK } else { status };
         return (status, [(header::CACHE_CONTROL, "no-store")], Json(result)).into_response();
@@ -500,7 +592,7 @@ fn claim(entries: &mut HashMap<Uuid, Entry>, id: Uuid, scope: Scope) -> Step {
     match &entry.state {
         Phase::Answered { status, body } => {
             let (status, body) = (*status, body.clone());
-            Step::Answer(answered(id, entry, status, &body, true, &[]))
+            Step::Answer(answered(id, entry, status, &body, true))
         }
         Phase::Cancelled => Step::Answer(problem(
             StatusCode::CONFLICT,
@@ -799,14 +891,8 @@ impl Proposals {
         };
         match sent {
             Ok(mut delivered) => {
-                let response = answered(
-                    proposal,
-                    entry,
-                    delivered.status,
-                    &delivered.body,
-                    false,
-                    incomplete,
-                );
+                entry.incomplete = incomplete.iter().map(|part| (*part).to_owned()).collect();
+                let response = answered(proposal, entry, delivered.status, &delivered.body, false);
                 if registry && let Some(data) = delivered.body.as_object_mut() {
                     data.remove("invitation");
                 }
@@ -890,6 +976,78 @@ mod tests {
     }
 
     #[test]
+    fn the_same_again_is_one_proposal_while_it_waits() {
+        let proposals = Proposals::default();
+        let receipt = |command: u128, pieces: &str| Prepared {
+            kind: Kind::GoodsReceipt,
+            body: json!({"command_id": Uuid::from_u128(command), "lines": [{"quantity": pieces}]}),
+            ..prepared()
+        };
+        let id = |view: Value| -> Uuid { view["id"].as_str().unwrap().parse().unwrap() };
+        let first = id(proposals.store(scope(3), receipt(1, "8")).unwrap());
+        assert_eq!(
+            first,
+            id(proposals.store(scope(3), receipt(2, "8")).unwrap())
+        );
+        // Another quantity or another person is another proposal.
+        assert_ne!(
+            first,
+            id(proposals.store(scope(3), receipt(3, "2")).unwrap())
+        );
+        assert_ne!(
+            first,
+            id(proposals.store(scope(4), receipt(4, "8")).unwrap())
+        );
+        // Discarded, it may be asked for again.
+        proposals.withdraw(first, scope(3)).unwrap();
+        assert_ne!(
+            first,
+            id(proposals.store(scope(3), receipt(5, "8")).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_program_learns_what_became_of_its_proposal() {
+        let proposals = Proposals::default();
+        let view = proposals.store(scope(3), prepared()).unwrap();
+        let id: Uuid = view["id"].as_str().unwrap().parse().unwrap();
+        let report = || proposals.report(id, scope(3)).unwrap();
+        assert_eq!(report()["status"], "pending");
+        assert!(proposals.report(id, scope(4)).is_none());
+        let settle = |state: Phase| {
+            let mut entries = proposals.entries.lock().unwrap();
+            entries.get_mut(&id).unwrap().state = state;
+        };
+        settle(Phase::Answered {
+            status: StatusCode::CREATED,
+            body: json!({
+                "purchase_order_id": "x", "purchase_order_number": "PO-00000007",
+                "tenant_id": "hidden", "note": "content", "total": {"amount": "1.00"},
+                "lines": [{"line_id": "y", "name": "content"}],
+            }),
+        });
+        assert_eq!(report()["status"], "confirmed");
+        assert_eq!(
+            report()["records"],
+            json!({
+                "purchase_order_id": "x", "purchase_order_number": "PO-00000007",
+                "lines": [{"line_id": "y"}],
+            })
+        );
+        settle(Phase::Answered {
+            status: StatusCode::CONFLICT,
+            body: json!({"title": "Changed", "detail": "Read it again", "status": 409}),
+        });
+        assert_eq!(report()["status"], "rejected");
+        assert_eq!(
+            report()["reason"],
+            json!({"title": "Changed", "detail": "Read it again"})
+        );
+        settle(Phase::Cancelled);
+        assert_eq!(report()["status"], "cancelled");
+    }
+
+    #[test]
     fn a_proposal_lasts_a_working_day() {
         let proposals = Proposals::default();
         let view = proposals.store(scope(3), prepared()).unwrap();
@@ -942,11 +1100,15 @@ mod tests {
                 Step::Answer(response) if response.status() == StatusCode::GONE
             ));
         }
-        for _ in 1..MAX_PER_ACTOR {
-            proposals.store(scope(3), prepared()).unwrap();
+        let another = |number: usize| Prepared {
+            summary: format!("Ship {number}"),
+            ..prepared()
+        };
+        for number in 1..MAX_PER_ACTOR {
+            proposals.store(scope(3), another(number)).unwrap();
         }
-        // The next one makes room by dropping the oldest, here the expired one.
-        assert!(proposals.store(scope(3), prepared()).is_ok());
+        // The next one makes room by dropping what is settled, here the expired one.
+        assert!(proposals.store(scope(3), another(MAX_PER_ACTOR)).is_ok());
         let entries = proposals.entries.lock().unwrap();
         assert!(!entries.contains_key(&id));
         let mine = entries.values().filter(|entry| same(entry.scope, scope(3)));

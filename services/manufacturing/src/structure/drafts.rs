@@ -173,10 +173,13 @@ fn usable(facts: Option<&Facts>, sku: &str) -> Reply<Facts> {
             format!("Article {sku} does not exist in this scope"),
         )
     })?;
-    if !matches!(
-        facts.new_document_use,
-        NewDocumentUse::Allowed | NewDocumentUse::Discouraged
-    ) {
+    // A new machine and its parts are drafted together; the release asks for active Articles.
+    if facts.lifecycle != Lifecycle::Draft
+        && !matches!(
+            facts.new_document_use,
+            NewDocumentUse::Allowed | NewDocumentUse::Discouraged
+        )
+    {
         return Err(Api::invalid(
             "article_not_usable",
             format!(

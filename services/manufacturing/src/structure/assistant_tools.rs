@@ -27,7 +27,8 @@ fn revision_param() -> Param {
     Param::new(
         "revision",
         ParamType::Text,
-        "The version, for example v1.1; without it the released version that applies today",
+        "The version, for example v1.1, or draft for the one being written; without it the \
+         released version that applies today",
     )
 }
 
@@ -182,7 +183,7 @@ async fn run(
     }
     let revision = text("revision").map(|revision| {
         Some(revision.to_ascii_lowercase())
-            .filter(|label| crate::bom::numbers(label).is_some())
+            .filter(|label| label == crate::bom::DRAFT || crate::bom::numbers(label).is_some())
             .unwrap_or_else(|| revision.to_ascii_uppercase())
     });
     if revision
