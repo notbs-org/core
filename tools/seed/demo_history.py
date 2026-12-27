@@ -421,7 +421,7 @@ class History:
         facts = {key: stored[key] for key in ("kind", "sales_price", "purchase_price", "preferred_supplier",
                                               "minimum_stock", "serial_numbered", "lot_tracked")
                  if key in stored}
-        facts.update(changes)
+        facts = {"kind": "goods", **facts, **changes}
         self.master.call("POST", f"/v1/articles/{article['id']}/set-commercial",
                          {"expected_revision": article["revision"], **facts})
 
