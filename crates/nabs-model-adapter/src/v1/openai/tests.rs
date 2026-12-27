@@ -9,7 +9,9 @@ use tokio::{
 };
 
 use super::*;
-use crate::v1::{FallbackReason, ModelAdapter, ModelError, ModelOutcome, ModelOutput};
+use crate::v1::{
+    ChatMessage, ChatRole, FallbackReason, ModelAdapter, ModelError, ModelOutcome, ModelOutput,
+};
 
 const TOKEN: &str = "synthetic-bearer-fixture";
 const INPUT_BOUND: NonZeroU32 = NonZeroU32::new(32).unwrap();
@@ -598,4 +600,66 @@ async fn an_embedding_profile_of_any_size_takes_the_size_of_the_answer() {
             .await,
         Err(ModelError::BudgetExceeded)
     ));
+}
+
+/// One refused request says nothing about the next: only it is written as text.
+#[tokio::test]
+async fn a_refused_request_does_not_take_the_tools_from_the_next() {
+    let (listener, adapter) = setup(Some(TOKEN)).await;
+    let budget = CallBudget {
+        max_input_bytes: 4096,
+        ..BUDGET
+    };
+    let messages = [
+        ChatMessage {
+            role: ChatRole::System,
+            content: "Synthetic rules.",
+            calls: &[],
+            results: &[],
+        },
+        ChatMessage {
+            role: ChatRole::User,
+            content: "Synthetic question?",
+            calls: &[],
+            results: &[],
+        },
+    ];
+    let tools = [ToolOffer {
+        name: "orders".into(),
+        description: "Lists orders.".into(),
+        parameters: json!({"type": "object", "properties": {}}),
+    }];
+    let ask = || {
+        adapter.execute(
+            ModelRequest::Converse {
+                messages: &messages,
+                tools: &tools,
+            },
+            budget,
+            deadline(),
+            pending(),
+        )
+    };
+    let serve = async {
+        let mut offered = Vec::new();
+        for (status, body) in [
+            ("400 Bad Request", "{}"),
+            ("200 OK", COMPLETE),
+            ("200 OK", COMPLETE),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (_, request) = read_request(&mut socket).await;
+            offered.push(request.get("tools").is_some());
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+        offered
+    };
+    let (answers, offered) = tokio::join!(async { (ask().await, ask().await) }, serve);
+    assert!(matches!(answers.0, Ok(ModelOutcome::Model(_))));
+    assert!(matches!(answers.1, Ok(ModelOutcome::Model(_))));
+    assert_eq!(offered, [true, false, true]);
 }

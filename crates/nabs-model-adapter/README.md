@@ -24,8 +24,9 @@ The provider talks to `POST /v1/chat/completions` (non-streaming) and `POST /v1/
 
 - `ModelRequest::Chat { system, user }` and plain text generation; `with_json_mode` adds
   `response_format: {"type":"json_object"}`. `ModelRequest::Converse { messages }` sends a whole
-  conversation and always gets words back, never JSON mode. The provider's own tool calls are
-  rejected: Registry's assistant calls its tools in the text.
+  conversation with its tools in the protocol's own fields, never JSON mode. If the endpoint
+  refuses that, the same request goes out once more with the tools as text; the next request
+  starts with the protocol's fields again.
 - `into_embedding(dimensions)` returns an embedding provider; the response must be one finite vector
   of that dimension. The adapter stores and searches nothing.
 - Plain HTTP only to a literal loopback address. HTTPS needs a pinned IP, DNS name, CA trust anchor

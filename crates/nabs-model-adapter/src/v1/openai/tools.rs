@@ -40,8 +40,14 @@ pub(super) fn native(
                 let id = format!("call{number:05}");
                 let arguments = json!(call.arguments.as_ref().unwrap_or(&Map::new())).to_string();
                 open.push(id.clone());
+                // A call nobody could read has no name, and endpoints refuse an empty one.
+                let name = if call.name.is_empty() {
+                    "unreadable"
+                } else {
+                    &call.name
+                };
                 json!({"id": id, "type": "function",
-                       "function": {"name": call.name, "arguments": arguments}})
+                       "function": {"name": name, "arguments": arguments}})
             })
             .collect();
         written.push(json!({

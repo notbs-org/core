@@ -1,7 +1,6 @@
 use std::{
     net::SocketAddr,
     num::{NonZeroU16, NonZeroU32},
-    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -58,8 +57,6 @@ pub struct OpenAiProvider {
     endpoint_max_input_tokens: NonZeroU32,
     authorization: Option<HeaderValue>,
     capability: Capability,
-    /// The endpoint refused tools in the protocol's own fields; they are written as text.
-    tools_as_text: AtomicBool,
 }
 
 /// A profile is either a chat model or an embedding model, never both.
@@ -141,7 +138,6 @@ impl OpenAiProvider {
             endpoint_max_input_tokens,
             authorization,
             capability: Capability::Chat { json_mode: false },
-            tools_as_text: AtomicBool::new(false),
         })
     }
 
@@ -359,10 +355,12 @@ impl ModelProvider for OpenAiProvider {
                 json_mode,
             ),
             (ModelRequest::Converse { messages, tools }, Capability::Chat { .. }) => {
-                if !tools.is_empty() && !self.tools_as_text.load(Ordering::Relaxed) {
+                if !tools.is_empty() {
                     let (messages, offers) = tools::native(messages, tools);
                     let http = self.chat_request(&messages, &offers, false, size, budget)?;
                     match self.answer(http).await {
+                        // Refused may be the tools or only this one request, nobody can tell. So
+                        // the text is for this request, and the next one starts here again.
                         Err(ProviderError::Rejected) => {}
                         body => return self.read(&body?, budget, Some(tools)),
                     }
@@ -370,10 +368,6 @@ impl ModelProvider for OpenAiProvider {
                 let messages = tools::as_text(messages, tools);
                 let http = self.chat_request(&messages, &[], false, size, budget)?;
                 let body = self.answer(http).await?;
-                // What was refused before was the tools, not the question.
-                if !tools.is_empty() {
-                    self.tools_as_text.store(true, Ordering::Relaxed);
-                }
                 return self.read(&body, budget, Some(tools));
             }
             (ModelRequest::Embed { text }, Capability::Embedding { .. }) => {
