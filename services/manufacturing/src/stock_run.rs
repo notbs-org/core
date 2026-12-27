@@ -403,8 +403,10 @@ async fn complete(
             .ok_or_else(|| Api::not_found("No released authored BOM at this pin"))?;
         actuals.check_bom(&bom)?;
         let unit_role_pins = unit_role_pins(&bom, &bearer, scope).await?;
-        let article_version =
-            article_version(&unit_role_pins, actuals.article_version_id, &bearer, scope).await?;
+        let named = actuals
+            .article_version_id
+            .or(bom.version_id.map(|id| Uuid::from_bytes(id.bytes())));
+        let article_version = article_version(&unit_role_pins, named, &bearer, scope).await?;
         let saved = Saved {
             key,
             schema_version: SCHEMA,

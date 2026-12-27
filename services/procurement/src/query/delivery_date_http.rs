@@ -77,6 +77,8 @@ struct Wanted {
     drafted: bool,
     /// A component line: the assembly order it feeds and the line that builds.
     component_of: Option<(Uuid, Uuid)>,
+    /// Built from its bill of materials, also if a supplier could deliver it.
+    built_first: bool,
 }
 
 #[derive(Serialize)]
@@ -162,6 +164,7 @@ async fn propose_for_lines(
             assembled: 0,
             drafted: false,
             component_of: None,
+            built_first: true,
         })
         .collect();
     let deadline = Instant::now() + LOOKUP_TIMEOUT;
@@ -210,6 +213,7 @@ async fn propose_for_order(
                     drafted: covered.drafted.0 > 0
                         && covered.total().0 >= line.outstanding.0 - assembled,
                     component_of: line.assembly_order_id.zip(line.assembly_line_id),
+                    built_first: line.built_first(),
                 }
             })
             .collect();
@@ -463,11 +467,7 @@ async fn build_date(
             _ => None,
         };
         days.insert(
-            Part {
-                offered_version: None,
-                sku: build.sku.clone(),
-                product_revision: Some(build.product_revision.clone()),
-            },
+            build.part.clone(),
             LineDate {
                 date,
                 unknown: date.is_none().then_some(Undated::Parts),
@@ -566,7 +566,7 @@ async fn propose(
     // The purchase proposal makes the same choice.
     let own: Vec<String> = wanted
         .iter()
-        .filter(|line| owners::built_first(line.component_of.is_none(), &line.part))
+        .filter(|line| line.built_first)
         .map(|line| line.part.sku.clone())
         .collect();
     let built = api
@@ -614,7 +614,7 @@ async fn propose(
         let builds = built
             .get(&line.part.sku)
             .filter(|_| !line.drafted)
-            .map(|newest| line.part.product_revision.as_ref().unwrap_or(newest));
+            .and_then(|revisions| owners::building(&line.part, revisions));
         let purchase = if bought > 0 && builds.is_none() {
             purchase
         } else {
@@ -733,6 +733,7 @@ mod tests {
             sku: "MB-GUIDE".into(),
             product_revision: None,
             warehouses: vec![WarehouseStock {
+                versions: Vec::new(),
                 available: Pieces(1),
                 orders: vec![waiting(1, 2), waiting(2, 3)],
                 purchase_orders: vec![
@@ -799,6 +800,7 @@ mod tests {
             assembled,
             drafted: false,
             component_of,
+            built_first: component_of.is_none(),
         };
         let lines = [
             wanted("MCH-1", 1, 2, None),

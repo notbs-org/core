@@ -6,7 +6,10 @@
 //! stock of its Sales order line, reserved for that line. Both are idempotent commands.
 use crate::warehouse::journal;
 use crate::{
-    order_receipt::{self, ArticleVersion, MAX_PIECES, pieces, stock::Pool},
+    order_receipt::{
+        self, ArticleVersion, MAX_PIECES, pieces, releases,
+        stock::{INITIAL, Pool, adopt_holds},
+    },
     order_usage::Taken,
     preview,
     query::{Inventory, authorize},
@@ -112,6 +115,9 @@ struct Component {
     line_id: Uuid,
     sku: String,
     product_revision: Option<String>,
+    /// The version it takes, or a later one that replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    article_version: Option<ArticleVersion>,
     per_unit: i32,
 }
 
@@ -141,6 +147,9 @@ struct Record {
     line_id: Uuid,
     sku: String,
     product_revision: Option<String>,
+    /// The version it builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    article_version: Option<ArticleVersion>,
     quantity: i32,
     completed: i32,
     components: Vec<Component>,
@@ -183,6 +192,7 @@ impl Record {
                 .all(|(a, b)| {
                     a.sku == b.sku
                         && a.product_revision == b.product_revision
+                        && a.article_version == b.article_version
                         && a.per_unit == b.per_unit
                 })
     }
@@ -237,6 +247,9 @@ pub(crate) async fn built(
 struct Wanted {
     sku: String,
     product_revision: Option<String>,
+    article_version: Option<ArticleVersion>,
+    exact_version: bool,
+    assembled: bool,
     per_unit: i32,
 }
 
@@ -245,6 +258,7 @@ struct Reserve {
     sales_order_id: Uuid,
     line_id: Uuid,
     quantity: i32,
+    article_version: Option<ArticleVersion>,
     components: Vec<Wanted>,
 }
 
@@ -254,7 +268,30 @@ struct ReserveBody {
     sales_order_id: Uuid,
     line_id: Uuid,
     quantity: Quantity,
+    /// The version the assembly builds.
+    #[serde(default)]
+    article_version: Option<VersionBody>,
     components: Vec<ComponentBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionBody {
+    article_id: Uuid,
+    version_id: Uuid,
+    label: String,
+}
+
+impl VersionBody {
+    fn validate(self) -> std::result::Result<ArticleVersion, String> {
+        Some(ArticleVersion {
+            article_id: self.article_id,
+            version_id: self.version_id,
+            label: self.label,
+        })
+        .filter(ArticleVersion::valid)
+        .ok_or_else(|| "An article version has its IDs and a label such as v1.0".into())
+    }
 }
 
 #[derive(Deserialize)]
@@ -263,6 +300,15 @@ struct ComponentBody {
     sku: String,
     #[serde(default)]
     product_revision: Option<String>,
+    /// The lowest version that fits.
+    #[serde(default)]
+    article_version: Option<VersionBody>,
+    /// No later version fits either.
+    #[serde(default)]
+    exact_version: bool,
+    /// The company builds it itself.
+    #[serde(default)]
+    assembled: bool,
     quantity: Quantity,
 }
 
@@ -308,6 +354,12 @@ impl ReserveBody {
             components.push(Wanted {
                 sku: component.sku,
                 product_revision: component.product_revision,
+                article_version: component
+                    .article_version
+                    .map(VersionBody::validate)
+                    .transpose()?,
+                exact_version: component.exact_version,
+                assembled: component.assembled,
                 per_unit: total / quantity,
             });
         }
@@ -315,6 +367,10 @@ impl ReserveBody {
             sales_order_id: self.sales_order_id,
             line_id: self.line_id,
             quantity,
+            article_version: self
+                .article_version
+                .map(VersionBody::validate)
+                .transpose()?,
             components,
         })
     }
@@ -461,6 +517,11 @@ async fn demand_row(
     let mut reserved = 0;
     if let Some(balance) = balance {
         let mut pool = Pool::read(&balance)?;
+        if let Some(offered) = ArticleVersion::read(&record, "offeredVersion")?
+            && pool.adopt(&offered)
+        {
+            adopt_holds(db, stock, &offered.document(), session).await?;
+        }
         let hold = pool.resize(&record, requested)?;
         reserved = hold.reserved;
         if reserved > 0 {
@@ -540,17 +601,27 @@ async fn reserve_once(
             .checked_mul(reserve.quantity)
             .filter(|n| *n <= MAX_PIECES)
             .ok_or_else(|| reject(Rejected::Invalid("Too many components".into())))?;
-        let row = doc! {
+        let mut row = doc! {
             "_id": crate::line_key(&scope_key, reserve.sales_order_id, line_id),
             "stock": &stock, "requested": requested, "schemaVersion": 1,
             "createdAt": now, "actor": ACTOR, "sourceEventId": id.to_string(),
             "assemblyOrderId": id.to_string(),
         };
+        if let Some(version) = &wanted.article_version {
+            row.insert("offeredVersion", version.document());
+            if wanted.exact_version {
+                row.insert("exactVersion", true);
+            }
+        }
+        if wanted.assembled {
+            row.insert("assembled", true);
+        }
         demand_row(session, db, row, &stock, requested).await?;
         components.push(Component {
             line_id,
             sku: wanted.sku.clone(),
             product_revision: wanted.product_revision.clone(),
+            article_version: wanted.article_version.clone(),
             per_unit: wanted.per_unit,
         });
     }
@@ -561,6 +632,7 @@ async fn reserve_once(
         line_id: reserve.line_id,
         sku: line.sku,
         product_revision: line.product_revision,
+        article_version: reserve.article_version.clone(),
         quantity: reserve.quantity,
         completed: 0,
         components,
@@ -715,6 +787,7 @@ async fn book_finished(
     scope: Scope,
     line: &OrderLine,
     quantity: i32,
+    (built, initial): (Option<&ArticleVersion>, Option<&ArticleVersion>),
 ) -> Result<()> {
     let stock = &line.stock;
     let balance = crate::warehouse::pool_row(db, session, stock, true)
@@ -722,7 +795,10 @@ async fn book_finished(
         .ok_or_else(inconsistent)?;
     let mut pool = Pool::read(&balance)?;
     let offered = ArticleVersion::read(&line.row, "offeredVersion")?;
-    pool.receive(offered.as_ref(), quantity, None)?;
+    let (_, adopted) = pool.receive(built.or(offered.as_ref()), quantity, initial)?;
+    if let Some(first) = adopted {
+        adopt_holds(db, stock, &first.document(), session).await?;
+    }
     let row = &line.row;
     if sales_order::plain_or_shipped(row) {
         let (requested, reserved, outstanding) = (
@@ -763,6 +839,7 @@ async fn complete_once(
     session: &mut ClientSession,
     db: &Database,
     (scope, id, complete, numbered): (Scope, Uuid, &Complete, bool),
+    initial: Option<&ArticleVersion>,
 ) -> Result<(Record, bool)> {
     let key = Key::new(scope, id);
     let mut record = records(db)
@@ -844,7 +921,8 @@ async fn complete_once(
     if line.sku != record.sku {
         return Err(inconsistent());
     }
-    book_finished(session, db, scope, &line, complete.quantity).await?;
+    let version = (record.article_version.as_ref(), initial);
+    book_finished(session, db, scope, &line, complete.quantity, version).await?;
     let serials = serial_numbers(session, db, scope, &record, complete, numbered).await?;
     let completed_at = DateTime::now();
     let mut moved = vec![(&line.stock, complete.quantity)];
@@ -1399,6 +1477,24 @@ async fn complete(
             .await
             .map_err(refuse)?
             .contains(&record.sku);
+    // Stock from before versions counts as the first one, which only Master Data knows.
+    let initial = if record
+        .article_version
+        .as_ref()
+        .is_some_and(|version| version.label != INITIAL)
+    {
+        releases::initial(
+            &headers,
+            (scope.tenant, scope.organization),
+            std::slice::from_ref(&record.sku),
+        )
+        .await
+        .map_err(refuse)?
+        .remove(&record.sku)
+        .and_then(|version| bson::from_document::<ArticleVersion>(version).ok())
+    } else {
+        None
+    };
     if numbered && command.serial_numbers.is_empty() {
         // Create the counter outside the transaction so concurrent first completions share it.
         bounded(async {
@@ -1414,8 +1510,8 @@ async fn complete(
     }
     let (record, created) = bounded(stock_admission::transaction(
         db,
-        (db, (scope, assembly, &command, numbered)),
-        |session, (db, command)| complete_once(session, db, *command).boxed(),
+        (db, (scope, assembly, &command, numbered), initial.as_ref()),
+        |session, (db, command, initial)| complete_once(session, db, *command, *initial).boxed(),
     ))
     .await?;
     let view = bounded(view(db, scope, &record)).await?;
@@ -1535,7 +1631,7 @@ mod tests {
         // Without a word the missing part refuses the completion; with one the machines are done.
         let refused =
             stock_admission::transaction(&db, (&db, scope, id, &complete), |session, ctx| {
-                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false)).boxed()
+                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false), None).boxed()
             })
             .await
             .unwrap_err();
@@ -1546,7 +1642,7 @@ mod tests {
         complete.parts_later = true;
         let (record, _) =
             stock_admission::transaction(&db, (&db, scope, id, &complete), |session, ctx| {
-                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false)).boxed()
+                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false), None).boxed()
             })
             .await
             .unwrap();

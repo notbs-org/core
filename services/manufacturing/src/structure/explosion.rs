@@ -1,6 +1,6 @@
 //! Deterministic multi-level explosion of one explicitly chosen released revision.
 use super::{
-    Api, Issue, Reply, costs,
+    Api, Reply, costs,
     engine::{Total, TreeNode, explode, label},
     model::{BomDoc, Source, Status},
     parse_as_of, path_key, query, recipes, require, store, within, working_recipes,
@@ -153,8 +153,7 @@ pub(super) async fn explode_revision(
 }
 
 /// Which of these articles have a released BOM revision: they are assembled, not bought. Per
-/// article its released revisions that apply on `as_of`, newest release first, so a person
-/// picks one when several apply.
+/// article its released revisions that apply on `as_of`, the newest first.
 pub(crate) async fn assemblable(
     app: &App,
     scope: Scope,
@@ -184,16 +183,19 @@ pub(crate) async fn assemblable(
 /// Newest release first; a revision without a release time by its name, the later one first.
 fn newest_first(documents: &mut [BomDoc]) {
     documents.sort_by(|a, b| {
-        (b.released_at, &b.valid_from, &b.revision).cmp(&(
-            a.released_at,
-            &a.valid_from,
-            &a.revision,
-        ))
+        let rank = |bom: &BomDoc| {
+            (
+                crate::bom::numbers(&bom.revision),
+                bom.released_at,
+                bom.valid_from.clone(),
+                bom.revision.clone(),
+            )
+        };
+        rank(b).cmp(&rank(a))
     });
 }
 
-/// The released revision of `sku`: the named one, else the one that applies on `as_of`.
-/// Several applicable revisions are a conflict; the caller names one.
+/// The released revision of `sku`: the named one, else the newest that applies on `as_of`.
 pub(crate) async fn released(
     app: &App,
     scope: Scope,
@@ -201,7 +203,51 @@ pub(crate) async fn released(
     revision: Option<&str>,
     as_of: Option<&str>,
 ) -> Reply<BomDoc> {
-    let mut candidates: Vec<BomDoc> = recipes(app, scope, Vec::new())
+    let candidates = released_versions(app, scope, sku).await?;
+    match revision {
+        Some(revision) => candidates
+            .into_iter()
+            .find(|document| document.revision == revision)
+            .ok_or_else(|| Api::not_found("No such released BOM revision")),
+        None => candidates
+            .into_iter()
+            .find(|document| document.applicable(as_of))
+            .ok_or_else(|| Api::not_found("No applicable released BOM revision")),
+    }
+}
+
+/// The bill of materials that builds what was sold as `version`: the newest that replaces it.
+/// A version released without a change of parts is built from the one before it.
+pub(crate) async fn building(
+    app: &App,
+    scope: Scope,
+    sku: &str,
+    version: &str,
+    as_of: &str,
+) -> Reply<BomDoc> {
+    let mut candidates = released_versions(app, scope, sku).await?;
+    candidates.retain(|document| document.applicable(Some(as_of)));
+    let sold = crate::bom::numbers(version);
+    let at = candidates
+        .iter()
+        .position(|document| crate::bom::serves(version, &document.revision))
+        .or_else(|| {
+            candidates.iter().position(|document| {
+                crate::bom::numbers(&document.revision).is_some_and(|number| Some(number) < sold)
+            })
+        })
+        .ok_or_else(|| Api::not_found("No applicable released BOM revision"))?;
+    Ok(candidates.remove(at))
+}
+
+/// The newest released bill of materials of `sku`.
+pub(super) async fn newest(app: &App, scope: Scope, sku: &str) -> Reply<Option<BomDoc>> {
+    Ok(released_versions(app, scope, sku).await?.into_iter().next())
+}
+
+/// Every released bill of materials of `sku`, the newest first.
+async fn released_versions(app: &App, scope: Scope, sku: &str) -> Reply<Vec<BomDoc>> {
+    let mut found: Vec<BomDoc> = recipes(app, scope, Vec::new())
         .await?
         .into_values()
         .filter(|document| document.sku == sku)
@@ -209,39 +255,9 @@ pub(crate) async fn released(
     let mut filter = store::base(scope);
     filter.insert("sku", sku);
     filter.insert("status", Status::Released.name());
-    candidates.extend(store::collect(&app.boms, filter).await?);
-    match revision {
-        Some(revision) => candidates
-            .into_iter()
-            .find(|document| document.revision == revision)
-            .ok_or_else(|| Api::not_found("No such released BOM revision")),
-        None => {
-            candidates.retain(|document| document.applicable(as_of));
-            match candidates.len() {
-                0 => Err(Api::not_found("No applicable released BOM revision")),
-                1 => Ok(candidates.remove(0)),
-                _ => {
-                    let issues = candidates
-                        .iter()
-                        .map(|document| {
-                            let mut issue = Issue::error(
-                                "candidate_revision",
-                                Some(&document.sku),
-                                format!("{} is applicable", label(&document.key())),
-                            );
-                            issue.revision = Some(document.revision.clone());
-                            issue
-                        })
-                        .collect();
-                    Err(Api::conflict(
-                        "ambiguous_revision",
-                        "Several released revisions apply; choose one with the revision parameter",
-                    )
-                    .with_issues(issues))
-                }
-            }
-        }
-    }
+    found.extend(store::collect(&app.boms, filter).await?);
+    newest_first(&mut found);
+    Ok(found)
 }
 
 /// The named revision, released or, for someone who may draft, still a draft.

@@ -58,6 +58,9 @@ struct Line {
     /// The assembly order that consumes this component; the line is no Sales order line.
     #[serde(skip_serializing_if = "Option::is_none")]
     assembly_order_id: Option<Uuid>,
+    /// A component the company builds itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    assembled: bool,
     /// The Sales order line that assembly order builds.
     #[serde(skip_serializing_if = "Option::is_none")]
     assembly_line_id: Option<Uuid>,
@@ -122,6 +125,7 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
         in_stock: in_stock.map(pieces).map(|q| q.ok_or(())).transpose()?,
         available: pieces(available).ok_or(())?,
         in_assembly: None,
+        assembled: row.get_bool("assembled").unwrap_or(false),
         assembly_line_id: None,
         assembly_order_id: row
             .get_str("assemblyOrderId")

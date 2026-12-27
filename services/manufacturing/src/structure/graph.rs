@@ -55,14 +55,18 @@ impl Graph {
         self.parents.get(key).is_some_and(|(_, draft)| *draft)
     }
 
-    /// Edges using `sku`; a revision restricts the match to lines pinning exactly it.
+    /// Edges using `sku`; a revision restricts the match to lines of its major.
     pub(crate) fn using<'a>(
         &'a self,
         sku: &str,
         revision: Option<&'a str>,
     ) -> impl Iterator<Item = &'a UpEdge> {
         self.up.get(sku).into_iter().flatten().filter(move |edge| {
-            revision.is_none_or(|wanted| edge.child_revision.as_deref() == Some(wanted))
+            revision.is_none_or(|wanted| {
+                edge.child_revision.as_deref().is_some_and(|pinned| {
+                    crate::bom::serves(pinned, wanted) || crate::bom::serves(wanted, pinned)
+                })
+            })
         })
     }
 }

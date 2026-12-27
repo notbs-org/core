@@ -123,6 +123,17 @@ pub(super) struct CoverageLine {
     pub assembly_order_id: Option<Uuid>,
     #[serde(default)]
     pub assembly_line_id: Option<Uuid>,
+    /// A component the company builds itself.
+    #[serde(default)]
+    pub assembled: bool,
+}
+
+impl CoverageLine {
+    /// What an order sells is built from its bill of materials, and so is a component that is an
+    /// assembly itself, also if a supplier could deliver it.
+    pub(super) fn built_first(&self) -> bool {
+        self.assembly_order_id.is_none() || self.assembled || self.product_revision.is_some()
+    }
 }
 
 /// Inventory's stock coverage of a Sales order.
@@ -184,9 +195,9 @@ pub(super) struct PartAvailability {
     pub in_assembly: Pieces,
     pub drafted: Pieces,
     pub ordered: Pieces,
-    /// The order itself sells it; otherwise only its assembly orders need it.
+    /// See [`CoverageLine::built_first`].
     #[serde(skip)]
-    pub sold: bool,
+    pub built_first: bool,
     /// Needed, minus reserved, in assembly, drafted and ordered for this order; never negative.
     pub missing: Pieces,
 }
@@ -229,14 +240,14 @@ pub(super) fn availability(
                     in_assembly: Pieces(0),
                     drafted: Pieces(0),
                     ordered: Pieces(0),
-                    sold: false,
+                    built_first: false,
                     missing: Pieces(0),
                 },
             )
         });
         let row = &mut entry.1;
         row.line_ids.push(line.line_id);
-        row.sold |= line.assembly_order_id.is_none();
+        row.built_first |= line.built_first();
         row.needed = row.needed.checked_add(line.needed).ok_or(Inconsistent)?;
         row.reserved = row
             .reserved
@@ -929,6 +940,7 @@ pub(super) mod tests {
             in_assembly: Pieces(0),
             assembly_order_id: None,
             assembly_line_id: None,
+            assembled: false,
         }
     }
 

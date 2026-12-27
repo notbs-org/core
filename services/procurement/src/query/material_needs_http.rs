@@ -24,7 +24,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -84,10 +84,14 @@ pub(super) struct Calculated {
 /// Pieces an earlier build of the same answer already uses.
 pub(super) type Used = HashMap<Part, i64>;
 
-fn available(stocks: &HashMap<Part, Option<ArticleStock>>, part: &Part) -> i64 {
+fn available(
+    stocks: &HashMap<Part, Option<ArticleStock>>,
+    part: &Part,
+    revision: Option<&str>,
+) -> i64 {
     let stock = stocks.get(part).and_then(Option::as_ref);
     stock.map_or(0, |stock| {
-        stock.warehouses.iter().map(|w| w.available.0).sum()
+        stock.warehouses.iter().map(|w| w.serving(revision)).sum()
     })
 }
 
@@ -114,34 +118,41 @@ pub(super) async fn calculate(
         pieces_per_parent: 1,
         children: children.1,
     };
-    let mut parts = Vec::new();
+    let mut parts = BTreeMap::new();
     for child in &root.children {
         child.parts(&mut parts);
     }
-    parts.sort();
-    parts.dedup();
-    let finished = [None, Some(product_revision)].map(|revision| Part {
-        offered_version: None,
-        sku: sku.to_owned(),
-        product_revision: revision.map(str::to_owned),
-    });
-    let asked: Vec<Part> = parts.iter().chain(&finished).cloned().collect();
+    let mut finished = vec![
+        Part {
+            offered_version: None,
+            sku: sku.to_owned(),
+            product_revision: None,
+        },
+        root.part(),
+    ];
+    finished.dedup();
+    let asked: Vec<Part> = parts.keys().chain(&finished).cloned().collect();
     let stocks =
         owners::article_stocks(&api.inventory, bearer, scope, asked.into_iter(), false).await?;
     before(deadline)?;
-    let finished = Pieces(finished.iter().map(|part| available(&stocks, part)).sum());
-    let mut skus: Vec<String> = parts.iter().map(|part| part.sku.clone()).collect();
+    let finished = Pieces(
+        finished
+            .iter()
+            .map(|part| available(&stocks, part, Some(product_revision)))
+            .sum(),
+    );
+    let mut skus: Vec<String> = parts.keys().map(|part| part.sku.clone()).collect();
     skus.dedup();
     let on_order = api.order_purchases.on_order_by_sku(scope, &skus).await?;
     // Purchase orders name an article; its pieces to come count once, for the first part of it.
     let mut left = on_order.clone();
     let mut levels = HashMap::with_capacity(parts.len());
-    for part in parts {
+    for (part, revision) in parts {
         let warehouses = stocks
             .get(&part)
             .and_then(Option::as_ref)
             .map_or(&[][..], |stock| &stock.warehouses);
-        let available = available(&stocks, &part);
+        let available = available(&stocks, &part, revision.as_deref());
         let waiting: i64 = warehouses
             .iter()
             .flat_map(|w| &w.orders)

@@ -47,6 +47,9 @@ pub(crate) struct Line {
     pub(crate) unit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) article_id: Option<BsonUuid>,
+    /// The lowest version of the component the line takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) accepts: Option<crate::bom::ArticleVersion>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,10 +59,14 @@ pub(crate) struct BomDoc {
     pub(crate) tenant: String,
     pub(crate) organization: String,
     pub(crate) sku: String,
+    /// The article version it belongs to, such as `v1.1`; `draft` until it is released.
     pub(crate) revision: String,
     pub(crate) name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) article_id: Option<BsonUuid>,
+    /// The article version it belongs to. A draft has it once its release began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) version_id: Option<BsonUuid>,
     pub(crate) status: Status,
     #[serde(default)]
     pub(crate) source: Source,
@@ -117,6 +124,15 @@ pub(crate) struct Reference {
 }
 
 impl BomDoc {
+    /// An imported draft nobody has worked on since.
+    pub(crate) fn untouched(&self) -> bool {
+        self.status == Status::Draft
+            && self
+                .origin
+                .as_ref()
+                .is_some_and(|origin| self.updated_at == Some(origin.imported_at))
+    }
+
     pub(crate) fn key(&self) -> Key {
         (self.sku.clone(), self.revision.clone())
     }

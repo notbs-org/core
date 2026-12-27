@@ -330,3 +330,60 @@ pub(crate) async fn supplier(
         _ => Err(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
+
+/// The draft version of an Article: the one a person started, else a new one that keeps the
+/// files of the current version. Returns its ID and revision.
+pub(crate) async fn draft_version(
+    bearer: &HeaderValue,
+    scope: Scope,
+    article: Uuid,
+    reason: &str,
+) -> Result<(Uuid, i64), StatusCode> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let path = format!("/v1/articles/{article}/versions");
+    let (200, versions) = exchange(bearer, scope, Method::Get, &path, None).await? else {
+        return Err(unavailable);
+    };
+    let items = versions["items"].as_array().ok_or(unavailable)?;
+    let known = |version: &serde_json::Value| {
+        Some((
+            Uuid::try_parse(version["id"].as_str()?).ok()?,
+            version["revision"].as_i64()?,
+        ))
+    };
+    if let Some(draft) = items.iter().find(|version| version["state"] == "draft") {
+        return known(draft).ok_or(unavailable);
+    }
+    let files = items
+        .iter()
+        .find(|version| version["id"] == versions["current_version_id"])
+        .map_or_else(|| serde_json::json!([]), |current| current["files"].clone());
+    let body = serde_json::json!({ "reason": reason, "files": files });
+    match exchange(bearer, scope, Method::Post, &path, Some(&body)).await? {
+        (201, draft) => known(&draft).ok_or(unavailable),
+        (409, _) => Err(StatusCode::CONFLICT),
+        _ => Err(unavailable),
+    }
+}
+
+/// Releases a draft version and returns its number, such as `v1.1`.
+pub(crate) async fn release_version(
+    bearer: &HeaderValue,
+    scope: Scope,
+    article: Uuid,
+    (version, revision): (Uuid, i64),
+    replaces_previous: bool,
+) -> Result<String, StatusCode> {
+    let path = format!("/v1/articles/{article}/versions/{version}/release");
+    let body = serde_json::json!({
+        "expected_revision": revision, "replaces_previous": replaces_previous,
+    });
+    match exchange(bearer, scope, Method::Post, &path, Some(&body)).await? {
+        (200, released) => released["label"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE),
+        (404 | 409, _) => Err(StatusCode::CONFLICT),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}

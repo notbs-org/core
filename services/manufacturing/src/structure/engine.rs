@@ -180,11 +180,22 @@ impl Walk<'_> {
             if self.path.iter().any(|(sku, _)| *sku == line.sku) {
                 return Err(ExplodeError::Cycle(child_path));
             }
+            let child = match &line.revision {
+                Some(revision) => {
+                    let key = (line.sku.clone(), revision.clone());
+                    Some(self.recipes.get(&key).ok_or(ExplodeError::Missing(key))?)
+                }
+                None => None,
+            };
+            let child_path = match child {
+                Some(child) => format!("{path}>{}", label(&child.key())),
+                None => child_path,
+            };
             let mut node = TreeNode {
                 requirement: line.requirement,
                 sku: line.sku.clone(),
                 name: line.name.clone(),
-                revision: line.revision.clone(),
+                revision: child.map(|child| child.revision.clone()),
                 kind: if line.revision.is_some() {
                     "assembly"
                 } else {
@@ -201,16 +212,12 @@ impl Walk<'_> {
                 supplier: None,
                 children: Vec::new(),
             };
-            match &line.revision {
-                Some(revision) => {
+            match child {
+                Some(child) => {
                     if self.path.len() >= MAX_DEPTH {
                         return Err(ExplodeError::Depth);
                     }
-                    let key = (line.sku.clone(), revision.clone());
-                    let child = self
-                        .recipes
-                        .get(&key)
-                        .ok_or_else(|| ExplodeError::Missing(key.clone()))?;
+                    let key = child.key();
                     node.effective = self.as_of.map(|date| child.applicable(Some(date)));
                     self.path.push(key.clone());
                     self.depth = self.depth.max(self.path.len());
@@ -253,6 +260,7 @@ pub(crate) mod fixtures {
             revision: revision.into(),
             name: format!("{sku} name"),
             article_id: None,
+            version_id: None,
             status: Status::Released,
             source: Source::Authored,
             version: 1,
@@ -261,6 +269,7 @@ pub(crate) mod fixtures {
                 .iter()
                 .enumerate()
                 .map(|(index, (sku, revision, pieces))| Line {
+                    accepts: None,
                     requirement: None,
                     position: u32::try_from(index + 1).unwrap(),
                     sku: (*sku).into(),

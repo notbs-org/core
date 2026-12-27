@@ -103,16 +103,23 @@ pub(crate) struct ArticleVersion {
     pub(crate) label: String,
 }
 
+/// The product revision stock is kept under. A revision that is an article version names none:
+/// the stock records the version of its pieces itself.
+pub(crate) fn stocked_under(revision: Option<String>) -> Option<String> {
+    revision.filter(|revision| version_numbers(revision).is_none())
+}
+
+/// `v1.2` as major and minor.
+fn version_numbers(label: &str) -> Option<(u32, u32)> {
+    let (line, order) = label.strip_prefix('v')?.split_once('.')?;
+    let (line, order) = (line.parse::<u32>().ok()?, order.parse::<u32>().ok()?);
+    (line > 0 && label.len() <= 16 && label == format!("v{line}.{order}")).then_some((line, order))
+}
+
 impl ArticleVersion {
     fn numbers(&self) -> Option<(u32, u32)> {
-        let (line, order) = self.label.strip_prefix('v')?.split_once('.')?;
-        let (line, order) = (line.parse::<u32>().ok()?, order.parse::<u32>().ok()?);
-        (!self.article_id.is_nil()
-            && !self.version_id.is_nil()
-            && line > 0
-            && self.label.len() <= 16
-            && self.label == format!("v{line}.{order}"))
-        .then_some((line, order))
+        version_numbers(&self.label)
+            .filter(|_| !self.article_id.is_nil() && !self.version_id.is_nil())
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -150,14 +157,22 @@ impl ArticleVersion {
     }
 
     /// Which releases the demand of a reservation row takes. A row that names the bill of
-    /// materials revision and no release takes every piece built from that revision.
+    /// materials revision and no release takes every piece built from that revision; one marked
+    /// `exactVersion` takes no later release.
     pub(crate) fn taken_by(row: &Document) -> Result<impl Fn(Option<&Self>) -> bool + use<>> {
         let offered = Self::read(row, "offeredVersion")?;
         let any = offered.is_none()
             && row
                 .get_document("stock")
                 .is_ok_and(|stock| stock.get_str("productRevision").is_ok());
-        Ok(move |stock: Option<&Self>| any || Self::satisfies(stock, offered.as_ref()))
+        let exact = row.get_bool("exactVersion").unwrap_or(false);
+        Ok(move |stock: Option<&Self>| {
+            if exact {
+                stock == offered.as_ref()
+            } else {
+                any || Self::satisfies(stock, offered.as_ref())
+            }
+        })
     }
 
     pub(crate) fn document(&self) -> Document {

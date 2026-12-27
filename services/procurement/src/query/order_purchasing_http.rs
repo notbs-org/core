@@ -182,7 +182,7 @@ async fn current_proposal(
     let own: Vec<String> = view
         .parts
         .iter()
-        .filter(|part| owners::built_first(part.sold, &part.part))
+        .filter(|part| part.built_first)
         .map(|part| part.part.sku.clone())
         .collect();
     api.manufacturing

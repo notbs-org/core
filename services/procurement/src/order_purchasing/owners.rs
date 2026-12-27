@@ -50,10 +50,27 @@ fn configured(setting: &str) -> io::Result<Option<Arc<Peer>>> {
 #[derive(Clone)]
 pub(crate) struct Manufacturing(Option<Arc<Peer>>);
 
-/// What an order sells is built from its bill of materials, and so is a component whose bill of
-/// materials names the revision to build, also if a supplier could deliver it.
-pub(crate) fn built_first(sold: bool, part: &Part) -> bool {
-    sold || part.product_revision.is_some()
+/// The revisions that apply of an article's bill of materials, the newest first.
+pub(crate) type Revisions = Vec<String>;
+
+/// The revision that builds `part`: the one it names, else the newest that replaces the version
+/// it was promised as.
+pub(crate) fn building<'a>(part: &'a Part, revisions: &'a Revisions) -> Option<&'a String> {
+    let wanted = part
+        .offered_version
+        .as_ref()
+        .and_then(|v| numbers(&v.label));
+    part.product_revision.as_ref().or_else(|| {
+        revisions
+            .iter()
+            .find(|revision| wanted.is_some() && major(revision) == wanted.map(|n| n.0))
+            .or_else(|| revisions.first())
+    })
+}
+
+/// The `1` of `v1.2`.
+pub(crate) fn major(revision: &str) -> Option<u32> {
+    numbers(revision).map(|number| number.0)
 }
 
 impl Manufacturing {
@@ -101,8 +118,7 @@ impl Manufacturing {
     }
 
     /// Marks which of the missing `skus` the company builds itself, and returns them with their
-    /// newest revision: those in `own` (see `built_first`) whenever they can be built, any other
-    /// only if nobody chose a supplier to buy it from.
+    /// revisions: those in `own` whenever they can be built, any other only if nobody chose a supplier to buy it from.
     pub(crate) async fn mark_assembled(
         &self,
         bearer: &HeaderValue,
@@ -110,7 +126,7 @@ impl Manufacturing {
         facts: &mut HashMap<String, Option<ArticleFacts>>,
         skus: &[String],
         own: &[String],
-    ) -> Result<HashMap<String, String>, StatusCode> {
+    ) -> Result<HashMap<String, Revisions>, StatusCode> {
         let asked: Vec<String> = skus
             .iter()
             .filter(|sku| {
@@ -129,7 +145,7 @@ impl Manufacturing {
     }
 
     /// The articles among `skus` the company builds from a released bill of materials, each
-    /// with its newest revision that applies. None
+    /// with its revisions that apply. None
     /// for someone who may not read assembly orders and while Manufacturing does not answer (an
     /// installation may run without it): then they are proposed like any other part, and the
     /// person reviews the proposal.
@@ -138,7 +154,7 @@ impl Manufacturing {
         bearer: &HeaderValue,
         scope: Scope,
         skus: &[String],
-    ) -> Result<HashMap<String, String>, StatusCode> {
+    ) -> Result<HashMap<String, Revisions>, StatusCode> {
         #[derive(Deserialize)]
         struct Answer {
             items: Vec<Row>,
@@ -147,7 +163,7 @@ impl Manufacturing {
         struct Row {
             sku: String,
             assemblable: bool,
-            revisions: Vec<String>,
+            revisions: Revisions,
         }
         let mut found = HashMap::new();
         let Some(peer) = &self.0 else {
@@ -179,8 +195,8 @@ impl Manufacturing {
                 answer
                     .items
                     .into_iter()
-                    .filter(|row| row.assemblable)
-                    .filter_map(|row| Some((row.sku, row.revisions.into_iter().next()?))),
+                    .filter(|row| row.assemblable && !row.revisions.is_empty())
+                    .map(|row| (row.sku, row.revisions)),
             );
         }
         Ok(found)
@@ -283,7 +299,7 @@ impl Inventory {
         };
         let broken = |_| StatusCode::SERVICE_UNAVAILABLE;
         let stock = if every {
-            let revisions: Revisions = serde_json::from_slice(&body).map_err(broken)?;
+            let revisions: RevisionStock = serde_json::from_slice(&body).map_err(broken)?;
             if revisions.sku != part.sku
                 || revisions
                     .revisions
@@ -319,7 +335,7 @@ impl Inventory {
 }
 
 #[derive(Deserialize)]
-struct Revisions {
+struct RevisionStock {
     sku: String,
     revisions: Vec<ArticleStock>,
 }
@@ -359,8 +375,34 @@ pub(crate) struct ArticleStock {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct WarehouseStock {
     pub available: Pieces,
+    /// The same pieces by article version, where stock records it.
+    #[serde(default)]
+    pub versions: Vec<VersionStock>,
     pub orders: Vec<WaitingLine>,
     pub purchase_orders: Vec<ExpectedReceipt>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct VersionStock {
+    pub article_version: super::ArticleVersion,
+    pub available: Pieces,
+}
+
+impl WarehouseStock {
+    /// Free pieces that serve where `revision` is built in: a version of the same major.
+    pub(crate) fn serving(&self, revision: Option<&str>) -> i64 {
+        let Some(wanted) = revision
+            .and_then(major)
+            .filter(|_| !self.versions.is_empty())
+        else {
+            return self.available.0;
+        };
+        self.versions
+            .iter()
+            .filter(|version| major(&version.article_version.label) == Some(wanted))
+            .map(|version| version.available.0)
+            .sum()
+    }
 }
 
 /// An open order line waiting for the article, in the order received goods go to them.

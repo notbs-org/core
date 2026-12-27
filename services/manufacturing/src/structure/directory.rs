@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     App, PLAN_READ,
-    bom::{article, valid_revision, valid_sku},
+    bom::{article, numbers, valid_revision, valid_sku},
 };
 use axum::{
     Json,
@@ -451,7 +451,13 @@ pub(super) async fn detail(
         while cursor.advance().await? {
             revisions.push(cursor.deserialize_current()?);
         }
-        revisions.sort_by(|a, b| a.revision.cmp(&b.revision));
+        revisions.sort_by_cached_key(|bom| {
+            (
+                bom.status == Status::Draft,
+                numbers(&bom.revision),
+                bom.revision.clone(),
+            )
+        });
         let pinned =
             store::pinned_skus(&app.boms, scope, std::slice::from_ref(&document.sku)).await?;
         Ok((revisions, pinned))

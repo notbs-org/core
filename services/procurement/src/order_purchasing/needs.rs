@@ -20,17 +20,21 @@ pub(crate) struct Element {
 }
 
 impl Element {
-    fn part(&self) -> Part {
+    /// The part as stock knows it: an article version is no product revision.
+    pub(crate) fn part(&self) -> Part {
         Part {
             offered_version: None,
             sku: self.sku.clone(),
-            product_revision: self.revision.clone(),
+            product_revision: self
+                .revision
+                .clone()
+                .filter(|revision| super::owners::major(revision).is_none()),
         }
     }
 
-    /// Every article below and including this element.
-    pub(crate) fn parts(&self, found: &mut Vec<Part>) {
-        found.push(self.part());
+    /// Every article below and including this element, with the version it is built as.
+    pub(crate) fn parts(&self, found: &mut BTreeMap<Part, Option<String>>) {
+        found.insert(self.part(), self.revision.clone());
         for child in &self.children {
             child.parts(found);
         }
@@ -66,6 +70,8 @@ pub(crate) struct Need {
 /// One assembly to build, with its direct parts.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Build {
+    #[serde(skip)]
+    pub part: Part,
     pub sku: String,
     pub product_revision: String,
     pub name: String,
@@ -173,6 +179,7 @@ pub(crate) fn net(
         builds.insert(
             index,
             Build {
+                part,
                 sku: element.sku.clone(),
                 product_revision: revision.clone(),
                 name: element.name.clone(),
@@ -253,10 +260,10 @@ mod tests {
     }
 
     fn levels(known: &[(&str, i64, i64)]) -> HashMap<Part, Level> {
-        let mut parts = Vec::new();
+        let mut parts = BTreeMap::new();
         machine().parts(&mut parts);
         parts
-            .into_iter()
+            .into_keys()
             .map(|part| {
                 let level = known
                     .iter()

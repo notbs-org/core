@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     App,
-    bom::{article, valid_revision, valid_sku},
+    bom::{DRAFT as DRAFT_KEY, article, serves, valid_sku},
 };
 use axum::{
     Json,
@@ -27,10 +27,7 @@ use mongodb::{
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 pub(super) const BODY: usize = 256 * 1024;
@@ -47,8 +44,6 @@ struct Command {
     sku: String,
     name: String,
     #[serde(default)]
-    revision: Option<String>,
-    #[serde(default)]
     drawing_number: Option<String>,
     #[serde(default)]
     cad_revision: Option<String>,
@@ -62,8 +57,6 @@ struct Node {
     name: String,
     quantity: String,
     unit: String,
-    #[serde(default)]
-    revision: Option<String>,
     #[serde(default)]
     drawing_number: Option<String>,
     #[serde(default)]
@@ -113,7 +106,7 @@ struct Wish {
 struct Assembly {
     key: Key,
     name: String,
-    /// Component SKU to pieces and pinned revision, in the order of the structure.
+    /// Component SKU to pieces, and the version of a subassembly, in the order of the structure.
     lines: Vec<(String, u32, Option<String>)>,
     drawing_number: Option<String>,
     cad_revision: Option<String>,
@@ -366,32 +359,9 @@ impl Plan {
                 price: node.purchase_price.clone(),
             },
         );
-        let revision = node.revision.clone().or_else(|| {
-            node.cad_revision
-                .clone()
-                .filter(|_| !node.components.is_empty())
-        });
-        if revision.as_deref().is_some_and(|r| !valid_revision(r)) {
-            Self::issue(
-                issues,
-                "invalid_revision",
-                sku,
-                format!("Give {sku} a revision of 1 to 32 letters, digits, '.', '_' or '-'"),
-            );
-            return None;
-        }
         if node.components.is_empty() {
-            return Some((sku.to_owned(), count?, revision));
+            return Some((sku.to_owned(), count?, None));
         }
-        let Some(revision) = revision else {
-            Self::issue(
-                issues,
-                "revision_missing",
-                sku,
-                format!("Assembly {sku} needs a revision or a CAD revision"),
-            );
-            return None;
-        };
         if above.iter().any(|known| known == sku) {
             Self::issue(issues, "cycle", sku, format!("{sku} contains itself"));
             return None;
@@ -403,15 +373,10 @@ impl Plan {
                 continue;
             };
             match lines.iter_mut().find(|known| known.0 == line.0) {
-                Some(known) if known.2 == line.2 => {
+                Some(known) => {
                     known.1 = known.1.saturating_add(line.1).min(MAX_PIECES + 1);
+                    known.2 = known.2.take().or(line.2);
                 }
-                Some(_) => Self::issue(
-                    issues,
-                    "duplicate_line",
-                    &line.0,
-                    format!("{} appears in {sku} with two revisions", line.0),
-                ),
                 None => lines.push(line),
             }
         }
@@ -425,7 +390,7 @@ impl Plan {
             );
         }
         let assembly = Assembly {
-            key: (sku.to_owned(), revision.clone()),
+            key: (sku.to_owned(), DRAFT_KEY.to_owned()),
             name: node.name.clone(),
             lines,
             drawing_number: node.drawing_number.clone(),
@@ -440,12 +405,12 @@ impl Plan {
                 issues,
                 "inconsistent_assembly",
                 sku,
-                format!("{sku}/{revision} appears twice with different components"),
+                format!("{sku} appears twice with different components"),
             ),
             Some(_) => {}
             None => self.assemblies.push(assembly),
         }
-        Some((sku.to_owned(), count?, Some(revision)))
+        Some((sku.to_owned(), count?, Some(DRAFT_KEY.to_owned())))
     }
 
     fn of(command: &Command) -> Reply<Self> {
@@ -454,7 +419,6 @@ impl Plan {
             name: command.name.clone(),
             quantity: "1".into(),
             unit: UNIT.into(),
-            revision: command.revision.clone(),
             drawing_number: command.drawing_number.clone(),
             cad_revision: command.cad_revision.clone(),
             supplier: None,
@@ -500,7 +464,6 @@ impl Node {
             name: self.name.clone(),
             quantity: self.quantity.clone(),
             unit: self.unit.clone(),
-            revision: self.revision.clone(),
             drawing_number: self.drawing_number.clone(),
             cad_revision: self.cad_revision.clone(),
             supplier: self.supplier.clone(),
@@ -561,7 +524,6 @@ struct RevisionOutcome {
 #[derive(Serialize)]
 struct Source {
     sku: String,
-    revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     cad_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -681,52 +643,82 @@ fn invalid_key() -> Api {
 
 // --- The import ---------------------------------------------------------------------------
 
-/// What exists already at each assembly's SKU and revision.
-async fn revisions(app: &App, scope: Scope, plan: &Plan) -> Reply<Vec<(RevisionOutcome, bool)>> {
-    let mut outcomes = Vec::new();
-    for assembly in &plan.assemblies {
-        let stored = store::get(&app.boms, scope, &assembly.key.0, &assembly.key.1).await?;
-        let same = |document: &BomDoc| {
-            let ours: BTreeSet<(&str, u32, Option<&str>)> = assembly
-                .lines
-                .iter()
-                .map(|(sku, pieces, revision)| (sku.as_str(), *pieces, revision.as_deref()))
-                .collect();
-            let theirs: BTreeSet<(&str, u32, Option<&str>)> = document
-                .lines
-                .iter()
-                .map(|line| (line.sku.as_str(), line.pieces, line.revision.as_deref()))
-                .collect();
-            ours == theirs
+/// What an import does with one assembly.
+struct Found {
+    outcome: RevisionOutcome,
+    /// The draft to write, over an earlier import nobody has worked on since.
+    write: bool,
+    replaced: Option<BomDoc>,
+}
+
+/// Whether a stored bill of materials has exactly these parts. A subassembly may name a later
+/// version that replaces the stored one.
+fn same_parts(lines: &[(String, u32, Option<String>)], document: &BomDoc) -> bool {
+    lines.len() == document.lines.len()
+        && lines.iter().all(|(sku, pieces, version)| {
+            document.lines.iter().any(|line| {
+                line.sku == *sku
+                    && line.pieces == *pieces
+                    && match (&line.revision, version) {
+                        (Some(stored), Some(version)) => {
+                            version == DRAFT_KEY || serves(stored, version)
+                        }
+                        (stored, version) => stored == version,
+                    }
+            })
+        })
+}
+
+/// Compares each assembly with what the article has: the parts of its newest bill of materials
+/// or of its draft change nothing; other parts become its draft. The lines of `plan` then name
+/// the versions of the subassemblies.
+async fn compare(app: &App, scope: Scope, plan: &mut Plan) -> Reply<Vec<Found>> {
+    let mut all = Vec::new();
+    let mut versions: BTreeMap<String, String> = BTreeMap::new();
+    for assembly in &mut plan.assemblies {
+        for (sku, _, version) in &mut assembly.lines {
+            if let Some(known) = versions.get(sku) {
+                *version = Some(known.clone());
+            }
+        }
+        let sku = &assembly.key.0;
+        let draft = store::get(&app.boms, scope, sku, DRAFT_KEY).await?;
+        let released = super::explosion::newest(app, scope, sku).await?;
+        let mut replaced = None;
+        let (outcome, stored) = match (draft, released) {
+            (Some(draft), _) if same_parts(&assembly.lines, &draft) => ("unchanged", Some(draft)),
+            (None, Some(newest)) if same_parts(&assembly.lines, &newest) => {
+                ("unchanged", Some(newest))
+            }
+            (Some(draft), _) if draft.untouched() => {
+                replaced = Some(draft);
+                ("created", None)
+            }
+            (Some(draft), _) => ("conflict", Some(draft)),
+            (None, _) => ("created", None),
         };
-        let (outcome, status, version, new) = match stored {
-            Some(document) if same(&document) => (
-                "unchanged",
-                document.status.name(),
-                Some(document.version),
-                false,
-            ),
-            Some(document) => (
-                "conflict",
-                document.status.name(),
-                Some(document.version),
-                false,
-            ),
-            None => ("created", Status::Draft.name(), None, true),
-        };
-        outcomes.push((
-            RevisionOutcome {
-                sku: assembly.key.0.clone(),
-                revision: assembly.key.1.clone(),
-                identifier: label(&assembly.key),
+        let revision = stored
+            .as_ref()
+            .map_or(DRAFT_KEY, |document| &document.revision)
+            .to_owned();
+        versions.insert(sku.clone(), revision.clone());
+        all.push(Found {
+            outcome: RevisionOutcome {
+                sku: sku.clone(),
+                identifier: label(&(sku.clone(), revision.clone())),
+                revision,
                 outcome,
-                status,
-                version,
+                status: stored
+                    .as_ref()
+                    .map_or(Status::Draft, |document| document.status)
+                    .name(),
+                version: stored.as_ref().map(|document| document.version),
             },
-            new,
-        ));
+            write: outcome == "created",
+            replaced,
+        });
     }
-    Ok(outcomes)
+    Ok(all)
 }
 
 enum Settled {
@@ -1033,6 +1025,7 @@ fn pending(scope: Scope, assembly: &Assembly, articles: &BTreeMap<String, Wish>)
         revision: assembly.key.1.clone(),
         name: assembly.name.clone(),
         article_id: None,
+        version_id: None,
         status: Status::Draft,
         source: super::model::Source::Authored,
         version: 1,
@@ -1055,6 +1048,7 @@ fn pending(scope: Scope, assembly: &Assembly, articles: &BTreeMap<String, Wish>)
         .iter()
         .enumerate()
         .map(|(index, (sku, pieces, revision))| super::model::Line {
+            accepts: None,
             requirement: None,
             position: u32::try_from(index + 1).unwrap_or(u32::MAX),
             sku: sku.clone(),
@@ -1071,17 +1065,18 @@ fn pending(scope: Scope, assembly: &Assembly, articles: &BTreeMap<String, Wish>)
     document
 }
 
-fn conflict_issues(outcomes: &[(RevisionOutcome, bool)]) -> Vec<Issue> {
+fn conflict_issues(outcomes: &[Found]) -> Vec<Issue> {
     outcomes
         .iter()
-        .filter(|(outcome, _)| outcome.outcome == "conflict")
-        .map(|(outcome, _)| {
+        .map(|found| &found.outcome)
+        .filter(|outcome| outcome.outcome == "conflict")
+        .map(|outcome| {
             let mut issue = Issue::error(
-                "revision_exists",
+                "draft_exists",
                 Some(&outcome.sku),
                 format!(
-                    "{} already exists with other components; import a new revision",
-                    outcome.identifier
+                    "{} has a draft with other components that somebody works on; release or discard it first",
+                    outcome.sku
                 ),
             );
             issue.revision = Some(outcome.revision.clone());
@@ -1105,14 +1100,14 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
     let raw: Value = body(request).await?;
     let command: Command = serde_json::from_value(raw.clone())
         .map_err(|_| Api::invalid("invalid_body", "The body does not match the import"))?;
-    let plan = Plan::of(&command)?;
+    let mut plan = Plan::of(&command)?;
     let top = plan
         .top()
         .cloned()
         .ok_or_else(|| Api::invalid("invalid_import", "The structure cannot be imported"))?;
-    let key = explicit
-        .clone()
-        .unwrap_or_else(|| format!("{}/{}", top.key.0, top.key.1));
+    let import_id = Uuid::new_v4().to_string();
+    // Without a key of its own the same structure again simply changes nothing.
+    let key = explicit.unwrap_or_else(|| import_id.clone());
     let text = raw.to_string();
     tokio::time::timeout(DEADLINE, async {
         let mut filter = company(scope);
@@ -1126,41 +1121,48 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
                 let report = Bson::Document(record.report.clone()).into_relaxed_extjson();
                 return Ok((StatusCode::OK, Json(shown(report, sees_prices))).into_response());
             }
-            let top_exists = store::get(&app.boms, scope, &top.key.0, &top.key.1)
-                .await?
-                .is_some();
-            if explicit.is_some() || top_exists {
-                return Err(Api::conflict(
-                    "idempotency_conflict",
-                    "This key was used for another structure; use a new Idempotency-Key or revision",
-                ));
-            }
+            return Err(Api::conflict(
+                "idempotency_conflict",
+                "This key was used for another structure; use a new Idempotency-Key",
+            ));
         }
-        let outcomes = revisions(&app, scope, &plan).await?;
+        let outcomes = compare(&app, scope, &mut plan).await?;
         let issues = conflict_issues(&outcomes);
         if !issues.is_empty() && !options.dry_run {
             return Err(Api::conflict(
-                "revision_exists",
-                "A revision of the structure already exists with other components",
+                "draft_exists",
+                "A part of the structure has a draft with other components that somebody works on",
             )
             .with_issues(issues));
         }
-        let (articles, mut conflicts) = articles((&bearer, sees_prices), scope, &plan, options.dry_run).await?;
-        conflicts.extend(outcomes.iter().filter(|(o, _)| o.outcome == "conflict").map(|(o, _)| {
-            Conflict {
-                sku: o.sku.clone(),
-                field: "structure",
-                stored: Some(o.identifier.clone()),
-                imported: None,
-                detail: format!("{} already exists with other components", o.identifier),
-            }
-        }));
+        let (articles, mut conflicts) =
+            articles((&bearer, sees_prices), scope, &plan, options.dry_run).await?;
+        conflicts.extend(
+            outcomes
+                .iter()
+                .map(|f| &f.outcome)
+                .filter(|o| o.outcome == "conflict")
+                .map(|o| Conflict {
+                    sku: o.sku.clone(),
+                    field: "structure",
+                    stored: Some(o.identifier.clone()),
+                    imported: None,
+                    detail: format!("{} already has a draft with other components", o.sku),
+                }),
+        );
         let now = DateTime::now();
-        let import_id = Uuid::new_v4().to_string();
         let mut revisions: Vec<RevisionOutcome> = Vec::new();
         let mut created = Vec::new();
-        for (assembly, (mut outcome, new)) in plan.assemblies.iter().zip(outcomes) {
-            if new && !options.dry_run {
+        for (
+            assembly,
+            Found {
+                mut outcome,
+                write,
+                replaced,
+            },
+        ) in plan.assemblies.iter().zip(outcomes)
+        {
+            if write && !options.dry_run {
                 let wanted = assembly
                     .lines
                     .iter()
@@ -1178,12 +1180,19 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
                     drawing_number: assembly.drawing_number.clone(),
                     imported_at: now,
                 };
-                let document =
-                    drafts::create_imported(&app, scope, &bearer, &assembly.key, wanted, origin)
-                        .await?;
+                let document = drafts::create_imported(
+                    &app,
+                    scope,
+                    &bearer,
+                    &assembly.key,
+                    wanted,
+                    origin,
+                    replaced.as_ref(),
+                )
+                .await?;
                 outcome.version = Some(document.version);
                 created.push(document);
-            } else if new {
+            } else if write {
                 created.push(pending(scope, assembly, &plan.articles));
             }
             revisions.push(outcome);
@@ -1194,15 +1203,20 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
             .ok_or_else(|| Api::from(StatusCode::SERVICE_UNAVAILABLE))?;
         let subject = match created.iter().find(|document| document.key() == top.key) {
             Some(document) => Some(document.clone()),
-            None => store::get(&app.boms, scope, &top.key.0, &top.key.1).await?,
+            None => store::get(&app.boms, scope, &draft.sku, &draft.revision).await?,
         };
         let pending: Vec<BomDoc> = if options.dry_run { created } else { Vec::new() };
         let plausibility = match subject {
-            Some(subject) => {
-                plausibility::evaluate(&app, scope, (&bearer, sees_prices), &subject, None, &pending)
-                    .await
-                    .ok()
-            }
+            Some(subject) => plausibility::evaluate(
+                &app,
+                scope,
+                (&bearer, sees_prices),
+                &subject,
+                None,
+                &pending,
+            )
+            .await
+            .ok(),
             None => None,
         };
         let report = Report {
@@ -1213,7 +1227,6 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
             actor_name: named.actor_name.clone(),
             source: Source {
                 sku: top.key.0.clone(),
-                revision: top.key.1.clone(),
                 cad_revision: top.cad_revision.clone(),
                 drawing_number: top.drawing_number.clone(),
             },
@@ -1231,9 +1244,6 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
         }
         let stored = mongodb::bson::to_document(&report)
             .map_err(|_| Api::from(StatusCode::SERVICE_UNAVAILABLE))?;
-        if earlier.is_some() {
-            app.imports.delete_one(filter).await?;
-        }
         app.imports
             .insert_one(Record {
                 id: import_id.clone(),
@@ -1253,7 +1263,6 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
             actor_name = named.actor_name.as_deref().unwrap_or(""),
             import_id = %import_id,
             sku = %top.key.0,
-            revision = %top.key.1,
             "BOM imported as draft"
         );
         Ok((StatusCode::CREATED, Json(report)).into_response())
@@ -1278,7 +1287,6 @@ mod tests {
             name: format!("Part {sku}"),
             quantity: quantity.into(),
             unit: UNIT.into(),
-            revision: None,
             drawing_number: None,
             cad_revision: (!components.is_empty()).then(|| "A".into()),
             supplier: None,
@@ -1291,7 +1299,6 @@ mod tests {
         Command {
             sku: "PACKER".into(),
             name: "Packer".into(),
-            revision: Some("C".into()),
             drawing_number: Some("DRW-100".into()),
             cad_revision: Some("C.2".into()),
             components,
@@ -1330,15 +1337,15 @@ mod tests {
         assert_eq!(
             keys,
             [
-                &("FRAME".into(), "A".into()),
-                &("PACKER".into(), "C".into())
+                &("FRAME".into(), DRAFT_KEY.into()),
+                &("PACKER".into(), DRAFT_KEY.into())
             ]
         );
         assert_eq!(plan.assemblies[0].lines, [("BOLT".into(), 6, None)]);
         assert_eq!(
             plan.top().unwrap().lines,
             [
-                ("FRAME".into(), 1, Some("A".into())),
+                ("FRAME".into(), 1, Some(DRAFT_KEY.into())),
                 ("MOTOR".into(), 2, None)
             ]
         );
@@ -1350,13 +1357,10 @@ mod tests {
     fn bad_structures_are_reported_together() {
         let mut kilo = node("WIRE", "2", vec![]);
         kilo.unit = "KG".into();
-        let mut nameless = node("FRAME", "1", vec![node("PACKER", "1", vec![])]);
-        nameless.cad_revision = None;
-        let error =
-            Plan::of(&command(vec![kilo, node("NUT", "0.5", vec![]), nameless])).unwrap_err();
+        let error = Plan::of(&command(vec![kilo, node("NUT", "0.5", vec![])])).unwrap_err();
         assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let found = codes(error);
-        for code in ["unsupported_unit", "invalid_quantity", "revision_missing"] {
+        for code in ["unsupported_unit", "invalid_quantity"] {
             assert!(found.contains(&code), "{code} in {found:?}");
         }
         let error = Plan::of(&command(vec![node(

@@ -9,7 +9,7 @@
 //! are idempotent, so repeating a command after a failure books nothing twice.
 use crate::{
     App,
-    bom::{valid_revision, valid_sku},
+    bom::{self, valid_sku},
     settings,
     structure::{self, Api, Reply, explosion, model},
 };
@@ -163,6 +163,14 @@ impl Key {
 struct Component {
     sku: String,
     revision: Option<String>,
+    /// The lowest version the bill of materials takes; every later one of its major fits too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepts: Option<bom::ArticleVersion>,
+    /// Only that version fits.
+    #[serde(default)]
+    exact: bool,
+    #[serde(default)]
+    article_id: Option<String>,
     name: String,
     per_unit: u32,
     quantity: u32,
@@ -194,6 +202,9 @@ pub(crate) struct Saved {
     article_name: String,
     bom_revision: String,
     bom_version: i64,
+    /// The article version it builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    article_version: Option<bom::ArticleVersion>,
     quantity: u32,
     completed: u32,
     components: Vec<Component>,
@@ -206,6 +217,10 @@ pub(crate) struct Saved {
 struct ComponentView<'a> {
     sku: &'a str,
     revision: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    article_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepts: Option<&'a bom::ArticleVersion>,
     name: &'a str,
     per_unit: Pieces,
     quantity: Pieces,
@@ -233,6 +248,8 @@ struct View<'a> {
     article_name: &'a str,
     bom_revision: &'a str,
     bom_version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    article_version: Option<&'a bom::ArticleVersion>,
     quantity: Pieces,
     completed: Pieces,
     open: Pieces,
@@ -265,6 +282,7 @@ impl Saved {
             article_name: &self.article_name,
             bom_revision: &self.bom_revision,
             bom_version: self.bom_version,
+            article_version: self.article_version.as_ref(),
             quantity: Pieces(self.quantity),
             completed: Pieces(self.completed),
             open: Pieces(open),
@@ -274,6 +292,8 @@ impl Saved {
                 .map(|component| ComponentView {
                     sku: &component.sku,
                     revision: component.revision.as_deref(),
+                    article_id: component.article_id.as_deref(),
+                    accepts: component.accepts.as_ref(),
                     name: &component.name,
                     per_unit: Pieces(component.per_unit),
                     quantity: Pieces(component.quantity),
@@ -602,7 +622,16 @@ struct CoverageLine {
     sku: String,
     product_revision: Option<String>,
     #[serde(default)]
+    offered_version: Option<Offered>,
+    #[serde(default)]
     assembly_order_id: Option<Uuid>,
+}
+
+/// The article version Sales promised.
+#[derive(Deserialize)]
+struct Offered {
+    version_id: Uuid,
+    label: String,
 }
 
 #[derive(Deserialize)]
@@ -617,8 +646,6 @@ struct CreateBody {
     sales_order_id: String,
     line_id: String,
     quantity: WireQuantity,
-    #[serde(default)]
-    bom_revision: Option<String>,
 }
 
 struct Create {
@@ -626,7 +653,6 @@ struct Create {
     sales_order_id: Uuid,
     line_id: Uuid,
     quantity: u32,
-    bom_revision: Option<String>,
 }
 
 impl CreateBody {
@@ -645,19 +671,11 @@ impl CreateBody {
             .quantity
             .pieces()
             .ok_or_else(|| invalid("The quantity is whole EA from 1 to 1000000"))?;
-        if self
-            .bom_revision
-            .as_deref()
-            .is_some_and(|revision| !valid_revision(revision))
-        {
-            return Err(invalid("Invalid BOM revision"));
-        }
         Ok(Create {
             id,
             sales_order_id,
             line_id,
             quantity,
-            bom_revision: self.bom_revision,
         })
     }
 }
@@ -667,10 +685,6 @@ impl Saved {
         self.sales_order_id == create.sales_order_id.to_string()
             && self.line_id == create.line_id.to_string()
             && self.quantity == create.quantity
-            && create
-                .bom_revision
-                .as_ref()
-                .is_none_or(|revision| *revision == self.bom_revision)
             && self.created_by == scope.actor.to_string()
     }
 }
@@ -704,11 +718,44 @@ async fn next_number(app: &App, scope: Scope) -> Reply<i64> {
         .ok_or_else(unavailable)
 }
 
+/// An article version as Inventory takes it.
+fn wire_version(
+    article: Option<&str>,
+    version: Option<&bom::ArticleVersion>,
+) -> Option<serde_json::Value> {
+    let (article, version) = article.zip(version)?;
+    Some(serde_json::json!({
+        "article_id": article, "version_id": version.version_id, "label": version.label,
+    }))
+}
+
 /// Today as `YYYY-MM-DD`, for the BOM revision that applies now.
 fn today() -> Reply<String> {
     let mut text = now()?;
     text.truncate(10);
     Ok(text)
+}
+
+/// What builds the line: the bill of materials of the version it was sold as, or the newest that
+/// replaces that version. A line from before versions was sold as the first one; one sold at a
+/// product revision is built from exactly that.
+async fn bill_of(
+    app: &App,
+    scope: Scope,
+    line: &CoverageLine,
+    today: &str,
+) -> Reply<structure::model::BomDoc> {
+    let sku = &line.sku;
+    if let Some(revision) = &line.product_revision {
+        return explosion::released(app, scope, sku, Some(revision), Some(today)).await;
+    }
+    let sold = line.offered_version.as_ref();
+    match explosion::building(app, scope, sku, sold.map_or("v1.0", |v| &v.label), today).await {
+        Err(error) if sold.is_none() && error.status() == StatusCode::NOT_FOUND => {
+            explosion::released(app, scope, sku, None, Some(today)).await
+        }
+        found => found,
+    }
 }
 
 async fn create(
@@ -757,18 +804,8 @@ async fn create(
         if !valid_sku(&line.sku) {
             return Err(unavailable());
         }
-        // A line sold at a product revision is built from exactly that revision.
-        let revision = match (&create.bom_revision, &line.product_revision) {
-            (Some(asked), Some(sold)) if asked != sold => {
-                return Err(Api::invalid(
-                    "bom_revision_differs",
-                    "The Sales order line was sold at another product revision",
-                ));
-            }
-            (asked, sold) => asked.clone().or_else(|| sold.clone()),
-        };
         let today = today()?;
-        let bom = explosion::released(&app, scope, &line.sku, revision.as_deref(), Some(&today))
+        let bom = bill_of(&app, scope, &line, &today)
             .await
             .map_err(|error| {
                 if error.status() == StatusCode::NOT_FOUND {
@@ -797,6 +834,11 @@ async fn create(
                 Ok(Component {
                     sku: component.sku.clone(),
                     revision: component.revision.clone(),
+                    accepts: component.accepts.clone(),
+                    exact: component.requirement.is_some_and(|r| r.is_exact()),
+                    article_id: component
+                        .article_id
+                        .map(|id| Uuid::from_bytes(id.bytes()).to_string()),
                     name: component.name.clone(),
                     per_unit: component.pieces,
                     quantity,
@@ -809,16 +851,44 @@ async fn create(
                 "The released bill of materials has no whole-piece components",
             ));
         }
+        // What is built counts as the sold version when the parts did not change with it.
+        let version = bom
+            .version_id
+            .map(|id| bom::ArticleVersion {
+                version_id: Uuid::from_bytes(id.bytes()),
+                label: bom.revision.clone(),
+            })
+            .map(|built| match &line.offered_version {
+                Some(sold) if !bom::serves(&sold.label, &built.label) => bom::ArticleVersion {
+                    version_id: sold.version_id,
+                    label: sold.label.clone(),
+                },
+                _ => built,
+            });
+        let article = bom
+            .article_id
+            .map(|id| Uuid::from_bytes(id.bytes()).to_string());
         // Inventory reserves the components first; the same ID makes a retry safe.
         let reserve = serde_json::json!({
             "sales_order_id": create.sales_order_id,
             "line_id": create.line_id,
             "quantity": Pieces(create.quantity),
-            "components": components.iter().map(|component| serde_json::json!({
-                "sku": component.sku,
-                "product_revision": component.revision,
-                "quantity": Pieces(component.quantity),
-            })).collect::<Vec<_>>(),
+            "article_version": wire_version(article.as_deref(), version.as_ref()),
+            "components": components.iter().map(|component| {
+                // Stock is kept per article version; other revisions name their own stock.
+                let version = wire_version(component.article_id.as_deref(), component.accepts.as_ref());
+                serde_json::json!({
+                    "sku": component.sku,
+                    "product_revision": component
+                        .revision
+                        .as_ref()
+                        .filter(|revision| bom::numbers(revision).is_none()),
+                    "article_version": version,
+                    "exact_version": component.exact,
+                    "assembled": component.revision.is_some(),
+                    "quantity": Pieces(component.quantity),
+                })
+            }).collect::<Vec<_>>(),
         });
         let _: serde_json::Value = ask_inventory(
             &bearer,
@@ -839,6 +909,7 @@ async fn create(
             article_name: bom.name.clone(),
             bom_revision: bom.revision.clone(),
             bom_version: bom.version,
+            article_version: version,
             quantity: create.quantity,
             completed: 0,
             components,
@@ -1312,7 +1383,6 @@ mod tests {
             sales_order_id: Uuid::from_u128(5),
             line_id: Uuid::from_u128(6),
             quantity: 2,
-            bom_revision: None,
         };
         let saved = Saved {
             key: Key::new(scope, create.id),
@@ -1325,6 +1395,7 @@ mod tests {
             article_name: "Machine".into(),
             bom_revision: "A".into(),
             bom_version: 2,
+            article_version: None,
             quantity: 2,
             completed: 0,
             components: Vec::new(),
@@ -1333,29 +1404,16 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".into(),
         };
         assert!(replay_create(saved.clone(), &create, scope).is_ok());
-        let named = Create {
-            bom_revision: Some("A".into()),
+        let other = Create {
+            quantity: 3,
             ..create
         };
-        assert!(replay_create(saved.clone(), &named, scope).is_ok());
-        for other in [
-            Create {
-                quantity: 3,
-                bom_revision: None,
-                ..named
-            },
-            Create {
-                bom_revision: Some("B".into()),
-                ..named
-            },
-        ] {
-            assert!(replay_create(saved.clone(), &other, scope).is_err());
-        }
+        assert!(replay_create(saved.clone(), &other, scope).is_err());
         let someone = Scope {
             actor: Uuid::from_u128(9),
             ..scope
         };
-        assert!(replay_create(saved, &named, someone).is_err());
+        assert!(replay_create(saved, &create, someone).is_err());
     }
 
     #[tokio::test]

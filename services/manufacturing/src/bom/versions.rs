@@ -1,5 +1,8 @@
 //! A component requirement refers to a release of one specific article.
-use super::article::{owner_scope, peer};
+use super::{
+    ArticleVersion,
+    article::{owner_scope, peer},
+};
 use axum::http::{HeaderValue, StatusCode};
 use nabs_identity::Scope;
 use nabs_owner_http::{
@@ -12,7 +15,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Kind {
+pub(crate) enum Kind {
     #[default]
     Compatible,
     AtLeast,
@@ -66,17 +69,65 @@ pub(crate) struct Versions {
     released: BTreeSet<Uuid>,
 }
 
+impl Requirement {
+    /// This version or a later one that replaces it.
+    pub(crate) fn from(version_id: Uuid) -> Self {
+        Self {
+            kind: Kind::AtLeast,
+            version_id,
+        }
+    }
+
+    pub(crate) fn is_exact(self) -> bool {
+        self.kind == Kind::Exact
+    }
+}
+
 impl Versions {
     pub(crate) fn select(&self, choice: Option<Requirement>) -> Option<Requirement> {
-        let requirement = choice.or_else(|| {
-            Some(Requirement {
-                kind: Kind::Compatible,
-                version_id: self.current?,
-            })
-        })?;
+        let requirement = choice.or_else(|| self.current.map(Requirement::from))?;
         self.released
             .contains(&requirement.version_id)
             .then_some(requirement)
+    }
+
+    /// The article's highest released version.
+    pub(crate) fn current(&self) -> Option<ArticleVersion> {
+        self.labelled(self.current?)
+    }
+
+    pub(crate) fn labelled(&self, version_id: Uuid) -> Option<ArticleVersion> {
+        let (line, order) = self.numbered.get(&version_id)?;
+        Some(ArticleVersion {
+            version_id,
+            label: format!("v{line}.{order}"),
+        })
+    }
+
+    /// The requirement a line has that names a version of a subassembly.
+    pub(crate) fn pinned(&self, label: &str) -> Option<Requirement> {
+        let wanted = super::numbers(label)?;
+        self.numbered
+            .iter()
+            .find(|(_, number)| **number == wanted)
+            .map(|(&version_id, _)| Requirement::from(version_id))
+    }
+
+    /// The lowest version a requirement takes; every later one of its major does as well.
+    pub(crate) fn lowest(&self, requirement: Requirement) -> Option<ArticleVersion> {
+        let named = *self.numbered.get(&requirement.version_id)?;
+        let id = match requirement.kind {
+            Kind::Compatible => {
+                *self
+                    .numbered
+                    .iter()
+                    .filter(|(_, number)| number.0 == named.0)
+                    .min_by_key(|(_, number)| **number)?
+                    .0
+            }
+            Kind::AtLeast | Kind::Exact => requirement.version_id,
+        };
+        self.labelled(id)
     }
 
     /// The release a run built: the one named, else the only one there is.

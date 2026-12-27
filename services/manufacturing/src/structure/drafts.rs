@@ -8,9 +8,10 @@ use super::{
 use crate::{
     App,
     bom::{
+        ArticleVersion, DRAFT as DRAFT_KEY,
         article::{self, Facts},
         valid_revision, valid_sku,
-        versions::{self, Requirement},
+        versions::{self, Requirement, Versions},
     },
 };
 use axum::{
@@ -40,7 +41,6 @@ pub(super) struct Candidate {
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
     sku: String,
-    revision: String,
     based_on: Option<String>,
     lines: Option<Vec<Candidate>>,
     valid_from: Option<String>,
@@ -73,12 +73,6 @@ pub(super) struct Properties {
 /// Distinguishes an absent field (keep) from an explicit `null` (clear).
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Expected {
-    expected_version: i64,
 }
 
 #[derive(Deserialize)]
@@ -201,8 +195,22 @@ fn unavailable_version(sku: &str) -> Api {
     )
 }
 
-fn line(position: usize, candidate: &Candidate, facts: &Facts, requirement: Requirement) -> Line {
+/// The version a line asks for: the one chosen, else that of the subassembly it names.
+fn chosen(versions: &Versions, candidate: &Candidate) -> Option<Requirement> {
+    candidate
+        .requirement
+        .or_else(|| versions.pinned(candidate.revision.as_deref()?))
+}
+
+fn line(
+    position: usize,
+    candidate: &Candidate,
+    facts: &Facts,
+    versions: &Versions,
+    requirement: Requirement,
+) -> Line {
     Line {
+        accepts: versions.lowest(requirement),
         requirement: Some(requirement),
         position: u32::try_from(position).unwrap_or(u32::MAX),
         sku: candidate.sku.clone(),
@@ -295,11 +303,13 @@ async fn admit(
             found.get(&candidate.sku).and_then(Option::as_ref),
             &candidate.sku,
         )?;
-        let requirement = versions
+        let versions = versions
             .get(&facts.id)
-            .and_then(|v| v.select(candidate.requirement))
             .ok_or_else(|| unavailable_version(&candidate.sku))?;
-        lines.push(line(index + 1, candidate, &facts, requirement));
+        let requirement = versions
+            .select(chosen(versions, candidate))
+            .ok_or_else(|| unavailable_version(&candidate.sku))?;
+        lines.push(line(index + 1, candidate, &facts, versions, requirement));
     }
     let mut candidate = root.clone();
     candidate.lines = lines;
@@ -329,6 +339,7 @@ fn new_document(scope: nabs_identity::Scope, key: Key, name: String, facts: &Fac
         revision: key.1,
         name,
         article_id: Some(BsonUuid::from_bytes(*facts.id.as_bytes())),
+        version_id: None,
         status: Status::Draft,
         source: Source::Authored,
         version: 1,
@@ -358,7 +369,6 @@ pub(super) async fn create(
     let bearer = bearer(&headers)?;
     let command: Create = body(request).await?;
     if !valid_sku(&command.sku)
-        || !valid_revision(&command.revision)
         || command
             .based_on
             .as_deref()
@@ -370,7 +380,7 @@ pub(super) async fn create(
     {
         return Err(Api::invalid(
             "invalid_identifier",
-            "Invalid SKU, revision or note",
+            "Invalid SKU, version or note",
         ));
     }
     window(command.valid_from.as_deref(), command.valid_to.as_deref())?;
@@ -397,7 +407,7 @@ pub(super) async fn create(
             ));
         }
     }
-    let key = (command.sku.clone(), command.revision.clone());
+    let key = (command.sku.clone(), DRAFT_KEY.to_owned());
     within(async {
         let facts = article::facts(&bearer, scope, &key.0).await?;
         let facts = usable(facts.as_ref(), &key.0)?;
@@ -419,11 +429,12 @@ pub(super) async fn create(
             .await?;
             for line in &mut document.lines {
                 if let Some(id) = line.article_id {
+                    let versions = versions.get(&uuid::Uuid::from_bytes(id.bytes()));
                     let requirement = versions
-                        .get(&uuid::Uuid::from_bytes(id.bytes()))
                         .and_then(|v| v.select(Some(v.existing(line.requirement)?)))
                         .ok_or_else(|| unavailable_version(&line.sku))?;
                     line.requirement = Some(requirement);
+                    line.accepts = versions.and_then(|v| v.lowest(requirement));
                 }
             }
             document.based_on_revision = Some(basis.clone());
@@ -440,14 +451,17 @@ pub(super) async fn create(
     .await
 }
 
-fn pin_exists() -> Api {
-    Api::conflict("pin_exists", "This SKU and revision already exists")
+fn draft_exists() -> Api {
+    Api::conflict(
+        "draft_exists",
+        "This article already has a draft bill of materials; change or release that one",
+    )
 }
 
-/// Stores a new draft unless its SKU and revision are taken.
+/// Stores a new draft unless the article has one.
 async fn insert(app: &App, scope: nabs_identity::Scope, key: &Key, document: &BomDoc) -> Reply<()> {
     if !store::create_claimed(&app.claims, scope, key, &app.boms, document).await? {
-        return Err(pin_exists());
+        return Err(draft_exists());
     }
     Ok(())
 }
@@ -459,7 +473,8 @@ pub(super) struct Wanted {
     pub(super) revision: Option<String>,
 }
 
-/// Creates an imported draft through the same checks as `POST /boms` with lines.
+/// Creates an imported draft through the same checks as `POST /boms` with lines. An earlier
+/// import nobody has worked on since is `replaced`.
 pub(super) async fn create_imported(
     app: &App,
     scope: nabs_identity::Scope,
@@ -467,6 +482,7 @@ pub(super) async fn create_imported(
     key: &Key,
     wanted: Vec<Wanted>,
     origin: super::model::Origin,
+    replaced: Option<&BomDoc>,
 ) -> Reply<BomDoc> {
     let candidates: Vec<Candidate> = wanted
         .into_iter()
@@ -490,10 +506,26 @@ pub(super) async fn create_imported(
     let facts = article::facts(bearer, scope, &key.0).await?;
     let facts = usable(facts.as_ref(), &key.0)?;
     let mut document = new_document(scope, key.clone(), facts.name.clone(), &facts);
+    // Equal until somebody edits the draft.
+    document.updated_at = Some(origin.imported_at);
     document.origin = Some(origin);
     document.lines = admit(app, scope, bearer, &document, &candidates).await?;
     document.line_count = u32::try_from(document.lines.len()).unwrap_or(u32::MAX);
-    insert(app, scope, key, &document).await?;
+    let Some(replaced) = replaced else {
+        insert(app, scope, key, &document).await?;
+        return Ok(document);
+    };
+    let unusable = |_| Api::from(StatusCode::SERVICE_UNAVAILABLE);
+    let set = doc! {
+        "lines": lines_bson(&document.lines)?,
+        "line_count": i64::from(document.line_count),
+        "origin": mongodb::bson::to_bson(&document.origin).map_err(unusable)?,
+        "updated_at": document.updated_at,
+    };
+    if !store::update_draft(&app.boms, scope, key, replaced.version, set).await? {
+        return Err(why_not_updated(app, scope, key).await);
+    }
+    document.version = replaced.version + 1;
     Ok(document)
 }
 
@@ -536,7 +568,7 @@ pub(super) async fn set_line(
         let facts = article::facts(&bearer, scope, &candidate.sku).await?;
         let facts = usable(facts.as_ref(), &candidate.sku)?;
         let versions = versions::read(&bearer, scope, facts.id).await?;
-        let choice = match (candidate.requirement, prior) {
+        let choice = match (chosen(&versions, &candidate), prior) {
             (None, Some(old)) => Some(
                 versions
                     .existing(old.requirement)
@@ -547,7 +579,7 @@ pub(super) async fn set_line(
         let requirement = versions
             .select(choice)
             .ok_or_else(|| unavailable_version(&candidate.sku))?;
-        let changed = line(0, &candidate, &facts, requirement);
+        let changed = line(0, &candidate, &facts, &versions, requirement);
         match draft
             .lines
             .iter_mut()
@@ -745,9 +777,8 @@ async fn assess(
     .await?;
     for line in &mut refreshed.lines {
         if let Some(Some(facts)) = found.get(&line.sku) {
-            let requirement = versions
-                .get(&facts.id)
-                .and_then(|v| v.select(Some(v.existing(line.requirement)?)));
+            let versions = versions.get(&facts.id);
+            let requirement = versions.and_then(|v| v.select(Some(v.existing(line.requirement)?)));
             if requirement.is_none()
                 || line
                     .article_id
@@ -761,6 +792,7 @@ async fn assess(
                 continue;
             }
             line.requirement = requirement;
+            line.accepts = requirement.and_then(|r| versions?.lowest(r));
             line.name.clone_from(&facts.name);
             line.article_id = Some(BsonUuid::from_bytes(*facts.id.as_bytes()));
         }
@@ -898,6 +930,92 @@ pub(super) async fn validate(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReleaseBody {
+    expected_version: i64,
+    /// Can the new version replace the previous one everywhere? Yes gives the next minor
+    /// (v1.1), no the next major (v2.0). Only the first bill of materials needs no answer.
+    replaces_previous: Option<bool>,
+}
+
+/// The article version the draft becomes the bill of materials of. The first one belongs to the
+/// article's current version; every later one is a new version of the article.
+async fn release_version(
+    app: &App,
+    scope: nabs_identity::Scope,
+    bearer: &axum::http::HeaderValue,
+    draft: &mut BomDoc,
+    replaces_previous: Option<bool>,
+) -> Reply<ArticleVersion> {
+    let article = draft
+        .article_id
+        .map(|id| uuid::Uuid::from_bytes(id.bytes()))
+        .ok_or_else(|| Api::from(StatusCode::SERVICE_UNAVAILABLE))?;
+    let versions = versions::read(bearer, scope, article).await?;
+    // An earlier attempt released the version already: only the bill of materials is left.
+    if let Some(version) = draft
+        .version_id
+        .and_then(|id| versions.labelled(uuid::Uuid::from_bytes(id.bytes())))
+    {
+        return Ok(version);
+    }
+    let first = store::skus_with_boms(&app.boms, scope, std::slice::from_ref(&draft.sku))
+        .await?
+        .is_empty();
+    if first {
+        return versions
+            .current()
+            .ok_or_else(|| unavailable_version(&draft.sku));
+    }
+    let replaces_previous = replaces_previous.ok_or_else(|| {
+        Api::invalid(
+            "replaces_previous_missing",
+            "Say whether the new version can replace the previous one everywhere",
+        )
+    })?;
+    let refused = |status| match status {
+        StatusCode::CONFLICT => Api::conflict(
+            "stale_revision",
+            "The article version changed meanwhile; try again",
+        ),
+        StatusCode::FORBIDDEN => Api::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "A new version of the article needs master-data.article-lifecycle.write and master-data.article-version.confirm",
+        ),
+        status => Api::from(status),
+    };
+    let reason = draft.note.as_deref().unwrap_or("Bill of materials changed");
+    let pending = article::draft_version(bearer, scope, article, reason)
+        .await
+        .map_err(refused)?;
+    // Noted before the release, so that a repeated call never releases a second version.
+    let id = BsonUuid::from_bytes(*pending.0.as_bytes());
+    if draft.version_id != Some(id) {
+        let key = draft.key();
+        if !store::update_draft(
+            &app.boms,
+            scope,
+            &key,
+            draft.version,
+            doc! {"version_id": id},
+        )
+        .await?
+        {
+            return Err(why_not_updated(app, scope, &key).await);
+        }
+        draft.version += 1;
+    }
+    let label = article::release_version(bearer, scope, article, pending, replaces_previous)
+        .await
+        .map_err(refused)?;
+    Ok(ArticleVersion {
+        version_id: pending.0,
+        label,
+    })
+}
+
 pub(super) async fn release(
     State(app): State<App>,
     Path((sku, revision)): Path<(String, String)>,
@@ -908,10 +1026,13 @@ pub(super) async fn release(
     require(&app, &headers, ARTICLE_READ)?;
     let bearer = bearer(&headers)?;
     let key = path_key(&sku, &revision)?;
-    let command: Expected = body(request).await?;
+    let command: ReleaseBody = body(request).await?;
     within(async {
-        let draft = load_draft(&app, scope, &key).await?;
-        check_version(&draft, command.expected_version)?;
+        let mut draft = load_draft(&app, scope, &key).await?;
+        // A failed attempt may have noted the version it was about to release.
+        if draft.version_id.is_none() || draft.version != command.expected_version + 1 {
+            check_version(&draft, command.expected_version)?;
+        }
         let assessment = assess(&app, scope, &bearer, &draft).await?;
         if assessment.failed() {
             return Err(
@@ -919,18 +1040,30 @@ pub(super) async fn release(
                     .with_issues(assessment.issues),
             );
         }
+        let version =
+            release_version(&app, scope, &bearer, &mut draft, command.replaces_previous).await?;
         let mut released = assessment.refreshed;
         let now = DateTime::now();
         let actor = BsonUuid::from_bytes(*scope.actor.as_bytes());
+        let version_id = BsonUuid::from_bytes(*version.version_id.as_bytes());
         let set: Document = doc! {
             "status": Status::Released.name(), "name": &released.name,
+            "revision": &version.label, "version_id": version_id,
             "article_id": released.article_id, "lines": lines_bson(&released.lines)?,
             "released_by": actor, "released_at": now, "updated_at": now,
         };
-        if !store::update_draft(&app.boms, scope, &key, draft.version, set).await? {
+        let release = store::Release {
+            sku: &key.0,
+            expected: draft.version,
+            version: &version,
+            set,
+        };
+        if !store::release_claimed(&app.boms, &app.claims, scope, release).await? {
             return Err(why_not_updated(&app, scope, &key).await);
         }
         released.status = Status::Released;
+        released.revision = version.label;
+        released.version_id = Some(version_id);
         released.version = draft.version + 1;
         released.released_at = Some(now);
         released.updated_at = Some(now);

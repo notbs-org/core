@@ -2,7 +2,6 @@
 //! quantities reach Inventory's balance writer.
 
 use super::{Reject, http::bounded_with, journal, stock, store};
-use crate::values::count_unit;
 use crate::{
     item,
     order_receipt::{ArticleVersion, releases, stock::INITIAL},
@@ -10,6 +9,7 @@ use crate::{
     query::Inventory,
     stock_admission,
 };
+use crate::{order_receipt::stocked_under, values::count_unit};
 use axum::{
     Extension, Json, Router,
     body::to_bytes,
@@ -136,7 +136,7 @@ impl Completion {
         }
         let output = item::Item {
             sku: self.sku,
-            revision: Some(self.revision),
+            revision: stocked_under(Some(self.revision)),
         };
         let good = item::positive(&self.good_output).ok_or(UNAVAILABLE)?;
         if !output.valid() || self.inputs.windows(2).any(|xs| xs[0].sku >= xs[1].sku) {
@@ -146,7 +146,7 @@ impl Completion {
         for input in self.inputs {
             let item = item::Item {
                 sku: input.sku,
-                revision: input.revision,
+                revision: stocked_under(input.revision),
             };
             if !item.valid() || item.sku == output.sku {
                 return Err(UNAVAILABLE);

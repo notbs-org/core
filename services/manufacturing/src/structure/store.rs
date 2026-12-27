@@ -143,6 +143,85 @@ pub(crate) async fn discard_claimed(
         .unwrap_or_else(|_| Err(Error::custom("BOM discard timed out")))
 }
 
+/// A draft that becomes the bill of materials of an article version.
+pub(crate) struct Release<'a> {
+    pub(crate) sku: &'a str,
+    /// The draft's state the release was checked at.
+    pub(crate) expected: i64,
+    pub(crate) version: &'a crate::bom::ArticleVersion,
+    pub(crate) set: Document,
+}
+
+/// Releases a draft under its version; drafts that contain it name that version from then on.
+/// `false` means the draft no longer matches.
+pub(crate) async fn release_claimed(
+    boms: &Collection<BomDoc>,
+    claims: &Collection<Document>,
+    scope: Scope,
+    release: Release<'_>,
+) -> Result<bool> {
+    let draft = pin(scope, release.sku, crate::bom::DRAFT);
+    let mut filter = draft.clone();
+    filter.insert("status", Status::Draft.name());
+    filter.insert("version", release.expected);
+    let released = pin(scope, release.sku, &release.version.label);
+    let requirement = mongodb::bson::to_bson(&crate::bom::versions::Requirement::from(
+        release.version.version_id,
+    ))
+    .map_err(Error::custom)?;
+    let accepts = mongodb::bson::to_bson(release.version).map_err(Error::custom)?;
+    let mut parents = base(scope);
+    parents.insert("status", Status::Draft.name());
+    parents.insert(
+        "lines",
+        doc! { "$elemMatch": { "sku": release.sku, "revision": crate::bom::DRAFT } },
+    );
+    let named = doc! {
+        "$set": {
+            "lines.$[line].revision": &release.version.label,
+            "lines.$[line].requirement": requirement,
+            "lines.$[line].accepts": accepts,
+        },
+        "$inc": { "version": 1_i64 },
+    };
+    let lines = doc! { "line.sku": release.sku, "line.revision": crate::bom::DRAFT };
+    let update = doc! { "$set": release.set, "$inc": { "version": 1_i64 } };
+    let mut session = claims.client().start_session().await?;
+    let run = session.start_transaction().and_run(
+        (
+            boms, claims, draft, filter, released, parents, named, lines, update,
+        ),
+        |session, (boms, claims, draft, filter, released, parents, named, lines, update)| {
+            Box::pin(async move {
+                let matched = boms
+                    .update_one(filter.clone(), update.clone())
+                    .session(&mut *session)
+                    .await?
+                    .matched_count;
+                if matched != 1 {
+                    return Ok(false);
+                }
+                claims
+                    .delete_one(draft.clone())
+                    .session(&mut *session)
+                    .await?;
+                claims
+                    .insert_one(released.clone())
+                    .session(&mut *session)
+                    .await?;
+                boms.update_many(parents.clone(), named.clone())
+                    .array_filters([lines.clone()])
+                    .session(session)
+                    .await?;
+                Ok(true)
+            })
+        },
+    );
+    tokio::time::timeout(TRANSACTION_LIMIT, run)
+        .await
+        .unwrap_or_else(|_| Err(Error::custom("BOM release timed out")))
+}
+
 pub(crate) fn base(scope: Scope) -> Document {
     doc! { "tenant": scope.tenant.to_string(), "organization": scope.organization.to_string() }
 }
@@ -205,7 +284,37 @@ pub(crate) async fn update_draft(
     Ok(boms.update_one(filter, update).await?.matched_count == 1)
 }
 
-/// The stored revisions at `pins`; drafts too when `drafts`.
+/// The versions of one major: `v1.` as an anchored pattern.
+fn major(revision: &str) -> Option<Bson> {
+    let (line, _) = crate::bom::numbers(revision)?;
+    Some(Bson::Document(
+        doc! { "$regex": format!("^v{line}\\.[0-9]+$") },
+    ))
+}
+
+fn same_major(revision: &str) -> Bson {
+    major(revision).unwrap_or_else(|| Bson::String(revision.to_owned()))
+}
+
+/// What serves a pin: the newest version of its major that applies today, since that one
+/// replaces it everywhere; the named one while no later version applies.
+fn serving<'a>(revision: &str, sku: &str, found: &'a [BomDoc]) -> Option<&'a BomDoc> {
+    let today = super::today();
+    let named = found
+        .iter()
+        .find(|bom| bom.sku == sku && bom.revision == revision);
+    found
+        .iter()
+        .filter(|bom| {
+            bom.sku == sku
+                && crate::bom::serves(revision, &bom.revision)
+                && bom.applicable(Some(&today))
+        })
+        .max_by_key(|bom| crate::bom::numbers(&bom.revision))
+        .or(named)
+}
+
+/// The stored revisions of the majors at `pins`; drafts too when `drafts`.
 async fn stored_pins(
     boms: &Collection<BomDoc>,
     scope: Scope,
@@ -216,7 +325,9 @@ async fn stored_pins(
     for chunk in pins.chunks(CHUNK) {
         let any: Vec<Bson> = chunk
             .iter()
-            .map(|(sku, revision)| Bson::Document(doc! { "sku": sku, "revision": revision }))
+            .map(|(sku, revision)| {
+                Bson::Document(doc! { "sku": sku, "revision": same_major(revision) })
+            })
             .collect();
         let mut filter = base(scope);
         if !drafts {
@@ -228,7 +339,7 @@ async fn stored_pins(
     Ok(found)
 }
 
-/// Released revisions reachable downward from `roots`, loaded one level per query; with
+/// Released revisions reachable downward from `roots`, by the pin they serve, loaded one level per query; with
 /// `drafts` also draft revisions, so that a draft can be explored before its parts are released.
 pub(crate) async fn closure(
     boms: &Collection<BomDoc>,
@@ -245,9 +356,12 @@ pub(crate) async fn closure(
         if frontier.is_empty() {
             break;
         }
-        for document in stored_pins(boms, scope, &frontier, drafts).await? {
-            next.extend(document.pinned());
-            found.insert(document.key(), document);
+        let stored = stored_pins(boms, scope, &frontier, drafts).await?;
+        for key in &frontier {
+            if let Some(document) = serving(&key.1, &key.0, &stored) {
+                next.extend(document.pinned());
+                found.insert(key.clone(), document.clone());
+            }
         }
         frontier = next;
     }
@@ -274,7 +388,7 @@ pub(crate) async fn using(
             .map(|(sku, revision)| {
                 let mut line = doc! { "sku": sku };
                 if let Some(revision) = revision {
-                    line.insert("revision", revision);
+                    line.insert("revision", same_major(revision));
                 }
                 Bson::Document(doc! { "lines": { "$elemMatch": line } })
             })
