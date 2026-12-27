@@ -193,6 +193,8 @@ pub enum ModelOutcome {
 pub enum ProviderError {
     UnsupportedCapability,
     Unavailable,
+    /// The endpoint has too much to do or a passing fault; the same request may work soon.
+    Overloaded,
     /// The endpoint did not accept the request as it was written.
     Rejected,
     TimedOut,
@@ -267,7 +269,9 @@ impl<P: ModelProvider> ModelAdapter<P> {
         }
         let response = match response {
             Ok(Ok(response)) => response,
-            Ok(Err(ProviderError::Unavailable | ProviderError::Rejected)) => {
+            Ok(Err(
+                ProviderError::Unavailable | ProviderError::Overloaded | ProviderError::Rejected,
+            )) => {
                 return Ok(ModelOutcome::DeterministicFallback(
                     FallbackReason::Unavailable,
                 ));

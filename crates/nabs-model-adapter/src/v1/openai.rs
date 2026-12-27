@@ -16,7 +16,10 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{
+    net::TcpStream,
+    time::{sleep, timeout},
+};
 
 use super::{
     CallBudget, ModelDescriptor, ModelProvider, ModelRequest, ProviderError, ProviderOutput,
@@ -27,6 +30,12 @@ const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// Above any caller's own deadline for one answer; a caller's deadline ends a call earlier.
 const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait before asking an overloaded endpoint again.
+const PAUSES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
 
 mod https;
 mod tools;
@@ -238,7 +247,7 @@ impl OpenAiProvider {
     }
 
     async fn exchange(&self, request: Request<Full<Bytes>>) -> Result<Bytes, ProviderError> {
-        // Both transports use a literal socket, with no DNS, proxy, redirect or retry logic.
+        // Both transports use a literal socket, with no DNS, proxy or redirect logic.
         match &self.endpoint {
             Endpoint::Loopback(endpoint) => {
                 let socket = TcpStream::connect(endpoint)
@@ -279,6 +288,10 @@ async fn exchange_http(
             | StatusCode::NOT_FOUND
             | StatusCode::UNPROCESSABLE_ENTITY
             | StatusCode::NOT_IMPLEMENTED => return Err(ProviderError::Rejected),
+            StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE => return Err(ProviderError::Overloaded),
             _ => return Err(ProviderError::Unavailable),
         }
         let body = response.into_body();
@@ -376,7 +389,19 @@ impl ModelProvider for OpenAiProvider {
 }
 
 impl OpenAiProvider {
+    /// Sends the request, again after a short pause while the endpoint has too much to do. The
+    /// caller's deadline ends the waiting too.
     async fn answer(&self, request: Request<Full<Bytes>>) -> Result<Bytes, ProviderError> {
+        for pause in PAUSES {
+            match self.once(request.clone()).await {
+                Err(ProviderError::Overloaded) => sleep(pause).await,
+                answer => return answer,
+            }
+        }
+        self.once(request).await
+    }
+
+    async fn once(&self, request: Request<Full<Bytes>>) -> Result<Bytes, ProviderError> {
         timeout(TRANSPORT_TIMEOUT, self.exchange(request))
             .await
             .map_err(|_| ProviderError::TimedOut)?

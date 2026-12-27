@@ -476,20 +476,25 @@ impl Answer {
     /// Says that this is the simple assistant's answer, and why the model gave none.
     pub(in crate::workspace) fn without_the_model(&mut self, why: Clarification, own: Language) {
         if let Some(answer) = self.answer.as_mut().filter(|_| self.prepared.is_none()) {
-            let unproven = why == Clarification::ModelInvalid;
             answer.push_str(SIMPLE_ANSWER);
-            answer.push_str(match (own, unproven) {
-                (Language::German, false) => {
-                    "Das Sprachmodell antwortet gerade nicht. Das ist die einfache Antwort ohne Modell.)"
+            answer.push_str(match (own, why) {
+                (Language::German, Clarification::ModelBusy) => {
+                    "Gerade kommen mehr Fragen, als das Sprachmodell pro Minute beantworten darf. Das ist die einfache Antwort ohne Modell.)"
                 }
-                (Language::German, true) => {
+                (Language::English, Clarification::ModelBusy) => {
+                    "There are more questions than the language model may answer per minute right now. This is the simple answer without it.)"
+                }
+                (Language::German, Clarification::ModelInvalid) => {
                     "Das Sprachmodell konnte seine Antwort nicht belegen. Das ist die einfache Antwort ohne Modell.)"
                 }
-                (Language::English, false) => {
-                    "The language model does not answer right now. This is the simple answer without it.)"
-                }
-                (Language::English, true) => {
+                (Language::English, Clarification::ModelInvalid) => {
                     "The language model could not prove its answer. This is the simple answer without it.)"
+                }
+                (Language::German, _) => {
+                    "Das Sprachmodell antwortet gerade nicht. Das ist die einfache Antwort ohne Modell.)"
+                }
+                (Language::English, _) => {
+                    "The language model does not answer right now. This is the simple answer without it.)"
                 }
             });
         }
@@ -983,7 +988,7 @@ impl<P: ModelProvider> Assistant<P> {
         if usage.request_tokens + tokens > u64::from(self.admission.limits.max_request_tokens) {
             return Err(ModelBudget);
         }
-        self.admit_rate()?;
+        self.admit_rate(usage.model_calls > 0)?;
         self.admission
             .sessions
             .reserve(request.scope, request.session, tokens)
@@ -1052,6 +1057,9 @@ impl<P: ModelProvider> Assistant<P> {
             }
             Ok(ModelOutcome::DeterministicFallback(FallbackReason::TimedOut)) => Err(ModelTimedOut),
             Ok(ModelOutcome::DeterministicFallback(FallbackReason::Unavailable)) => {
+                tracing::warn!(
+                    "the model's endpoint refused or did not answer; see the gateway's log"
+                );
                 Err(Clarification::ModelUnavailable)
             }
             Ok(ModelOutcome::DeterministicFallback(FallbackReason::Disabled)) => Err(ModelDisabled),
@@ -1065,7 +1073,9 @@ impl<P: ModelProvider> Assistant<P> {
         result
     }
 
-    fn admit_rate(&self) -> Result<(), Clarification> {
+    /// Counts a model call. Past the limit no new question starts; one that has begun is
+    /// answered.
+    fn admit_rate(&self, begun: bool) -> Result<(), Clarification> {
         let mut window = self
             .admission
             .window
@@ -1076,10 +1086,10 @@ impl<P: ModelProvider> Assistant<P> {
         if now.duration_since(*start) >= WINDOW {
             (*start, *calls) = (now, 0);
         }
-        if *calls >= self.admission.limits.model_calls_per_minute {
+        if !begun && *calls >= self.admission.limits.model_calls_per_minute {
             return Err(Clarification::ModelBusy);
         }
-        *calls += 1;
+        *calls = calls.saturating_add(1);
         Ok(())
     }
 }

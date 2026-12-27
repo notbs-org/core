@@ -887,7 +887,6 @@ async fn correction_uses_the_original_request_budget_and_never_repeats_a_read() 
     for (limits, expected) in [
         (json!({"max_model_calls":1}), "model_invalid"),
         (json!({"max_request_tokens":9000}), "model_budget"),
-        (json!({"model_calls_per_minute":1}), "model_busy"),
     ] {
         let ((_, body), model, owner) = run(
             Setup::new().limits(limits),
@@ -1393,14 +1392,21 @@ async fn an_answer_nothing_was_looked_up_for_is_held_against_that_once() {
 
 #[tokio::test]
 async fn the_per_minute_model_call_limit_is_enforced() {
-    let ((_, body), model, _) = run(
-        Setup::new().limits(json!({"model_calls_per_minute": 1})),
-        vec![tool("article_search", &json!({"query": "motor"}))],
-        default_owner().await,
-    )
+    let owner = default_owner().await;
+    let model = scripted(vec![
+        tool("article_search", &json!({"query": "motor"})),
+        done("Article NM2-AUT-00002."),
+    ])
     .await;
-    assert_eq!(reason(&body), "model_busy");
-    assert_eq!(model.count(), 1);
+    let limits = Setup::new().limits(json!({"model_calls_per_minute": 1}));
+    let gateway = Gateway::start(&limits, Some(&model), &owner).await;
+    // A question that has begun is answered; the next one waits for the next minute.
+    assert_eq!(
+        gateway.ask(QUESTION).await.1["answer"],
+        "Article NM2-AUT-00002."
+    );
+    assert_eq!(reason(&gateway.ask(QUESTION).await.1), "model_busy");
+    assert_eq!(model.count(), 2);
 }
 
 #[tokio::test]
