@@ -171,9 +171,10 @@ def exercise_count(port, root, location, putaway, supervisor):
     assert position["total"] == quantities(20)
     count = observation(position, "18")
     adjustment = adjustment_request()
-    for fields in ({"unit": "KG"}, {"observed_physical": "-1"}, {"observed_physical": "18.5"},
+    for fields in ({"unit": "kg"}, {"observed_physical": "-1"}, {"observed_physical": "18.5"},
                    {"observed_physical": "018"}, {"observed_physical": "2147483648"}):
         record(port, root, count | fields, 400)
+    record(port, root, count | {"unit": "KG"}, 409)  # The article is kept in pieces.
     record(port, root, count, 403, subject="synthetic-reader")
     record(port, root, count, 401, subject=None)
     record(port, root, count | {"sku": "UNKNOWN"}, 404)

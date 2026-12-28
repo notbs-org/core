@@ -120,7 +120,7 @@ def prove_stock_threshold(inventory, env, mongo, db):
             request(port, 403, warehouse, organization=identity.OTHER_ORGANIZATION)
             request(port, 403, warehouse, tenant=identity.OTHER_TENANT)
             request(port, 405, warehouse, method="POST")
-            for query in ("unit=KG&threshold=10", "unit=EA", "threshold=10", "unit=EA&threshold=-1",
+            for query in ("unit=kg&threshold=10", "unit=EA", "threshold=10", "unit=EA&threshold=-1",
                           "unit=EA&threshold=10.0", "unit=EA&threshold=010",
                           "unit=EA&threshold=1000001", "unit=EA&threshold=10&threshold=20"):
                 request(port, 400, warehouse, query)

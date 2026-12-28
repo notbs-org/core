@@ -156,9 +156,10 @@ def hold(port, source, quantity):
 
 def exercise_signals(port, point, terms):
     command = {"request_id": new_id(), "point_id": point, "expected_point_revision": 1}
-    for bad_terms in ({"container_quantity": "0"}, {"container_quantity": "1000.5"}, {"unit": "KG"},
+    for bad_terms in ({"container_quantity": "0"}, {"container_quantity": "1000.5"}, {"unit": "kg"},
                       {"revision": ""}, {"destination": terms["source"]}, {"container_quantity": "1000001"}):
         setup(port, point, terms | bad_terms, status=400)
+    setup(port, point, terms | {"unit": "KG"}, status=409)  # The article is kept in pieces.
     setup(port, point, terms, status=403, subject=READER)
     setup(port, point, terms, active=False, status=400)
     foreign = warehouse(port, "FOREIGN-KANBAN", **OTHER_SCOPES[0])

@@ -339,7 +339,7 @@ def exercise_reconciliation(port, mongo, db, state):
                          sku="TRANSFER-575", unit="EA", reason="Replenish assembly stock",
                          expected_revision=north["revision"], destination_warehouse_id=south["id"],
                          destination_expected_revision=south["revision"])
-    for fields, status in (({"unit": "KG"}, 400), ({"reason": ""}, 400), ({"revision": "B"}, 409),
+    for fields, status in (({"unit": "KG"}, 409), ({"reason": ""}, 400), ({"revision": "B"}, 409),
                            ({"quantity": "16"}, 409), ({"tenant_id": SCOPE["other_tenant"]}, 400)):
         request(port, source, status, method="POST", body=move | fields)
     request(port, source, 404, method="POST", body=move, tenant=SCOPE["other_tenant"])

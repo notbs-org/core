@@ -159,7 +159,7 @@ def prove_stock_runs(call, mfg_port, binary, env, mongo, internal, definitions):
         inv(start, 403, method="POST", subject=PEER_DENIED)
         inv(start, 400, method="POST", body={"quantity": "70"})
         status, short = inv(start, 409, method="POST")
-        assert short["missing"] == [{"sku": "Z-CAP", "revision": None, "needed": "10", "free": "8"}], short
+        assert short["missing"] == [{"sku": "Z-CAP", "revision": None, "unit": "EA", "needed": "10", "free": "8"}], short
         inv(start, 404)
         status, _, recent = call("GET", "/v1/manufacturing/stock-runs?limit=2", subject=SUPERVISOR)
         assert status == 200 and recent["items"] == [recorded_next, recorded], recent
