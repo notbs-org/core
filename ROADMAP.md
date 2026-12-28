@@ -135,6 +135,13 @@ New capabilities start as a published contract (API first); the UI and the assis
    - Left out: plans to the minute, charts over all machines, shift models, plans per person and an
      optimiser.
 
+**Requested: tools and test equipment** (stage 13). A company sees where a drill, a torque wrench or a
+fixture is, who has it and when it has to be inspected next. A tool is an article with a serial number,
+so its product file, photos, certificates and scanning are there already. What is missing is small: hand it
+out and take it back in one step, and a reminder on Today before the inspection is due, the same one a
+delivered machine gets for its maintenance. What wears out, such as inserts and drill bits, stays a normal
+article with a minimum stock. Left out: tool life, presetting data, NC programs and booking a tool for a job.
+
 Later, when a real business needs it: quality and complaints (stage 12), batches and recalls (stages
 03, 12), customs clearance (stage 07), Machinery Regulation hints in the
 assistant (stage 15, possibly earlier as a small slice because the regulation applies from 2027-01-20),
