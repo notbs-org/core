@@ -977,7 +977,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
     def profile(port, cost):
         return {"capability": "text", "loopback_mock": True, "json_mode": True, "cost": cost,
                 "openai": {"endpoint": f"127.0.0.1:{port}", "model": "synthetic-intent",
-                           "max_input_tokens": 4096}}
+                           "max_input_tokens": 6144}}
 
     def read(port, status=200, **options):
         return call(port, (status,), MODEL_POLICY, **options)[1]
@@ -1004,7 +1004,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
         candidate["model"] = model = {
             "scope": {"tenant": identity.TENANT, "organizations": [identity.ORGANIZATION]},
             "egress": "loopback_no_upstream", "calls_per_minute": 10,
-            # Each call reserves its prompt's bound (at most 4096 tokens) plus 4000 output
+            # Each call reserves its prompt's bound (at most 6144 tokens) plus 4000 output
             # tokens: one reservation always fits the cap, two never do.
             "assistant": {"limits": {"model_calls_per_minute": 5, "max_output_tokens": 4000}},
             "editable_assistant": True,
@@ -1014,11 +1014,11 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
                 "free": profile(second, "free"),
                 "storage-rejected": profile(second, "free"),
                 "external": profile(second, "free") | {
-                    "openai": {"endpoint": "192.0.2.1:8080", "model": "ineligible", "max_input_tokens": 4096},
+                    "openai": {"endpoint": "192.0.2.1:8080", "model": "ineligible", "max_input_tokens": 6144},
                 },
                 "requires-secret": profile(second, "free"),
             },
-            "budget": {"monthly_limit_micro_eur": 9500, "ledger_file": str(ledger)},
+            "budget": {"monthly_limit_micro_eur": 11500, "ledger_file": str(ledger)},
         }
         model["profiles"]["requires-secret"]["openai"]["secret_file"] = str(file.with_name("unused"))
         file.write_text(json.dumps(candidate))
@@ -1075,7 +1075,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             try:
                 assert entered.wait(timeout=8), "saved first profile did not receive the assistant call"
                 budget = model_status(port)["effective"]["budget"]
-                reserved = min(ASSISTANT_PROMPT_BYTES[-1] + 64, 4096) + 4000
+                reserved = min(ASSISTANT_PROMPT_BYTES[-1] + 64, 6144) + 4000
                 assert budget["reserved"] == f"0.{reserved:06d}" and budget["spent"] == "0.000000", budget
                 _, switched = replace(port, saved["revision"], second_route)
                 assert switched["active"] == second_route
@@ -1126,7 +1126,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             assert ask(port, effort="deep")["kind"] == "assistant_answer"
             assert len(seen_second) == 6 and len(requests_second) == 7
             assert model_status(port)["effective"]["budget"] == status["budget"] | {
-                "spent": "0.000960", "available": "0.008540", "demo_ceiling": "20.000000",
+                "spent": "0.000960", "available": "0.010540", "demo_ceiling": "20.000000",
             }
 
 
