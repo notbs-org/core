@@ -138,6 +138,9 @@ impl Column {
     }
 }
 
+/// The most rows of one result.
+pub const MAX_ROWS: usize = 100;
+
 /// A typed result: `rows` hold the `columns` by key (a missing key is an empty cell), and
 /// `total` counts every match even when fewer rows are returned. `query` is what produced it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -175,12 +178,14 @@ pub struct Query {
 }
 
 impl Table {
+    /// More `rows` than [`MAX_ROWS`] are cut; `total` says how many there are.
     pub fn new(
         spec: &Spec,
         arguments: Map<String, Value>,
-        rows: Vec<Map<String, Value>>,
+        mut rows: Vec<Map<String, Value>>,
         total: u64,
     ) -> Self {
+        rows.truncate(MAX_ROWS);
         Self {
             kind: spec.kind.clone(),
             columns: spec.columns.clone(),

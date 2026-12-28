@@ -7,7 +7,9 @@ use super::super::{
     owner::{Owner, Owners},
 };
 use axum::http::{HeaderValue, StatusCode};
-use nabs_assistant_tools::{CATALOG_PATH, Catalog, Column, ColumnType, Spec, Table, tool_path};
+use nabs_assistant_tools::{
+    CATALOG_PATH, Catalog, Column, ColumnType, MAX_ROWS, Spec, Table, tool_path,
+};
 use nabs_identity::Scope;
 use serde::Serialize;
 use serde_json::Value;
@@ -26,7 +28,6 @@ const OWNERS: [Owner; 5] = [
     Owner::Procurement,
 ];
 const MAX_TOOLS: usize = 32;
-const MAX_ROWS: usize = 100;
 /// A conversation's last result is kept this long after it was produced.
 const REMEMBER: Duration = Duration::from_secs(30 * 60);
 const MAX_CONVERSATIONS: usize = 1000;

@@ -2838,6 +2838,11 @@ fn plausibility_text(table: &Table, subject: &str, english: bool) -> String {
                 "cost_deviation" => ("material cost", "Materialkosten"),
                 "no_price" => ("no purchase price", "kein Einkaufspreis"),
                 "no_supplier" => ("no preferred supplier", "kein Hauptlieferant"),
+                "prices_withheld" => ("prices not checked", "Preise nicht geprüft"),
+                "no_price_no_supplier" => (
+                    "neither purchase price nor preferred supplier",
+                    "weder Einkaufspreis noch Hauptlieferant",
+                ),
                 _ => ("check", "prüfen"),
             };
             let what = pick(english, en.into(), de.into());
@@ -2848,7 +2853,7 @@ fn plausibility_text(table: &Table, subject: &str, english: bool) -> String {
             }
         })
         .collect();
-    let more = table.rows.len().saturating_sub(SHOWN);
+    let more = table.total.saturating_sub(SHOWN as u64);
     if more > 0 {
         items.push(pick(
             english,

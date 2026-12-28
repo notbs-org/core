@@ -360,31 +360,50 @@ fn parts(exploded: &Value, view: &str) -> Vec<Map<String, Value>> {
         .collect()
 }
 
-/// One row per finding, with the reference it compares with.
+/// One row per finding, with the reference it compares with. A part without a price and without
+/// a supplier is one row.
 fn findings(report: &Value) -> Vec<Map<String, Value>> {
     let reference = report["reference"]["identifier"].clone();
     let amount = |key: &str, unit: &str, finding: &Value| {
         let evidence = &finding["evidence"];
         Some(quantity(evidence[key].as_str()?, evidence[unit].as_str()?))
     };
-    report["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|finding| {
-            row(json!({
-                "severity": finding["severity"],
-                "finding": finding["code"],
-                "sku": finding["sku"],
-                "name": finding["name"],
-                "quantity": amount("quantity", "unit", finding),
-                "reference_quantity": amount("reference_quantity", "reference_unit", finding),
-                "change": finding["evidence"]["percent"],
-                "reference": reference,
-                "suggestion": finding["suggestion"],
-            }))
-        })
-        .collect()
+    let mut rows: Vec<Map<String, Value>> = Vec::new();
+    for finding in report["findings"].as_array().into_iter().flatten() {
+        if finding["code"] == "no_supplier"
+            && let Some(row) = rows
+                .iter_mut()
+                .find(|row| row["finding"] == "no_price" && row.get("sku") == finding.get("sku"))
+        {
+            row.insert("finding".into(), json!("no_price_no_supplier"));
+            let both = [&row["suggestion"], &finding["suggestion"]]
+                .map(|text| text.as_str().unwrap_or_default())
+                .join(" ");
+            row.insert("suggestion".into(), json!(both));
+            continue;
+        }
+        rows.push(row(json!({
+            "severity": finding["severity"],
+            "finding": finding["code"],
+            "sku": finding["sku"],
+            "name": finding["name"],
+            "quantity": amount("quantity", "unit", finding),
+            "reference_quantity": amount("reference_quantity", "reference_unit", finding),
+            "change": finding["evidence"]["percent"],
+            "reference": reference,
+            "suggestion": finding["suggestion"],
+        })));
+    }
+    if report["costs_withheld"] == true {
+        rows.push(row(json!({
+            "severity": "info",
+            "finding": "prices_withheld",
+            "reference": reference,
+            "suggestion": "Prices and material cost were not checked: the person may not see \
+                           purchase prices.",
+        })));
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -396,6 +415,31 @@ mod tests {
         for spec in specs() {
             assert!(spec.valid(), "{}", spec.name);
         }
+    }
+
+    #[test]
+    fn many_findings_are_cut_and_counted_never_refused() {
+        let report = |parts: usize| {
+            let findings: Vec<Value> = (0..parts)
+                .flat_map(|n| {
+                    ["no_price", "no_supplier"].map(|code| {
+                        json!({"severity": "warning", "code": code, "sku": format!("P-{n}"),
+                            "name": "Synthetic part", "evidence": {}, "suggestion": code})
+                    })
+                })
+                .collect();
+            json!({"reference": null, "findings": findings})
+        };
+        let rows = findings(&report(82));
+        assert_eq!(rows.len(), 82);
+        assert_eq!(rows[81]["finding"], "no_price_no_supplier");
+        assert_eq!(rows[81]["suggestion"], "no_price no_supplier");
+        let mut hidden = report(1);
+        hidden["costs_withheld"] = json!(true);
+        assert_eq!(findings(&hidden)[1]["finding"], "prices_withheld");
+        let rows = findings(&report(130));
+        let table = Table::new(&plausibility_spec(), Map::new(), rows, 130);
+        assert_eq!((table.rows.len(), table.total), (100, 130));
     }
 
     #[test]
