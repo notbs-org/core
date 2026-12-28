@@ -1087,10 +1087,7 @@ fn conflict_issues(outcomes: &[Found]) -> Vec<Issue> {
 
 pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -> Reply<Response> {
     let headers = request.headers().clone();
-    let named = app
-        .auth
-        .authorize_named(&headers, DRAFT)
-        .map_err(|denial| Api::from(denial.scoped_http_status()))?;
+    let named = super::require_named(&app, &headers, DRAFT)?;
     let scope = named.scope;
     super::require(&app, &headers, ARTICLE_READ)?;
     let bearer = bearer(&headers)?;

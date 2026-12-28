@@ -29,7 +29,7 @@ use engine::Recipes;
 use model::{BomDoc, Key, Line};
 use mongodb::bson::DateTime;
 use nabs_article_catalog::{Lifecycle, NewDocumentUse};
-use nabs_identity::Scope;
+use nabs_identity::{NamedScope, Scope};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
@@ -287,6 +287,13 @@ pub(crate) fn path_key(sku: &str, revision: &str) -> Reply<Key> {
 
 pub(crate) fn require(app: &App, headers: &HeaderMap, permission: &str) -> Reply<Scope> {
     Ok(authorize(&app.auth, headers, permission)?)
+}
+
+/// Like [`require`], with the name the sign-in gives the person or program.
+pub(crate) fn require_named(app: &App, headers: &HeaderMap, permission: &str) -> Reply<NamedScope> {
+    app.auth
+        .authorize_named(headers, permission)
+        .map_err(|denial| Api::from(denial.scoped_http_status()))
 }
 
 pub(crate) fn may_draft(app: &App, headers: &HeaderMap) -> bool {

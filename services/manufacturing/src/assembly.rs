@@ -184,6 +184,9 @@ struct Completion {
     requested_serial_numbers: Vec<String>,
     serial_numbers: Vec<String>,
     completed_by: String,
+    /// As the sign-in names the person or the connected program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed_by_name: Option<String>,
     completed_at: String,
 }
 
@@ -210,6 +213,8 @@ pub(crate) struct Saved {
     components: Vec<Component>,
     completions: Vec<Completion>,
     created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_by_name: Option<String>,
     created_at: String,
 }
 
@@ -761,7 +766,8 @@ async fn create(
     request: Request,
 ) -> Reply<(StatusCode, Json<serde_json::Value>)> {
     structure::require(&app, request.headers(), READ)?;
-    let scope = structure::require(&app, request.headers(), CREATE)?;
+    let named = structure::require_named(&app, request.headers(), CREATE)?;
+    let scope = named.scope;
     let bearer = structure::bearer(request.headers())?;
     let body: CreateBody = structure::body(request).await?;
     let create = body.validate()?;
@@ -913,6 +919,7 @@ async fn create(
             components,
             completions: Vec::new(),
             created_by: scope.actor.to_string(),
+            created_by_name: named.actor_name,
             created_at: now()?,
         };
         match orders.insert_one(&saved).await {
@@ -1126,7 +1133,7 @@ fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
         "assembly-order.created",
         format!("Assembly order {number}: {}", pieces(saved.quantity)),
     )
-    .by(Some(&saved.created_by), None)
+    .by(Some(&saved.created_by), saved.created_by_name.as_deref())
     .param("number", &number)
     .param("lines", pieces(saved.quantity));
     let completions = saved.completions.iter().map(|done| {
@@ -1141,7 +1148,7 @@ fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
                 pieces(done.quantity)
             ),
         )
-        .by(Some(&done.completed_by), None)
+        .by(Some(&done.completed_by), done.completed_by_name.as_deref())
         .param("number", &number)
         .param("lines", pieces(done.quantity))
     });
@@ -1224,7 +1231,8 @@ async fn complete(
     request: Request,
 ) -> Reply<(StatusCode, Json<serde_json::Value>)> {
     structure::require(&app, request.headers(), READ)?;
-    let scope = structure::require(&app, request.headers(), COMPLETE)?;
+    let named = structure::require_named(&app, request.headers(), COMPLETE)?;
+    let scope = named.scope;
     let bearer = structure::bearer(request.headers())?;
     let id = path_id(&id)?;
     let body: CompleteBody = structure::body(request).await?;
@@ -1299,6 +1307,7 @@ async fn complete(
             requested_serial_numbers: serial_numbers,
             serial_numbers: booked.serial_numbers,
             completed_by: scope.actor.to_string(),
+            completed_by_name: named.actor_name,
             completed_at: booked.completed_at,
         };
         let mut selector = Key::new(scope, id).selector()?;
@@ -1399,6 +1408,7 @@ mod tests {
             components: Vec::new(),
             completions: Vec::new(),
             created_by: scope.actor.to_string(),
+            created_by_name: None,
             created_at: "2026-01-01T00:00:00Z".into(),
         };
         assert!(replay_create(saved.clone(), &create, scope).is_ok());
@@ -1412,6 +1422,34 @@ mod tests {
             ..scope
         };
         assert!(replay_create(saved, &create, someone).is_err());
+    }
+
+    #[test]
+    fn a_finished_piece_says_who_reported_it() {
+        let done = serde_json::json!({
+            "command_id": Uuid::from_u128(7), "quantity": 1, "requested_serial_numbers": [],
+            "serial_numbers": [], "completed_by": Uuid::from_u128(1),
+            "completed_at": "2026-01-01T00:00:00Z",
+        });
+        let mut named = done.clone();
+        named["completed_by_name"] = "service-account-api-1".into();
+        let saved: Saved = serde_json::from_value(serde_json::json!({
+            "_id": {
+                "tenant_id": Uuid::from_u128(2), "organization_id": Uuid::from_u128(3),
+                "assembly_order_id": Uuid::from_u128(4),
+            },
+            "schema_version": SCHEMA, "number": 1, "sales_order_id": Uuid::from_u128(5),
+            "line_id": Uuid::from_u128(6), "sku": "MCH-1", "article_name": "Machine",
+            "bom_revision": "A", "bom_version": 1, "quantity": 2, "completed": 2,
+            "components": [], "completions": [done, named],
+            "created_by": Uuid::from_u128(1), "created_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        let record = RecordRef::new(RECORD, Uuid::from_u128(4), Some("AO-00000001"));
+        let entries = serde_json::to_value(entries(&saved, &record)).unwrap();
+        // Bookings from before keep their entry without a name.
+        assert!(entries[1]["actor"]["name"].is_null(), "{entries}");
+        assert_eq!(entries[2]["actor"]["name"], "service-account-api-1");
     }
 
     #[tokio::test]
