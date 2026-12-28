@@ -288,7 +288,7 @@ class Structure:
             self.commercial(a[key], Decimal(cost), "EA", supplier)
         self.bom(a["drive_module"], [(motor, 1), (drive, 1), (screw, 8)])
         measured = lambda value, unit: {"quantity": {"value": value, "unit": unit}}
-        self.bom(a["gearbox"], [(gearbox, 1), (coupling, 1), (screw, 4), ("PRT-3904", measured("0.25", "KG"))])
+        self.bom(a["gearbox"], [(gearbox, 1), (coupling, 1), (screw, 4), ("PRT-3904", measured("0.2", "KG"))])
         self.bom(a["drive_unit"], [(a["drive_module"], 1), (a["gearbox"], 1)])
         self.bom(a["frame"], [(profile, 6), (screw, 24)])
         self.bom(a["cabinet"], [(plc, 1), (sensor, 2), ("PRT-3901", measured("12.5", "M"))])

@@ -270,7 +270,7 @@ class Functions:
 
     def measured_parts(self):
         """Cable in metres and grease in kilograms, for the assemblies that take them."""
-        self.stock([("PRT-3901", "237.5", "", "M"), ("PRT-3904", "8.75", "", "KG")])
+        self.stock([("PRT-3901", "237.5", "", "M"), ("PRT-3904", "8.8", "", "KG")])
         self.count("measured_parts_in_stock", 2)
 
     def kanban(self):
