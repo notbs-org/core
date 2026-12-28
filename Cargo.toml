@@ -10,6 +10,7 @@ members = [
     "crates/nabs-record-tags",
     "crates/nabs-model-adapter",
     "crates/nabs-spreadsheet",
+    "crates/nabs-stock-steps",
     "crates/nabs-table-export",
     "services/master-data",
     "services/master-data/client/article",
@@ -43,6 +44,7 @@ nabs-label = { path = "crates/nabs-label", version = "0.1.0" }
 nabs-record-file = { path = "crates/nabs-record-file", version = "0.1.0" }
 nabs-record-tags = { path = "crates/nabs-record-tags", version = "0.1.0" }
 nabs-spreadsheet = { path = "crates/nabs-spreadsheet", version = "0.1.0" }
+nabs-stock-steps = { path = "crates/nabs-stock-steps", version = "0.1.0" }
 nabs-table-export = { path = "crates/nabs-table-export", version = "0.1.0" }
 nabs-article-catalog = { path = "services/master-data/client/article", version = "0.1.0" }
 nabs-identity = { git = "https://github.com/notbs-org/sdk", rev = "eace0e0f8cdd82b627e1b04e25c40866b5c74693", version = "0.1.0" }
