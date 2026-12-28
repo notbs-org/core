@@ -329,10 +329,42 @@ async fn one_failed_read_keeps_what_was_read_before_it() {
             .body
             .contains("could not be read right now")
     );
-    // With nothing read before it, a failed read stays a failure.
-    let model = scripted(vec![parts()]).await;
+    // Also when it was the first read.
+    let model = scripted(vec![parts(), search(), done("NM-1 Motor.")]).await;
     let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
-    assert_eq!(gateway.ask("Which article is NM-1 made of?").await.0, 503);
+    let (_, body) = gateway.ask("Which article is NM-1 made of?").await;
+    assert_eq!(body["answer"], "NM-1 Motor.", "{body}");
+}
+
+#[tokio::test]
+async fn a_bought_article_without_a_bill_of_materials_does_not_end_the_question() {
+    let owner = serve(|seen| match seen.path.as_str() {
+        "/v1/assistant/tools" => Reply::json(200, &json!({"tools": specs()})),
+        "/v1/assistant/tools/article_search" => Reply::json(
+            200,
+            &table(
+                "article_search",
+                &json!({}),
+                vec![article("NM-1", "Motor", "85.00")],
+            ),
+        ),
+        _ => Reply::json(404, &json!({"title": "Not Found", "status": 404})),
+    })
+    .await;
+    let model = scripted(vec![
+        tool("bom_components", &json!({"sku": "NM-1"})),
+        tool("article_search", &json!({"limit": 1})),
+        done("One motor."),
+    ])
+    .await;
+    let gateway = Gateway::start(&Setup::new(), Some(&model), &owner).await;
+    let (_, body) = gateway.ask("How many parts do we pack?").await;
+    assert_eq!(body["answer"], "One motor.", "{body}");
+    assert!(
+        model.requests()[1]
+            .body
+            .contains("There is no such record.")
+    );
 }
 
 fn eur(amount: &str) -> Value {

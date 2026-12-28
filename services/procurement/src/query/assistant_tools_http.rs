@@ -7,7 +7,7 @@ use super::{
     purchase_identity,
 };
 use crate::{
-    order_purchasing::store::OpenLine,
+    order_purchasing::store::{OpenLine, SupplierDeliveries},
     supplier_invoices::{
         cents,
         einvoice::DocumentKind,
@@ -114,7 +114,9 @@ fn supplier_reliability() -> Spec {
         name: "supplier_reliability".into(),
         description: "How reliably every supplier delivers (Liefertreue, zuverlässig, \
                       unzuverlässig, pünktlich): completely received purchase orders, those of \
-                      them on time by their due date, and open ones overdue now. Most late first."
+                      them on time by their due date, open ones overdue now, and the share of late \
+                      and overdue ones. Highest share first; a share of one or two orders says \
+                      little."
             .into(),
         permission: READ_PURCHASE_PERMISSION.into(),
         kind: "supplier".into(),
@@ -125,6 +127,11 @@ fn supplier_reliability() -> Spec {
             Column::new("delivered", "Received orders", ColumnType::Number),
             Column::new("on_time", "On time", ColumnType::Number),
             Column::new("overdue", "Overdue now", ColumnType::Number),
+            Column::new(
+                "late_percent",
+                "Late or overdue in percent",
+                ColumnType::Number,
+            ),
         ],
     }
 }
@@ -482,21 +489,27 @@ async fn run(
         )
         .await?;
         suppliers.retain(|one| one.delivered + one.overdue > 0);
+        let share = |one: &SupplierDeliveries| {
+            let all = one.delivered + one.overdue;
+            (100 * (one.delivered - one.on_time + one.overdue) + all / 2) / all
+        };
         suppliers.sort_by_key(|one| {
-            let late = one.delivered - one.on_time + one.overdue;
-            (std::cmp::Reverse(late), one.code.clone())
+            let all = one.delivered + one.overdue;
+            (std::cmp::Reverse((share(one), all)), one.code.clone())
         });
         let total = suppliers.len() as u64;
         let rows = suppliers
             .into_iter()
             .take(100)
             .map(|one| {
+                let late = share(&one);
                 Map::from_iter([
                     ("supplier".to_owned(), one.name.into()),
                     ("code".to_owned(), one.code.into()),
                     ("delivered".to_owned(), one.delivered.into()),
                     ("on_time".to_owned(), one.on_time.into()),
                     ("overdue".to_owned(), one.overdue.into()),
+                    ("late_percent".to_owned(), late.into()),
                 ])
             })
             .collect();

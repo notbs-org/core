@@ -462,11 +462,11 @@ impl Toolbox {
             Err(
                 StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST | StatusCode::CONFLICT,
             ) => Ok(wrong("The service could not work with these arguments.")),
-            // What was read before still stands; without anything there is nothing to say.
-            Err(status) if status != StatusCode::UNAUTHORIZED && !desk.run.steps.is_empty() => Ok(
-                wrong("This could not be read right now. Say so if it matters."),
-            ),
-            Err(status) => Err(status),
+            Err(StatusCode::UNAUTHORIZED) => Err(StatusCode::UNAUTHORIZED),
+            // One service that does not answer must not end the question.
+            Err(_) => Ok(wrong(
+                "This could not be read right now. Say so if it matters.",
+            )),
         }
     }
 }
@@ -512,14 +512,15 @@ async fn read_list(
             )));
         }
     }
-    let mut table = typed::run(
+    let mut table = typed::find_and_run(
         desk.run.owners,
         tool,
         &Value::Object(arguments),
         desk.run.scope,
         desk.run.bearer,
     )
-    .await?;
+    .await?
+    .ok_or(StatusCode::NOT_FOUND)?;
     if tool.spec.name == stage::AT_RISK {
         stage::present(&mut table.rows, desk.run.language == Language::German);
     }

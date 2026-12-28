@@ -319,7 +319,7 @@ fn invoice_tools() -> [Spec; 3] {
         ],
     };
     [
-        balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices: what customers, or one customer, still owe (offene Posten, Saldo). Earliest due first, up to 50. Use it for who owes the longest or the most, also when nothing is overdue."),
+        balances("open_invoices","Unpaid invoices, including partly paid and overdue invoices: what customers, or one customer, still owe (offene Posten, Saldo). Earliest due first, up to 50: the first row has been owed the longest. Use it for who owes the longest or the most, also when nothing is overdue."),
         balances("overdue_invoices","Invoices with an outstanding balance after the due date. Earliest due first, up to 50."),
         Spec {name:"monthly_revenue".into(),description:"Net revenue from invoices issued this calendar month to date in UTC, including unpaid invoices, less invoices credited or cancelled in it; to compare, the previous month up to the same day and as a whole.".into(),
             permission:VIEW.into(),kind:"revenue".into(),parameters:vec![],
