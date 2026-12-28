@@ -138,7 +138,8 @@ def verify_catalog():
         assert sorted(pool.map(competing_update, range(2))) == [204, 409]
     update(expected=409)
     edited = {**row, "name": edit["name"], "revision": 2, "updated_by": ACTOR,
-              "profile": {**profile, **edit["profile_details"]}}
+              "profile": {**profile, **edit["profile_details"]},
+              "contacts": [{"name": "Service Desk", "email": f"desk.{prefix.lower()}@example.com"}]}
     assert call(detail) == edited
     call(f"{detail}/assign-role", body={"expected_revision": 1, "role": "supplier"}, expected=409)
     call(f"{detail}/assign-role", body={"expected_revision": 2, "role": "supplier"}, expected=204)
