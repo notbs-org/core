@@ -213,6 +213,43 @@ fn sellable_article(
     Ok(Some(product))
 }
 
+#[derive(Deserialize)]
+struct Counted {
+    #[serde(with = "uuid::serde::hyphenated")]
+    article_id: Uuid,
+    stock: CountedIn,
+}
+
+#[derive(Deserialize)]
+struct CountedIn {
+    unit: String,
+}
+
+/// Master Data answers the stock unit together with the versions of an article.
+const MAX_VERSIONS_BYTES: usize = 1024 * 1024;
+
+/// The unit an article is counted in, unless that is pieces. It needs no other right than
+/// reading the article.
+async fn measured_in(
+    article: Uuid,
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Result<Option<String>, StatusCode> {
+    let counted = get_within::<Counted>(
+        MASTER_DATA,
+        format!("/v1/articles/{article}/versions"),
+        None,
+        bearer,
+        scope,
+        MAX_VERSIONS_BYTES,
+    )
+    .await?;
+    if counted.article_id != article {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(Some(counted.stock.unit).filter(|unit| unit != EACH))
+}
+
 async fn sellable(
     bearer: &HeaderValue,
     scope: OwnerScope,
@@ -260,7 +297,16 @@ async fn sellable(
             )
             .await;
             match found {
-                Ok(article) => sellable_article(article, scope, &sku),
+                Ok(article) => {
+                    let mut product = sellable_article(article, scope, &sku)?;
+                    if let Some(product) = &mut product
+                        && let Some(version) = &product.article_version
+                    {
+                        product.measured_in =
+                            measured_in(version.article_id, bearer, scope).await?;
+                    }
+                    Ok(product)
+                }
                 // No Article with this SKU: the line names an unknown article.
                 Err(StatusCode::UNPROCESSABLE_ENTITY) => Ok(None),
                 Err(status) => Err(status),

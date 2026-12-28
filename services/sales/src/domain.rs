@@ -473,6 +473,8 @@ pub(crate) struct Product {
     /// product, whose price is read as the document's prices are.
     includes_vat: Option<bool>,
     vat_percent: Option<Decimal>,
+    /// The unit Master Data counts the article in, when that is not pieces.
+    pub(crate) measured_in: Option<String>,
 }
 
 impl Product {
@@ -494,6 +496,7 @@ impl Product {
             breaks: Vec::new(),
             includes_vat: None,
             vat_percent: None,
+            measured_in: None,
         })
     }
 
@@ -516,6 +519,7 @@ impl Product {
             breaks: Vec::new(),
             includes_vat: Some(false),
             vat_percent: None,
+            measured_in: None,
         };
         article.price = price
             .filter(|price| offer::valid_price(price) && article.sold_in(price.per.unit.as_str()));

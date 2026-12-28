@@ -106,6 +106,15 @@ impl From<OfferError> for Refusal {
                 ),
                 sku,
             ),
+            OfferError::Measured { sku, unit } => (
+                LINE_MEASURED,
+                "Article not counted in pieces",
+                format!(
+                    "{sku} is counted in {unit} and cannot be sold by the piece yet. Use an \
+                     article counted in pieces."
+                ),
+                sku,
+            ),
             OfferError::UnknownArticle { sku } => (
                 LINE_ARTICLE_UNKNOWN,
                 "Article not for sale",
@@ -495,6 +504,7 @@ const ADDRESS_MISSING: &str = "sales-customer-address-missing";
 const CUSTOMER_KEPT: &str = "sales-quotation-customer-kept";
 const LINE_PRICE_MISSING: &str = "sales-line-price-missing";
 const LINE_UNIT: &str = "sales-line-unit";
+const LINE_MEASURED: &str = "sales-line-measured";
 const LINE_PRICE_BASIS: &str = "sales-line-price-basis";
 const LINE_ARTICLE_UNKNOWN: &str = "sales-line-article-unknown";
 const BANK_STATEMENT: &str = "sales-bank-statement-unreadable";
@@ -711,6 +721,7 @@ mod tests {
             ADDRESS_MISSING,
             LINE_PRICE_MISSING,
             LINE_UNIT,
+            LINE_MEASURED,
             LINE_ARTICLE_UNKNOWN,
             LINE_PRICE_BASIS,
             DIRECT_GOODS,

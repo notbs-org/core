@@ -2499,7 +2499,8 @@ components:
         Invalid customer, quantity or requested delivery date (sales-quotation-lines), or a line
         that cannot be quoted: the problem type ends in sales-line-price-missing (the article has
         no sales price and the line names none), sales-line-unit (the article is sold in another
-        unit), sales-line-article-unknown or sales-line-price-basis (the company switched between
+        unit), sales-line-measured (the article is counted in another unit than pieces, such as M, and
+        cannot be sold by the piece), sales-line-article-unknown or sales-line-price-basis (the company switched between
         net prices and prices incl. VAT after the document was created, and the line names no
         price of its own), and names the article in `sku`. When the customer
         bills in a currency other than EUR, the type ends in sales-customer-currency-unsupported

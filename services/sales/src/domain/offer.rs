@@ -266,6 +266,8 @@ pub(crate) enum OfferError {
     NoPrice { sku: String },
     /// The line counts the article in a unit it is not sold in, or prices it in another one.
     Unit { sku: String },
+    /// The article is counted in `unit`, not in pieces: no stock could be reserved for a line.
+    Measured { sku: String, unit: String },
     /// The article's sales price is net and the document's prices include VAT, or the reverse:
     /// the company switched after the document was created.
     PriceBasis { sku: String },
@@ -543,6 +545,12 @@ impl Line {
             .ok_or_else(|| OfferError::UnknownArticle {
                 sku: input.sku.clone(),
             })?;
+        if let Some(unit) = &product.measured_in {
+            return Err(OfferError::Measured {
+                sku: input.sku.clone(),
+                unit: unit.clone(),
+            });
+        }
         if input.unit_price.is_none() && product.other_basis(gross) {
             return Err(OfferError::PriceBasis {
                 sku: input.sku.clone(),
@@ -588,6 +596,28 @@ mod tests {
 
     fn product(sku: &str, price: &str) -> Product {
         Product::revision_of(sku.into(), "A".into(), format!("Synthetic {sku}"), price).unwrap()
+    }
+
+    #[test]
+    fn an_article_counted_in_metres_is_not_sold_by_the_piece() {
+        let mut cable = Product::article("CABLE-10".into(), "Cable".into(), None, false);
+        let mut line = input(
+            json!({"lines": [{"sku": "CABLE-10", "quantity": each("1").unwrap(),
+            "unit_price": {"amount": "2", "currency": "EUR", "per": each("1").unwrap()}}]}),
+        );
+        let line = line.lines.remove(0);
+        let quoted = |product: &Product| {
+            Line::quoted(Uuid::new_v4(), &line, std::slice::from_ref(product), false).map(drop)
+        };
+        assert_eq!(quoted(&cable), Ok(()));
+        cable.measured_in = Some("M".into());
+        assert_eq!(
+            quoted(&cable),
+            Err(OfferError::Measured {
+                sku: "CABLE-10".into(),
+                unit: "M".into()
+            })
+        );
     }
 
     fn customer() -> Customer {
