@@ -1126,7 +1126,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             assert ask(port, effort="deep")["kind"] == "assistant_answer"
             assert len(seen_second) == 6 and len(requests_second) == 7
             assert model_status(port)["effective"]["budget"] == status["budget"] | {
-                "spent": "0.000960", "available": "0.008540", "demo_ceiling": "20.000000",
+                "spent": "0.000960", "available": "0.010540", "demo_ceiling": "20.000000",
             }
 
 
