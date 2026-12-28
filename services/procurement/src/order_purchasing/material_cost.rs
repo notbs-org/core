@@ -3,7 +3,7 @@
 //! orders first; pieces beyond those came from stock and count at the price agreed on the latest
 //! purchase order before they were used, else at the article's purchase price. Once the supplier
 //! billed a line, what was billed counts instead of what was agreed.
-use super::Pieces;
+use super::Amount;
 use nabs_values::{Money, Rounding, UnitPrice, ValueError, line_net};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +19,7 @@ pub(crate) struct UsedMaterial {
 #[derive(Clone, Deserialize)]
 pub(crate) struct UsedLine {
     pub sku: String,
-    pub quantity: Pieces,
+    pub quantity: Amount,
     pub last_used_at: String,
 }
 
@@ -50,7 +50,7 @@ pub(crate) struct Bought {
     /// None for a text line, a service bought for the order.
     pub sku: Option<String>,
     pub name: String,
-    pub quantity: Pieces,
+    pub quantity: Amount,
     pub unit_price: UnitPrice,
     pub agreed: Agreed,
     /// Somebody bought it for the order: it counts at once, there is nothing to wait for.
@@ -92,7 +92,7 @@ pub(crate) struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
     pub name: String,
-    pub quantity: Pieces,
+    pub quantity: Amount,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit_price: Option<UnitPrice>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,10 +111,10 @@ pub(crate) fn from_stock(used: &[UsedLine], bought: &[Bought]) -> Vec<UsedLine> 
             let own: i64 = bought
                 .iter()
                 .filter(|own| own.sku.as_ref() == Some(&line.sku))
-                .map(|own| own.quantity.0)
+                .map(|own| own.quantity.only(line.quantity.1).0)
                 .sum();
             (line.quantity.0 > own).then(|| UsedLine {
-                quantity: Pieces(line.quantity.0 - own),
+                quantity: Amount(line.quantity.0 - own, line.quantity.1),
                 ..line.clone()
             })
         })
@@ -123,14 +123,14 @@ pub(crate) fn from_stock(used: &[UsedLine], bought: &[Bought]) -> Vec<UsedLine> 
 
 fn entry(
     (sku, name): (Option<&str>, &str),
-    quantity: Pieces,
+    quantity: Amount,
     (unit_price, agreed): (Option<&UnitPrice>, Option<&Agreed>),
     state: EntryState,
     billed: &Billed,
 ) -> Result<Entry, ValueError> {
     let bill = agreed.and_then(|agreed| billed.get(&agreed.line_id));
     let counted = quantity.quantity()?;
-    // A price for another unit than the piece says nothing about these pieces.
+    // A price for another unit says nothing about this quantity.
     let (unit_price, net) = bill
         .or(unit_price)
         .and_then(|price| {
@@ -165,9 +165,9 @@ pub(crate) fn material_cost(
     stock: &HashMap<String, Price>,
     billed: &Billed,
 ) -> Result<MaterialCost, ValueError> {
-    let mut left: BTreeMap<&str, i64> = used
+    let mut left: BTreeMap<&str, Amount> = used
         .iter()
-        .map(|line| (line.sku.as_str(), line.quantity.0))
+        .map(|line| (line.sku.as_str(), line.quantity))
         .collect();
     let (mut parts, mut services) = (Vec::new(), Vec::new());
     for line in bought {
@@ -183,9 +183,10 @@ pub(crate) fn material_cost(
             )?);
             continue;
         };
-        let open = left.get(sku).copied().unwrap_or(0);
-        let taken = open.min(line.quantity.0);
-        for (pieces, state) in [
+        let unit = line.quantity.1;
+        let open = left.get(sku).copied().unwrap_or(Amount(0, unit));
+        let taken = open.only(unit).0.min(line.quantity.0);
+        for (steps, state) in [
             (taken, EntryState::Used),
             (
                 line.quantity.0 - taken,
@@ -196,27 +197,21 @@ pub(crate) fn material_cost(
                 },
             ),
         ] {
-            if pieces > 0 {
+            if steps > 0 {
                 let names = (Some(sku), line.name.as_str());
-                parts.push(entry(names, Pieces(pieces), price, state, billed)?);
+                parts.push(entry(names, Amount(steps, unit), price, state, billed)?);
             }
         }
-        left.insert(sku, open - taken);
+        left.insert(sku, open.less(Amount(taken, unit)));
     }
-    for (sku, pieces) in left.into_iter().filter(|(_, pieces)| *pieces > 0) {
+    for (sku, open) in left.into_iter().filter(|(_, open)| open.0 > 0) {
         let price = stock.get(sku);
         let names = (Some(sku), price.map_or(sku, |price| price.name.as_str()));
         let price = (
             price.and_then(|price| price.unit_price.as_ref()),
             price.and_then(|price| price.agreed.as_ref()),
         );
-        parts.push(entry(
-            names,
-            Pieces(pieces),
-            price,
-            EntryState::Used,
-            billed,
-        )?);
+        parts.push(entry(names, open, price, EntryState::Used, billed)?);
     }
     parts.sort_by(|a, b| a.sku.cmp(&b.sku));
     Ok(MaterialCost {
@@ -231,6 +226,7 @@ pub(crate) fn material_cost(
 
 #[cfg(test)]
 mod tests {
+    use super::super::pieces;
     use super::*;
     use serde_json::json;
 
@@ -243,9 +239,9 @@ mod tests {
 
     fn used() -> Vec<UsedLine> {
         [("BOLT", 40), ("MOTOR", 2)]
-            .map(|(sku, pieces)| UsedLine {
+            .map(|(sku, count)| UsedLine {
                 sku: sku.into(),
-                quantity: Pieces(pieces),
+                quantity: pieces(count),
                 last_used_at: "2026-12-01T00:00:00Z".into(),
             })
             .to_vec()
@@ -309,10 +305,10 @@ mod tests {
 
     #[test]
     fn what_was_bought_for_the_order_counts_first_and_as_billed() {
-        let line = |sku: Option<&str>, pieces, amount, id| Bought {
+        let line = |sku: Option<&str>, count, amount, id| Bought {
             sku: sku.map(Into::into),
             name: sku.unwrap_or("Freight").into(),
-            quantity: Pieces(pieces),
+            quantity: pieces(count),
             unit_price: price(amount, "EUR", "1"),
             stated: false,
             agreed: agreed(id),

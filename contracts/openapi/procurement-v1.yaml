@@ -592,7 +592,7 @@ paths:
         price unless unit_price is given; its lead time counts when this supplier is the
         article's preferred supplier. A text line (text, quantity, unit_price) is no article:
         it is never received into the warehouse and creates no stock. An unknown article, a
-        missing price, a price not per piece, more than one currency or a partner that is not a
+        quantity in another unit than the article is counted in, a missing price, a price for another unit, more than one currency or a partner that is not a
         supplier is a conflict (409). The same actor retrying the same command_id receives the
         original draft (200). Issue it like any other purchase order.
       requestBody:
@@ -847,8 +847,8 @@ paths:
         Requires procurement.purchase-order.read, and master-data.purchase-price.read or a permission to write
         purchase orders: every figure is a purchase price. A read. What the article cost on issued, partly received
         and received purchase orders, at the price agreed now, and whether the latest price is low, normal or high
-        for the period. Drafts, cancelled orders, text lines and supplier quotes do not count. Prices are per piece,
-        rounded half-up to six decimals. Only the currency of the latest purchase is compared (other_currencies
+        for the period. Drafts, cancelled orders, text lines and supplier quotes do not count. Prices are per piece, or per
+        one of the unit a measured article is counted in, rounded half-up to six decimals. Only the currency of the latest purchase is compared (other_currencies
         names the rest). An article nobody bought has an empty history. Reads the latest 500 purchase orders of the
         article (truncated).
       responses:
@@ -1926,8 +1926,8 @@ components:
                   purchase_line_id: { $ref: '#/components/schemas/CanonicalId' }
                   sku: { type: string }
                   quantity: { type: string }
-                  ordered: { type: integer }
-                  received: { type: integer }
+                  ordered: { $ref: '#/components/schemas/InvoiceMatchedAmount' }
+                  received: { $ref: '#/components/schemas/InvoiceMatchedAmount' }
                   invoiced_before: { type: string }
                   ordered_price: { type: string }
             expected_net: { type: string }
@@ -2369,7 +2369,15 @@ components:
       oneOf:
         - { $ref: '#/components/schemas/Revision' }
         - { type: 'null' }
-    Pieces: { type: string, pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
+    InvoiceMatchedAmount:
+      description: A number for an article counted in pieces, a quantity with its unit for a measured one.
+      oneOf:
+        - { type: integer }
+        - { $ref: '#/components/schemas/CountQuantity' }
+    OrderableValue:
+      description: More than 0, at most 1000000.
+      type: string
+      pattern: '^(?:[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|0\.[0-9]{0,2}[1-9]|1000000)(?![\s\S])'
     ActorName:
       description: >-
         The actor's display name as their access token gave it when they did the step (name,
@@ -2393,11 +2401,14 @@ components:
       pattern: '^PO-[0-9]{8,19}$'
       description: Immutable business reference within the issuing tenant and organization.
     CountQuantity:
-      description: Whole pieces in the count unit.
+      description: >
+        How much of an article, in the unit it is counted in (its stock unit in Master Data): whole pieces
+        (EA) or a measure such as 2.35 M with at most three decimals.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       properties:
-        value: { pattern: '^(?:0|[1-9][0-9]{0,9})(?![\s\S])' }
-        unit: { const: EA }
+        value: { pattern: '^(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{0,2}[1-9])?(?![\s\S])' }
+      if: { properties: { unit: { const: EA } } }
+      then: { properties: { value: { pattern: '^(?:0|[1-9][0-9]{0,9})(?![\s\S])' } } }
     OrderPart:
       type: object
       required: [sku, product_revision]
@@ -2521,14 +2532,14 @@ components:
         packed:
           description: >
             The quantity in the article's purchase unit from Master Data, for an article that is bought in
-            whole larger units such as cartons. A proposal rounds what is needed up to them; quantity stays
-            the pieces. Cleared when a supplier confirmation changes the line's quantity.
+            whole larger units such as cartons of 100 pieces or rings of 100 metres. A proposal rounds what is
+            needed up to them; quantity stays in the unit the article is counted in. Cleared when a supplier confirmation changes the line's quantity.
           type: object
           additionalProperties: false
           required: [quantity, pieces_per_unit, needed]
           properties:
             quantity: { $ref: '../schemas/business-values-v1.json#/$defs/Quantity' }
-            pieces_per_unit: { $ref: '#/components/schemas/CountQuantity' }
+            pieces_per_unit: { $ref: '#/components/schemas/CountQuantity', description: 'What one purchase unit holds, in the unit the article is counted in.' }
             needed: { $ref: '#/components/schemas/CountQuantity', description: What was needed before rounding up. }
           example: { quantity: { value: '1', unit: CARTON }, pieces_per_unit: { value: '100', unit: EA }, needed: { value: '40', unit: EA } }
         cheaper_break:
@@ -2583,14 +2594,13 @@ components:
       type: string
       enum: [1w, 1m, 3m, 6m, 1y]
     PiecePrice:
-      description: The price of one piece.
+      description: The price of one piece, or of one of the unit a measured article is counted in.
       $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice'
       properties:
         amount: { pattern: '^[0-9]' }
         per:
           properties:
             value: { const: '1' }
-            unit: { const: EA }
     PricedPurchase:
       description: One purchase order line of the article.
       type: object
@@ -3135,9 +3145,10 @@ components:
             properties:
               line_id: { $ref: '#/components/schemas/CanonicalId' }
               quantity:
+                description: In the unit of the line.
                 $ref: '#/components/schemas/CountQuantity'
                 properties:
-                  value: { $ref: '#/components/schemas/Pieces' }
+                  value: { $ref: '#/components/schemas/OrderableValue' }
               unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
         lines:
           type: array

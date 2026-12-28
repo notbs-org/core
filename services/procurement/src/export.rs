@@ -118,6 +118,7 @@ fn missing(needs: &Value, language: Language) -> Option<Table> {
             "Lieferant",
             Show::Text("/supplier/name"),
         ),
+        key("part", "Unit", "Einheit", Show::Text("/needed/unit")),
     ];
     let orders = needs["purchase_orders"].as_array()?;
     let mut parts: Vec<Value> = needs["purchases"]
@@ -215,8 +216,13 @@ const ORDERS: &[Column] = &[
     column("tags", "Tags", "Tags", Show::Texts("/tags")),
 ];
 
-/// `{"value": "2", "unit": "EA"}` or the bare number.
+/// `{"value": "2", "unit": "EA"}` or the bare number; a measure keeps its unit, "2.35 M".
 fn count(quantity: &Value) -> String {
+    let unit = quantity["unit"].as_str();
+    if let Some(unit) = unit.filter(|unit| *unit != procurement::values::count_unit()) {
+        let value = quantity["value"].as_str().unwrap_or_default();
+        return format!("{value} {unit}");
+    }
     match quantity.get("value").unwrap_or(quantity) {
         Value::String(value) => value.clone(),
         value => value.to_string(),
@@ -343,6 +349,8 @@ mod tests {
                 "lines": [{"sku": "A"}]}]});
         let table = missing(&needs, Language::De).unwrap();
         assert_eq!(table.name, "Fehlende Teile M A x2");
+        assert_eq!(count(&json!({"value": "2.35", "unit": "M"})), "2.35 M");
+        assert_eq!(count(&pieces("4")), "4");
         assert_eq!(table.rows.len(), 2);
         assert_eq!(table.rows[0][8], Cell::text("L-1"));
         assert_eq!(

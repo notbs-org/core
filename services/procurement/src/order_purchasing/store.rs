@@ -7,7 +7,7 @@
 //! the original result and the same ID with another intent is a conflict. Issue and
 //! cancellation of an issued order append their event to the order's outbox in the same write.
 use super::{
-    OnOrder, Part, Pieces, ProposedLine, ProposedOrder, UnresolvedPart, events, expected_date,
+    Amount, OnOrder, Part, ProposedLine, ProposedOrder, UnresolvedPart, events, expected_date,
 };
 use crate::{
     Scope,
@@ -75,7 +75,7 @@ pub(crate) struct Line {
     pub line: ProposedLine,
     /// What Inventory reports as received into the warehouse for this line.
     #[serde(default)]
-    pub received: Pieces,
+    pub received: Amount,
     /// The day (UTC) the line was complete, only stored: see `delivery_times`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_on: Option<String>,
@@ -601,8 +601,8 @@ pub(crate) struct OpenLine {
     pub supplier: String,
     pub sku: String,
     pub name: String,
-    /// Ordered and not yet received, in whole pieces.
-    pub outstanding: i64,
+    /// Ordered and not yet received.
+    pub outstanding: Amount,
     /// The confirmed delivery date of the line or order, else the expected date.
     pub due_date: String,
     pub confirmed: bool,
@@ -617,8 +617,8 @@ pub(crate) struct OtherVersionLine {
     pub supplier: Supplier,
     pub line_id: Uuid,
     pub name: String,
-    pub quantity: Pieces,
-    pub received: Pieces,
+    pub quantity: Amount,
+    pub received: Amount,
     /// None for a line from before versions existed.
     pub article_version: Option<super::ArticleVersion>,
 }
@@ -656,7 +656,7 @@ pub(crate) struct SupplierConfirmation {
 pub(crate) struct Amendment {
     #[serde(with = "canonical_id")]
     line_id: Uuid,
-    quantity: Pieces,
+    quantity: Amount,
     unit_price: UnitPrice,
 }
 
@@ -672,7 +672,8 @@ fn revised_lines(
             .ok_or(Failure::Invalid)?;
         let price = &change.unit_price;
         if line.line.part.is_none()
-            || !(1..=1_000_000).contains(&change.quantity.0)
+            || !change.quantity.orderable()
+            || change.quantity.1 != line.line.quantity.1
             || price.currency != record.currency
             || price.amount.is_negative()
             || price.per != line.line.unit_price.per
@@ -1037,6 +1038,11 @@ impl Store {
                     }
                     State::Received | State::Cancelled => continue,
                 };
+                // An article counted in another unit since: what comes in the old one covers
+                // nothing of what is needed now.
+                if field.0 != 0 && field.1 != open.1 {
+                    continue;
+                }
                 *field = field.checked_add(open).ok_or(Failure::Unavailable)?;
             }
         }
@@ -1085,6 +1091,9 @@ impl Store {
                     (&mut entry.drafted, totals.drafted),
                     (&mut entry.ordered, totals.ordered),
                 ] {
+                    if sum.0 != 0 && sum.1 != more.1 {
+                        continue;
+                    }
                     *sum = sum.checked_add(more).ok_or(Failure::Unavailable)?;
                 }
             }
@@ -1261,7 +1270,7 @@ impl Store {
                     .map(|line| Line {
                         line_id: Uuid::new_v4(),
                         line: line.clone(),
-                        received: Pieces(0),
+                        received: Amount(0, line.quantity.1),
                         received_on: None,
                         due_date: None,
                     })
@@ -1390,8 +1399,8 @@ impl Store {
                 let Some(part) = &line.line.part else {
                     continue;
                 };
-                let outstanding = line.line.quantity.0 - line.received.0;
-                if outstanding <= 0 {
+                let outstanding = line.line.quantity.less(line.received);
+                if outstanding.0 == 0 {
                     continue;
                 }
                 open.push(OpenLine {
@@ -1772,19 +1781,16 @@ impl Store {
                     None
                 } else {
                     Some(
-                        events::issued(
-                            *scope,
-                            *actor_id,
-                            events::PurchaseOrderIssued {
-                                purchase_order_id: record.purchase_order_id,
-                                purchase_order_number: number.clone(),
-                                revision,
-                                sales_order_id: record.sales_order_id,
-                                supplier_id: record.supplier.id,
-                                expected_date: expected.clone(),
-                                lines,
-                            },
-                        )
+                        events::Change::Issued(events::PurchaseOrderIssued {
+                            purchase_order_id: record.purchase_order_id,
+                            purchase_order_number: number.clone(),
+                            revision,
+                            sales_order_id: record.sales_order_id,
+                            supplier_id: record.supplier.id,
+                            expected_date: expected.clone(),
+                            lines,
+                        })
+                        .event(*scope, *actor_id)
                         .map_err(|_| rule(Failure::Unavailable))?,
                     )
                 };
@@ -1871,19 +1877,16 @@ impl Store {
                 // Inventory expects the article lines on the confirmed date from now on.
                 let lines: Vec<_> = lines.iter().filter_map(events::IssuedLine::of).collect();
                 if !lines.is_empty() {
-                    let event = events::amended(
-                        *scope,
-                        *actor_id,
-                        events::PurchaseOrderIssued {
-                            purchase_order_id: record.purchase_order_id,
-                            purchase_order_number: issued.number.clone(),
-                            revision,
-                            sales_order_id: record.sales_order_id,
-                            supplier_id: record.supplier.id,
-                            expected_date: latest.to_string(),
-                            lines,
-                        },
-                    )
+                    let event = events::Change::Amended(events::PurchaseOrderIssued {
+                        purchase_order_id: record.purchase_order_id,
+                        purchase_order_number: issued.number.clone(),
+                        revision,
+                        sales_order_id: record.sales_order_id,
+                        supplier_id: record.supplier.id,
+                        expected_date: latest.to_string(),
+                        lines,
+                    })
+                    .event(*scope, *actor_id)
                     .map_err(|_| rule(Failure::Invalid))?;
                     push.insert("events", outbox(event).map_err(rule)?);
                 }
@@ -1910,20 +1913,17 @@ impl Store {
                 }};
                 // Only an issued order was announced; a draft is cancelled silently.
                 if record.state.open() {
-                    let event = events::cancelled(
-                        *scope,
-                        *actor_id,
-                        events::PurchaseOrderCancelled {
-                            purchase_order_id: record.purchase_order_id,
-                            purchase_order_number: record
-                                .issued
-                                .as_ref()
-                                .map(|issued| issued.number.clone())
-                                .ok_or(rule(Failure::Unavailable))?,
-                            revision,
-                            reason: reason.clone(),
-                        },
-                    )
+                    let event = events::Change::Cancelled(events::PurchaseOrderCancelled {
+                        purchase_order_id: record.purchase_order_id,
+                        purchase_order_number: record
+                            .issued
+                            .as_ref()
+                            .map(|issued| issued.number.clone())
+                            .ok_or(rule(Failure::Unavailable))?,
+                        revision,
+                        reason: reason.clone(),
+                    })
+                    .event(*scope, *actor_id)
                     .map_err(|_| rule(Failure::Unavailable))?;
                     update.insert("$push", doc! {"events": outbox(event).map_err(rule)?});
                 }
@@ -2011,7 +2011,8 @@ impl Store {
                 .ok_or(rule(Failure::Conflict))?;
             if line.line.part.as_ref().is_none_or(|part| {
                 part.sku != total.sku || part.product_revision != total.product_revision
-            }) || total.received_total > line.line.quantity
+            }) || total.received_total.1 != line.line.quantity.1
+                || total.received_total > line.line.quantity
             {
                 return Err(rule(Failure::Conflict));
             }
@@ -2089,12 +2090,10 @@ impl Store {
     }
 }
 
-fn outbox<T: nabs_messaging::Contract + Serialize>(
-    event: nabs_messaging::Envelope<T>,
-) -> Result<Document, Failure> {
+fn outbox((message_id, envelope_json): (Uuid, String)) -> Result<Document, Failure> {
     let entry = OutboxEvent {
-        message_id: event.message_id,
-        envelope_json: serde_json::to_string(&event).map_err(|_| Failure::Unavailable)?,
+        message_id,
+        envelope_json,
         pending: true,
     };
     bson::to_document(&entry).map_err(|_| Failure::Unavailable)
@@ -2161,7 +2160,7 @@ fn replayed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::order_purchasing::{Pieces, tests::supplier};
+    use crate::order_purchasing::{pieces, tests::supplier};
     use serde_json::json;
 
     fn record(state: State) -> Record {
@@ -2187,7 +2186,7 @@ mod tests {
             lines: vec![Line {
                 line_id: Uuid::from_u128(6),
                 line,
-                received: Pieces(0),
+                received: pieces(0),
                 received_on: None,
                 due_date: None,
             }],
@@ -2290,9 +2289,9 @@ mod tests {
         // The supplier confirms another day, quantity and price, and the goods arrive.
         let mut later = sent.clone();
         later.issued.as_mut().unwrap().original_lines = sent.lines.clone();
-        later.lines[0].line.quantity = Pieces(4);
+        later.lines[0].line.quantity = pieces(4);
         later.lines[0].line.net = Money::parse("30.00", "EUR").unwrap();
-        later.lines[0].received = Pieces(4);
+        later.lines[0].received = pieces(4);
         later.total = Money::parse("30.00", "EUR").unwrap();
         later.state = State::Received;
         later.confirmed_date = Some("2027-02-10".into());
@@ -2416,14 +2415,14 @@ mod tests {
             product_revision: Some("A".into()),
         };
         let mut partly = record(State::PartlyReceived);
-        partly.lines[0].received = Pieces(2);
+        partly.lines[0].received = pieces(2);
         assert_eq!(receipt_state(&partly.lines), State::PartlyReceived);
         assert_eq!(
             Store::sum(&[partly.clone()]).unwrap()[&part].ordered,
-            Pieces(3)
+            pieces(3)
         );
         let mut full = record(State::Received);
-        full.lines[0].received = Pieces(5);
+        full.lines[0].received = pieces(5);
         assert_eq!(receipt_state(&full.lines), State::Received);
         // A received order is not on order any more.
         assert_eq!(
@@ -2445,10 +2444,10 @@ mod tests {
         );
         // The state must match the received quantities.
         let mut wrong = record(State::Issued);
-        wrong.lines[0].received = Pieces(1);
+        wrong.lines[0].received = pieces(1);
         assert_eq!(wrong.view(late), Err(Failure::Unavailable));
         let mut over = record(State::Received);
-        over.lines[0].received = Pieces(6);
+        over.lines[0].received = pieces(6);
         assert_eq!(over.view(late), Err(Failure::Unavailable));
     }
 
@@ -2462,7 +2461,7 @@ mod tests {
             mail_id: None,
             amendments: vec![Amendment {
                 line_id: Uuid::from_u128(6),
-                quantity: Pieces(3),
+                quantity: pieces(3),
                 unit_price: serde_json::from_value(
                     json!({"amount":"7.225","currency":"EUR","per":{"value":"1","unit":"EA"}}),
                 )
@@ -2470,18 +2469,18 @@ mod tests {
             }],
         };
         let (lines, total) = revised_lines(&order, &change).unwrap();
-        assert_eq!(lines[0].line.quantity, Pieces(3));
+        assert_eq!(lines[0].line.quantity, pieces(3));
         assert_eq!(total, Money::parse("21.68", "EUR").unwrap());
-        assert_eq!(order.lines[0].line.quantity, Pieces(5));
-        order.lines[0].received = Pieces(1);
+        assert_eq!(order.lines[0].line.quantity, pieces(5));
+        order.lines[0].received = pieces(1);
         assert_eq!(revised_lines(&order, &change), Err(Failure::Conflict));
-        change.amendments[0].quantity = Pieces(5);
+        change.amendments[0].quantity = pieces(5);
         assert!(revised_lines(&order, &change).is_ok());
         change.amendments.push(change.amendments[0].clone());
         assert_eq!(revised_lines(&order, &change), Err(Failure::Invalid));
         change.amendments.pop();
         for invalid in [0, 1_000_001] {
-            change.amendments[0].quantity = Pieces(invalid);
+            change.amendments[0].quantity = pieces(invalid);
             assert_eq!(revised_lines(&order, &change), Err(Failure::Invalid));
         }
     }
@@ -2647,8 +2646,8 @@ mod tests {
         assert_eq!(
             open[&part],
             OnOrder {
-                drafted: Pieces(5),
-                ordered: Pieces(5)
+                drafted: pieces(5),
+                ordered: pieces(5)
             }
         );
     }
@@ -2701,7 +2700,7 @@ mod tests {
         order.lines.push(Line {
             line_id: Uuid::from_u128(7),
             line: text,
-            received: Pieces(0),
+            received: pieces(0),
             received_on: None,
             due_date: None,
         });
@@ -2715,13 +2714,13 @@ mod tests {
         assert_eq!(view.sales_order_id, None);
         assert_eq!(Store::sum(std::slice::from_ref(&order)).unwrap().len(), 1);
         // The article line alone decides the receipt state.
-        order.lines[0].received = Pieces(5);
+        order.lines[0].received = pieces(5);
         assert_eq!(receipt_state(&order.lines), State::Received);
         // Only text lines: received as soon as issued. A received text line is inconsistent.
         let only_text = vec![order.lines[1].clone()];
         assert_eq!(receipt_state(&only_text), State::Received);
         order.state = State::Received;
-        order.lines[1].received = Pieces(1);
+        order.lines[1].received = pieces(1);
         assert!(!order.consistent());
         assert_eq!(
             events::IssuedLine::of(&order.lines[1]),

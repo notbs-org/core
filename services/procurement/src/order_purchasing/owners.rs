@@ -2,8 +2,8 @@
 //! and has reserved) and Master Data (article prices and preferred suppliers). Every call
 //! forwards the caller's bearer and verified scope; nothing is read from another database.
 use super::{
-    ArticleFacts, ArticleVersion, Coverage, Part, Pieces, PreferredSupplier, PriceBreak,
-    PurchaseUnit, material_cost::UsedMaterial,
+    Amount, ArticleFacts, ArticleVersion, Coverage, Part, PreferredSupplier, PriceBreak,
+    PurchaseUnit, Unit, material_cost::UsedMaterial,
 };
 use crate::{Scope, master_data, owner_http, partners::Supplier, wire::canonical_id};
 use axum::http::{HeaderValue, StatusCode};
@@ -374,7 +374,7 @@ pub(crate) struct ArticleStock {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct WarehouseStock {
-    pub available: Pieces,
+    pub available: Amount,
     /// The same pieces by article version, where stock records it.
     #[serde(default)]
     pub versions: Vec<VersionStock>,
@@ -385,7 +385,7 @@ pub(crate) struct WarehouseStock {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct VersionStock {
     pub article_version: super::ArticleVersion,
-    pub available: Pieces,
+    pub available: Amount,
 }
 
 impl WarehouseStock {
@@ -405,6 +405,22 @@ impl WarehouseStock {
     }
 }
 
+/// The stock of `part`, if it is counted in `unit`: an amount in another unit covers nothing.
+pub(crate) fn counted_in<'a>(
+    stocks: &'a HashMap<Part, Option<ArticleStock>>,
+    part: &Part,
+    unit: Unit,
+) -> Option<&'a ArticleStock> {
+    let fits = |amount: Amount| amount.0 == 0 || amount.1 == unit;
+    stocks.get(part)?.as_ref().filter(|stock| {
+        stock.warehouses.iter().all(|warehouse| {
+            fits(warehouse.available)
+                && warehouse.orders.iter().all(|line| fits(line.outstanding))
+                && warehouse.purchase_orders.iter().all(|line| fits(line.open))
+        })
+    })
+}
+
 /// An open order line waiting for the article, in the order received goods go to them.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct WaitingLine {
@@ -412,7 +428,7 @@ pub(crate) struct WaitingLine {
     pub sales_order_id: Uuid,
     #[serde(with = "canonical_id")]
     pub line_id: Uuid,
-    pub outstanding: Pieces,
+    pub outstanding: Amount,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -423,7 +439,7 @@ pub(crate) struct ExpectedReceipt {
     #[serde(with = "canonical_id")]
     pub line_id: Uuid,
     pub expected_date: Option<String>,
-    pub open: Pieces,
+    pub open: Amount,
 }
 
 fn status(failure: owner_http::Failure) -> StatusCode {
@@ -556,10 +572,10 @@ fn decode_article(body: &[u8], scope: Scope, sku: &str) -> Result<ArticleFacts, 
         preferred_supplier: commercial
             .as_ref()
             .and_then(|facts| facts.preferred_supplier.clone()),
-        // A minimum stock is whole pieces; anything else is not one Procurement can keep.
+        // Master Data keeps it in the unit the article is counted in.
         minimum_stock: commercial
             .and_then(|facts| facts.minimum_stock)
-            .and_then(|quantity| Pieces::counted(&quantity))
+            .and_then(|quantity| Amount::counted(&quantity))
             .filter(|pieces| pieces.0 > 0),
         assembled: false,
         purchase_unit: None,
@@ -587,14 +603,24 @@ struct TradeUnit {
 }
 
 impl UnitRoles {
-    /// The purchase unit as whole pieces; anything else is not one Procurement can order in.
+    /// The purchase unit, unless the article is bought in the unit it is counted in or one piece
+    /// at a time.
     fn purchase_unit(self) -> Option<PurchaseUnit> {
         let Self {
             stock, purchase, ..
         } = self;
-        let pieces = Pieces::counted(&Quantity::parse(&purchase.stock_per_unit, &stock.unit).ok()?)
-            .filter(|pieces| pieces.0 > 1)?;
-        (purchase.unit != stock.unit).then(|| PurchaseUnit {
+        if purchase.unit == stock.unit {
+            return None;
+        }
+        let held = Quantity::parse(&purchase.stock_per_unit, &stock.unit).ok();
+        let Some(pieces) = held.as_ref().and_then(Amount::counted) else {
+            tracing::warn!(
+                unit = purchase.unit,
+                "A purchase unit does not hold whole steps of the stock unit"
+            );
+            return None;
+        };
+        (pieces.0 > 1).then(|| PurchaseUnit {
             pieces,
             increment: purchase
                 .increment
@@ -650,6 +676,44 @@ pub(crate) async fn add_purchase_units(
         }
     }
     Ok(())
+}
+
+/// The unit each of these articles is counted in; an article Master Data no longer has is left
+/// out. Read from its versions, which every reader of articles may see.
+pub(crate) async fn stock_units(
+    bearer: &HeaderValue,
+    scope: Scope,
+    facts: &HashMap<String, Option<ArticleFacts>>,
+) -> Result<HashMap<String, String>, StatusCode> {
+    #[derive(Deserialize)]
+    struct Versions {
+        stock: StockUnit,
+    }
+    let wanted: Vec<(String, Uuid)> = facts
+        .iter()
+        .filter_map(|(sku, article)| Some((sku.clone(), article.as_ref()?.article_id)))
+        .collect();
+    let found: Vec<Option<(String, String)>> = timeout(
+        master_data::OWNER_DEADLINE,
+        stream::iter(wanted)
+            .map(|(sku, id)| async move {
+                let path = format!("/v1/articles/{id}/versions");
+                let body = master_data::get(bearer, scope, path, None)
+                    .await
+                    .map_err(status)?;
+                body.map(|body| {
+                    serde_json::from_slice::<Versions>(&body)
+                        .map(|versions| (sku, versions.stock.unit))
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+                })
+                .transpose()
+            })
+            .buffer_unordered(PARALLEL_LOOKUPS)
+            .try_collect(),
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    Ok(found.into_iter().flatten().collect())
 }
 
 /// Article facts per SKU; `None` where Master Data has no article with that SKU.
@@ -769,6 +833,30 @@ pub(crate) async fn suppliers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ring_of_metres_is_a_purchase_unit() {
+        let roles = |stock: &str, unit: &str, holds: &str| {
+            serde_json::from_value::<UnitRoles>(json!({
+                "article_id": Uuid::from_u128(3), "stock": {"unit": stock},
+                "purchase": {"unit": unit, "increment": "1", "stock_per_unit": holds},
+            }))
+            .unwrap()
+            .purchase_unit()
+        };
+        let ring = roles("M", "RING", "100").unwrap();
+        assert_eq!(ring.pieces.to_string(), "100 M");
+        assert_eq!(
+            roles("KG", "BAG", "0.75").unwrap().pieces.to_string(),
+            "0.75 KG"
+        );
+        assert_eq!(
+            roles("EA", "BOX", "12").unwrap().pieces,
+            super::super::pieces(12)
+        );
+        assert_eq!(roles("EA", "BOX", "1"), None);
+        assert_eq!(roles("M", "M", "1"), None);
+    }
 
     #[test]
     fn article_facts_are_read_only_from_the_callers_scope() {

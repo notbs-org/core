@@ -8,7 +8,7 @@ use crate::{
     Scope,
     db::{DB_TIMEOUT, ensure_collection, majority_collection},
     manual_drafts::optional_id,
-    order_purchasing::material_cost::Billed,
+    order_purchasing::{Unit, material_cost::Billed},
     wire::canonical_id,
 };
 use futures_util::TryStreamExt;
@@ -558,7 +558,7 @@ impl Store {
         filter.insert("status", doc! {"$ne": "disputed"});
         filter.insert("check.deviations.code", doc! {"$nin": ["unit", "currency"]});
         let records = self.records(filter, doc! {"_id": 1}, 500).await?;
-        let mut sums: HashMap<Uuid, (Decimal, Decimal, Currency)> = HashMap::new();
+        let mut sums: HashMap<Uuid, (Decimal, Decimal, Currency, Unit)> = HashMap::new();
         for record in records
             .iter()
             .filter(|record| record.invoice.kind == DocumentKind::Invoice)
@@ -573,18 +573,18 @@ impl Store {
                 let Some(stated) = record.invoice.lines.iter().find(|l| l.id == line.line) else {
                     continue;
                 };
+                let unit = line.ordered.map_or_else(Unit::count, super::Counted::unit);
                 let sum = sums
                     .entry(id)
-                    .or_insert((Decimal::ZERO, Decimal::ZERO, currency));
+                    .or_insert((Decimal::ZERO, Decimal::ZERO, currency, unit));
                 let add = |a: &Decimal, b| a.checked_add(b).map_err(|_| Failure::Unavailable);
                 (sum.0, sum.1) = (add(&sum.0, &stated.net)?, add(&sum.1, &line.quantity)?);
             }
         }
         Ok(sums
             .into_iter()
-            .filter_map(|(id, (net, quantity, currency))| {
-                let unit = procurement::values::count_unit().parse().ok()?;
-                let per = Quantity::new(quantity, unit);
+            .filter_map(|(id, (net, quantity, currency, unit))| {
+                let per = Quantity::new(quantity, unit.as_str().parse().ok()?);
                 Some((id, UnitPrice::new(net, currency, per).ok()?))
             })
             .collect())

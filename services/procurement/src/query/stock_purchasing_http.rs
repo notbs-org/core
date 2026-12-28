@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        ArticleFacts, BelowMinimum, Inconsistent, OnOrder, Part, Pieces, ProposedOrder, Refused,
+        Amount, ArticleFacts, BelowMinimum, Inconsistent, OnOrder, Part, ProposedOrder, Refused,
         StockLevel, UnresolvedPart, Wanted, owners, reorder, stated,
         store::{Basis, Created, PurchaseOrder},
     },
@@ -36,8 +36,6 @@ const MAX_LINES: usize = 50;
 const MAX_TEXT: usize = 200;
 /// Articles are checked in batches of this many, until as many are proposed.
 const REORDER_BATCH: usize = 200;
-/// A stated line orders at most this many pieces.
-const MAX_STATED: i64 = 1_000_000;
 
 pub(super) fn routes() -> Router<Api> {
     Router::new()
@@ -103,14 +101,16 @@ async fn check_stock(
             })
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             .as_ref();
-        let (mut available, mut waiting) = (Pieces(0), Pieces(0));
+        // What is counted in another unit than the minimum covers nothing of it.
+        let unit = minimum_stock.1;
+        let (mut available, mut waiting) = (Amount(0, unit), Amount(0, unit));
         for warehouse in stock.iter().flat_map(|stock| &stock.warehouses) {
             available = available
-                .checked_add(warehouse.available)
+                .checked_add(warehouse.available.only(unit))
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             for line in &warehouse.orders {
                 waiting = waiting
-                    .checked_add(line.outstanding)
+                    .checked_add(line.outstanding.only(unit))
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             }
         }
@@ -122,7 +122,7 @@ async fn check_stock(
             },
             minimum_stock,
             available,
-            coming: on_order.get(sku).copied().unwrap_or_default(),
+            coming: on_order.get(sku).copied().unwrap_or_default().only(unit),
             waiting,
         });
     }
@@ -350,7 +350,7 @@ struct StatedLine {
     product_revision: Option<String>,
     #[serde(default)]
     text: Option<String>,
-    quantity: Pieces,
+    quantity: Amount,
     #[serde(default)]
     unit_price: Option<UnitPrice>,
 }
@@ -363,7 +363,7 @@ fn valid_text(text: &str) -> bool {
 
 impl StatedLine {
     fn wanted(self) -> Option<Wanted> {
-        if !(1..=MAX_STATED).contains(&self.quantity.0)
+        if !self.quantity.orderable()
             || self
                 .unit_price
                 .as_ref()
@@ -446,6 +446,17 @@ pub(super) async fn create_stated(
                 skus.dedup();
                 let facts = owners::articles(&bearer, scope, skus.into_iter()).await?;
                 before(deadline)?;
+                let units = owners::stock_units(&bearer, scope, &facts).await?;
+                before(deadline)?;
+                let counted = wanted.iter().all(|line| match line {
+                    Wanted::Article { part, quantity, .. } => units
+                        .get(&part.sku)
+                        .is_none_or(|unit| unit == quantity.1.as_str()),
+                    Wanted::Text { .. } => true,
+                });
+                if !counted {
+                    return Err(StatusCode::CONFLICT);
+                }
                 let supplier = owners::suppliers(&bearer, scope, [command.supplier_id].into_iter())
                     .await?
                     .remove(&command.supplier_id)

@@ -13,7 +13,7 @@
 //! Pieces an open assembly order builds are not bought: they are there when the assembly order's
 //! last component is there, plus the assembly lead time. The order date is the latest line date.
 //! Computing it reads and reserves nothing.
-use super::Pieces;
+use super::{Amount, Unit, pieces};
 use crate::partners::Supplier;
 use jiff::{ToSpan, civil::Date};
 use serde::Serialize;
@@ -55,12 +55,12 @@ pub(crate) enum DateBasis {
 #[serde(tag = "source", rename_all = "snake_case")]
 pub(crate) enum Source {
     /// Already reserved for this order line.
-    Reserved { quantity: Pieces, date: String },
+    Reserved { quantity: Amount, date: String },
     /// Free stock nobody has reserved.
-    Stock { quantity: Pieces, date: String },
+    Stock { quantity: Amount, date: String },
     /// An issued purchase order not yet received.
     PurchaseOrder {
-        quantity: Pieces,
+        quantity: Amount,
         date: String,
         date_basis: DateBasis,
         purchase_order_id: Uuid,
@@ -72,14 +72,14 @@ pub(crate) enum Source {
     },
     /// A purchase not placed yet, if it were sent today.
     NewPurchase {
-        quantity: Pieces,
+        quantity: Amount,
         date: String,
         supplier: Supplier,
         lead_time_days: u16,
     },
     /// Built by an open assembly order: its last component's day plus the assembly lead time.
     Assembly {
-        quantity: Pieces,
+        quantity: Amount,
         date: String,
         assembly_order_id: Uuid,
         lead_time_days: u16,
@@ -91,7 +91,7 @@ pub(crate) enum Source {
     /// Not started yet: the company builds it when its last part is there, from subassemblies
     /// and parts in stock, on order or bought today.
     Build {
-        quantity: Pieces,
+        quantity: Amount,
         date: String,
         product_revision: String,
         lead_time_days: u16,
@@ -160,6 +160,8 @@ pub(crate) enum Undated {
 
 /// What one line needs and what can serve it.
 pub(crate) struct Demand<'a> {
+    /// All figures are steps of this unit.
+    pub unit: Unit,
     /// Already reserved for the line.
     pub reserved: i64,
     /// Still to be covered.
@@ -182,23 +184,16 @@ pub(crate) struct LineDate {
     pub sources: Vec<Source>,
 }
 
-fn pieces(quantity: i64) -> Pieces {
-    Pieces(quantity)
-}
-
-fn used(today: Date, supply: &Supply, quantity: i64) -> Source {
+fn used(today: Date, supply: &Supply, quantity: Amount) -> Source {
     let date = supply.date.max(today).to_string();
     match &supply.origin {
-        Origin::Stock => Source::Stock {
-            quantity: pieces(quantity),
-            date,
-        },
+        Origin::Stock => Source::Stock { quantity, date },
         Origin::PurchaseOrder {
             purchase_order_id,
             purchase_order_number,
             confirmed,
         } => Source::PurchaseOrder {
-            quantity: pieces(quantity),
+            quantity,
             date,
             date_basis: if *confirmed {
                 DateBasis::Confirmed
@@ -214,10 +209,11 @@ fn used(today: Date, supply: &Supply, quantity: i64) -> Source {
 
 /// The earliest day the whole line is there.
 pub(crate) fn line_date(today: Date, demand: Demand<'_>) -> LineDate {
+    let amount = |steps| Amount(steps, demand.unit);
     let mut sources = Vec::new();
     if demand.reserved > 0 {
         sources.push(Source::Reserved {
-            quantity: pieces(demand.reserved),
+            quantity: amount(demand.reserved),
             date: today.to_string(),
         });
     }
@@ -263,7 +259,11 @@ pub(crate) fn line_date(today: Date, demand: Demand<'_>) -> LineDate {
     match (existing, &bought) {
         (Some(date), Ok((_, _, Some(new)))) if demand.rebuy && date > *new => {}
         (Some(date), _) => {
-            sources.extend(taken.iter().map(|(supply, n)| used(today, supply, *n)));
+            sources.extend(
+                taken
+                    .iter()
+                    .map(|(supply, n)| used(today, supply, amount(*n))),
+            );
             return LineDate {
                 date: Some(date),
                 unknown: None,
@@ -272,11 +272,15 @@ pub(crate) fn line_date(today: Date, demand: Demand<'_>) -> LineDate {
         }
         _ => {}
     }
-    sources.extend(from_stock.iter().map(|(supply, n)| used(today, supply, *n)));
+    sources.extend(
+        from_stock
+            .iter()
+            .map(|(supply, n)| used(today, supply, amount(*n))),
+    );
     match bought {
         Ok((supplier, lead_time_days, Some(date))) => {
             sources.push(Source::NewPurchase {
-                quantity: pieces(demand.need - in_stock),
+                quantity: amount(demand.need - in_stock),
                 date: date.to_string(),
                 supplier: supplier.clone(),
                 lead_time_days,
@@ -453,6 +457,7 @@ mod tests {
         line_date(
             TODAY,
             Demand {
+                unit: Unit::count(),
                 reserved: 0,
                 need,
                 ahead,
@@ -471,7 +476,7 @@ mod tests {
         assert_eq!(
             line.sources,
             [Source::Stock {
-                quantity: Pieces(2),
+                quantity: pieces(2),
                 date: "2026-12-15".into()
             }]
         );
@@ -490,7 +495,7 @@ mod tests {
         assert_eq!(line.date, Some(Date::constant(2026, 12, 22)));
         assert!(matches!(
             &line.sources[1],
-            Source::PurchaseOrder { quantity: Pieces(1), date_basis: DateBasis::Confirmed, purchase_order_number: Some(number), .. }
+            Source::PurchaseOrder { quantity: Amount(1, _), date_basis: DateBasis::Confirmed, purchase_order_number: Some(number), .. }
                 if number == "PO-00000007"
         ));
         // Waiting orders take the first 4 pieces; buying new (29 December) is then earlier
@@ -500,7 +505,7 @@ mod tests {
         assert_eq!(
             line.sources,
             [Source::NewPurchase {
-                quantity: Pieces(2),
+                quantity: pieces(2),
                 date: "2026-12-29".into(),
                 supplier: supplier.clone(),
                 lead_time_days: 14
@@ -517,7 +522,7 @@ mod tests {
         assert!(matches!(
             line.sources[1],
             Source::NewPurchase {
-                quantity: Pieces(3),
+                quantity: Amount(3, _),
                 ..
             }
         ));
@@ -555,6 +560,7 @@ mod tests {
         let reserved = line_date(
             TODAY,
             Demand {
+                unit: Unit::count(),
                 reserved: 3,
                 need: 0,
                 ahead: 0,
@@ -577,6 +583,7 @@ mod tests {
         // The supplier confirmed two days after the lead time; buying new would be earlier.
         let late = [order(7, Date::constant(2026, 12, 24), 1, true)];
         let demand = |rebuy| Demand {
+            unit: Unit::count(),
             reserved: 0,
             need: 1,
             ahead: 0,
@@ -632,7 +639,7 @@ mod tests {
         assert_eq!(
             built,
             Source::Assembly {
-                quantity: Pieces(2),
+                quantity: pieces(2),
                 date: "2026-12-26".into(),
                 assembly_order_id: Uuid::from_u128(40),
                 lead_time_days: 2,

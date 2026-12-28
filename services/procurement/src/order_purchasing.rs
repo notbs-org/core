@@ -23,72 +23,135 @@ pub(super) mod store;
 
 use crate::{partners::Supplier, wire::canonical_id};
 use jiff::{ToSpan, civil::Date};
-use nabs_values::{Currency, Money, Quantity, Rounding, UnitPrice, line_net};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use std::collections::{BTreeMap, HashMap};
+use nabs_values::{Currency, Money, Quantity, Rounding, UnitCode, UnitPrice, ValueError, line_net};
+use procurement::values::count_unit;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+};
 use uuid::Uuid;
 
-/// Whole pieces in the configured count unit. On the wire an `nabs-values` Quantity.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct Pieces(pub i64);
+/// A unit code, short enough to be copied beside every number that means nothing without it.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Unit([u8; 16]);
 
-/// Bound on any single quantity handled here; far above any real order.
-const MAX_PIECES: i64 = 1_000_000_000;
-
-impl Pieces {
-    pub(super) fn quantity(self) -> Result<Quantity, nabs_values::ValueError> {
-        Quantity::parse(&self.0.to_string(), procurement::values::count_unit())
+impl Unit {
+    pub(super) fn of(code: &UnitCode) -> Self {
+        let mut bytes = [0; 16];
+        for (to, from) in bytes.iter_mut().zip(code.as_str().bytes()) {
+            *to = from;
+        }
+        Self(bytes)
     }
 
+    /// The unit pieces are counted in.
+    pub(super) fn count() -> Self {
+        count_unit()
+            .parse()
+            .map_or(Self([0; 16]), |code| Self::of(&code))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        let end = self.0.iter().position(|byte| *byte == 0).unwrap_or(16);
+        str::from_utf8(&self.0[..end]).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Unit {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.write_str(self.as_str())
+    }
+}
+
+/// How much of an article: whole steps, and the unit they are steps of. Pieces have steps of
+/// one piece, metres and kilograms of a thousandth. On the wire an `nabs-values` Quantity, never
+/// steps. Nothing is in every unit, so a zero adds to anything.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Amount(pub i64, pub Unit);
+
+/// Bound on any single quantity handled here, in its unit; far above any real order.
+const MAX_AMOUNT: i64 = 1_000_000_000;
+
+/// So many whole pieces.
+pub(super) fn pieces(count: i64) -> Amount {
+    Amount(count, Unit::count())
+}
+
+impl Default for Amount {
+    fn default() -> Self {
+        pieces(0)
+    }
+}
+
+impl Amount {
+    pub(super) fn quantity(self) -> Result<Quantity, ValueError> {
+        nabs_stock_steps::to_quantity(self.0, self.1.as_str(), count_unit())
+            .ok_or(ValueError::Syntax("quantity"))
+    }
+
+    fn within(self) -> Option<Self> {
+        let most =
+            MAX_AMOUNT * i64::from(nabs_stock_steps::per_unit(self.1.as_str(), count_unit()));
+        (0..=most).contains(&self.0).then_some(self)
+    }
+
+    /// `None` when both are something, in different units.
     pub(super) fn checked_add(self, other: Self) -> Option<Self> {
-        self.0
-            .checked_add(other.0)
-            .filter(|n| *n <= MAX_PIECES)
-            .map(Self)
-    }
-
-    /// `self - other`, but never below zero.
-    pub(super) fn less(self, other: Self) -> Self {
-        Self((self.0 - other.0).max(0))
-    }
-}
-
-impl Serialize for Pieces {
-    fn serialize<S: Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Wire<'a> {
-            value: String,
-            unit: &'a str,
-        }
-        Wire {
-            value: self.0.to_string(),
-            unit: procurement::values::count_unit(),
-        }
-        .serialize(output)
-    }
-}
-
-impl<'de> Deserialize<'de> for Pieces {
-    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let quantity = Quantity::deserialize(input)?;
-        Self::counted(&quantity)
-            .ok_or_else(|| de::Error::custom("expected whole pieces in the count unit"))
-    }
-}
-
-impl Pieces {
-    /// Whole, non-negative pieces in the count unit, if the quantity is that.
-    pub(super) fn counted(quantity: &Quantity) -> Option<Self> {
-        if quantity.unit.as_str() != procurement::values::count_unit()
-            || quantity.value.scale() != 0
-            || quantity.value.is_negative()
-        {
+        let unit = if self.0 == 0 { other.1 } else { self.1 };
+        if other.0 != 0 && other.1 != unit {
             return None;
         }
-        i64::try_from(quantity.value.units())
-            .ok()
-            .filter(|n| *n <= MAX_PIECES)
-            .map(Self)
+        Self(self.0.checked_add(other.0)?, unit).within()
+    }
+
+    /// `self - other`, but never below zero. Another unit takes nothing away.
+    pub(super) fn less(self, other: Self) -> Self {
+        Self((self.0 - other.only(self.1).0).max(0), self.1)
+    }
+
+    /// What of it is counted in `unit`: all or nothing.
+    pub(super) fn only(self, unit: Unit) -> Self {
+        Self(if self.1 == unit { self.0 } else { 0 }, unit)
+    }
+
+    /// Something, and no more than one line may name.
+    pub(super) fn orderable(self) -> bool {
+        let most = nabs_stock_steps::limit(self.1.as_str(), count_unit());
+        (1..=i64::from(most)).contains(&self.0)
+    }
+
+    pub(super) fn whole(self) -> bool {
+        self.1 == Unit::count()
+    }
+
+    /// The steps of a quantity that is not negative and falls on a step.
+    pub(super) fn counted(quantity: &Quantity) -> Option<Self> {
+        let steps = nabs_stock_steps::total(quantity, count_unit())?;
+        Self(steps, Unit::of(&quantity.unit)).within()
+    }
+}
+
+impl fmt::Display for Amount {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.quantity().map_err(|_| fmt::Error)?.fmt(output)
+    }
+}
+
+impl Serialize for Amount {
+    fn serialize<S: Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+        self.quantity()
+            .map_err(ser::Error::custom)?
+            .serialize(output)
+    }
+}
+
+impl<'de> Deserialize<'de> for Amount {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let quantity = Quantity::deserialize(input)?;
+        Self::counted(&quantity).ok_or_else(|| {
+            de::Error::custom("expected whole pieces, or a measure with at most three decimals")
+        })
     }
 }
 
@@ -110,14 +173,14 @@ pub(super) struct CoverageLine {
     pub sku: String,
     pub product_revision: Option<String>,
     pub offered_version: Option<ArticleVersion>,
-    pub needed: Pieces,
-    pub reserved: Pieces,
-    pub outstanding: Pieces,
-    pub in_stock: Option<Pieces>,
-    pub available: Pieces,
+    pub needed: Amount,
+    pub reserved: Amount,
+    pub outstanding: Amount,
+    pub in_stock: Option<Amount>,
+    pub available: Amount,
     /// Pieces open assembly orders build for the line: assembled, not bought.
     #[serde(default)]
-    pub in_assembly: Pieces,
+    pub in_assembly: Amount,
     /// A component line: the assembly order it feeds and the Sales order line that builds.
     #[serde(default)]
     pub assembly_order_id: Option<Uuid>,
@@ -158,14 +221,26 @@ pub(super) enum OrderState {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct OnOrder {
     /// On draft purchase orders that are not sent yet.
-    pub drafted: Pieces,
+    pub drafted: Amount,
     /// On issued purchase orders and not received yet.
-    pub ordered: Pieces,
+    pub ordered: Amount,
 }
 
 impl OnOrder {
-    pub(super) fn total(self) -> Pieces {
-        Pieces(self.drafted.0 + self.ordered.0)
+    pub(super) fn total(self) -> Amount {
+        // Neither is more than the bound of one amount, so the sum fits.
+        Amount(
+            self.drafted.0 + self.ordered.only(self.drafted.1).0,
+            self.drafted.1,
+        )
+    }
+
+    /// What of it is counted in `unit`; the rest covers nothing.
+    pub(super) fn only(self, unit: Unit) -> Self {
+        Self {
+            drafted: self.drafted.only(unit),
+            ordered: self.ordered.only(unit),
+        }
     }
 }
 
@@ -184,22 +259,22 @@ pub(super) struct PartAvailability {
     #[serde(flatten)]
     pub part: Part,
     pub line_ids: Vec<Uuid>,
-    pub needed: Pieces,
+    pub needed: Amount,
     /// Physical stock in the warehouse; `null` where Inventory does not track it.
-    pub in_stock: Option<Pieces>,
+    pub in_stock: Option<Amount>,
     /// Stock nobody has reserved yet.
-    pub available: Pieces,
+    pub available: Amount,
     /// Reserved for this order.
-    pub reserved: Pieces,
+    pub reserved: Amount,
     /// Built by open assembly orders of this order instead of bought.
-    pub in_assembly: Pieces,
-    pub drafted: Pieces,
-    pub ordered: Pieces,
+    pub in_assembly: Amount,
+    pub drafted: Amount,
+    pub ordered: Amount,
     /// See [`CoverageLine::built_first`].
     #[serde(skip)]
     pub built_first: bool,
     /// Needed, minus reserved, in assembly, drafted and ordered for this order; never negative.
-    pub missing: Pieces,
+    pub missing: Amount,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -227,21 +302,22 @@ pub(super) fn availability(
         {
             return Err(Inconsistent);
         }
+        let nothing = Amount(0, line.needed.1);
         let entry = parts.entry(part.clone()).or_insert_with(|| {
             (
                 index,
                 PartAvailability {
                     part,
                     line_ids: Vec::new(),
-                    needed: Pieces(0),
+                    needed: nothing,
                     in_stock: line.in_stock,
                     available: line.available,
-                    reserved: Pieces(0),
-                    in_assembly: Pieces(0),
-                    drafted: Pieces(0),
-                    ordered: Pieces(0),
+                    reserved: nothing,
+                    in_assembly: nothing,
+                    drafted: nothing,
+                    ordered: nothing,
                     built_first: false,
-                    missing: Pieces(0),
+                    missing: nothing,
                 },
             )
         });
@@ -265,6 +341,7 @@ pub(super) fn availability(
         .into_iter()
         .map(|(_, mut row)| {
             let open = on_order.get(&row.part).copied().unwrap_or_default();
+            let open = open.only(row.needed.1);
             row.drafted = open.drafted;
             row.ordered = open.ordered;
             row.missing = row
@@ -301,18 +378,19 @@ pub(super) struct ArticleFacts {
     /// The caller may not see purchase prices; Master Data left the price out.
     pub price_withheld: bool,
     pub preferred_supplier: Option<PreferredSupplier>,
-    pub minimum_stock: Option<Pieces>,
+    pub minimum_stock: Option<Amount>,
     /// The company builds it from a released bill of materials instead of buying it.
     pub assembled: bool,
     /// The unit it is bought in, when that is not the piece.
     pub purchase_unit: Option<PurchaseUnit>,
 }
 
-/// The unit an article is bought in, such as a carton of 100 pieces.
+/// The unit an article is bought in, such as a carton of 100 pieces or a ring of 100 metres.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PurchaseUnit {
     pub unit: String,
-    pub pieces: Pieces,
+    /// What one of it holds, in the unit the article is counted in.
+    pub pieces: Amount,
     /// Only whole multiples of this many units can be ordered.
     pub increment: i64,
 }
@@ -322,20 +400,23 @@ pub(super) struct PurchaseUnit {
 pub(super) struct Packed {
     /// Whole purchase units, such as 1 carton.
     pub quantity: Quantity,
-    pub pieces_per_unit: Pieces,
+    pub pieces_per_unit: Amount,
     /// What was needed before it was rounded up to whole purchase units.
-    pub needed: Pieces,
+    pub needed: Amount,
 }
 
 impl PurchaseUnit {
-    /// The whole purchase units that cover `needed`, and their pieces.
-    fn cover(&self, needed: Pieces) -> Option<(Pieces, Packed)> {
+    /// The whole purchase units that cover `needed`, and what they hold.
+    fn cover(&self, needed: Amount) -> Option<(Amount, Packed)> {
+        if self.pieces.1 != needed.1 {
+            return None;
+        }
         let step = self.pieces.0.checked_mul(self.increment)?;
-        let units = Pieces((needed.0 + step - 1) / step * self.increment);
-        let pieces = Pieces(units.0.checked_mul(self.pieces.0)?);
-        let quantity = Quantity::parse(&units.0.to_string(), &self.unit).ok()?;
-        (pieces.0 <= MAX_PIECES).then_some((
-            pieces,
+        let units = needed.0.checked_add(step - 1)? / step * self.increment;
+        let ordered = Amount(units.checked_mul(self.pieces.0)?, needed.1).within()?;
+        let quantity = Quantity::parse(&units.to_string(), &self.unit).ok()?;
+        Some((
+            ordered,
             Packed {
                 quantity,
                 pieces_per_unit: self.pieces,
@@ -345,7 +426,7 @@ impl PurchaseUnit {
     }
 }
 
-/// From `from` on (pieces in the price's unit), `price` applies (#803).
+/// From `from` on (in the price's unit), `price` applies (#803).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub(super) struct PriceBreak {
     pub from: Quantity,
@@ -458,7 +539,7 @@ pub(super) struct UnresolvedPart {
     #[serde(flatten)]
     pub part: Part,
     pub name: Option<String>,
-    pub missing: Pieces,
+    pub missing: Amount,
     pub reason: Unresolved,
 }
 
@@ -468,7 +549,7 @@ pub(super) struct ProposedLine {
     #[serde(flatten)]
     pub part: Option<Part>,
     pub name: String,
-    pub quantity: Pieces,
+    pub quantity: Amount,
     pub unit_price: UnitPrice,
     pub net: Money,
     pub lead_time_days: u16,
@@ -564,7 +645,7 @@ enum Purpose {
 /// that Master Data still confirms as suppliers of this company.
 fn group<'a>(
     purpose: Purpose,
-    wanted: impl Iterator<Item = (&'a Part, Pieces)>,
+    wanted: impl Iterator<Item = (&'a Part, Amount)>,
     facts: &HashMap<String, Option<ArticleFacts>>,
     suppliers: &HashMap<Uuid, Supplier>,
     today: Date,
@@ -680,18 +761,18 @@ fn order(
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct StockLevel {
     pub part: Part,
-    pub minimum_stock: Pieces,
+    pub minimum_stock: Amount,
     /// Free stock in the warehouses.
-    pub available: Pieces,
+    pub available: Amount,
     /// Still to come on purchase orders for any Sales order or for stock.
     pub coming: OnOrder,
     /// What waiting Sales order lines still need beyond their reservations.
-    pub waiting: Pieces,
+    pub waiting: Amount,
 }
 
 impl StockLevel {
     /// What brings the article up to its minimum stock again; `None` if it is not below it.
-    pub(super) fn reorder(&self) -> Result<Option<Pieces>, Inconsistent> {
+    pub(super) fn reorder(&self) -> Result<Option<Amount>, Inconsistent> {
         let covered = self
             .available
             .checked_add(self.coming.total())
@@ -713,14 +794,14 @@ pub(super) struct BelowMinimum {
     /// Master Data's ID of the article, to open or link it.
     pub article_id: Option<Uuid>,
     pub name: String,
-    pub minimum_stock: Pieces,
-    pub available: Pieces,
+    pub minimum_stock: Amount,
+    pub available: Amount,
     /// On draft purchase orders, not ordered yet; the drafts count, so nothing is proposed twice.
-    pub drafted: Pieces,
-    pub on_order: Pieces,
-    pub waiting: Pieces,
+    pub drafted: Amount,
+    pub on_order: Amount,
+    pub waiting: Amount,
     /// Up to the minimum stock again; the purchase order rounds up to whole purchase units.
-    pub reorder: Pieces,
+    pub reorder: Amount,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -774,7 +855,7 @@ pub(super) fn reorder(
 
 /// Purchase orders for these missing parts, one per preferred supplier and currency.
 pub(super) fn buy(
-    missing: &[(Part, Pieces)],
+    missing: &[(Part, Amount)],
     facts: &HashMap<String, Option<ArticleFacts>>,
     suppliers: &HashMap<Uuid, Supplier>,
     today: Date,
@@ -789,13 +870,13 @@ pub(super) enum Wanted {
     /// Priced at the article's purchase price unless a price is given.
     Article {
         part: Part,
-        quantity: Pieces,
+        quantity: Amount,
         unit_price: Option<UnitPrice>,
     },
     /// Bought but never stocked, e.g. a tool.
     Text {
         text: String,
-        quantity: Pieces,
+        quantity: Amount,
         unit_price: UnitPrice,
     },
 }
@@ -932,12 +1013,12 @@ pub(super) mod tests {
             offered_version: None,
             sku: sku.into(),
             product_revision: Some("A".into()),
-            needed: Pieces(needed),
-            reserved: Pieces(reserved),
-            outstanding: Pieces(needed - reserved),
-            in_stock: Some(Pieces(reserved + 1)),
-            available: Pieces(1),
-            in_assembly: Pieces(0),
+            needed: pieces(needed),
+            reserved: pieces(reserved),
+            outstanding: pieces(needed - reserved),
+            in_stock: Some(pieces(reserved + 1)),
+            available: pieces(1),
+            in_assembly: pieces(0),
             assembly_order_id: None,
             assembly_line_id: None,
             assembled: false,
@@ -1001,7 +1082,7 @@ pub(super) mod tests {
         let mut screw = facts(Some(price("0.1", "1")), Some((1, 2))).unwrap();
         screw.purchase_unit = Some(PurchaseUnit {
             unit: "CARTON".into(),
-            pieces: Pieces(100),
+            pieces: pieces(100),
             increment: 1,
         });
         let mut machine = facts(Some(price("9000", "1")), Some((1, 2))).unwrap();
@@ -1011,20 +1092,20 @@ pub(super) mod tests {
             ("MB-CELL".into(), Some(machine)),
         ]);
         let (bolt, cell) = (part("MB-BOLT"), part("MB-CELL"));
-        for (needed, cartons, pieces) in [(40, "1", 100), (100, "1", 100), (101, "2", 200)] {
+        for (needed, cartons, ordered) in [(40, "1", 100), (100, "1", 100), (101, "2", 200)] {
             let (orders, skipped) = group(
                 Purpose::SalesOrder,
-                [(&bolt, Pieces(needed)), (&cell, Pieces(1))].into_iter(),
+                [(&bolt, pieces(needed)), (&cell, pieces(1))].into_iter(),
                 &known,
                 &HashMap::from([(Uuid::from_u128(1), supplier(1, "SUP-A"))]),
                 Date::constant(2026, 12, 20),
             )
             .unwrap();
             let line = &orders[0].lines[0];
-            assert_eq!(line.quantity, Pieces(pieces));
+            assert_eq!(line.quantity, pieces(ordered));
             let packed = line.packed.as_ref().unwrap();
             assert_eq!(packed.quantity.value.to_string(), cartons);
-            assert_eq!(packed.needed, Pieces(needed));
+            assert_eq!(packed.needed, pieces(needed));
             assert_eq!(skipped[0].part.sku, "MB-CELL");
             assert_eq!(skipped[0].reason, Unresolved::Assembled);
         }
@@ -1040,7 +1121,7 @@ pub(super) mod tests {
             .collect();
         let (orders, skipped) = group(
             Purpose::Stock,
-            parts.iter().map(|part| (part, Pieces(1))),
+            parts.iter().map(|part| (part, pieces(1))),
             &known,
             &HashMap::from([(Uuid::from_u128(1), supplier(1, "SUP-A"))]),
             Date::constant(2026, 12, 20),
@@ -1061,7 +1142,7 @@ pub(super) mod tests {
         let part = part("MB-GUIDE");
         let (orders, skipped) = group(
             Purpose::Stock,
-            std::iter::once((&part, Pieces(1))),
+            std::iter::once((&part, pieces(1))),
             &known,
             &HashMap::new(),
             today,
@@ -1071,7 +1152,7 @@ pub(super) mod tests {
         assert_eq!(skipped[0].reason, Unresolved::Discontinued);
         let line = Wanted::Article {
             part,
-            quantity: Pieces(1),
+            quantity: pieces(1),
             unit_price: Some(price("1", "1")),
         };
         assert_eq!(
@@ -1084,17 +1165,17 @@ pub(super) mod tests {
     fn the_preferred_supplier_s_quantity_break_prices_the_line_with_a_cheaper_hint() {
         let mut article = facts(Some(price("11.2", "1")), Some((1, 5))).unwrap();
         article.purchase_price_breaks = vec![PriceBreak {
-            from: Pieces(50).quantity().unwrap(),
+            from: pieces(50).quantity().unwrap(),
             price: price("9.8", "1"),
         }];
         let known = HashMap::from([("MB-SENSOR".to_owned(), Some(article))]);
         let suppliers = HashMap::from([(Uuid::from_u128(1), supplier(1, "SUP-A"))]);
         let today = Date::constant(2026, 12, 20);
         let part = part("MB-SENSOR");
-        let proposed = |pieces| {
+        let proposed = |count| {
             let (orders, _) = group(
                 Purpose::Stock,
-                std::iter::once((&part, Pieces(pieces))),
+                std::iter::once((&part, pieces(count))),
                 &known,
                 &suppliers,
                 today,
@@ -1117,7 +1198,7 @@ pub(super) mod tests {
         let stated_line = |unit_price, supplier_id| {
             let wanted = [Wanted::Article {
                 part: part.clone(),
-                quantity: Pieces(60),
+                quantity: pieces(60),
                 unit_price,
             }];
             stated(supplier(supplier_id, "SUP"), &wanted, &known, today)
@@ -1127,7 +1208,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             stated_line(None, 1).price_break_from,
-            Some(Pieces(50).quantity().unwrap())
+            Some(pieces(50).quantity().unwrap())
         );
         assert_eq!(
             stated_line(Some(price("10", "1")), 1).unit_price,
@@ -1165,7 +1246,7 @@ pub(super) mod tests {
             proposal.unresolved[0].reason,
             Unresolved::IncompatibleVersion
         );
-        assert_eq!(proposal.unresolved[0].missing, Pieces(2));
+        assert_eq!(proposal.unresolved[0].missing, pieces(2));
         let line = &proposal.purchase_orders[0].lines[0];
         assert_eq!(line.article_version, Some(version(53, "v1.10")));
         let stored: ProposedLine =
@@ -1176,12 +1257,12 @@ pub(super) mod tests {
             bought,
             OnOrder {
                 drafted: line.quantity,
-                ordered: Pieces(0),
+                ordered: pieces(0),
             },
         )]);
         let after = availability(&order, &open).unwrap();
-        assert_eq!(after.parts[0].missing, Pieces(0));
-        assert_eq!(after.parts[1].missing, Pieces(2));
+        assert_eq!(after.parts[0].missing, pieces(0));
+        assert_eq!(after.parts[1].missing, pieces(2));
         assert!(!version(52, "v2.0").covers(None));
         assert!(!version(52, "v2.0").covers(Some(&version(51, "v1.2"))));
         assert!(!version(54, "v1.1").covers(Some(&version(51, "v1.2"))));
@@ -1192,8 +1273,8 @@ pub(super) mod tests {
         let on_order = HashMap::from([(
             part("MB-GUIDE"),
             OnOrder {
-                drafted: Pieces(1),
-                ordered: Pieces(1),
+                drafted: pieces(1),
+                ordered: pieces(1),
             },
         )]);
         let view = availability(&coverage(), &on_order).unwrap();
@@ -1228,28 +1309,28 @@ pub(super) mod tests {
         let covered = HashMap::from([(
             part("MB-MOTOR"),
             OnOrder {
-                drafted: Pieces(0),
-                ordered: Pieces(5),
+                drafted: pieces(0),
+                ordered: pieces(5),
             },
         )]);
         assert_eq!(
             availability(&coverage(), &covered).unwrap().parts[1].missing,
-            Pieces(0)
+            pieces(0)
         );
         let json = serde_json::to_value(&view.parts[0]).unwrap();
         assert_eq!(json["needed"], json!({"value": "6", "unit": "EA"}));
         assert_eq!(json["sku"], "MB-GUIDE");
         // What an assembly order builds is not bought.
         let mut assembled = coverage();
-        assembled.lines[1].in_assembly = Pieces(2);
+        assembled.lines[1].in_assembly = pieces(2);
         let before = availability(&coverage(), &HashMap::new()).unwrap().parts[1].missing;
         let after = availability(&assembled, &HashMap::new()).unwrap().parts[1].clone();
         assert_eq!(
             (after.in_assembly, after.missing),
-            (Pieces(2), before.less(Pieces(2)))
+            (pieces(2), before.less(pieces(2)))
         );
         let mut broken = coverage();
-        broken.lines[0].outstanding = Pieces(9);
+        broken.lines[0].outstanding = pieces(9);
         assert_eq!(availability(&broken, &HashMap::new()), Err(Inconsistent));
     }
 
@@ -1340,13 +1421,13 @@ pub(super) mod tests {
                 sku: sku.into(),
                 product_revision: None,
             },
-            minimum_stock: Pieces(minimum),
-            available: Pieces(available),
+            minimum_stock: pieces(minimum),
+            available: pieces(available),
             coming: OnOrder {
-                drafted: Pieces(coming.0),
-                ordered: Pieces(coming.1),
+                drafted: pieces(coming.0),
+                ordered: pieces(coming.1),
             },
-            waiting: Pieces(waiting),
+            waiting: pieces(waiting),
         }
     }
 
@@ -1414,7 +1495,7 @@ pub(super) mod tests {
         let today = Date::constant(2026, 12, 15);
         let (orders, _) = group(
             Purpose::Stock,
-            [(&part("MB-BELT"), Pieces(2))].into_iter(),
+            [(&part("MB-BELT"), pieces(2))].into_iter(),
             &known,
             &suppliers,
             today,
@@ -1426,7 +1507,7 @@ pub(super) mod tests {
         );
         let wanted = [Wanted::Article {
             part: part("MB-BELT"),
-            quantity: Pieces(5),
+            quantity: pieces(5),
             unit_price: None,
         }];
         let line = &stated(supplier(1, "SUP-A"), &wanted, &known, today)
@@ -1456,12 +1537,12 @@ pub(super) mod tests {
         let today = Date::constant(2026, 12, 15);
         let belt = Wanted::Article {
             part: part("MB-BELT"),
-            quantity: Pieces(5),
+            quantity: pieces(5),
             unit_price: None,
         };
         let wrench = Wanted::Text {
             text: "Torque wrench".into(),
-            quantity: Pieces(1),
+            quantity: pieces(1),
             unit_price: price("89", "1"),
         };
         let order = stated(
@@ -1491,7 +1572,7 @@ pub(super) mod tests {
         // A given price wins; a missing one, an unknown article and mixed currencies refuse.
         let seal = |unit_price| Wanted::Article {
             part: part("MB-SEAL"),
-            quantity: Pieces(2),
+            quantity: pieces(2),
             unit_price,
         };
         assert!(
@@ -1509,7 +1590,7 @@ pub(super) mod tests {
         );
         let gone = Wanted::Article {
             part: part("MB-GONE"),
-            quantity: Pieces(1),
+            quantity: pieces(1),
             unit_price: None,
         };
         assert_eq!(
@@ -1520,7 +1601,7 @@ pub(super) mod tests {
         usd.currency = "USD".parse().unwrap();
         let dollars = Wanted::Text {
             text: "Gauge".into(),
-            quantity: Pieces(1),
+            quantity: pieces(1),
             unit_price: usd,
         };
         assert_eq!(
@@ -1534,7 +1615,7 @@ pub(super) mod tests {
         let known = HashMap::new();
         let text = |quantity, amount, per| Wanted::Text {
             text: "Synthetic shim".into(),
-            quantity: Pieces(quantity),
+            quantity: pieces(quantity),
             unit_price: price(amount, per),
         };
         // 1 × 0.125 = 0.125 → 0.13; 3 × 0.333 = 0.999 → 1.00; 5 × 4.5 / 100 = 0.225 → 0.23.
@@ -1555,18 +1636,76 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn pieces_are_whole_count_quantities_on_the_wire() {
+    fn pieces_are_whole_and_measures_have_three_decimals_on_the_wire() {
         assert_eq!(
-            serde_json::from_value::<Pieces>(json!({"value": "3", "unit": "EA"})).unwrap(),
-            Pieces(3)
+            serde_json::from_value::<Amount>(json!({"value": "3", "unit": "EA"})).unwrap(),
+            pieces(3)
         );
         for invalid in [
             json!({"value": "1.5", "unit": "EA"}),
             json!({"value": "-1", "unit": "EA"}),
-            json!({"value": "1", "unit": "KG"}),
+            json!({"value": "0.0005", "unit": "KG"}),
             json!("3"),
         ] {
-            assert!(serde_json::from_value::<Pieces>(invalid).is_err());
+            assert!(serde_json::from_value::<Amount>(invalid).is_err());
+        }
+        let cable = metres("2.35");
+        assert_eq!(cable, Amount(2_350, cable.1));
+        assert_eq!(cable.to_string(), "2.35 M");
+        assert_eq!(
+            serde_json::to_value(cable).unwrap(),
+            json!({"value": "2.35", "unit": "M"})
+        );
+        assert_eq!(cable.checked_add(pieces(0)), Some(cable));
+        assert_eq!(pieces(0).checked_add(cable), Some(cable));
+        assert_eq!(cable.checked_add(pieces(1)), None);
+        assert_eq!(cable.less(pieces(5)), cable);
+    }
+
+    /// `text` metres.
+    pub(crate) fn metres(text: &str) -> Amount {
+        Amount::counted(&Quantity::parse(text, "M").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn missing_cable_is_bought_in_whole_rings_at_the_price_of_a_metre() {
+        let per_metre = |amount: &str| {
+            serde_json::from_value::<UnitPrice>(
+                json!({"amount": amount, "currency": "EUR", "per": {"value": "1", "unit": "M"}}),
+            )
+            .unwrap()
+        };
+        let mut cable = facts(Some(per_metre("1.2")), Some((1, 2))).unwrap();
+        cable.purchase_unit = Some(PurchaseUnit {
+            unit: "RING".into(),
+            pieces: metres("100"),
+            increment: 1,
+        });
+        cable.purchase_price_breaks = vec![PriceBreak {
+            from: Quantity::parse("200", "M").unwrap(),
+            price: per_metre("0.55"),
+        }];
+        let known = HashMap::from([("MB-CABLE".into(), Some(cable))]);
+        let cable = part("MB-CABLE");
+        for (needed, ordered, rings, net, cheaper) in [
+            ("7.05", "100", "1", "120.00", true),
+            ("100", "100", "1", "120.00", true),
+            ("100.001", "200", "2", "110.00", false),
+        ] {
+            let (orders, _) = buy(
+                &[(cable.clone(), metres(needed))],
+                &known,
+                &HashMap::from([(Uuid::from_u128(1), supplier(1, "SUP-A"))]),
+                Date::constant(2026, 12, 20),
+            )
+            .unwrap();
+            let line = &orders[0].lines[0];
+            assert_eq!(line.quantity, metres(ordered));
+            assert_eq!(line.net.amount(), net);
+            assert_eq!(line.cheaper_break.is_some(), cheaper);
+            let packed = line.packed.as_ref().unwrap();
+            assert_eq!(packed.quantity.to_string(), format!("{rings} RING"));
+            assert_eq!(packed.needed, metres(needed));
         }
     }
 }

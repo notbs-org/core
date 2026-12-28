@@ -394,9 +394,9 @@ pub(crate) fn render(order: &PurchaseOrder, letterhead: Option<&Letterhead>) -> 
                         .map(|part| reference(part, line.article_version.as_ref()))
                         .collect(),
                     supplier_number: line.supplier_article_number.clone(),
-                    quantity: format!("{} EA", line.quantity.0),
+                    quantity: line.quantity.to_string(),
                     packed: line.packed.as_ref().map(|packed| {
-                        let pieces = format!("{} EA", packed.pieces_per_unit.0);
+                        let pieces = packed.pieces_per_unit.to_string();
                         (packed.quantity.clone(), pieces)
                     }),
                     unit_price: line.unit_price.amount.to_string(),
@@ -419,6 +419,7 @@ mod tests {
         for (text, german) in [
             ("3 EA", "3 Stk."),
             ("2.5 KG", "2,5 kg"),
+            ("2.35 M", "2,35 m"),
             ("4 CASE", "4 Karton"),
             ("1 SYN-DRUM", "1 SYN-DRUM"),
         ] {
@@ -446,6 +447,8 @@ mod tests {
         assert_eq!(german(packs("2", "CASE")), "2 Kartons à 12 Stk.");
         assert_eq!(german(packs("1", "CASE")), "1 Karton à 12 Stk.");
         assert_eq!(german(packs("3", "BAG")), "3 Beutel à 12 Stk.");
+        let rings = pack(Language::German, &packs("2", "ROLL"), "100 M");
+        assert_eq!(rings, "2 Rollen à 100 m");
         assert_eq!(
             pack(Language::English, &packs("2", "CASE"), "12 EA"),
             "2 CASE of 12 EA"

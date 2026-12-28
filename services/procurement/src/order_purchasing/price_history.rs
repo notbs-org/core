@@ -1,14 +1,14 @@
 //! What an article cost over time, from the purchase orders sent to suppliers.
 //!
 //! One fixed rule: every line of an issued order is a purchase at its agreed price (the changed
-//! price once the buyer accepted one), brought to one piece so a price per 100 compares with a
-//! price per piece. The latest purchase is the current price, and it is low, normal or high
+//! price once the buyer accepted one), brought to one piece, or one unit of a measured article,
+//! so a price per 100 compares with a price per piece. The latest purchase is the current price, and it is low, normal or high
 //! against the median of the purchases in the period. Different currencies are never compared:
 //! the latest purchase's currency counts and the others are named. Computing it writes nothing.
-use super::{ArticleVersion, Pieces};
+use super::ArticleVersion;
 use crate::partners::Supplier;
 use jiff::{Span, ToSpan, civil::Date};
-use nabs_values::{Currency, Decimal, Quantity, UnitPrice, ValueError};
+use nabs_values::{Currency, Decimal, Quantity, UnitCode, UnitPrice, ValueError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -62,7 +62,7 @@ impl Period {
     }
 }
 
-/// One purchase order line of the article; the price is per piece.
+/// One purchase order line of the article; the price is per one of its unit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Purchase {
     #[serde(skip)]
@@ -132,23 +132,23 @@ fn millionths(value: &Decimal) -> i128 {
     value.units() * 10_i128.pow(u32::from(SCALE - value.scale()))
 }
 
-fn price(millionths: i128, currency: Currency) -> Result<UnitPrice, ValueError> {
+fn price(millionths: i128, currency: Currency, unit: &UnitCode) -> Result<UnitPrice, ValueError> {
     UnitPrice::new(
         Decimal::new(millionths, SCALE)?,
         currency,
-        Pieces(1).quantity()?,
+        Quantity::new(Decimal::new(1, 0)?, unit.clone()),
     )
 }
 
-/// The agreed price brought to one piece, rounded once to the smallest step a price can have.
+/// The agreed price brought to one piece, or one of the unit it is for, rounded once to the smallest step a price can have.
 pub(crate) fn per_piece(agreed: &UnitPrice) -> Result<UnitPrice, ValueError> {
     let Quantity { value: per, unit } = &agreed.per;
-    if unit.as_str() != procurement::values::count_unit() || !per.is_positive() {
+    if !per.is_positive() {
         return Err(ValueError::Syntax("price basis"));
     }
     // At most 24 digits each, so the product with the scale of `per` fits.
     let amount = millionths(&agreed.amount) * 10_i128.pow(u32::from(per.scale()));
-    price(rounded(amount, per.units()), agreed.currency)
+    price(rounded(amount, per.units()), agreed.currency, unit)
 }
 
 /// None with too few purchases, or when the median is zero and nothing compares with it.
@@ -181,9 +181,9 @@ fn trend(current: &UnitPrice, points: &[Purchase]) -> Result<Option<Trend>, Valu
     Ok(Some(Trend {
         level,
         deviation_percent: Decimal::new(tenths, 1)?,
-        low: price(low, current.currency)?,
-        median: price(median, current.currency)?,
-        high: price(high, current.currency)?,
+        low: price(low, current.currency, &current.per.unit)?,
+        median: price(median, current.currency, &current.per.unit)?,
+        high: price(high, current.currency, &current.per.unit)?,
     }))
 }
 
@@ -210,6 +210,10 @@ pub(crate) fn price_history(
         purchases.retain(|purchase| purchase.supplier.id == supplier_id);
     }
     let current = purchases.first().cloned();
+    // The article may have been counted in another unit once; those prices do not compare.
+    if let Some(latest) = &current {
+        purchases.retain(|purchase| purchase.unit_price.per.unit == latest.unit_price.per.unit);
+    }
     let currency = current.as_ref().map(|latest| latest.unit_price.currency);
     let (mut points, others): (Vec<Purchase>, Vec<Purchase>) = purchases
         .into_iter()
@@ -308,10 +312,12 @@ mod tests {
         let by_weight = UnitPrice::new(
             "2".parse().unwrap(),
             Currency::EUR,
-            Quantity::parse("1", "KG").unwrap(),
+            Quantity::parse("100", "KG").unwrap(),
         )
         .unwrap();
-        assert!(per_piece(&by_weight).is_err());
+        let per_kilogram = per_piece(&by_weight).unwrap();
+        assert_eq!(per_kilogram.amount.to_string(), "0.02");
+        assert_eq!(per_kilogram.per.to_string(), "1 KG");
     }
 
     #[test]

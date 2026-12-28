@@ -2,14 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Complete replacement of the quantities expected for an issued purchase order. Inventory applies only a newer revision and preserves all receipts.",
   "$ref": "nats-envelope-v1.json",
-  "allOf": [{ "$ref": "nats-procurement-purchase-order-issued-v1.json#/$defs/versionedLines" }],
+  "allOf": [
+    { "$ref": "nats-procurement-purchase-order-issued-v1.json#/$defs/versionedLines" },
+    { "$ref": "nats-procurement-purchase-order-issued-v1.json#/$defs/measuredLines" }
+  ],
   "required": ["tenantId", "organizationId", "actor"],
   "properties": {
     "messageType": {
       "pattern": "^v1\\.business\\.[0-9a-f-]{36}\\.procurement\\.event\\.purchase-order\\.amended\\.v1$"
     },
     "protocolVersion": { "const": "1.0.0" },
-    "schemaVersion": { "enum": ["1.0.0", "1.1.0"] },
+    "schemaVersion": { "enum": ["1.0.0", "1.1.0", "1.2.0"] },
     "sourceService": { "const": "nabs.procurement" },
     "actor": { "$ref": "nats-procurement-purchase-order-issued-v1.json#/properties/actor" },
     "payload": {

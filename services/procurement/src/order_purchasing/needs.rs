@@ -3,7 +3,7 @@
 //! still to come on purchase orders and not promised to waiting orders, issued ones before drafts;
 //! the rest is missing.
 //! A pure calculation over the gross structure and one level per article; nothing is reserved.
-use super::{Inconsistent, Part, Pieces};
+use super::{Amount, Inconsistent, Part, Unit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,7 +14,7 @@ pub(crate) struct Element {
     #[serde(default)]
     pub revision: Option<String>,
     pub name: String,
-    pub pieces_per_parent: i64,
+    pub quantity_per_parent: Amount,
     #[serde(default)]
     pub children: Vec<Element>,
 }
@@ -32,16 +32,21 @@ impl Element {
         }
     }
 
-    /// Every article below and including this element, with the version it is built as.
-    pub(crate) fn parts(&self, found: &mut BTreeMap<Part, Option<String>>) {
-        found.insert(self.part(), self.revision.clone());
+    /// Every article below and including this element, with the version it is built as and the
+    /// unit it is counted in.
+    pub(crate) fn parts(&self, found: &mut BTreeMap<Part, (Option<String>, Unit)>) {
+        found.insert(
+            self.part(),
+            (self.revision.clone(), self.quantity_per_parent.1),
+        );
         for child in &self.children {
             child.parts(found);
         }
     }
 }
 
-/// Free pieces of an article now, and those still to come that no order waits for.
+/// What is free of an article now, and what is still to come that no order waits for, in steps
+/// of the unit the structure names.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Level {
     pub available: i64,
@@ -49,7 +54,7 @@ pub(crate) struct Level {
     pub drafted: i64,
 }
 
-/// How the pieces of one article are covered.
+/// How the need of one article is covered.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Need {
     #[serde(flatten)]
@@ -57,14 +62,14 @@ pub(crate) struct Need {
     pub name: String,
     /// The company builds it from its own bill of materials.
     pub built: bool,
-    pub needed: Pieces,
-    pub in_stock: Pieces,
+    pub needed: Amount,
+    pub in_stock: Amount,
     /// On issued purchase orders.
-    pub on_order: Pieces,
+    pub on_order: Amount,
     /// On draft purchase orders: planned, but nobody has ordered them.
-    pub drafted: Pieces,
+    pub drafted: Amount,
     /// Neither in stock nor on any purchase order: to build, or to buy.
-    pub missing: Pieces,
+    pub missing: Amount,
 }
 
 /// One assembly to build, with its direct parts.
@@ -75,7 +80,7 @@ pub(crate) struct Build {
     pub sku: String,
     pub product_revision: String,
     pub name: String,
-    pub quantity: Pieces,
+    pub quantity: Amount,
     /// Every direct part is in stock: the build can start.
     pub ready: bool,
     pub parts: Vec<Need>,
@@ -95,7 +100,7 @@ struct Row<'a> {
     element: &'a Element,
     /// The longest way down from the root: a part is netted once all of its users are known.
     depth: usize,
-    /// Pieces each user needs, by the user's position.
+    /// What each user needs, in steps, by the user's position.
     wanted: Vec<(usize, i64)>,
 }
 
@@ -183,7 +188,7 @@ pub(crate) fn net(
                 sku: element.sku.clone(),
                 product_revision: revision.clone(),
                 name: element.name.clone(),
-                quantity: Pieces(missing),
+                quantity: super::pieces(missing),
                 ready: true,
                 parts: Vec::new(),
             },
@@ -191,7 +196,7 @@ pub(crate) fn net(
         for child in &element.children {
             let key = (child.sku.clone(), child.revision.clone());
             let pieces = missing
-                .checked_mul(child.pieces_per_parent)
+                .checked_mul(child.quantity_per_parent.0)
                 .ok_or(Inconsistent)?;
             let used = &mut rows[*known.get(&key).ok_or(Inconsistent)?].wanted;
             match used.iter_mut().find(|(user, _)| *user == index) {
@@ -224,20 +229,22 @@ impl Figures {
 }
 
 fn need(element: &Element, part: &Part, figures: Figures) -> Need {
+    let amount = |steps| Amount(steps, element.quantity_per_parent.1);
     Need {
         part: part.clone(),
         name: element.name.clone(),
         built: element.revision.is_some(),
-        needed: Pieces(figures.needed),
-        in_stock: Pieces(figures.in_stock),
-        on_order: Pieces(figures.on_order),
-        drafted: Pieces(figures.drafted),
-        missing: Pieces(figures.missing()),
+        needed: amount(figures.needed),
+        in_stock: amount(figures.in_stock),
+        on_order: amount(figures.on_order),
+        drafted: amount(figures.drafted),
+        missing: amount(figures.missing()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{pieces as count, tests::metres};
     use super::*;
 
     fn element(sku: &str, pieces: i64, children: Vec<Element>) -> Element {
@@ -245,7 +252,7 @@ mod tests {
             sku: sku.into(),
             revision: (!children.is_empty()).then(|| "A".into()),
             name: format!("{sku} name"),
-            pieces_per_parent: pieces,
+            quantity_per_parent: count(pieces),
             children,
         }
     }
@@ -380,5 +387,27 @@ mod tests {
         assert_eq!(order[3], "MACHINE");
         assert!(net(&machine(), i64::MAX, &levels(&[])).is_err());
         assert!(net(&machine(), 1, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn a_measured_part_is_needed_to_the_millimetre() {
+        let mut cable = element("CABLE", 1, vec![]);
+        cable.quantity_per_parent = metres("2.35");
+        let root = element("LAMP", 1, vec![cable.clone()]);
+        let levels = HashMap::from([(
+            cable.part(),
+            Level {
+                available: metres("5").0,
+                ordered: 0,
+                drafted: 0,
+            },
+        )]);
+        let needs = net(&root, 3, &levels).unwrap();
+        let [need] = &needs.purchases[..] else {
+            panic!("one article is bought");
+        };
+        assert_eq!(need.needed, metres("7.05"));
+        assert_eq!(need.in_stock, metres("5"));
+        assert_eq!(need.missing.to_string(), "2.05 M");
     }
 }

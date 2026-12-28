@@ -14,7 +14,10 @@ pub(crate) mod store;
 
 use crate::{
     manual_drafts::optional_id,
-    order_purchasing::store::{PurchaseOrder, State as OrderState},
+    order_purchasing::{
+        Amount, Unit,
+        store::{PurchaseOrder, State as OrderState},
+    },
     partners::Supplier,
     wire::canonical_id,
 };
@@ -31,6 +34,30 @@ pub(crate) const AMOUNT_TOLERANCE_CENTS: i128 = 1;
 
 /// Unit codes (UN/ECE Recommendation 20) that mean whole pieces, as purchase orders count.
 const PIECE_UNITS: [&str; 4] = ["H87", "C62", "EA", "PCE"];
+
+/// The codes of the same recommendation for what purchase orders measure. Its codes for minutes
+/// and litres are the ones used here.
+const MEASURES: [(&str, &str); 11] = [
+    ("GRM", "G"),
+    ("KGM", "KG"),
+    ("TNE", "T"),
+    ("MMT", "MM"),
+    ("CMT", "CM"),
+    ("MTR", "M"),
+    ("MTK", "M2"),
+    ("MTQ", "M3"),
+    ("MLT", "ML"),
+    ("LTR", "L"),
+    ("HUR", "H"),
+];
+
+/// Whether an invoice's unit code means the unit an order line is counted in.
+fn same_unit(code: &str, ordered: Amount) -> bool {
+    let unit = ordered.1;
+    code == unit.as_str()
+        || ordered.whole() && PIECE_UNITS.contains(&code)
+        || MEASURES.contains(&(code, unit.as_str()))
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,16 +97,43 @@ pub(crate) struct LineMatch {
     pub sku: Option<String>,
     pub quantity: Decimal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ordered: Option<i64>,
+    pub ordered: Option<Counted>,
     /// Received so far; none for a text line, which is never received into the warehouse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub received: Option<i64>,
+    pub received: Option<Counted>,
     /// On other supplier invoices for the same order line that are not disputed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoiced_before: Option<Decimal>,
     /// The ordered net price per one unit as text, e.g. `11.90`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordered_price: Option<String>,
+}
+
+/// An ordered or received amount: a number for pieces, a quantity with its unit for a measure.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Counted {
+    Pieces(i64),
+    Measure(Amount),
+}
+
+impl From<Amount> for Counted {
+    fn from(amount: Amount) -> Self {
+        if amount.whole() {
+            Self::Pieces(amount.0)
+        } else {
+            Self::Measure(amount)
+        }
+    }
+}
+
+impl Counted {
+    pub(crate) fn unit(self) -> Unit {
+        match self {
+            Self::Pieces(_) => Unit::count(),
+            Self::Measure(amount) => amount.1,
+        }
+    }
 }
 
 /// The result of checking an invoice.
@@ -631,13 +685,17 @@ pub(crate) fn check(
         let sku = ordered.line.part.as_ref().map(|part| part.sku.clone());
         let label = sku.clone().unwrap_or_else(|| ordered.line.name.clone());
         let price = &ordered.line.unit_price;
-        if !PIECE_UNITS.contains(&line.unit.as_str())
-            && line.unit != procurement::values::count_unit()
-        {
+        let ordered_in = ordered.line.quantity;
+        if !same_unit(&line.unit, ordered_in) {
+            let unit = if ordered_in.whole() {
+                "pieces"
+            } else {
+                ordered_in.1.as_str()
+            };
             out.add(
                 "unit",
                 Some(&line.id),
-                format!("{label}: invoiced in unit {}, ordered in pieces", line.unit),
+                format!("{label}: invoiced in unit {}, ordered in {unit}", line.unit),
             );
         }
         let as_ordered = line_cents(&line.quantity, &price.amount, &price.per.value);
@@ -672,8 +730,8 @@ pub(crate) fn check(
             purchase_line_id: Some(ordered.line_id),
             sku,
             quantity: line.quantity,
-            ordered: Some(ordered.line.quantity.0),
-            received: ordered.line.part.as_ref().map(|_| ordered.received.0),
+            ordered: Some(ordered.line.quantity.into()),
+            received: ordered.line.part.as_ref().map(|_| ordered.received.into()),
             invoiced_before: invoiced_elsewhere.get(&ordered.line_id).copied(),
             ordered_price: Some(price_text(&price.amount, &price.per.value)),
         });
@@ -703,24 +761,32 @@ pub(crate) fn check(
             } else {
                 format!(" and {before} on earlier invoices")
             };
-            let pieces = |n: i64| Decimal::new(i128::from(n), 0).unwrap_or(Decimal::ZERO);
-            if all > pieces(ordered.line.quantity.0) {
+            let value = |amount: Amount| amount.quantity().map_or(Decimal::ZERO, |q| q.value);
+            // Pieces are written as a bare number, a measure with its unit.
+            let text = |amount: Amount| {
+                if amount.whole() {
+                    amount.0.to_string()
+                } else {
+                    amount.to_string()
+                }
+            };
+            if all > value(ordered.line.quantity) {
                 out.add(
                     "quantity_over_order",
                     line.as_deref(),
                     format!(
                         "{label}: {quantity} invoiced here{earlier}, but {} ordered",
-                        ordered.line.quantity.0
+                        text(ordered.line.quantity)
                     ),
                 );
-            } else if ordered.line.part.is_some() && all > pieces(ordered.received.0) {
+            } else if ordered.line.part.is_some() && all > value(ordered.received) {
                 // Article lines are matched three ways; text lines (services) two ways.
                 out.add(
                     "quantity_not_received",
                     line.as_deref(),
                     format!(
                         "{label}: {quantity} invoiced here{earlier}, but only {} received",
-                        ordered.received.0
+                        text(ordered.received)
                     ),
                 );
             }
@@ -756,7 +822,9 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::order_purchasing::{Part, Pieces, ProposedLine, store::Line as OrderLine};
+    use crate::order_purchasing::{
+        Part, ProposedLine, pieces, store::Line as OrderLine, tests::metres,
+    };
     use nabs_values::{Currency, Money, Quantity, UnitPrice};
 
     fn order(lines: &[(&str, i64, i64, &str)]) -> PurchaseOrder {
@@ -773,7 +841,7 @@ mod tests {
                         offered_version: None,
                     }),
                     name: format!("Part {sku}"),
-                    quantity: Pieces(*ordered),
+                    quantity: pieces(*ordered),
                     unit_price: UnitPrice::new(
                         price.parse().unwrap(),
                         eur,
@@ -788,7 +856,7 @@ mod tests {
                     cheaper_break: None,
                     packed: None,
                 },
-                received: Pieces(*received),
+                received: pieces(*received),
                 received_on: None,
                 due_date: None,
             })
@@ -929,6 +997,43 @@ mod tests {
         assert_eq!(
             dearer.deviations[0].message,
             "Price for NM-SENSOR 10.00 less 15.00 instead of 8.00 as ordered"
+        );
+    }
+
+    #[test]
+    fn metres_are_matched_with_the_units_of_an_invoice() {
+        let mut order = order(&[("NM-CABLE", 1, 1, "1.2")]);
+        order.lines[0].line.quantity = metres("100");
+        order.lines[0].line.unit_price.per = Quantity::parse("1", "M").unwrap();
+        order.lines[0].received = metres("2.35");
+        let mut invoice = invoice(&[("NM-CABLE", "2.35", "1.20")]);
+        invoice.lines[0].unit = "MTR".into();
+        let found = check(&invoice, Some(&order), &HashMap::new());
+        assert_eq!(found.deviations, vec![]);
+        let line = serde_json::to_value(&found.lines[0]).unwrap();
+        assert_eq!(
+            line["ordered"],
+            serde_json::json!({"value": "100", "unit": "M"})
+        );
+        assert_eq!(
+            line["received"],
+            serde_json::json!({"value": "2.35", "unit": "M"})
+        );
+        assert_eq!(
+            serde_json::from_value::<LineMatch>(line).unwrap(),
+            found.lines[0]
+        );
+        order.lines[0].received = metres("2");
+        let found = check(&invoice, Some(&order), &HashMap::new());
+        assert_eq!(
+            found.deviations[0].message,
+            "NM-CABLE: 2.35 invoiced here, but only 2 M received"
+        );
+        invoice.lines[0].unit = "KGM".into();
+        let found = check(&invoice, Some(&order), &HashMap::new());
+        assert_eq!(
+            found.deviations[0].message,
+            "NM-CABLE: invoiced in unit KGM, ordered in M"
         );
     }
 

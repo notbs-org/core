@@ -3268,6 +3268,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-record-tags",
  "nabs-service-runtime",
+ "nabs-stock-steps",
  "nabs-table-export",
  "nabs-values",
  "num-bigint",

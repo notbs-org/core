@@ -10,7 +10,7 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        ArticleFacts, OrderState, Part, Pieces,
+        Amount, ArticleFacts, OrderState, Part, Unit,
         delivery::{
             Demand, LineDate, Origin, Source, Supply, Undated, assembly, line_date, order_date,
         },
@@ -58,7 +58,7 @@ struct AskedLine {
     sku: String,
     #[serde(default)]
     product_revision: Option<String>,
-    quantity: Pieces,
+    quantity: Amount,
 }
 
 /// One line to date: how much is reserved already, how much is still needed, and where the
@@ -66,6 +66,8 @@ struct AskedLine {
 struct Wanted {
     line_id: Option<Uuid>,
     part: Part,
+    /// All figures are steps of this unit.
+    unit: Unit,
     reserved: i64,
     need: i64,
     /// `None`: a new line, behind everything that waits already.
@@ -88,7 +90,7 @@ struct LineView {
     sku: String,
     product_revision: Option<String>,
     name: Option<String>,
-    quantity: Pieces,
+    quantity: Amount,
     delivery_date: Option<String>,
     unknown: Option<Undated>,
     sources: Vec<Source>,
@@ -107,7 +109,7 @@ struct MissingPart {
     sku: String,
     product_revision: Option<String>,
     name: String,
-    missing: Pieces,
+    missing: Amount,
     unknown: Option<Undated>,
 }
 
@@ -158,6 +160,7 @@ async fn propose_for_lines(
                 sku: line.sku,
                 product_revision: line.product_revision,
             },
+            unit: line.quantity.1,
             reserved: 0,
             need: line.quantity.0,
             queued: None,
@@ -202,10 +205,12 @@ async fn propose_for_order(
                     product_revision: line.product_revision.clone(),
                 };
                 let assembled = line.in_assembly.0.min(line.outstanding.0);
-                let covered = own.get(&part).copied().unwrap_or_default();
+                let unit = line.needed.1;
+                let covered = own.get(&part).copied().unwrap_or_default().only(unit);
                 Wanted {
                     line_id: Some(line.line_id),
                     part,
+                    unit,
                     reserved: line.reserved.0,
                     need: line.outstanding.0,
                     queued: Some((order_id, line.line_id)),
@@ -410,12 +415,13 @@ async fn build_date(
     let suppliers = owners::suppliers(bearer, scope, partners.into_iter()).await?;
     before(deadline)?;
     let due = due_dates(api, scope, &stocks).await?;
-    let dated = |part: &Part, need: i64, purchase| {
-        let stock = stocks.get(part).and_then(Option::as_ref);
+    let dated = |part: &Part, Amount(need, unit), purchase| {
+        let stock = owners::counted_in(&stocks, part, unit);
         let supply = supply_of(stock, &due, today)?;
         Ok::<_, StatusCode>(line_date(
             today,
             Demand {
+                unit,
                 reserved: 0,
                 need,
                 ahead: waiting_ahead(stock, None) + used.get(part).copied().unwrap_or_default(),
@@ -429,7 +435,7 @@ async fn build_date(
     let mut days: HashMap<Part, LineDate> = HashMap::new();
     for need in &needs.purchases {
         let article = facts.get(&need.part.sku).and_then(Option::as_ref);
-        let day = dated(&need.part, need.needed.0, purchase_of(article, &suppliers))?;
+        let day = dated(&need.part, need.needed, purchase_of(article, &suppliers))?;
         if need.missing.0 > 0 {
             missing.push(MissingPart {
                 sku: need.part.sku.clone(),
@@ -456,7 +462,7 @@ async fn build_date(
             if need.built && need.on_order.0 > 0 {
                 let ordered = dated(
                     &need.part,
-                    need.in_stock.0 + need.on_order.0,
+                    Amount(need.in_stock.0 + need.on_order.0, need.needed.1),
                     Err(Undated::NoLeadTime),
                 )?;
                 day.date = day.date.zip(ordered.date).map(|(a, b)| a.max(b));
@@ -610,7 +616,7 @@ async fn propose(
     // A question may buy anew where that is earlier; an order keeps its purchase orders.
     let rebuy = any_revision;
     for line in &wanted {
-        let stock = stocks.get(&line.part).and_then(Option::as_ref);
+        let stock = owners::counted_in(&stocks, &line.part, line.unit);
         let mut ahead = waiting_ahead(stock, line.queued);
         if line.queued.is_none() {
             let before = asked_before.entry(line.part.clone()).or_default();
@@ -633,10 +639,14 @@ async fn propose(
         let mut dated = line_date(
             today,
             Demand {
+                unit: line.unit,
                 reserved: line.reserved,
                 need: bought,
                 ahead,
-                supply: supplies.get(&line.part).map_or(&[][..], Vec::as_slice),
+                supply: supplies
+                    .get(&line.part)
+                    .filter(|_| stock.is_some())
+                    .map_or(&[][..], Vec::as_slice),
                 purchase,
                 rebuy,
             },
@@ -682,7 +692,7 @@ async fn propose(
             name: article.map(|article| article.name.clone()),
             sku: line.part.sku.clone(),
             product_revision: line.part.product_revision.clone(),
-            quantity: Pieces(line.reserved + line.need),
+            quantity: Amount(line.reserved + line.need, line.unit),
             delivery_date: dated.date.map(|date| date.to_string()),
             unknown: dated.unknown,
             sources: dated.sources.clone(),
@@ -726,27 +736,30 @@ async fn propose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::order_purchasing::owners::{ExpectedReceipt, WaitingLine, WarehouseStock};
+    use crate::order_purchasing::{
+        owners::{ExpectedReceipt, WaitingLine, WarehouseStock},
+        pieces,
+    };
 
     fn stock() -> ArticleStock {
         let waiting = |n: u128, outstanding| WaitingLine {
             sales_order_id: Uuid::from_u128(n),
             line_id: Uuid::from_u128(n + 100),
-            outstanding: Pieces(outstanding),
+            outstanding: pieces(outstanding),
         };
         let receipt = |n: u128, expected: Option<&str>, open| ExpectedReceipt {
             purchase_order_id: Uuid::from_u128(n),
             purchase_order_number: Some(format!("PO-{n:08}")),
             line_id: Uuid::from_u128(n + 100),
             expected_date: expected.map(str::to_owned),
-            open: Pieces(open),
+            open: pieces(open),
         };
         ArticleStock {
             sku: "MB-GUIDE".into(),
             product_revision: None,
             warehouses: vec![WarehouseStock {
                 versions: Vec::new(),
-                available: Pieces(1),
+                available: pieces(1),
                 orders: vec![waiting(1, 2), waiting(2, 3)],
                 purchase_orders: vec![
                     receipt(7, Some("2027-01-20"), 4),
@@ -806,6 +819,7 @@ mod tests {
         let wanted = |sku: &str, line: u128, assembled, component_of| Wanted {
             line_id: Some(Uuid::from_u128(line)),
             part: part(sku),
+            unit: Unit::count(),
             reserved: 0,
             need: 2,
             queued: None,

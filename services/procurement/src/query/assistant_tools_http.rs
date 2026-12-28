@@ -24,10 +24,9 @@ use axum::{
 };
 use jiff::{ToSpan, civil::Date};
 use nabs_assistant_tools::{
-    CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, money, quantity,
+    CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, money,
 };
 use nabs_identity::Denial;
-use procurement::values::count_unit;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -639,7 +638,7 @@ impl Filter {
                     "date_basis": if line.confirmed { "confirmed" } else { "expected" },
                     "sku": line.sku,
                     "name": line.name,
-                    "open_quantity": quantity(&line.outstanding.to_string(), count_unit()),
+                    "open_quantity": line.outstanding,
                     "supplier": line.supplier,
                     "purchase_order_number": line.purchase_order_number,
                     "purchase_order_id": line.purchase_order_id,
@@ -657,6 +656,7 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::order_purchasing::pieces;
     use uuid::Uuid;
 
     fn line(sku: &str, name: &str, due: &str) -> OpenLine {
@@ -666,7 +666,7 @@ mod tests {
             supplier: "Synthetic Supplies".into(),
             sku: sku.into(),
             name: name.into(),
-            outstanding: 4,
+            outstanding: pieces(4),
             due_date: due.into(),
             confirmed: false,
         }

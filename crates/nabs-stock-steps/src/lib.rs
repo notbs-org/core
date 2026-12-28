@@ -24,8 +24,16 @@ pub fn limit(unit: &str, whole: &str) -> i32 {
 /// is more than one line may name.
 #[must_use]
 pub fn from_quantity(quantity: &Quantity, whole: &str) -> Option<i32> {
-    let unit = quantity.unit.as_str();
-    let decimals = if per_unit(unit, whole) == 1 {
+    i32::try_from(total(quantity, whole)?)
+        .ok()
+        .filter(|steps| *steps <= limit(quantity.unit.as_str(), whole))
+}
+
+/// The steps of a sum over many lines, which may be more than one line may name. `None` when it
+/// is negative or falls between two steps.
+#[must_use]
+pub fn total(quantity: &Quantity, whole: &str) -> Option<i64> {
+    let decimals = if per_unit(quantity.unit.as_str(), whole) == 1 {
         0
     } else {
         DECIMALS
@@ -35,9 +43,7 @@ pub fn from_quantity(quantity: &Quantity, whole: &str) -> Option<i32> {
         .value
         .units()
         .checked_mul(10_i128.pow(u32::from(missing)))?;
-    i32::try_from(steps)
-        .ok()
-        .filter(|steps| (0..=limit(unit, whole)).contains(steps))
+    i64::try_from(steps).ok().filter(|steps| *steps >= 0)
 }
 
 /// The canonical value of a number of steps: 2350 steps of metres are `2.35`.
@@ -83,6 +89,9 @@ mod tests {
         assert_eq!(steps("1000000", "M"), Some(1_000_000_000));
         assert_eq!(steps("1000001", "M"), None);
         assert_eq!(steps("1000001", "EA"), None);
+        let sum = |value, unit| total(&Quantity::parse(value, unit).unwrap(), "EA");
+        assert_eq!(sum("4000000.5", "M"), Some(4_000_000_500));
+        assert_eq!((sum("1.5", "EA"), sum("-1", "EA")), (None, None));
     }
 
     #[test]

@@ -10,9 +10,11 @@ use super::{
 use crate::{
     Scope,
     order_purchasing::{
-        ArticleFacts, Inconsistent, OnOrder, Part, Pieces, ProposedOrder, UnresolvedPart, buy,
+        Amount, ArticleFacts, Inconsistent, OnOrder, Part, ProposedOrder, Unit, UnresolvedPart,
+        buy,
         needs::{Element, Level, Needs, net},
         owners::{self, ArticleStock},
+        pieces,
         store::{Basis, OpenDraft},
     },
     wire::{canonical_id, revision},
@@ -75,7 +77,7 @@ pub(super) struct Calculated {
     pub needs: Needs,
     /// Finished pieces of the asked article that are free, built from this revision or kept
     /// without one.
-    pub finished: Pieces,
+    pub finished: Amount,
     pub stocks: HashMap<Part, Option<ArticleStock>>,
     /// On draft and issued purchase orders, per SKU.
     pub on_order: HashMap<String, OnOrder>,
@@ -87,9 +89,9 @@ pub(super) type Used = HashMap<Part, i64>;
 fn available(
     stocks: &HashMap<Part, Option<ArticleStock>>,
     part: &Part,
-    revision: Option<&str>,
+    (revision, unit): (Option<&str>, Unit),
 ) -> i64 {
-    let stock = stocks.get(part).and_then(Option::as_ref);
+    let stock = owners::counted_in(stocks, part, unit);
     stock.map_or(0, |stock| {
         stock.warehouses.iter().map(|w| w.serving(revision)).sum()
     })
@@ -115,7 +117,7 @@ pub(super) async fn calculate(
         sku: sku.to_owned(),
         revision: Some(product_revision.to_owned()),
         name: children.0,
-        pieces_per_parent: 1,
+        quantity_per_parent: pieces(1),
         children: children.1,
     };
     let mut parts = BTreeMap::new();
@@ -135,10 +137,10 @@ pub(super) async fn calculate(
     let stocks =
         owners::article_stocks(&api.inventory, bearer, scope, asked.into_iter(), false).await?;
     before(deadline)?;
-    let finished = Pieces(
+    let finished = pieces(
         finished
             .iter()
-            .map(|part| available(&stocks, part, Some(product_revision)))
+            .map(|part| available(&stocks, part, (Some(product_revision), Unit::count())))
             .sum(),
     );
     let mut skus: Vec<String> = parts.keys().map(|part| part.sku.clone()).collect();
@@ -147,19 +149,17 @@ pub(super) async fn calculate(
     // Purchase orders name an article; its pieces to come count once, for the first part of it.
     let mut left = on_order.clone();
     let mut levels = HashMap::with_capacity(parts.len());
-    for (part, revision) in parts {
-        let warehouses = stocks
-            .get(&part)
-            .and_then(Option::as_ref)
-            .map_or(&[][..], |stock| &stock.warehouses);
-        let available = available(&stocks, &part, revision.as_deref());
+    for (part, (revision, unit)) in parts {
+        let warehouses =
+            owners::counted_in(&stocks, &part, unit).map_or(&[][..], |stock| &stock.warehouses);
+        let available = available(&stocks, &part, (revision.as_deref(), unit));
         let waiting: i64 = warehouses
             .iter()
             .flat_map(|w| &w.orders)
             .map(|line| line.outstanding.0)
             .sum();
         let used = used.get(&part).copied().unwrap_or_default();
-        let coming = left.remove(&part.sku).unwrap_or_default();
+        let coming = left.remove(&part.sku).unwrap_or_default().only(unit);
         // What comes first goes to the waiting orders first.
         let taken = waiting + (used - available).max(0);
         let ordered = coming.ordered.0 - taken;
@@ -188,9 +188,9 @@ pub(super) async fn calculate(
 struct View {
     sku: String,
     product_revision: String,
-    quantity: Pieces,
+    quantity: Amount,
     /// Finished pieces that are free now. The needs are those of further pieces.
-    in_stock: Pieces,
+    in_stock: Amount,
     #[serde(flatten)]
     needs: Needs,
     /// The missing bought parts as purchase orders, one per preferred supplier and currency.
@@ -214,7 +214,7 @@ async fn current(
     );
     let calculated = calculate(api, bearer, scope, build, &Used::new(), true, deadline).await?;
     before(deadline)?;
-    let missing: Vec<(Part, Pieces)> = calculated
+    let missing: Vec<(Part, Amount)> = calculated
         .needs
         .purchases
         .iter()
@@ -259,7 +259,7 @@ async fn current(
         View {
             sku: wanted.sku,
             product_revision: wanted.product_revision,
-            quantity: Pieces(wanted.quantity),
+            quantity: pieces(wanted.quantity),
             in_stock: calculated.finished,
             needs: calculated.needs,
             purchase_orders,
@@ -303,7 +303,7 @@ struct Create {
     command_id: Uuid,
     sku: String,
     product_revision: String,
-    quantity: Pieces,
+    quantity: Amount,
     /// Draft only the purchase order of this supplier.
     #[serde(default, with = "optional_canonical_id")]
     supplier_id: Option<Uuid>,
@@ -321,6 +321,9 @@ async fn create(
     let scope = reader(&api, &headers, true)?;
     let bearer = bearer(&headers)?;
     let command: Create = body(&api, request).await?;
+    if !command.quantity.whole() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let wanted = Wanted::new(command.sku, command.product_revision, command.quantity.0)?;
     let actor = identity.actor;
     let deadline = Instant::now() + SAVE_TIMEOUT;
