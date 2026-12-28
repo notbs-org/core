@@ -645,13 +645,28 @@ fn stage_of(
                 .filter(|_| !held.contains(&purchase.record.id))
             {
                 start = confirmed.clone();
+                // Nobody ordered what a draft holds: its date promises nothing.
+                let (key, text) = if purchase.draft {
+                    (
+                        "sales-order.reason.draft-after-due",
+                        format!(
+                            "A purchase order is still a draft; it plans the goods for {}, after the delivery date {due}",
+                            purchase.due
+                        ),
+                    )
+                } else {
+                    (
+                        "sales-order.reason.supply-after-due",
+                        format!(
+                            "Purchase order {number} arrives {} after the delivery date {due}",
+                            purchase.due
+                        ),
+                    )
+                };
                 found = Some(reason(
                     Health::AtRisk,
-                    "sales-order.reason.supply-after-due",
-                    format!(
-                        "Purchase order {number} arrives {} after the delivery date {due}",
-                        purchase.due
-                    ),
+                    key,
+                    text,
                     &[
                         ("purchase_order", &number),
                         ("supply_date", &purchase.due),
@@ -1545,6 +1560,10 @@ mod tests {
         supply.purchases[0].draft = true;
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(next(&card).0, "sales-order.next.issue-purchase-order");
+        assert_eq!(
+            card.reasons[0].title.key,
+            "sales-order.reason.draft-after-due"
+        );
 
         supply.purchases = vec![purchase("2027-01-02", false)];
         let card = derive(&order, &[], Some(&supply), today()).unwrap();

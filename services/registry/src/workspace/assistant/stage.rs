@@ -33,6 +33,11 @@ fn reason(title: &Value) -> Option<(String, String)> {
             de(p("supply_date")),
             de(p("due_date"))
         ),
+        "sales-order.reason.draft-after-due" => format!(
+            "Eine Bestellung ist noch ein Entwurf und nicht verschickt; geplant ist die Ware für den {}, nach dem Liefertermin {}",
+            de(p("supply_date")),
+            de(p("due_date"))
+        ),
         "sales-order.reason.purchase-overdue" => format!(
             "Bestellung {} ist seit {} überfällig",
             p("purchase_order"),

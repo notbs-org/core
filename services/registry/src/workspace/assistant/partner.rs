@@ -536,6 +536,11 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
             de_date(param("supply_date")),
             de_date(param("due_date")),
         ),
+        "sales-order.reason.draft-after-due" => format!(
+            "Auftrag {record} ist gefährdet: Eine Bestellung ist noch ein Entwurf, geplant für den {}, nach dem Liefertermin {}",
+            de_date(param("supply_date")),
+            de_date(param("due_date")),
+        ),
         _ if row["fact"] == "problem" => format!("Auftrag {record} ist blockiert"),
         _ if row.contains_key("due") => {
             format!("Auftrag {record} ist gefährdet (Liefertermin {due})")

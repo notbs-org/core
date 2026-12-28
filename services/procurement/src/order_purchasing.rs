@@ -96,9 +96,13 @@ impl Amount {
         (0..=most).contains(&self.0).then_some(self)
     }
 
-    /// `None` when both are something, in different units.
+    /// `None` when both are something, in different units. Nothing keeps the unit it is added to.
     pub(super) fn checked_add(self, other: Self) -> Option<Self> {
-        let unit = if self.0 == 0 { other.1 } else { self.1 };
+        let unit = if self.0 == 0 && other.0 != 0 {
+            other.1
+        } else {
+            self.1
+        };
         if other.0 != 0 && other.1 != unit {
             return None;
         }
@@ -1658,6 +1662,9 @@ pub(super) mod tests {
         );
         assert_eq!(cable.checked_add(pieces(0)), Some(cable));
         assert_eq!(pieces(0).checked_add(cable), Some(cable));
+        // No metres built and no pieces built are still no metres.
+        let none = Amount(0, cable.1);
+        assert_eq!(none.checked_add(pieces(0)), Some(none));
         assert_eq!(cable.checked_add(pieces(1)), None);
         assert_eq!(cable.less(pieces(5)), cable);
     }
