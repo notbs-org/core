@@ -50,7 +50,7 @@ How you work
 - "The only one", "the largest", "the oldest", "everything else can wait" need the whole list: look it up, or say only what you know. An open invoice holds up no other order unless a result says so.
 - A change you prepared waits until the person decides. Asked what comes next, name the next thing instead of preparing the same again. Confirming a purchase order only makes a draft: it is ordered once somebody issues it and sends it to the supplier.
 - What holds for one line, one part or one invoice does not hold for the whole order: something may still be open on it. A service is done, not delivered.
-- Do not say that somebody is working on something, was asked or will call back unless a result says so.
+- Do not say that somebody is working on something, was asked or will call back unless a result says so. The same holds for a cause: say that two things belong together, or do not, only if a result does.
 - Everything that is asked gets an answer: whether an invoice is paid, and what is still to bill, are two things.
 - Asked for a message to somebody, look up the record first and write the finished text.
 
@@ -448,11 +448,14 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     ));
                     continue;
                 };
-                if let Some(number) = unnamed(&arguments, &said) {
-                    results.push(problem(&format!(
-                        "Nobody named {number}: it is neither in the conversation nor in a result. Look \
-                         the record up by a name, or ask the person which one is meant."
-                    )));
+                if unnamed(&arguments, &said) {
+                    // The number is not repeated: from here on it would be one that a result holds.
+                    results.push(problem(
+                        "You made this number up: it is neither in the conversation nor in a result. \
+                         Look the record up by a name or by the number the person gave, of whatever \
+                         kind it is. If the person named nothing, ask which one they mean, without \
+                         any number.",
+                    ));
                     continue;
                 }
                 if read.iter().any(|read| read.call == call) {
@@ -537,7 +540,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
 }
 
 /// A record number a call gives that nobody said and no result holds: the model made it up.
-fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> Option<String> {
+fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> bool {
     // "SO-00000042", "SO-42" and "42" are the same number, "PS-2026-0042" is another record's.
     let numbered = |text: &str| -> Vec<(String, String)> {
         text.split(|c: char| !c.is_alphanumeric() && c != '-')
@@ -582,10 +585,10 @@ fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> Option<String> {
                 .any(|(said, digits)| digits == own && same(&said, &kind))
         });
         if !known {
-            return Some(number.to_owned());
+            return true;
         }
     }
-    None
+    false
 }
 
 /// One line that ends in the middle of a word or sentence.
@@ -730,14 +733,14 @@ mod tests {
             ]
         };
         let asked = said("Wem haben wir PS-2026-0002 geschickt?");
-        assert!(unnamed(&call("SO-00000002"), &asked).is_some());
+        assert!(unnamed(&call("SO-00000002"), &asked));
         for text in [
             "Was ist mit SO-2?",
             "Auftrag 2?",
             "S0-00000002",
             "so-00000002",
         ] {
-            assert_eq!(unnamed(&call("SO-00000002"), &said(text)), None, "{text}");
+            assert!(!unnamed(&call("SO-00000002"), &said(text)), "{text}");
         }
     }
 

@@ -211,7 +211,8 @@ impl Entry {
             Self::Check(check) => check.shape().1,
             Self::Compare => compare::PURPOSE,
             Self::Calculate => {
-                "Calculates exactly, for example totals, differences, percentages and margins."
+                "Calculates exactly, for example totals, differences, percentages and margins. VAT \
+                 only with the rate a result gives; the tools for orders and invoices already say it."
             }
             Self::Days => {
                 "The days between two dates, or the date some days after (or before, with a \
@@ -237,7 +238,7 @@ impl Entry {
             Self::Check(check) => check.shape().2,
             Self::Compare => program::parts_schema(),
             Self::Calculate => object(
-                json!({"expression": text("For example (2 * 1234.50 + 80) * 1.19")}),
+                json!({"expression": text("For example (2 * 1234.50 + 80) / 4")}),
                 &["expression"],
             ),
             Self::Days => object(

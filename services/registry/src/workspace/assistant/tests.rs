@@ -1373,6 +1373,28 @@ async fn the_model_reads_the_conversation_and_may_ask_back() {
 }
 
 #[tokio::test]
+async fn a_number_the_model_made_up_is_refused_however_often_it_tries() {
+    let made_up = || {
+        tool(
+            "sales_order_by_number",
+            &json!({"order_number": "SO-00000042"}),
+        )
+    };
+    let back = "Which order do you mean?";
+    let ((_, body), model, _) = run(
+        Setup::new(),
+        vec![made_up(), made_up(), done(back)],
+        default_owner().await,
+    )
+    .await;
+    assert_eq!(body["answer"], back, "{body}");
+    assert_eq!(body["grounding"], "verified", "{body}");
+    let last: Value = serde_json::from_str(&model.requests()[2].body).unwrap();
+    let refused = last["messages"].to_string();
+    assert_eq!(refused.matches("You made this number up").count(), 2);
+}
+
+#[tokio::test]
 async fn a_follow_up_may_rest_on_what_was_looked_up_a_moment_ago() {
     let text = || done("Please deliver NM2-AUT-00002 earlier.");
     let model = scripted(vec![
@@ -1653,7 +1675,7 @@ async fn long_results_are_shortened_until_the_next_call_fits() {
     )])
     .await;
     let mut setup = Setup::new();
-    setup.max_input_tokens = 3300;
+    setup.max_input_tokens = 3400;
     let ((_, body), model, _) = run(
         setup,
         vec![tool("article_search", &json!({"query": "m"})), done("A-0.")],

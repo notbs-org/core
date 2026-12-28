@@ -170,20 +170,21 @@ fn recurring_invoices() -> Spec {
         name: "recurring_invoices".into(),
         description: "Every agreement on recurring invoices (Abos, Serien, Wartung, Hosting, \
                       Lizenzen): what is billed to whom, up to which day it is billed already, \
-                      with which invoice, and when the next period starts. An agreement whose \
-                      next period started by today is due. Up to 50."
+                      with which invoice, and when the next period starts. due: a period started \
+                      and is not billed; active: the next one starts later; ended: nothing more \
+                      will be billed. Up to 50."
             .into(),
         permission: VIEW.into(),
         kind: "recurring_invoice".into(),
         parameters: vec![],
         columns: vec![
-            Column::new("title", "Recurring invoice", ColumnType::Text),
+            Column::new("recurring_invoice", "Recurring invoice", ColumnType::Text),
             Column::new("customer", "Customer", ColumnType::Text),
             Column::new("amount", "Amount", ColumnType::Money),
             Column::new("billed_until", "Billed until", ColumnType::Date),
             Column::new("invoice_number", "Last invoice", ColumnType::Text),
             Column::new("next_period", "Next period from", ColumnType::Date),
-            Column::new("due", "Due", ColumnType::Text),
+            Column::new("status", "Status", ColumnType::Text),
             Column::new(
                 "recurring_invoice_id",
                 "Recurring invoice ID",
@@ -904,14 +905,14 @@ async fn sales_table(
         let rows = items
             .into_iter()
             .map(|own| {
+                let state = own.state(&today);
                 let next = own.next_period.map(|next| next.from);
                 let billed = next
                     .as_deref()
                     .filter(|_| own.billed_periods > 0)
                     .and_then(|from| date(from)?.previous_day());
-                let due = next.as_deref().is_some_and(|from| from <= today.as_str());
                 cells([
-                    ("title", Some(own.terms.title.into())),
+                    ("recurring_invoice", Some(own.terms.title.into())),
                     ("customer", Some(own.customer.name.into())),
                     ("amount", Some(amount(&own.total))),
                     ("billed_until", billed.map(|day| day.to_string().into())),
@@ -920,7 +921,7 @@ async fn sales_table(
                         own.last_invoice.map(|last| last.invoice_number.into()),
                     ),
                     ("next_period", next.map(Into::into)),
-                    ("due", Some(due.to_string().into())),
+                    ("status", Some(json!(state))),
                     ("recurring_invoice_id", Some(own.id.to_string().into())),
                 ])
             })

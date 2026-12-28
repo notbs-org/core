@@ -256,7 +256,7 @@ pub(crate) const TOOL: &str = "delivered_instances";
 pub(crate) fn spec() -> Spec {
     Spec {
         name: TOOL.into(),
-        description: "Products and their product file (Produktakte, Servicefälle) by serial, customer, version, installed part or state (Inbetriebnahme, Gewährleistung; in_house: hier gebaut, nicht ausgeliefert), with acceptance, warranty end, software version, details. installed_in: the machine it sits in. For parts use current=true after service, otherwise as delivered. Blank means missing evidence.".into(),
+        description: "Products and their file (Produktakte): to whom a unit went, when and with which delivery note. By serial, customer, version, installed part or state (Inbetriebnahme, Gewährleistung; in_house: hier gebaut, nicht ausgeliefert), with acceptance, warranty, software. installed_in: the machine it sits in. For parts use current=true after service, otherwise as delivered. Blank means missing evidence.".into(),
         permission: "inventory.instance.read".into(),
         kind: "instance".into(),
         parameters: vec![
