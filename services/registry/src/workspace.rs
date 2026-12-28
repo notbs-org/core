@@ -195,9 +195,8 @@ impl ResultBody {
     fn instead_of_the_model(mut self, why: Clarification, language: assistant::Language) -> Self {
         match &mut self {
             Self::AssistantAnswer { answer, .. } => answer.without_the_model(why, language),
-            Self::Clarification { reason, .. } if *reason == Clarification::ModelDisabled => {
-                *reason = why;
-            }
+            // The model would have understood the question: why it did not answer is what helps.
+            Self::Clarification { reason, .. } => *reason = why,
             _ => {}
         }
         self

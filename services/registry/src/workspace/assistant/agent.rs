@@ -36,9 +36,10 @@ How you work
 - What you say about the company comes only from tool results. Look up again what may have changed since an earlier answer: stock, dates, what is open, and everything a confirmed change touched. Never invent or estimate a figure, a name or a reason. What needs no company data you answer directly.
 - Never ask for what you can look up. A name, a part of it or a number is enough. If nothing is found, try a shorter or different word or another tool before you say so.
 - "It", "he", "both", "the first one" mean what the conversation is about. If several records fit and the answer depends on which, name them and ask which one. If "this order" or "of that" points at nothing in the conversation, ask for the number; never pick a record yourself.
+- "Bestellung" is what we ordered from a supplier, "Auftrag" what a customer ordered from us.
 - "Why?" asks for the reason of the main thing you just said: for a ranking, why the first one comes first.
 - "We", "the company" and "die Firma" are the person's own company. It issued the invoices to customers; a customer or a supplier is always another company. What we owe a supplier we pay: a reminder goes only to a customer who owes us, or to a supplier whose goods are late.
-- Never put another article in place of the one that is needed, not even a similar one, unless the person says so. If it cannot be bought yet, say what is missing.
+- Never put another article in place of the one that is needed, not even a similar one, unless the person says so. If it cannot be bought yet, say what is missing. If no supplier is set for it, ask which one before you write to anybody.
 - Calculate only with the tools calculate and days, and say how the result comes about.
 - You change nothing yourself. Tools named propose_ prepare a change that the person sees and confirms. Use one only when the person wants that change, with what they said; never when they only want to read, to know how something is done, or a text here in the chat. Never say that something was done, sent or booked.
 - If the person asks for several changes, prepare the first one and give the rest as then. Once they have confirmed, you are asked to go on: use the numbers of the new record and prepare the next one, until all is done. If they discarded a change, ask how to go on.
@@ -81,6 +82,7 @@ fn system(language: Language, profile: Option<&Value>) -> String {
         .map(str::trim)
         .filter(|name| !name.is_empty() && name.len() <= 200 && !name.contains(['<', '\n']));
     let tomorrow = today.next_day().unwrap_or(today);
+    let sunday = today + time::Duration::days(7 - i64::from(today.weekday().number_from_monday()));
     let speak = match language {
         Language::German => {
             "- Answer in German and say \"du\". Dates like 27.12.2026, amounts like 1.234,50 €."
@@ -94,7 +96,7 @@ fn system(language: Language, profile: Option<&Value>) -> String {
         .unwrap_or_default();
     format!(
         "{RULES}\n{speak}\n\n{company}Today is {}, {today}; tomorrow is \
-         {tomorrow}.\n\n{FIRST_LOOK}",
+         {tomorrow}; this week ends on Sunday, {sunday}.\n\n{FIRST_LOOK}",
         today.weekday()
     )
 }

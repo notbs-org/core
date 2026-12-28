@@ -1465,6 +1465,11 @@ async fn the_per_minute_model_call_limit_is_enforced() {
         "Article NM2-AUT-00002."
     );
     assert_eq!(reason(&gateway.ask(QUESTION).await.1), "model_busy");
+    // Also where the simple assistant would take the words for a request to buy.
+    let bought = gateway
+        .ask("PO-00000029 ist teilweise da. Zeig mir bestellt, erhalten, offen.")
+        .await;
+    assert_eq!(reason(&bought.1), "model_busy");
     assert_eq!(model.count(), 2);
 }
 
