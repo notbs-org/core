@@ -399,6 +399,80 @@ def own_subassembly_is_built(customer, frame, supplier):
     assert status == 200, (status, cancelled)
 
 
+def measured_part_is_bought_and_used(customer, supplier):
+    """2.35 M of cable go into each lamp: needed, bought, received and used in metres."""
+    def metres(value):
+        return {"value": value, "unit": "M"}
+
+    def in_metres(sku):
+        status, _, article = inventory(f"/v1/inventory/article-stock?{urlencode({'sku': sku})}", subject=SHIPPER)
+        assert status == 200, (status, article)
+        [row] = article["warehouses"]
+        return tuple(row[key] for key in ("in_stock", "available", "reserved"))
+
+    lamp, cable = f"LAMP-{uuid4().hex[:8].upper()}", f"CABLE-{uuid4().hex[:8].upper()}"
+    assert master("/v1/units:register", {"code": "M"}, subject=ADMIN)[0] in (201, 409)
+    for sku, units in ((lamp, {}), (cable, {"units": {"stock": {"unit": "M", "increment": "0.001"}}})):
+        status, _, article = master("/v1/articles:register", {"sku": sku, "name": "Synthetic part", **units},
+                                    subject=ADMIN)
+        assert status == 201, (status, article)
+    set_commercial(lamp, kind="machine", sales_price={**eur("90"), "per": each(1)})
+    set_commercial(cable, kind="bought_in_part", purchase_price={**eur("2"), "per": metres("1")},
+                   preferred_supplier={"partner_id": supplier["id"], "lead_time_days": 3})
+    # Sold by the piece it could never be reserved, so no quotation takes it.
+    status, _, problem = sales("/v1/sales/quotations", {"id": str(uuid4()), "offer": {
+        "customer_id": customer["id"], "lines": [
+            {"sku": cable, "quantity": each(1), "unit_price": {**eur("3"), "per": each(1)}}]}})
+    assert status == 422 and f"{cable} is counted in M" in problem["detail"], (status, problem)
+
+    status, _, problem = manufacturing("/v1/manufacturing/boms", {"sku": lamp, "lines": [
+        {"sku": cable, "pieces": 2}]})
+    assert status == 422 and "counted in M" in str(problem), (status, problem)
+    status, _, bom = manufacturing("/v1/manufacturing/boms", {"sku": lamp, "lines": [
+        {"sku": cable, "quantity": metres("2.35")}]})
+    assert status == 201, (status, bom)
+    [line] = bom["lines"]
+    assert line["quantity"] == metres("2.35") and "pieces" not in line, bom
+    assert manufacturing(f"/v1/manufacturing/boms/{lamp}/draft/release", {"expected_version": bom["version"]})[0] == 200
+
+    order, number = confirmed_order(customer, [{"sku": lamp, "quantity": each(2)}],
+                                    (date.today() + timedelta(days=20)).isoformat())
+    eventually(lambda: in_coverage(order["id"]), "order reserved in Inventory")
+    assembly_id = str(uuid4())
+    status, _, created = manufacturing(ASSEMBLY, {"id": assembly_id, "sales_order_id": order["id"],
+                                                  "line_id": order["lines"][0]["id"], "quantity": each(2)})
+    assert status == 201, (status, created)
+    assert [(c["sku"], c["per_unit"], c["quantity"]) for c in created["components"]] == [
+        (cable, metres("2.35"), metres("4.7"))], created
+    completions = f"{ASSEMBLY}/{assembly_id}/completions"
+    status, _, problem = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(1)})
+    assert status == 409 and f"2.35 M {cable}" in problem["detail"], (status, problem)
+    assert availability(order["id"])[cable]["missing"] == metres("4.7")
+
+    status, _, drafted = call(f"/v1/procurement/sales-orders/{order['id']}/purchase-orders", command())
+    assert status == 201 and drafted["unresolved"] == [], (status, drafted)
+    [draft] = drafted["purchase_orders"]
+    [bought] = draft["lines"]
+    assert (bought["quantity"], bought["net"]) == (metres("4.7"), eur("9.40")), drafted
+    purchase = draft["purchase_order_id"]
+    status, _, issued = call(f"/v1/procurement/order-purchase-orders/{purchase}/issue", command(expected_revision=1))
+    assert status == 200 and issued["state"] == "issued", (status, issued)
+    eventually(lambda: in_inventory(purchase), "issued purchase order in Inventory")
+    status, _, receipt = inventory(f"/v1/inventory/purchase-orders/{purchase}/receipts",
+                                   command(lines=[{"line_id": bought["line_id"], "quantity": metres("4.7")}]))
+    assert status == 201, (status, receipt)
+    eventually(lambda: purchase_order(purchase, "received"), "cable received in Procurement")
+    assert in_metres(cable) == (metres("4.7"), metres("0"), metres("4.7"))
+
+    # One of two lamps leaves the cable of the other; the second uses it up.
+    for state, left in (("open", "2.35"), ("completed", "0")):
+        status, _, done = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(1)})
+        assert status == 201 and done["state"] == state, (status, done)
+        assert in_metres(cable) == (metres(left), metres("0"), metres(left)), left
+    assert stock(lamp) == {"in_stock": 2, "available": 0, "reserved": 2}
+    print(f"Measured part passed: {number} needed 4.7 M of {cable}, bought, received and used")
+
+
 def main():
     if os.getenv("COMPOSE_PROJECT_NAME") in (None, "", "nabs", "nabs-preview"):
         raise RuntimeError("Run the assembly scenario against a fresh, explicitly named test stack")
@@ -659,6 +733,7 @@ def main():
     cancelled_order_releases_its_assembly(customer)
     needs_of_the_next_machine()
     own_subassembly_is_built(customer, articles[FRAME], frames)
+    measured_part_is_bought_and_used(customer, drives)
     print(f"Assembly to order passed: {order_number} → {number} (2 × {MACHINE}, components bought and"
           f" received, completed 1 + 1) → {shipped['delivery_note_number']} → {invoice['invoice_number']}")
 
