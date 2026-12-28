@@ -130,10 +130,12 @@ def check(profile, summary):
     assert len(load["weeks"]) == len(milling) == 12 and max(week.get("percent", 0) for week in milling) > 100, load
     assert any(float(week["quotations"]) > 0 for week in milling), milling
     parts = [job for job in load["jobs"] if job["steps_from"] == "person"]
-    assert sorted(len(job["steps"]) for job in parts) == [2, 3], parts
-    assert sum("done" in step for job in parts for step in job["steps"]) == 1, parts
+    assert sorted(len(job["steps"]) for job in parts) == [2, 2, 3], parts
+    assert sum("done" in step for job in parts for step in job["steps"]) == 2, parts
     project = next(job for job in load["jobs"] if job["id"] == history["project_order"])
-    assert project["steps_from"] == "calculation" and project["ready"] < project["delivery_date"], project
+    # Its five packages are one step for each machine group.
+    assert len(project["steps"]) == 2 and project["ready"] < project["delivery_date"], project
+    assert any(job["steps_from"] == "calculation" for job in load["jobs"]), load
     assert not any(word in json.dumps(load) for word in ("price", "rate", "margin", "cost")), load
     status, _, told = request("/v1/assistant/tools/machine_workload", b'{"weeks": 8}', bearer=token(subject=DEMO_SEED_SUBJECT),
                               scope=(DEMO_TENANT, COMPANIES[profile]), origin=MANUFACTURING)

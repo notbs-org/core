@@ -545,7 +545,7 @@ struct Sold {
 
 impl Job {
     /// The steps as the calculation has them. A line belongs to the group that takes its
-    /// service, else to the one it is named after.
+    /// service, else to the one it is named after. The lines of one group are one step.
     fn calculated(&self, plant: &Plant) -> Vec<Step> {
         let group = |hours: &Hours| {
             let serves = |group: &&Group| {
@@ -556,25 +556,40 @@ impl Job {
             groups
                 .find(serves)
                 .or_else(|| plant.groups.iter().find(named))
-                .map(|group| group.id)
         };
-        self.work
-            .iter()
-            .map(|hours| Step {
+        let mut steps: Vec<Step> = Vec::new();
+        for hours in &self.work {
+            let own = group(hours);
+            let known = (steps.iter_mut())
+                .find(|step| own.is_some() && step.input.group_id == own.map(|own| own.id));
+            // The packages of a project are worked on side by side, not one after the other.
+            if let (Some(step), Some(own)) = (known, own) {
+                let sum = (step.input.hours.as_ref())
+                    .and_then(|own| hundredths(own, MAX_HOURS))
+                    .zip(hundredths(&hours.hours, MAX_HOURS))
+                    .map(|(own, more)| (own + more).min(MAX_HOURS));
+                if let Some(sum) = sum.and_then(|sum| decimal(sum).ok()) {
+                    step.input.hours = Some(sum);
+                    step.input.title.clone_from(&own.name);
+                    continue;
+                }
+            }
+            steps.push(Step {
                 input: StepInput {
                     id: hours.id,
                     title: match &hours.package {
                         Some(package) => clipped(&format!("{} · {package}", hours.name)),
                         None => hours.name.clone(),
                     },
-                    group_id: group(hours),
+                    group_id: own.map(|own| own.id),
                     hours: Some(hours.hours),
                     external_days: None,
                     start: None,
                 },
                 done: None,
-            })
-            .collect()
+            });
+        }
+        steps
     }
 }
 
@@ -1100,6 +1115,41 @@ mod tests {
         assert_eq!(load.jobs[1].steps_from, Origin::Missing);
         assert_eq!(load.jobs[2].steps_from, Origin::Calculation);
         assert_eq!(load.jobs[2].steps[0].title(), "Service A · Housing");
+    }
+
+    #[test]
+    fn the_packages_of_a_project_share_the_step_of_a_group() {
+        let line = |id: u128, sku: &str, package: &str, hours: &str| {
+            json!({"id": Uuid::from_u128(id), "name": sku, "package": package, "sku": sku,
+                   "hours": hours})
+        };
+        let work = json!([
+            line(1, "SRV-MILL", "Gripper", "32"),
+            line(2, "Turning", "Gripper", "12"),
+            line(3, "SRV-MILL", "Fence", "24.5"),
+            line(4, "SRV-DRAW", "Gripper", "1"),
+            line(5, "SRV-DRAW", "Fence", "1")
+        ]);
+        let job: Job = serde_json::from_value(job(ORDER, None, work)).unwrap();
+        let steps = job.calculated(&plant());
+        let told: Vec<_> = (steps.iter())
+            .map(|step| {
+                (
+                    step.input.title.as_str(),
+                    step.input.hours.unwrap().to_string(),
+                )
+            })
+            .collect();
+        let hours = |text: &str| text.to_owned();
+        assert_eq!(
+            told,
+            [
+                ("Milling", hours("56.5")),
+                ("Turning · Gripper", hours("12")),
+                ("SRV-DRAW · Gripper", hours("1")),
+                ("SRV-DRAW · Fence", hours("1")),
+            ]
+        );
     }
 
     #[test]

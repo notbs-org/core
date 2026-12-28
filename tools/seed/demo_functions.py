@@ -532,6 +532,11 @@ class Functions:
             elif key == "shafts":
                 step = self.uuid("cost", f"{key}-turning")
                 manufacturing.call("PUT", f"/v1/manufacturing/workload/orders/{order}/steps/{step}/done", {"done": True})
+        # The assembly of the running project is behind it.
+        project = self.history.counts["project_order"]
+        jobs = manufacturing.call("GET", "/v1/manufacturing/workload")[1]["jobs"]
+        step = next(job for job in jobs if job["id"] == project)["steps"][0]["id"]
+        manufacturing.call("PUT", f"/v1/manufacturing/workload/orders/{project}/steps/{step}/done", {"done": True})
         self.count("machine_groups", len(MACHINES))
 
     def parts_order(self, key, customer, subject, material, work, words):

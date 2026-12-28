@@ -906,9 +906,10 @@ paths:
         Requires manufacturing.workload.read. How full the machine groups are per week. The work is the hours in the
         calculations of the open orders and of the issued quotations a customer may still accept (sales-v1,
         getSalesWorkload), or the steps a person saved for the order. A line of the calculation belongs to the group
-        that takes its service, else to the group it is named after. The steps of an order follow each other and end
-        the working day before the delivery date; what no longer fits before today, and everything without a delivery
-        date, starts today. Nothing is moved because a group is full. No date is stored; every read works them out
+        that takes its service, else to the group it is named after; the lines of one group are one step with the
+        name of the group, because the packages of a project are worked on side by side. The steps of an order
+        follow each other and end the working day before the delivery date; what no longer fits before today, and
+        everything without a delivery date, starts today. Nothing is moved because a group is full. No date is stored; every read works them out
         anew.
       parameters:
         - $ref: '#/components/parameters/Tenant'
