@@ -19,6 +19,7 @@ nabs-messaging.workspace = true
 nabs-s3.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "problem"] }
 nabs-service-runtime.workspace = true
+nabs-stock-steps.workspace = true
 nabs-values.workspace = true
 futures-util = "=0.3.32"
 http-body-util = "=0.1.5"

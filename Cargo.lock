@@ -2108,6 +2108,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-service-runtime",
  "nabs-spreadsheet",
+ "nabs-stock-steps",
  "nabs-table-export",
  "nabs-values",
  "serde",
@@ -2458,6 +2459,7 @@ dependencies = [
  "nabs-record-file",
  "nabs-record-tags",
  "nabs-service-runtime",
+ "nabs-stock-steps",
  "nabs-table-export",
  "nabs-values",
  "serde",
@@ -2488,6 +2490,7 @@ dependencies = [
  "nabs-s3",
  "nabs-service-runtime",
  "nabs-spreadsheet",
+ "nabs-stock-steps",
  "nabs-table-export",
  "nabs-values",
  "num-bigint",
@@ -2764,6 +2767,7 @@ name = "nabs-manufacturing"
 version = "0.1.0"
 dependencies = [
  "nabs-owner-http",
+ "nabs-values",
  "serde",
  "serde_json",
 ]

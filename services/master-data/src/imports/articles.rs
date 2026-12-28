@@ -6,11 +6,14 @@
 //! supplier: an empty cell keeps the stored number while the supplier stays the same. Where the
 //! purchase price is quoted in another way than the sales price, `purchase_currency`,
 //! `purchase_price_per` and `purchase_unit` say so.
+//! `stock_unit` says what a new article is counted in, pieces when it is missing; `minimum_stock`
+//! is an amount of it. For an article that is already there it only has to agree.
 //! `class` and `attributes` (`Nennleistung: 2 kW; Spannung: 400 V`) name what the company has
 //! already defined; `tags` are added to the ones the Article has.
 use super::{Report, Rights, Row, Status, decimal, repeated, whole};
 use crate::{
     article_commercial::{self, Commercial, Facts, Kind, PreferredSupplier, PriceBreak},
+    article_unit_roles::{self, COUNT_UNIT, RegisterUnits, StockUnit},
     classification::{self, Change, Classes, Planned},
     domain::{Article, RegisterArticle, Scope, validate_article_name, validate_sku},
     export::KINDS,
@@ -28,6 +31,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     "name",
     "kind",
     "unit",
+    "stock_unit",
     "currency",
     "sales_price",
     "purchase_price",
@@ -51,6 +55,8 @@ pub(crate) const COLUMNS: &[&str] = &[
 const PURCHASE_PRICE_REFUSED: &str =
     "purchase_price: you may not see or change purchase prices; leave this column out";
 
+const UNITS_REFUSED: &str =
+    "stock_unit: you may not set the units of an article; leave this column out";
 const CLASSES_REFUSED: &str =
     "class: you may not assign classes and attributes; leave these columns out";
 const TAGS_REFUSED: &str = "tags: you may not tag articles; leave this column out";
@@ -178,6 +184,8 @@ struct Wanted {
     name: String,
     commercial: Patch,
     tags: Vec<String>,
+    /// What the article is counted in.
+    stock_unit: String,
 }
 
 fn key(row: &Row) -> String {
@@ -230,10 +238,34 @@ pub(crate) fn unit(text: &str, registered: &[String]) -> Option<String> {
         })
 }
 
-/// The row as wanted, with the preferred supplier resolved by its partner code.
+/// What the row's article is counted in: as stored, or for a new one as the row says.
+fn stock_unit(
+    row: &Row,
+    stored: Option<&str>,
+    units: &[String],
+    rights: Rights,
+) -> Result<String, String> {
+    let Some(text) = row.get("stock_unit") else {
+        return Ok(stored.unwrap_or(COUNT_UNIT).to_owned());
+    };
+    let Some(named) = unit(text, units) else {
+        return Err("stock_unit: a known unit such as EA, M or KG".to_owned());
+    };
+    match stored {
+        Some(stored) if stored != named => Err(format!(
+            "stock_unit: the article is counted in {stored}; change its unit on the article"
+        )),
+        None if named != COUNT_UNIT && !rights.units => Err(UNITS_REFUSED.to_owned()),
+        _ => Ok(named),
+    }
+}
+
+/// The row as wanted, with the preferred supplier resolved by its partner code. `stored_unit` is
+/// what an article that is already there is counted in.
 fn wanted(
     row: &Row,
     current: Option<&Article>,
+    stored_unit: Option<&str>,
     suppliers: &BTreeMap<String, Uuid>,
     units: &[String],
     rights: Rights,
@@ -281,10 +313,20 @@ fn wanted(
             kind
         }
     };
+    let stock_unit = stock_unit(row, stored_unit, units, rights).unwrap_or_else(|error| {
+        errors.push(error);
+        COUNT_UNIT.to_owned()
+    });
+    if kind == Some(Kind::Service)
+        && stock_unit != COUNT_UNIT
+        && !article_commercial::service_unit(&stock_unit)
+    {
+        errors.push("stock_unit: a service is counted in H or LS".to_owned());
+    }
     // How a price is quoted: the columns of its own, else the shared ones.
     let quoted = |own: [&str; 3]| {
         let [currency, per, unit] = own;
-        let unit = row.get(unit).or(row.get("unit")).unwrap_or("EA");
+        let unit = row.get(unit).or(row.get("unit")).unwrap_or(&stock_unit);
         let per = row.get(per).or(row.get("price_per")).unwrap_or("1");
         let per = decimal(per)
             .and_then(|per| Quantity::parse(&per, &self::unit(unit, units)?).ok())
@@ -376,14 +418,18 @@ fn wanted(
         None => Cell::Keep,
         Some(CLEAR) => Cell::Clear,
         Some(text) => match decimal(text)
-            .and_then(|value| Quantity::parse(&value, "EA").ok())
+            .and_then(|value| Quantity::parse(&value, &stock_unit).ok())
             .filter(article_commercial::valid_minimum_stock)
         {
             Some(minimum) => Cell::Set(minimum),
             None => {
-                errors.push(
-                    "minimum_stock: whole pieces from 1 to 1000000, or - to clear it".to_owned(),
-                );
+                errors.push(if stock_unit == COUNT_UNIT {
+                    "minimum_stock: whole pieces from 1 to 1000000, or - to clear it".to_owned()
+                } else {
+                    format!(
+                        "minimum_stock: up to 1000000 {stock_unit} with at most three decimals, or - to clear it"
+                    )
+                });
                 Cell::Keep
             }
         },
@@ -453,6 +499,7 @@ fn wanted(
             name,
             commercial,
             tags,
+            stock_unit,
         })
     } else {
         Err(errors)
@@ -583,6 +630,7 @@ async fn register(
     wanted: Wanted,
     facts: Option<Facts>,
 ) -> Result<Uuid, String> {
+    let stock_unit = wanted.stock_unit;
     let article = Article::register(
         scope,
         RegisterArticle {
@@ -593,7 +641,13 @@ async fn register(
     .map_err(str::to_owned)?;
     let span_id = Uuid::new_v4().simple().to_string();
     let traceparent = format!("00-{}-{}-00", Uuid::new_v4().simple(), &span_id[..16]);
-    match store.insert(&article, &traceparent, None).await {
+    let units = if stock_unit == COUNT_UNIT {
+        None
+    } else {
+        let units = RegisterUnits::counted_in(StockUnit::new(&stock_unit));
+        Some(units.resolve(scope, article.id).map_err(str::to_owned)?)
+    };
+    match store.insert(&article, &traceparent, units.as_ref()).await {
         Ok(()) => {}
         Err(InsertError::Conflict) => {
             return Err("The SKU was registered meanwhile; import the file again".to_owned());
@@ -695,6 +749,7 @@ pub(crate) async fn run(
             .any(|row| columns.iter().any(|column| row.get(column).is_some()))
     };
     let ids = || existing.values().map(|article: &Article| article.id);
+    let stock_units = article_unit_roles::stock_units(store, scope, ids()).await?;
     let classes: Option<Classes> = if says(&["class", "attributes"]) {
         Some(classification::load_classes(store, scope, ids(), &units).await?)
     } else {
@@ -728,7 +783,11 @@ pub(crate) async fn run(
             continue;
         }
         let current = existing.get(&sku);
-        let mut wanted = match wanted(row, current, &suppliers, &units, rights) {
+        let counted = current.map(|current| {
+            let unit = stock_units.get(&current.id);
+            unit.map_or(COUNT_UNIT, String::as_str)
+        });
+        let mut wanted = match wanted(row, current, counted, &suppliers, &units, rights) {
             Ok(wanted) => wanted,
             Err(errors) => {
                 reports.push(Report::error(number, &sku, errors));
@@ -864,8 +923,9 @@ mod tests {
             purchase_prices: true,
             classify: true,
             tag: true,
+            units: true,
         };
-        wanted(&row(cells), None, &suppliers(), &units, rights)
+        wanted(&row(cells), None, None, &suppliers(), &units, rights)
     }
 
     fn facts_of(cells: &[(&str, &str)], stored: Option<&Facts>) -> Result<Option<Facts>, String> {
@@ -959,6 +1019,45 @@ mod tests {
                 "{wrong}: {errors:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_stock_unit_makes_a_new_article_a_measured_one() {
+        let cable = [
+            ("sku", "PRT-1"),
+            ("name", "Cable"),
+            ("stock_unit", "m"),
+            ("purchase_price", "1,20"),
+            ("minimum_stock", "12,5"),
+        ];
+        let read = wanted_of(&cable).unwrap();
+        assert_eq!(read.stock_unit, "M");
+        let facts = serde_json::to_value(read.commercial.over(None).unwrap().unwrap()).unwrap();
+        // Without a price unit the price is per stock unit.
+        assert_eq!(
+            facts["purchase_price"]["per"],
+            serde_json::json!({"value": "1", "unit": "M"})
+        );
+        assert_eq!(
+            facts["minimum_stock"],
+            serde_json::json!({"value": "12.5", "unit": "M"})
+        );
+        assert_eq!(wanted_of(&cable[..2]).unwrap().stock_unit, "EA");
+        let units = |stored, rights| stock_unit(&row(&cable), stored, &[], rights);
+        let mut rights = Rights {
+            purchase_prices: true,
+            classify: true,
+            tag: true,
+            units: false,
+        };
+        assert_eq!(units(None, rights), Err(UNITS_REFUSED.to_owned()));
+        assert_eq!(units(Some("M"), rights), Ok("M".to_owned()));
+        rights.units = true;
+        assert!(
+            units(Some("KG"), rights)
+                .unwrap_err()
+                .contains("counted in KG")
+        );
     }
 
     #[test]

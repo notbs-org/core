@@ -4,7 +4,7 @@ use crate::{
     article_pack_rules::{
         self, PurchaseBinding, article_id, object, purchase_binding, valid_positive_decimal,
     },
-    domain::Scope,
+    domain::{Article, Scope},
     http::{problem, unavailable},
     store::{InsertError, Store},
     units::valid_code,
@@ -21,12 +21,17 @@ use mongodb::{
     options::{Acknowledgment, CollectionOptions, IndexOptions, ReadConcern, WriteConcern},
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
 const DB_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVICE_UNITS: &str =
     "A service is counted in hours (H) or as a flat rate (LS), without other units";
+/// Pieces, the unit of an article nobody gave another one.
+pub(crate) const COUNT_UNIT: &str = "EA";
+const MEASURES: [&str; 12] = [
+    "G", "KG", "T", "MM", "CM", "M", "M2", "M3", "ML", "L", "MIN", "H",
+];
 const SCHEMA_VERSION: i32 = 1;
 const SCALE: u8 = 6;
 const DECIMAL_FACTOR: i128 = 1_000_000;
@@ -37,15 +42,39 @@ fn one() -> String {
     "1".into()
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+/// What an article is counted in, and the smallest amount of it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct StockUnit {
-    unit: String,
+pub(crate) struct StockUnit {
+    pub(crate) unit: String,
     #[serde(default = "one")]
     increment: String,
 }
 
+/// An article without unit roles is counted in pieces.
+impl Default for StockUnit {
+    fn default() -> Self {
+        Self {
+            unit: COUNT_UNIT.into(),
+            increment: one(),
+        }
+    }
+}
+
 impl StockUnit {
+    /// How a new article is counted: measures to the thousandth, everything else whole.
+    pub(crate) fn new(unit: &str) -> Self {
+        let increment = if MEASURES.contains(&unit) {
+            "0.001".into()
+        } else {
+            one()
+        };
+        Self {
+            unit: unit.into(),
+            increment,
+        }
+    }
+
     fn inherited(&self) -> TradeUnit {
         TradeUnit {
             unit: self.unit.clone(),
@@ -160,6 +189,14 @@ fn scale(increment: &str) -> u8 {
 }
 
 impl RegisterUnits {
+    pub(crate) fn counted_in(stock: StockUnit) -> Self {
+        Self {
+            stock,
+            purchase: None,
+            sales: None,
+        }
+    }
+
     /// The unit codes that must be known in scope.
     pub(crate) fn codes(&self) -> Vec<&str> {
         let mut codes = vec![self.stock.unit.as_str()];
@@ -384,6 +421,42 @@ fn article_selector(scope: Scope, id: Uuid) -> mongodb::bson::Document {
     }
 }
 
+/// What the Article is counted in.
+pub(crate) async fn stock(
+    store: &Store,
+    scope: Scope,
+    id: Uuid,
+) -> mongodb::error::Result<StockUnit> {
+    Ok(latest(store, scope, id)
+        .await?
+        .map(|record| record.roles.stock)
+        .unwrap_or_default())
+}
+
+/// The stock units of many Articles in one read; those counted in pieces may be left out.
+pub(crate) async fn stock_units(
+    store: &Store,
+    scope: Scope,
+    ids: impl Iterator<Item = Uuid>,
+) -> mongodb::error::Result<HashMap<Uuid, String>> {
+    let ids: Vec<String> = ids.map(|id| id.to_string()).collect();
+    let mut cursor = collection(store.database())
+        .find(doc! {
+            "roles.tenant_id": scope.tenant.to_string(),
+            "roles.organization_id": scope.organization.to_string(),
+            "roles.article_id": { "$in": ids },
+        })
+        .sort(doc! { "roles.revision": 1 })
+        .max_time(DB_TIMEOUT)
+        .await?;
+    let mut units = HashMap::new();
+    while cursor.advance().await? {
+        let record = cursor.deserialize_current()?;
+        units.insert(record.roles.article_id, record.roles.stock.unit);
+    }
+    Ok(units)
+}
+
 /// The stock unit of the Article's current unit roles, if it has any.
 pub(crate) async fn stock_unit(
     store: &Store,
@@ -400,6 +473,26 @@ fn service_roles(roles: &Roles) -> bool {
     service_unit(&roles.stock.unit)
         && roles.purchase_pack_rule.is_none()
         && roles.sales.unit == roles.stock.unit
+}
+
+/// Why the stock unit must stay. Bills of materials and stock hold amounts in it, and Master
+/// Data sees neither: an article that got a further version has been in use.
+fn keeps_unit(article: &Article, unit: &str) -> Option<&'static str> {
+    if article
+        .current_version
+        .as_ref()
+        .is_some_and(|version| (version.line, version.order) != (1, 0))
+    {
+        return Some(
+            "The stock unit stays once an article has a version after v1.0; register a new article for another unit",
+        );
+    }
+    article
+        .commercial
+        .as_ref()
+        .and_then(|commercial| commercial.facts.minimum_stock.as_ref())
+        .is_some_and(|minimum| minimum.unit.as_str() != unit)
+        .then_some("The minimum stock is given in the old unit; clear it first")
 }
 
 pub(crate) async fn find(
@@ -436,20 +529,30 @@ pub(crate) async fn revise(
             "Invalid expected revision",
         );
     }
-    let service = match store.get(scope, id).await {
-        Ok(Some(article)) => article
-            .commercial
-            .is_some_and(|commercial| commercial.facts.kind == Kind::Service),
+    let article = match store.get(scope, id).await {
+        Ok(Some(article)) => article,
         Ok(None) => return problem(StatusCode::NOT_FOUND, "Article not found"),
         Err(error) => return unavailable("resolve_unit_roles_article", error),
     };
+    let service = article
+        .commercial
+        .as_ref()
+        .is_some_and(|commercial| commercial.facts.kind == Kind::Service);
     let conflict = || problem(StatusCode::CONFLICT, "Article unit role revision conflict");
-    match latest(&store, scope, id).await {
+    let stock = match latest(&store, scope, id).await {
         Ok(current)
             if command.expected_revision
-                == current.as_ref().map_or(0, |row| row.roles.revision) => {}
+                == current.as_ref().map_or(0, |row| row.roles.revision) =>
+        {
+            current.map(|row| row.roles.stock).unwrap_or_default()
+        }
         Ok(_) => return conflict(),
         Err(error) => return unavailable("read_article_unit_roles", error),
+    };
+    if command.stock.unit != stock.unit
+        && let Some(refused) = keeps_unit(&article, &command.stock.unit)
+    {
+        return problem(StatusCode::CONFLICT, refused);
     }
     let Some(revision) = command.expected_revision.checked_add(1) else {
         return conflict();
@@ -556,6 +659,34 @@ mod tests {
         ] {
             assert!(initial(rejected.clone()).is_err(), "{rejected}");
         }
+    }
+
+    #[test]
+    fn the_stock_unit_stays_once_the_article_was_changed() {
+        let scope = Scope {
+            tenant: Uuid::new_v4(),
+            organization: Uuid::new_v4(),
+            actor: Uuid::new_v4(),
+        };
+        let wanted = crate::domain::RegisterArticle {
+            sku: "PRT-1".into(),
+            name: "Cable".into(),
+        };
+        let mut article = Article::register(scope, wanted).unwrap();
+        assert_eq!(keeps_unit(&article, "M"), None);
+        article.current_version = Some(crate::domain::CurrentVersion {
+            order: 1,
+            ..crate::domain::CurrentVersion::first()
+        });
+        assert!(keeps_unit(&article, "M").is_some_and(|why| why.contains("v1.0")));
+    }
+
+    #[test]
+    fn measures_are_counted_to_the_thousandth() {
+        for (unit, increment) in [("M", "0.001"), ("KG", "0.001"), ("ROLL", "1"), ("EA", "1")] {
+            assert_eq!(StockUnit::new(unit).increment, increment, "{unit}");
+        }
+        assert_eq!(StockUnit::default(), StockUnit::new("EA"));
     }
 
     #[test]

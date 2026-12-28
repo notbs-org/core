@@ -15,6 +15,7 @@
 //! them together with the Article revision. Articles without them read as before.
 use crate::{
     article_pack_rules::article_id,
+    article_unit_roles::COUNT_UNIT,
     domain::Scope,
     http::{ArticleView, SeesPurchasePrices, authorize, problem, unavailable},
     partners,
@@ -30,6 +31,7 @@ use axum::{
 };
 use mongodb::bson::{doc, to_bson};
 use nabs_identity::Auth;
+use nabs_owner_http::problem::Problem;
 use nabs_values::{Decimal, Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -39,9 +41,6 @@ use uuid::Uuid;
 const WRITE: &str = "master-data.article-commercial.write";
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_LEAD_TIME_DAYS: u16 = 365;
-/// Minimum stock is counted in whole pieces, like stock in the warehouse.
-const COUNT_UNIT: &str = "EA";
-const MAX_MINIMUM_STOCK: i64 = 1_000_000;
 const MAX_SUPPLIER_ARTICLE_NUMBER: usize = 64;
 /// At most this many quantity breaks per price.
 pub(crate) const MAX_PRICE_BREAKS: usize = 10;
@@ -169,12 +168,10 @@ pub(crate) fn valid_vat_percent(percent: &Decimal) -> bool {
     percent.scale() == 0 && matches!(percent.units(), 0 | 7 | 19)
 }
 
-/// A minimum stock in whole pieces, from 1 to 1,000,000 EA.
+/// A minimum stock is an amount the warehouse can hold: whole pieces, or a measure with at most
+/// three decimals, up to 1,000,000 of the unit.
 pub(crate) fn valid_minimum_stock(quantity: &Quantity) -> bool {
-    quantity.unit.as_str() == COUNT_UNIT
-        && quantity.value.scale() == 0
-        && quantity.value.is_positive()
-        && i64::try_from(quantity.value.units()).is_ok_and(|n| n <= MAX_MINIMUM_STOCK)
+    nabs_stock_steps::from_quantity(quantity, COUNT_UNIT).is_some_and(|steps| steps > 0)
 }
 
 /// Stored and returned commercial facts, with who changed them last.
@@ -302,7 +299,9 @@ impl Facts {
             .as_ref()
             .is_some_and(|minimum| !valid_minimum_stock(minimum))
         {
-            return Err("Minimum stock must be whole pieces from 1 to 1000000 EA");
+            return Err(
+                "Minimum stock must be more than 0 and up to 1000000: whole pieces (EA), other units with at most three decimals",
+            );
         }
         if let Some(supplier) = &self.preferred_supplier {
             if supplier.partner_id.is_nil() {
@@ -427,6 +426,20 @@ async fn set(
     if hidden {
         command.purchase_price = stored.as_ref().and_then(|f| f.purchase_price.clone());
         command.purchase_price_breaks = None;
+    }
+    if let Some(Some(minimum)) = &command.minimum_stock {
+        match crate::article_unit_roles::stock(&store, scope, id).await {
+            Ok(stock) if stock.unit == minimum.unit.as_str() => {}
+            Ok(stock) => {
+                return Problem::new(StatusCode::UNPROCESSABLE_ENTITY)
+                    .with_detail(format!(
+                        "The article is counted in {0}. Give its minimum stock in {0}.",
+                        stock.unit
+                    ))
+                    .into_response();
+            }
+            Err(error) => return unavailable("set_article_commercial_units", error),
+        }
     }
     // Kept breaks go with a price that is still set; a cleared price clears them.
     let breaks = |sent: Option<Option<Vec<PriceBreak>>>,
@@ -708,15 +721,16 @@ mod tests {
     }
 
     #[test]
-    fn a_minimum_stock_is_whole_pieces_and_never_on_a_service() {
+    fn a_minimum_stock_is_an_amount_of_stock_and_never_on_a_service() {
         let spare = |minimum: serde_json::Value| {
             facts(json!({"kind": "spare_part", "minimum_stock": minimum})).validate()
         };
         assert_eq!(spare(json!({"value": "20", "unit": "EA"})), Ok(()));
+        assert_eq!(spare(json!({"value": "2.35", "unit": "M"})), Ok(()));
         for wrong in [
             json!({"value": "0", "unit": "EA"}),
             json!({"value": "2.5", "unit": "EA"}),
-            json!({"value": "5", "unit": "KG"}),
+            json!({"value": "0.0005", "unit": "KG"}),
             json!({"value": "1000001", "unit": "EA"}),
         ] {
             assert!(spare(wrong.clone()).is_err(), "{wrong}");

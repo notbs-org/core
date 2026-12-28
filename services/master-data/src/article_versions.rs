@@ -9,6 +9,7 @@
 //! labels, spare-parts-only) extend the record instead of replacing it.
 use crate::{
     article_pack_rules::article_id,
+    article_unit_roles::StockUnit,
     domain::{CurrentVersion, Scope},
     http::{authorize, problem, unavailable},
     store::Store,
@@ -332,6 +333,8 @@ struct Versions {
     article_id: Uuid,
     /// The highest released version; none only for an Article not yet migrated.
     current_version_id: Option<Uuid>,
+    /// What the Article is counted in: bills of materials and stock name amounts of this unit.
+    stock: StockUnit,
     /// The draft first, then released versions from the newest.
     items: Vec<View>,
 }
@@ -363,10 +366,11 @@ async fn list(
         while cursor.advance().await? {
             items.push(cursor.deserialize_current()?);
         }
-        Ok::<_, Error>(Some(items))
+        let stock = crate::article_unit_roles::stock(&store, scope, article).await?;
+        Ok::<_, Error>(Some((items, stock)))
     };
-    let items = match timeout(DEADLINE, run).await {
-        Ok(Ok(Some(items))) => items,
+    let (items, stock) = match timeout(DEADLINE, run).await {
+        Ok(Ok(Some(read))) => read,
         Ok(Ok(None)) => return problem(StatusCode::NOT_FOUND, "Article not found"),
         Ok(Err(error)) => return unavailable("list_article_versions", error),
         Err(error) => return unavailable("list_article_versions", Error::custom(error)),
@@ -378,6 +382,7 @@ async fn list(
     Json(Versions {
         article_id: article,
         current_version_id,
+        stock,
         items: items.into_iter().map(View::from).collect(),
     })
     .into_response()

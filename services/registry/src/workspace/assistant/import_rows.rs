@@ -20,6 +20,7 @@ fn column(name: &str) -> &str {
         "purchase_price" => "Einkaufspreis",
         "lead_time_days" => "Lieferzeit",
         "minimum_stock" => "Mindestbestand",
+        "stock_unit" => "Lagereinheit",
         "vat_percent" => "Umsatzsteuer",
         "vat_id" => "USt-IdNr.",
         "tariff_number" => "Zolltarifnummer",
@@ -105,6 +106,15 @@ pub(super) fn german(error: &str) -> String {
         return "Einkaufspreis: Du darfst Einkaufspreise nicht sehen oder ändern; lass die Spalte weg"
             .to_owned();
     }
+    if let Some(unit) = between(
+        "stock_unit: the article is counted in ",
+        "; change its unit on the article",
+    ) {
+        return format!("Lagereinheit: Der Artikel zählt in {unit}; ändere die Einheit am Artikel");
+    }
+    if error.starts_with("stock_unit: you may not") {
+        return "Lagereinheit darfst du nicht setzen; lass die Spalte weg".to_owned();
+    }
     if let Some((name, _)) = error.split_once(": ") {
         let rule = match name {
             "sku" | "code" => "fehlt oder hat mehr als 32 Buchstaben, Ziffern oder Bindestriche",
@@ -114,6 +124,7 @@ pub(super) fn german(error: &str) -> String {
             }
             "vat_percent" => "19, 7 oder 0 Prozent",
             "vat_id" => "Land und Nummer, etwa ATU12345678",
+            "stock_unit" => "eine bekannte Einheit, etwa EA, M oder KG",
             "tariff_number" => "6 bis 11 Ziffern",
             "origin_country" => "zwei Buchstaben, etwa DE",
             "net_weight_kg" => "mehr als 0 und höchstens 1000000, auf das Gramm genau",
@@ -199,6 +210,10 @@ mod tests {
             (
                 "Fill in all of contact, street; missing street, city",
                 "es fehlt: Straße, Ort",
+            ),
+            (
+                "stock_unit: the article is counted in M; change its unit on the article",
+                "Lagereinheit: Der Artikel zählt in M; ändere die Einheit am Artikel",
             ),
             ("Something new", "Something new"),
         ] {

@@ -34,9 +34,12 @@
   },
   "$defs": {
     "MinimumStock": {
-      "description": "Keep at least this many pieces in stock; below it Procurement proposes to reorder. Never for a service.",
+      "description": "Keep at least this much in stock, in the article's stock unit: whole pieces (EA), other units with at most three decimals; below it Procurement proposes to reorder. Never for a service.",
       "$ref": "business-values-v1.json#/$defs/Quantity",
-      "properties": { "value": { "pattern": "^(?:[1-9][0-9]{0,5}|1000000)$" }, "unit": { "const": "EA" } }
+      "properties": { "unit": { "not": { "enum": ["H", "LS"] } } },
+      "if": { "properties": { "unit": { "const": "EA" } } },
+      "then": { "properties": { "value": { "pattern": "^(?:[1-9][0-9]{0,5}|1000000)$" } } },
+      "else": { "properties": { "value": { "pattern": "^(?:1000000|(?:0|[1-9][0-9]{0,5})(?:\\.[0-9]{0,2}[1-9])?)$", "not": { "const": "0" } } } }
     },
     "PriceBreaks": {
       "description": "From each break's quantity on, its price applies instead of the single price, which applies from the first unit. Needs the single price; breaks start above one unit, ascend strictly and use the single price's currency and unit. A line takes the highest break its quantity reaches.",

@@ -669,6 +669,8 @@ paths:
         Each trade increment multiplied by its factor must produce an exact positive multiple of
         the stock increment within the quantity bounds. If both trade roles use the same unit,
         their increments and ratios must agree. All unit codes must be registered in scope.
+        The stock unit changes only while the Article has no released version after v1.0 and no minimum
+        stock in another unit, because bills of materials and stock hold amounts in it; otherwise 409.
         An omitted increment or stock_per_unit is 1; the stock increment is never derived
         from a legacy rule scale.
         This operation does not change legacy pack rules or any quote or posting operations.
@@ -687,7 +689,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Problem' }
-        '409': { description: The expected unit role revision is stale or exhausted. Recover an uncertain write with GET. }
+        '409': { description: 'The expected unit role revision is stale or exhausted (recover an uncertain write with GET), or the stock unit must stay as it is.' }
         '413': { $ref: '#/components/responses/Problem' }
         '415': { $ref: '#/components/responses/Problem' }
         '422': { description: 'Invalid fields, unknown unit or pack revision in scope, or nonrepresentable ratio.' }
@@ -1324,7 +1326,7 @@ paths:
         Requires master-data.article-commercial.write. Replaces the Article kind (goods: trading goods of any trade, machine, spare_part,
         bought_in_part, or service: work the company does itself, priced per hour (unit H) or as a flat rate (unit LS), never
         stocked or bought, so it has no preferred supplier; with unit roles, a service is priced in its stock unit), its sales and purchase unit prices and its preferred supplier with lead time
-        in whole days and optional supplier article number (1-64 characters, copied onto purchase lines), and its optional minimum stock in whole pieces (EA, never for a service; below
+        in whole days and optional supplier article number (1-64 characters, copied onto purchase lines), and its optional minimum stock in the article's stock unit (whole pieces or, for a measured article, at most three decimals; never for a service; below
         it Procurement proposes to reorder) if expected_revision matches, and increments the Article
         revision. Omitted prices or supplier are cleared; an omitted minimum_stock is kept and null
         clears it. serial_numbered (never for a service) makes Inventory ask for one serial number per
@@ -1756,6 +1758,7 @@ paths:
       description: >
         Requires master-data.article.read. The Article's versions: the draft first, then released versions from
         the newest. Every Article starts with a released v1.0; the current version is the highest released one.
+        stock is what the Article is counted in, EA in steps of 1 without unit roles.
       responses:
         '200':
           description: The versions.
@@ -2761,9 +2764,9 @@ paths:
 
         Articles: `sku`, `name` and the commercial facts: `kind` (goods, machine, spare_part,
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
-        and `unit` (default EA; a standard or registered unit, a standard one also by its German or English name), where the purchase price is quoted in another way also `purchase_currency`,
+        and `unit` (default the stock unit; a standard or registered unit, a standard one also by its German or English name), where the purchase price is quoted in another way also `purchase_currency`,
         `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together, optionally
-        `supplier_article_number` (kept while the supplier stays the same), `minimum_stock` in whole pieces and `vat_percent` (19, 7 or 0; also headed `USt.`, `MwSt.` or `VAT`; none means 19), and for deliveries abroad `tariff_number`, `origin_country` and `net_weight_kg`. A missing
+        `supplier_article_number` (kept while the supplier stays the same), `stock_unit` (what a new Article is counted in, such as m or kg; pieces when missing; needs master-data.article-unit-roles.write; an Article that is already there keeps its unit, another one is an error row), `minimum_stock` in the stock unit and `vat_percent` (19, 7 or 0; also headed `USt.`, `MwSt.` or `VAT`; none means 19), and for deliveries abroad `tariff_number`, `origin_country` and `net_weight_kg`. A missing
         column or an empty cell keeps the stored value, so re-importing an export with gaps
         changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number`, `minimum_stock`, `vat_percent` or a customs column clears that value, and the dry
         run names it as `<field>: cleared`. An Article without commercial facts needs a `kind`
@@ -3357,10 +3360,11 @@ components:
             version_id: da79df37-5119-4bf8-a911-bbb2626170e1
     ArticleVersionList:
       type: object
-      required: [article_id, current_version_id, items]
+      required: [article_id, current_version_id, stock, items]
       properties:
         article_id: { type: string, format: uuid }
         current_version_id: { type: [string, 'null'], format: uuid }
+        stock: { $ref: '#/components/schemas/ArticleStockUnit' }
         items: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ArticleVersion' } }
     DraftArticleVersion:
       type: object

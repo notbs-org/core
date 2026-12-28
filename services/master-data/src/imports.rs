@@ -40,6 +40,7 @@ use uuid::Uuid;
 
 const CHECK: &str = "master-data.import.check";
 const APPLY: &str = "master-data.import.apply";
+const UNIT_ROLES_WRITE: &str = "master-data.article-unit-roles.write";
 pub(crate) const MAX_FILE_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_ROWS: usize = 2000;
 /// An apply that stopped half way (a restart) may be taken over after this long.
@@ -51,6 +52,7 @@ pub(crate) struct Rights {
     pub(crate) purchase_prices: bool,
     pub(crate) classify: bool,
     pub(crate) tag: bool,
+    pub(crate) units: bool,
 }
 
 impl Rights {
@@ -61,6 +63,7 @@ impl Rights {
             purchase_prices: sees.is_some_and(|sees| sees.0),
             classify: may(CLASSIFICATION_ASSIGN),
             tag: may(TAG_ASSIGN),
+            units: may(UNIT_ROLES_WRITE),
         }
     }
 }
@@ -159,6 +162,7 @@ impl Kind {
                 }
                 (Self::Articles, "ek" | "ek_preis" | "ek_netto") => Some("purchase_price"),
                 (Self::Articles, "einheit") => Some("unit"),
+                (Self::Articles, "lagereinheit") => Some("stock_unit"),
                 (Self::Articles, "nummer" | "number") => Some("sku"),
                 (Self::Articles, "artikelklasse" | "article_class") => Some("class"),
                 (Self::Articles, "zolltarifnr" | "warennummer" | "hs_code") => {
