@@ -464,6 +464,11 @@ fn denies(answer: &str) -> bool {
 
 /// Every word with a digit, with the values it can stand for.
 fn written(text: &str) -> Vec<(String, Vec<Figure>)> {
+    // Line by line: "early January" and the "3." of the next line are no date.
+    text.lines().flat_map(written_in_line).collect()
+}
+
+fn written_in_line(text: &str) -> Vec<(String, Vec<Figure>)> {
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || "()[]{}\"'“”„‚‘’;!?/|–—=<>*`".contains(c))
         .map(|word| {
@@ -473,7 +478,14 @@ fn written(text: &str) -> Vec<(String, Vec<Figure>)> {
         .filter(|word| !word.is_empty())
         .collect();
     let mut found = Vec::new();
-    let mut at = 0;
+    // "3. Invoice" counts the entries of a list; "3. Januar" is a date.
+    let entry = text
+        .trim_start()
+        .split_once(". ")
+        .is_some_and(|(number, _)| {
+            number.len() <= 2 && !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+        });
+    let mut at = usize::from(entry && spoken(&words).is_none());
     while at < words.len() {
         if let Some((length, date)) = spoken(&words[at..]) {
             found.push((words[at..at + length].join(" "), vec![date]));
@@ -663,6 +675,16 @@ mod tests {
         // The answer itself is wrong, or nothing of it is left.
         assert_eq!(cut("Es fehlen 5 Ventile. Sie kommen später.", "5"), None);
         assert_eq!(cut("Das sind die Aufträge:\n- SO-2 bis 9", "9"), None);
+    }
+
+    #[test]
+    fn a_month_and_the_number_of_the_next_line_are_no_date() {
+        let answer = "1. Bestellung für Anfang Januar\n2. Rechnung";
+        assert!(missing(answer, "Was ist dringend?", json!({})).is_empty());
+        assert_eq!(
+            missing("Sie kommt am 3. Januar.", "Wann?", json!({})).len(),
+            1
+        );
     }
 
     #[test]

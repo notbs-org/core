@@ -270,7 +270,7 @@ impl Tool {
                 r#"order_purchase_orders {"order_id": uuid}: the purchase orders raised for a Sales order returned by an earlier tool result, with state, supplier, expected and confirmed delivery dates, overdue flag and received quantities."#
             }
             Self::LatePurchaseOrders => {
-                r#"late_purchase_orders {}: issued or partly received purchase orders whose confirmed (else expected) delivery date has passed, with supplier and received quantities."#
+                r#"late_purchase_orders {}: overdue purchase orders at suppliers (überfällige Bestellungen, Lieferung überfällig): issued or partly received ones whose confirmed (else expected) delivery date has passed, with supplier and received quantities."#
             }
             Self::ArticleStock => {
                 r#"article_stock {"sku": text}: stock of the Article with exactly this SKU per product revision and warehouse: physical, free, reserved, still needed by open order lines, and open on purchase orders."#

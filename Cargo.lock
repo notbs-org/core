@@ -2707,6 +2707,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nabs-company-day"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "time",
+]
+
+[[package]]
 name = "nabs-identity"
 version = "0.1.0"
 source = "git+https://github.com/notbs-org/sdk?rev=eace0e0f8cdd82b627e1b04e25c40866b5c74693#eace0e0f8cdd82b627e1b04e25c40866b5c74693"
@@ -3448,6 +3456,7 @@ dependencies = [
  "mongodb",
  "nabs-article-code",
  "nabs-assistant-tools",
+ "nabs-company-day",
  "nabs-identity",
  "nabs-mcp",
  "nabs-model-adapter",
@@ -3659,6 +3668,7 @@ dependencies = [
  "nabs-article-code",
  "nabs-assistant-tools",
  "nabs-booking-batch",
+ "nabs-company-day",
  "nabs-identity",
  "nabs-issued-documents",
  "nabs-label",

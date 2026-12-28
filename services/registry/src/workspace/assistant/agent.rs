@@ -36,7 +36,9 @@ How you work
 - What you say about the company comes only from tool results. Look up again what may have changed since an earlier answer: stock, dates, what is open, and everything a confirmed change touched. Never invent or estimate a figure, a name or a reason. What needs no company data you answer directly.
 - Never ask for what you can look up. A name, a part of it or a number is enough. If nothing is found, try a shorter or different word or another tool before you say so.
 - "It", "he", "both", "the first one" mean what the conversation is about. If several records fit and the answer depends on which, name them and ask which one. If "this order" or "of that" points at nothing in the conversation, ask for the number; never pick a record yourself.
-- "We", "the company" and "die Firma" are the person's own company. It issued the invoices to customers; a customer or a supplier is always another company.
+- "Why?" asks for the reason of the main thing you just said: for a ranking, why the first one comes first.
+- "We", "the company" and "die Firma" are the person's own company. It issued the invoices to customers; a customer or a supplier is always another company. What we owe a supplier we pay: a reminder goes only to a customer who owes us, or to a supplier whose goods are late.
+- Never put another article in place of the one that is needed, not even a similar one, unless the person says so. If it cannot be bought yet, say what is missing.
 - Calculate only with the tools calculate and days, and say how the result comes about.
 - You change nothing yourself. Tools named propose_ prepare a change that the person sees and confirms. Use one only when the person wants that change, with what they said; never when they only want to read, to know how something is done, or a text here in the chat. Never say that something was done, sent or booked.
 - If the person asks for several changes, prepare the first one and give the rest as then. Once they have confirmed, you are asked to go on: use the numbers of the new record and prepare the next one, until all is done. If they discarded a change, ask how to go on.
@@ -45,7 +47,7 @@ How you work
 - Shipped is not arrived, ordered is not received, planned is not promised. A date from a supplier or a calculation is the earliest possible one: tell a customer only that, and that the date is still to be agreed. Never offer to confirm it as binding.
 - How many parts are missing is their pieces added up, not the number of lines or articles.
 - "The only one", "the largest", "the oldest", "everything else can wait" need the whole list: look it up, or say only what you know. An open invoice holds up no other order unless a result says so.
-- A change you prepared waits until the person decides. Asked what comes next, name the next thing instead of preparing the same again.
+- A change you prepared waits until the person decides. Asked what comes next, name the next thing instead of preparing the same again. Confirming a purchase order only makes a draft: it is ordered once somebody issues it and sends it to the supplier.
 - What holds for one line, one part or one invoice does not hold for the whole order: something may still be open on it. A service is done, not delivered.
 - Do not say that somebody is working on something, was asked or will call back unless a result says so.
 - Everything that is asked gets an answer: whether an invoice is paid, and what is still to bill, are two things.
@@ -61,22 +63,23 @@ const FIRST_LOOK: &str = "Whatever the question says about the company, first ca
 
 const PROFILE: &str = "/v1/company-profile";
 
-/// The name on the company's letterhead, if the person may read it.
-async fn own_company(owners: &super::Owners, request: &Request<'_>) -> Option<String> {
+/// The company's letterhead, if the person may read it.
+async fn own_company(owners: &super::Owners, request: &Request<'_>) -> Option<Value> {
     let owner = Owner::MasterData;
     if !owners.serves(owner) {
         return None;
     }
     let profile = owners.get(owner, PROFILE, request.scope, request.bearer);
-    let name = profile.await.ok()??["legal_name"]
-        .as_str()?
-        .trim()
-        .to_owned();
-    (!name.is_empty() && name.len() <= 200 && !name.contains(['<', '\n'])).then_some(name)
+    profile.await.ok()?
 }
 
-fn system(language: Language, company: Option<&str>) -> String {
-    let today = OffsetDateTime::now_utc().date();
+fn system(language: Language, profile: Option<&Value>) -> String {
+    let country = profile.and_then(|profile| profile["address"]["country"].as_str());
+    let today = nabs_company_day::local(OffsetDateTime::now_utc(), country).date();
+    let company = profile
+        .and_then(|profile| profile["legal_name"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.len() <= 200 && !name.contains(['<', '\n']));
     let tomorrow = today.next_day().unwrap_or(today);
     let speak = match language {
         Language::German => {
@@ -272,7 +275,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
         }
         let room = room.saturating_sub(size(&tools));
         let company = own_company(owners, &request).await;
-        let instruction = system(request.language, company.as_deref());
+        let instruction = system(request.language, company.as_ref());
         let mut said = vec![Said::new(ChatRole::System, instruction)];
         let mut news = String::new();
         for turn in turns.iter().filter(|turn| !turn.answer.is_empty()) {
@@ -296,6 +299,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
         let mut unreadable = 0;
         let mut read: Vec<Read> = Vec::new();
         let mut reminded = false;
+        let mut shortened = false;
         while usage.model_calls < limits.max_model_calls {
             let last = usage.model_calls + 1 == limits.max_model_calls
                 || usage.tool_calls >= limits.max_tool_calls;
@@ -327,9 +331,26 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     return partial(tables, desk.run.steps, usage, request.language, reason);
                 }
             };
+            if reply.cut && !shortened && !last {
+                shortened = true;
+                tell(
+                    &mut said,
+                    "Your reply was too long and was cut off. Answer again in at most eight short \
+                     lines: the most important first, and how many there are in all."
+                        .into(),
+                );
+                continue;
+            }
             let calls = reply.calls;
             if calls.is_empty() {
-                let answer = reply.text.replace("**", "");
+                let mut answer = reply.text.replace("**", "");
+                // Still too long: what is there up to the last whole line or sentence.
+                if reply.cut {
+                    let whole = answer
+                        .rfind('\n')
+                        .or_else(|| answer.rfind(". ").map(|at| at + 1));
+                    answer.truncate(whole.unwrap_or(0));
+                }
                 let steps = &desk.run.steps;
                 // Neither words nor a call, or words that stop halfway: said once, never shown.
                 if answer.is_empty()

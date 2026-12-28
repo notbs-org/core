@@ -22,7 +22,7 @@ use tokio::{
 
 use super::{
     CallBudget, ModelDescriptor, ModelProvider, ModelRequest, ProviderError, ProviderOutput,
-    ProviderResponse, TokenUsage, ToolOffer,
+    ProviderResponse, Reply, TokenUsage, ToolOffer,
 };
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -391,9 +391,15 @@ impl OpenAiProvider {
     /// Sends the request, again after a short pause while the endpoint has too much to do. The
     /// caller's deadline ends the waiting too.
     async fn answer(&self, request: Request<Full<Bytes>>) -> Result<Bytes, ProviderError> {
+        let mut late = false;
         for pause in PAUSES {
             match self.once(request.clone()).await {
                 Err(ProviderError::Overloaded) => sleep(pause).await,
+                // Waiting may have cost half a minute already: once more, not again and again.
+                Err(ProviderError::TimedOut) if !late => {
+                    late = true;
+                    sleep(pause).await;
+                }
                 answer => return answer,
             }
         }
@@ -453,7 +459,8 @@ fn transport_error(error: hyper::Error) -> ProviderError {
     } else if error.is_parse() {
         ProviderError::MalformedResult
     } else {
-        ProviderError::Unavailable
+        // The connection broke before an answer came.
+        ProviderError::Overloaded
     }
 }
 
@@ -530,6 +537,8 @@ fn decode(
         (Some("content_filter"), _) | (_, Some(Value::String(_))) => {
             return Err(ProviderError::Refused);
         }
+        // In a conversation the caller may ask for a shorter answer.
+        (Some("length"), _) if conversation.is_some() => {}
         (Some("length"), _) => return Err(ProviderError::BudgetExceeded),
         (Some("stop"), None | Some(Value::Null)) => {}
         (Some("tool_calls" | "function_call"), None | Some(Value::Null))
@@ -537,7 +546,11 @@ fn decode(
         _ => return Err(ProviderError::MalformedResult),
     }
     let output = if let Some(tools) = conversation {
-        ProviderOutput::Reply(tools::reply(message, tools))
+        let cut = choice["finish_reason"] == "length";
+        ProviderOutput::Reply(Reply {
+            cut,
+            ..tools::reply(message, tools)
+        })
     } else {
         let content = message
             .get("content")

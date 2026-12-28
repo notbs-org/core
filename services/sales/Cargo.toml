@@ -11,6 +11,7 @@ nabs-label.workspace = true
 nabs-article-code.workspace = true
 nabs-assistant-tools.workspace = true
 nabs-booking-batch.workspace = true
+nabs-company-day.workspace = true
 axum = "=0.8.9"
 nabs-identity.workspace = true
 nabs-issued-documents.workspace = true

@@ -116,7 +116,7 @@ fn article_properties() -> Value {
         "name": text("Its name", 120),
         "kind": {
             "type": "string", "enum": ARTICLE_KINDS.map(|(kind, ..)| kind),
-            "description": "service: own work, never bought or stocked",
+            "description": "Only if the person or a paper says it. service: own work, never bought or stocked",
         },
         "unit": {
             "type": "string", "enum": ["EA", "H", "LS"],

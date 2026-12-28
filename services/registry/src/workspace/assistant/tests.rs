@@ -1403,6 +1403,31 @@ async fn a_follow_up_may_rest_on_what_was_looked_up_a_moment_ago() {
 }
 
 #[tokio::test]
+async fn an_answer_that_is_too_long_is_asked_for_shorter() {
+    let cut = |text: &str| {
+        Reply::json(
+            200,
+            &json!({"choices": [{
+                "message": {"role": "assistant", "content": text}, "finish_reason": "length"
+            }], "usage": {"prompt_tokens": 400, "completion_tokens": 30}}),
+        )
+    };
+    let read = || tool("article_search", &json!({"query": "motor"}));
+    let long = "NM2-AUT-00002 is Motor 24V.\nNM2-AUT-0";
+    let short = "One motor: NM2-AUT-00002.";
+    let whole = "NM2-AUT-00002 is Motor 24V.";
+    for (script, answer) in [
+        (vec![read(), cut(long), done(short)], short),
+        // Still too long: the whole lines of it.
+        (vec![read(), cut(long), cut(long)], whole),
+    ] {
+        let ((_, body), model, _) = run(Setup::new(), script, default_owner().await).await;
+        assert_eq!(body["answer"], answer, "{body}");
+        assert_eq!(model.count(), 3);
+    }
+}
+
+#[tokio::test]
 async fn an_answer_nothing_was_looked_up_for_is_held_against_that_once() {
     let owner = default_owner().await;
     let guess = || done("Because a part is missing.");
@@ -1623,7 +1648,7 @@ async fn long_results_are_shortened_until_the_next_call_fits() {
     )])
     .await;
     let mut setup = Setup::new();
-    setup.max_input_tokens = 3100;
+    setup.max_input_tokens = 3300;
     let ((_, body), model, _) = run(
         setup,
         vec![tool("article_search", &json!({"query": "m"})), done("A-0.")],

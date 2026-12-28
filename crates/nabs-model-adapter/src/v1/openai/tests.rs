@@ -334,33 +334,34 @@ async fn does_not_follow_redirects_or_return_provider_credentials_and_errors() {
     };
     assert_eq!(error, ModelError::MalformedResult);
     assert!(!format!("{error:?}").contains(TOKEN));
-    for (status, expected) in [
-        ("401 Unauthorized", FallbackReason::Unavailable),
-        ("504 Gateway Timeout", FallbackReason::TimedOut),
-    ] {
-        let (result, ..) = call_with_response(status, "", TOKEN, BUDGET).await;
-        assert!(
-            matches!(result, Ok(ModelOutcome::DeterministicFallback(reason)) if reason == expected)
-        );
-    }
+    let (result, ..) = call_with_response("401 Unauthorized", "", TOKEN, BUDGET).await;
+    assert!(matches!(
+        result,
+        Ok(ModelOutcome::DeterministicFallback(
+            FallbackReason::Unavailable
+        ))
+    ));
 }
 
 #[tokio::test]
-async fn an_overloaded_endpoint_is_asked_again() {
-    let (listener, adapter) = setup(None).await;
-    let (result, ()) = tokio::join!(
-        adapter.execute(GENERATE, BUDGET, deadline(), pending()),
-        async {
-            for (status, body) in [("429 Too Many Requests", "{}"), ("200 OK", COMPLETE)] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                read_request(&mut socket).await;
-                let length = body.len();
-                let reply = format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\n\r\n{body}");
-                socket.write_all(reply.as_bytes()).await.unwrap();
+async fn an_overloaded_or_late_endpoint_is_asked_again() {
+    for refused in ["429 Too Many Requests", "504 Gateway Timeout"] {
+        let (listener, adapter) = setup(None).await;
+        let (result, ()) = tokio::join!(
+            adapter.execute(GENERATE, BUDGET, deadline(), pending()),
+            async {
+                for (status, body) in [(refused, "{}"), ("200 OK", COMPLETE)] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    read_request(&mut socket).await;
+                    let length = body.len();
+                    let reply =
+                        format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\n\r\n{body}");
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
             }
-        }
-    );
-    assert!(matches!(result, Ok(ModelOutcome::Model(_))));
+        );
+        assert!(matches!(result, Ok(ModelOutcome::Model(_))), "{refused}");
+    }
 }
 
 #[tokio::test]

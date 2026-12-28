@@ -176,6 +176,7 @@ pub(super) fn reply(message: &Value, tools: &[ToolOffer]) -> Reply {
         return Reply {
             text: String::new(),
             calls,
+            cut: false,
         };
     }
     let thought = ["reasoning_content", "reasoning"]
@@ -199,6 +200,7 @@ pub(super) fn reply(message: &Value, tools: &[ToolOffer]) -> Reply {
             String::new()
         },
         calls,
+        cut: false,
     }
 }
 

@@ -37,7 +37,8 @@ pub(crate) use document::{
     Heading, parcel_label, render as render_document, render_delivery_note, render_invoice,
 };
 pub(crate) use letterhead::{Letterhead, small_business};
-pub(crate) use validity::{end_of, local, whole_day};
+pub(crate) use nabs_company_day::local;
+pub(crate) use validity::{end_of, whole_day};
 pub(crate) use version::{OfferChanges, changes as offer_changes, keep_ids};
 
 /// A synthetic letterhead with a logo, for store tests.

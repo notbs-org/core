@@ -115,6 +115,8 @@ impl ToolCall {
 pub struct Reply {
     pub text: String,
     pub calls: Vec<ToolCall>,
+    /// It ran into the output limit and stops halfway.
+    pub cut: bool,
 }
 
 #[derive(Clone, Copy)]
