@@ -200,7 +200,7 @@ fn overdue_orders() -> Spec {
         description:
             "Overdue sales orders of customers (überfällige Aufträge; not Bestellungen at \
                       suppliers, see late_purchase_orders): confirmed orders past their \
-                      requested or promised delivery date with goods not yet fully shipped. \
+                      delivery date with goods not yet fully shipped. \
                       Most overdue first, up to 50."
                 .into(),
         permission: READ.into(),

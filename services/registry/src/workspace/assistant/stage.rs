@@ -28,7 +28,7 @@ fn reason(title: &Value) -> Option<(String, String)> {
             parts => format!("{parts} Artikel sind weder am Lager noch bestellt"),
         },
         "sales-order.reason.supply-after-due" => format!(
-            "Bestellung {} kommt am {}, nach dem Liefertermin {}",
+            "Bestellung {} wird erst am {} erwartet, nach dem Liefertermin {}",
             p("purchase_order"),
             de(p("supply_date")),
             de(p("due_date"))
@@ -354,7 +354,7 @@ mod tests {
         let late = json!({"key": "sales-order.reason.supply-after-due", "params": {"purchase_order": "PO-00000022", "supply_date": "2027-01-07", "due_date": "2027-01-01"}, "text": "x"});
         assert_eq!(
             reason(&late).unwrap().1,
-            "Bestellung PO-00000022 kommt am 07.01.2027, nach dem Liefertermin 01.01.2027"
+            "Bestellung PO-00000022 wird erst am 07.01.2027 erwartet, nach dem Liefertermin 01.01.2027"
         );
         assert!(next(&Value::Null).is_none());
         let unchecked = json!({"severity": "ok", "due_unchecked": true});

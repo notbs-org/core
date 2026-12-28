@@ -1161,19 +1161,14 @@ pub(super) fn reminders(notes: Vec<Note>, now: &Now) -> Vec<Open> {
         .into_iter()
         .filter_map(|note| {
             let partner = note.partner.parse().ok()?;
-            // One line is enough to know what it is about.
-            let line = note.text.lines().next().unwrap_or_default();
-            let short: String = line.chars().take(120).collect();
-            let more = if short == note.text { "" } else { " …" };
+            // Enough to know what it is about.
+            let short = note.short(120);
             Some(
                 Draft {
                     kind: &NOTE_REMINDER,
                     record: RecordRef::new("partner-note", note.id.parse().ok()?, None),
                     area: None,
-                    params: vec![
-                        ("partner", note.partner_name),
-                        ("note", format!("{short}{more}")),
-                    ],
+                    params: vec![("partner", note.partner_name), ("note", short)],
                     detail: None,
                     refs: vec![RecordRef::new("partner", partner, None)],
                     due: note.remind_on,

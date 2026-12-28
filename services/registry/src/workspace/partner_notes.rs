@@ -49,6 +49,17 @@ pub(super) struct Note {
 }
 
 impl Note {
+    /// The start of the note on one line, where the whole of it has no place.
+    pub(super) fn short(&self, most: usize) -> String {
+        let words: Vec<&str> = self.text.split_whitespace().collect();
+        let line = words.join(" ");
+        if line.chars().count() <= most {
+            return line;
+        }
+        let start: String = line.chars().take(most).collect();
+        format!("{} …", start.trim_end())
+    }
+
     fn view(&self) -> Value {
         json!({
             "id": self.id, "text": self.text, "at": self.at, "remind_on": self.remind_on,

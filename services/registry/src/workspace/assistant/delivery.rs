@@ -826,7 +826,7 @@ pub(super) async fn order_on_day(
     Ok(())
 }
 
-/// The date part of "Wie ist der Stand von Auftrag 42 und wann können wir liefern?": the earliest date with its sources and the agreed one. Prepares nothing.
+/// The date part of "Wie ist der Stand von Auftrag 42 und wann können wir liefern?": the earliest date with its sources and the order's one. Prepares nothing.
 pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), StatusCode> {
     if !run.granted.contains(&Tool::OrderDeliveryDate.catalog()) {
         return Ok(());
@@ -850,24 +850,25 @@ pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), St
     } else {
         ("", "")
     };
-    // The decision first: whether the agreed date holds.
+    // The decision first: whether the order's date holds. It is what the customer asked for or
+    // what was agreed; the order does not say which, so it is never called promised.
     match (earliest, agreed) {
         (Some(date), Some(agreed)) if date > agreed => {
             let late = super::conversation::days(agreed, date).unwrap_or(1);
             let (days, tage) = days(late.unsigned_abs());
             run.say(
-                format!("The agreed date {agreed} of {number} cannot be kept: {date} is the earliest{if_ordered}, {days} later."),
+                format!("The delivery date {agreed} of {number} cannot be kept: {date} is the earliest{if_ordered}, {days} later."),
                 format!(
-                    "Der zugesagte Termin {} für {number} ist nicht zu halten: frühestens {}{wenn_bestellt}, {tage} später.",
+                    "Der Liefertermin {} von {number} ist nicht zu halten: frühestens {}{wenn_bestellt}, {tage} später.",
                     de_date(agreed),
                     de_date(date)
                 ),
             );
         }
         (Some(date), Some(agreed)) => run.say(
-            format!("The agreed date {agreed} of {number} can be kept: everything is there by {date}{if_ordered}."),
+            format!("The delivery date {agreed} of {number} can be kept: everything is there by {date}{if_ordered}."),
             format!(
-                "Der zugesagte Termin {} für {number} ist zu halten: Alles ist bis {} da{wenn_bestellt}.",
+                "Der Liefertermin {} von {number} ist zu halten: Alles ist bis {} da{wenn_bestellt}.",
                 de_date(agreed),
                 de_date(date)
             ),

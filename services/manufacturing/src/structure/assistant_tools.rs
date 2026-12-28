@@ -568,11 +568,11 @@ fn findings_note(report: &Value, rows: &[Map<String, Value>]) -> String {
         counts.join(", ")
     };
     let prices = if report["costs_withheld"] == true {
-        "Prices and material cost were NOT checked: the person may not see them."
+        "Prices were NOT checked: no permission."
     } else if report["reference"].is_null() {
-        "Missing prices were checked; there is no reference to compare with."
+        "Missing prices were checked; no reference to compare with."
     } else {
-        "Missing prices and the material cost were checked."
+        "Prices and material cost were checked."
     };
     let all = found.len();
     format!(
@@ -689,8 +689,7 @@ mod tests {
         assert_eq!(rows[0]["finding"], "prices_withheld");
         assert_eq!(
             findings_note(&hidden, &rows),
-            "Prices and material cost were NOT checked: the person may not see them. Findings: 1 \
-             in all; warning 1; no_price_no_supplier 1"
+            "Prices were NOT checked: no permission. Findings: 1 in all; warning 1; no_price_no_supplier 1"
         );
         let rows = findings(&report(130));
         assert!(findings_note(&report(130), &rows).contains(" 130 in all; warning 130;"));

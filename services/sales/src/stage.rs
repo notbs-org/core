@@ -658,7 +658,7 @@ fn stage_of(
                     (
                         "sales-order.reason.supply-after-due",
                         format!(
-                            "Purchase order {number} arrives {} after the delivery date {due}",
+                            "Purchase order {number} is expected on {}, after the delivery date {due}",
                             purchase.due
                         ),
                     )

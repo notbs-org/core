@@ -1220,15 +1220,16 @@ pub(super) fn notes(notes: &[Note], today: Date, parts: &mut Parts) {
         let Ok(id) = note.id.parse() else { continue };
         let record = RecordRef::new("partner-note", id, None);
         let name = note.person_name.clone().unwrap_or_default();
+        let text = note.short(400);
         let mut item = Entry::new(
             &record,
             "noted",
             &note.at,
             Source::User,
             "partner-file.note",
-            note.text.clone(),
+            text.clone(),
         )
-        .param("text", &note.text);
+        .param("text", &text);
         item.actor = Some(Actor {
             id: Some(note.person.clone()),
             name: note.person_name.clone(),
@@ -1241,8 +1242,8 @@ pub(super) fn notes(notes: &[Note], today: Date, parts: &mut Parts) {
                     record: record.clone(),
                     title: title(
                         "partner-file.reminder",
-                        format!("Reminder: {}", note.text),
-                        &[("text", &note.text)],
+                        format!("Reminder: {text}"),
+                        &[("text", &text)],
                     ),
                     next: Some(title(
                         "partner-file.next.reminder",

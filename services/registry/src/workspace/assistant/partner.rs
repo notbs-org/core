@@ -551,7 +551,7 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
             de_date(param("expected_date")),
         ),
         "sales-order.reason.supply-after-due" => format!(
-            "Auftrag {record} ist gefährdet: Bestellung {} kommt erst am {}, nach dem Liefertermin {}",
+            "Auftrag {record} ist gefährdet: Bestellung {} wird erst am {} erwartet, nach dem Liefertermin {}",
             param("purchase_order"),
             de_date(param("supply_date")),
             de_date(param("due_date")),
@@ -700,7 +700,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "Auftrag SO-00000015 ist gefährdet: Bestellung PO-00000030 kommt erst am 18.02.2027, nach dem Liefertermin 15.02.2027"
+                "Auftrag SO-00000015 ist gefährdet: Bestellung PO-00000030 wird erst am 18.02.2027 erwartet, nach dem Liefertermin 15.02.2027"
             ),
             "{text}"
         );
