@@ -179,6 +179,11 @@ impl Api {
     }
 
     #[cfg(test)]
+    pub(crate) fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    #[cfg(test)]
     pub(crate) fn issue_codes(&self) -> Vec<&'static str> {
         self.issues.iter().map(|issue| issue.code).collect()
     }

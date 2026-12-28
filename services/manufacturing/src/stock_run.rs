@@ -22,6 +22,7 @@ use mongodb::{
     options::{CollectionOptions, ReadConcern, WriteConcern},
 };
 use nabs_identity::Scope;
+use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -62,7 +63,25 @@ struct Input {
     sku: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     revision: Option<String>,
+    /// In `unit`: whole pieces, else at most three decimals.
     quantity: String,
+    /// Runs recorded before measured parts existed name none.
+    #[serde(default = "each")]
+    unit: String,
+}
+
+fn each() -> String {
+    model::UNIT.into()
+}
+
+impl Input {
+    fn valid_quantity(&self) -> bool {
+        Quantity::parse(&self.quantity, &self.unit).is_ok_and(|quantity| {
+            quantity.value.to_string() == self.quantity
+                && nabs_stock_steps::from_quantity(&quantity, model::UNIT)
+                    .is_some_and(|steps| steps > 0)
+        })
+    }
 }
 
 fn pieces(text: &str) -> Option<u32> {
@@ -73,7 +92,7 @@ fn pieces(text: &str) -> Option<u32> {
 fn invalid_actuals() -> Api {
     Api::invalid(
         "invalid_stock_run_actuals",
-        "Expected exact whole EA measurements and an explicit good-output shortfall",
+        "Expected whole EA of output with an explicit good-output shortfall, and inputs in whole EA or in their unit with at most three decimals",
     )
 }
 
@@ -92,23 +111,30 @@ async fn unit_role_pins(
     let mut articles: Vec<_> = bom
         .lines
         .iter()
-        .map(|line| (&line.sku, line.article_id))
+        .map(|line| (&line.sku, line.article_id, line.quantity.unit.as_str()))
         .collect();
     articles.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    articles.push((&bom.sku, bom.article_id));
+    articles.push((&bom.sku, bom.article_id, model::UNIT));
     let mut pins = Vec::with_capacity(articles.len());
-    for (sku, article) in articles {
+    for (sku, article, unit) in articles {
         let invalid = || {
-            Api::invalid(
-                "stock_unit_not_whole_ea",
-                "An article of this bill of materials is not kept in whole pieces",
-            )
+            if unit == model::UNIT {
+                Api::invalid(
+                    "stock_unit_not_whole_ea",
+                    "An article of this bill of materials is not kept in whole pieces",
+                )
+            } else {
+                Api::invalid(
+                    "unsupported_unit",
+                    format!("{sku} is not kept in {unit}, the unit of the bill of materials"),
+                )
+            }
         };
         let article_id = article
             .map(|id| Uuid::from_bytes(id.bytes()))
             .filter(|id| !id.is_nil())
             .ok_or_else(invalid)?;
-        let unit_roles_revision = article::whole_ea_revision(bearer, scope, article_id)
+        let unit_roles_revision = article::stock_revision(bearer, scope, article_id, unit)
             .await
             .map_err(|status| match status {
                 StatusCode::UNPROCESSABLE_ENTITY => invalid(),
@@ -180,7 +206,7 @@ impl Actuals {
                         .revision
                         .as_deref()
                         .is_some_and(|pin| !valid_revision(pin))
-                    || !pieces(&input.quantity).is_some_and(|n| n > 0)
+                    || !input.valid_quantity()
             })
         {
             return Err(invalid_actuals());
@@ -199,16 +225,28 @@ impl Actuals {
         let mut lines: Vec<_> = bom.lines.iter().collect();
         lines.sort_unstable_by(|a, b| a.sku.cmp(&b.sku));
         if self.inputs.len() != lines.len()
-            || self.inputs.iter().zip(lines).any(|(input, line)| {
-                line.quantity.unit.as_str() != self.unit
-                    || line.sku != input.sku
-                    || line.revision != input.revision
-            })
+            || self
+                .inputs
+                .iter()
+                .zip(&lines)
+                .any(|(input, line)| line.sku != input.sku || line.revision != input.revision)
         {
             return Err(Api::invalid(
                 "stock_run_inputs_differ",
                 "The inputs must be the direct parts of the released bill of materials",
             ));
+        }
+        for (input, line) in self.inputs.iter().zip(lines) {
+            let unit = line.quantity.unit.as_str();
+            if input.unit != unit {
+                return Err(Api::invalid(
+                    "unsupported_unit",
+                    format!(
+                        "{} is counted in {unit}. Give its quantity in {unit}.",
+                        input.sku
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -427,4 +465,56 @@ async fn complete(
             Err(error) => Err(error.into()),
         }
     }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structure::engine::fixtures::bom;
+    use serde_json::json;
+
+    /// Three lamps of 2.35 M cable and one socket each.
+    fn actuals(cable: serde_json::Value) -> Actuals {
+        let mut cable = cable;
+        cable["sku"] = json!("CABLE");
+        cable["revision"] = json!(null);
+        serde_json::from_value(json!({
+            "sku": "LAMP", "revision": "A", "bom_version": 1,
+            "warehouse_id": Uuid::from_u128(1), "location_id": Uuid::from_u128(2),
+            "unit": "EA", "planned_output": "3", "good_output": "3",
+            "unexplained_shortfall": "0",
+            "inputs": [cable, {"sku": "SOCKET", "revision": null, "quantity": "3"}],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_run_uses_a_measured_part_in_its_unit() {
+        let mut lamp = bom("LAMP", "A", &[("CABLE", None, 1), ("SOCKET", None, 1)]);
+        lamp.lines[0].quantity = Quantity::parse("2.35", "M").unwrap();
+        lamp.version = 1;
+        let mut run = actuals(json!({"quantity": "7.05", "unit": "M"}));
+        assert!(run.normalize().is_ok());
+        assert!(run.check_bom(&lamp).is_ok());
+        // A run without a unit, as older ones are stored, is one of pieces.
+        let answer = serde_json::to_value(&run).unwrap();
+        assert_eq!(answer["inputs"][0]["unit"], "M");
+        assert_eq!(answer["inputs"][1]["unit"], "EA");
+        let refused = actuals(json!({"quantity": "7"})).check_bom(&lamp);
+        assert_eq!(
+            refused.unwrap_err().detail(),
+            "CABLE is counted in M. Give its quantity in M."
+        );
+        for (quantity, unit) in [
+            ("7.0005", "M"),
+            ("7.050", "M"),
+            ("0", "M"),
+            ("1000000.5", "M"),
+            ("7.05", "EA"),
+            ("7", "m"),
+        ] {
+            let mut run = actuals(json!({"quantity": quantity, "unit": unit}));
+            assert!(run.normalize().is_err(), "{quantity} {unit}");
+        }
+    }
 }

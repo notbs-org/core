@@ -26,13 +26,15 @@ paths:
       description: >
         Requires manufacturing.stock-run.read and manufacturing.stock-run.complete. For a first
         completion Master Data independently requires master-data.article-unit-roles.read for the
-        same caller. Every pinned Article must be kept in whole pieces (EA, increment 1): that is the
-        default of an Article without a unit configuration. The observed unit-role revisions are frozen
+        same caller. The output must be kept in whole pieces (EA, increment 1): that is the
+        default of an Article without a unit configuration. An input is kept in the unit of its line of the
+        bill of materials. The observed unit-role revisions are frozen
         in the completion, 0 for the default.
         Provide a non-nil run ID, a released authored BOM SKU/revision and its exact version, and
         the warehouse and bin where this batch is to be posted. This standalone run has no Sales plan
         or reservations. The inputs are exactly the direct parts of the released bill of materials,
-        each with the whole EA really used, which may differ from the planned consumption. A raw leaf with no BOM revision
+        each with what was really used of it, in the unit of its line (unit; left out it is EA): whole EA, or a
+        measure such as 7.05 M. It may differ from the planned consumption. A raw leaf with no BOM revision
         retains null; a subassembly must use its exact pinned revision. Planned and good output
         are positive; the explicit unexplained good-output shortfall equals planned minus good.
         It is expressed in output EA and is not mass balance, scrap, residue or a stock movement.
@@ -59,7 +61,7 @@ paths:
         '409': { description: BOM version changed or run ID already used for a different intent or actor }
         '413': { description: Body too large }
         '415': { description: Expected application/json }
-        '422': { description: 'Unsupported unit, identity, quantity or variance; an article not kept in whole pieces; other inputs than the direct parts; or an article with several released versions and none named (article_version_required) or an unknown one (article_version_unknown)' }
+        '422': { description: 'Unsupported unit, identity, quantity or variance; an output not kept in whole pieces; an input in another unit than its line (unsupported_unit); other inputs than the direct parts; or an article with several released versions and none named (article_version_required) or an unknown one (article_version_unknown)' }
         '503': { description: Owner evidence or confirmed outcome unavailable; read by run ID or retry exactly }
   /v1/manufacturing/stock-runs:
     get:
@@ -1364,13 +1366,17 @@ components:
         - type: object
           required: [run_id, tenant_id, organization_id, recorded_by, recorded_at, unit_role_pins]
           properties:
+            inputs:
+              description: Each input names its unit.
+              type: array
+              items: { required: [unit] }
             run_id: { type: string, format: uuid }
             tenant_id: { type: string, format: uuid }
             organization_id: { type: string, format: uuid }
             recorded_by: { type: string, format: uuid }
             recorded_at: { description: Null for runs of older releases., oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
             unit_role_pins:
-              description: Exact Master Data Article and EA stock-unit configuration revisions, 0 for the default; sorted direct inputs followed by the output.
+              description: Exact Master Data Article and stock-unit configuration revisions, 0 for the default; sorted direct inputs followed by the output.
               type: array
               minItems: 2
               maxItems: 33
@@ -1417,7 +1423,13 @@ components:
                 oneOf:
                   - { $ref: '#/components/schemas/StockRunRevision' }
                   - { type: 'null' }
-              quantity: { $ref: '#/components/schemas/StockRunPieces' }
+              quantity:
+                description: More than 0 and at most 1000000 of the unit; whole for EA, else at most three decimals.
+                type: string
+                pattern: '^(?:[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|0\.[0-9]{0,2}[1-9]|1000000)(?![\s\S])'
+              unit: { $ref: '#/components/schemas/ComponentUnit', description: The unit of the line of the bill of materials; EA when left out. }
+            if: { properties: { unit: { const: EA } } }
+            then: { properties: { quantity: { $ref: '#/components/schemas/StockRunPieces' } } }
     StockRunPieces:
       type: string
       pattern: '^([1-9][0-9]{0,5}|1000000)(?![\s\S])'

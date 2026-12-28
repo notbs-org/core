@@ -356,6 +356,10 @@ def check_stock_run_apis(manufacturing, inventory):
         {"inputs": [dict(sku="RAW-BAR", quantity="10")]}, {"tenant_id": str(uuid4())},
     ):
         assert not request.is_valid(actuals | invalid)
+    used = dict(sku="RAW-BAR", revision=None, quantity="23.5", unit="M")
+    request.validate(actuals | {"inputs": [used]})
+    for bad in ({"unit": "EA"}, {"quantity": "23.0005"}, {"quantity": "0"}):
+        assert not request.is_valid(actuals | {"inputs": [used | bad]}), bad
     response_schema = manufacturing["components"]["responses"]["StockRunCompletion"]["content"][
         "application/json"]["schema"]
     response = Draft202012Validator({**response_schema, "components": manufacturing["components"]},
@@ -363,6 +367,8 @@ def check_stock_run_apis(manufacturing, inventory):
     pins = [dict(sku=sku, article_id=str(uuid4()), unit_roles_revision=1) for sku in ("RAW-BAR", "CUT-BLANK")]
     completion = actuals | dict(run_id=run, tenant_id=str(uuid4()), organization_id=str(uuid4()),
                                recorded_by=actor, recorded_at=None, unit_role_pins=pins)
+    assert not response.is_valid(completion), "an answer names the unit of each input"
+    completion["inputs"] = [completion["inputs"][0] | {"unit": "EA"}]
     response.validate(completion)
     assert not response.is_valid(completion | {"unit_role_pins": []})
 

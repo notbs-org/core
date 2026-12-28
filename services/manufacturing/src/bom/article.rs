@@ -73,20 +73,23 @@ pub(crate) struct StockUnit {
 }
 
 /// The stock configuration of the exact Article pinned by the BOM: its revision, or 0 for the
-/// default of an Article nobody configured, which is whole pieces. An Article configured
-/// otherwise is not kept in pieces.
-pub(crate) async fn whole_ea_revision(
+/// default of an Article nobody configured, which is whole pieces. 422 when the Article is not
+/// kept in `unit`.
+pub(crate) async fn stock_revision(
     bearer: &HeaderValue,
     scope: Scope,
     article: Uuid,
+    unit: &str,
 ) -> Result<i32, StatusCode> {
-    let Some(roles) = stock_roles(bearer, scope, article).await? else {
-        return Ok(0);
-    };
-    if roles.stock.unit != "EA" || roles.stock.increment != "1" {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    match stock_roles(bearer, scope, article).await? {
+        None if unit == UNIT => Ok(0),
+        Some(roles)
+            if roles.stock.unit == unit && (unit != UNIT || roles.stock.increment == "1") =>
+        {
+            Ok(roles.revision)
+        }
+        _ => Err(StatusCode::UNPROCESSABLE_ENTITY),
     }
-    Ok(roles.revision)
 }
 
 /// `None` when nobody configured units for the Article.
