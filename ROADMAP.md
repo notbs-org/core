@@ -80,7 +80,8 @@ The order from here:
    ([#971](https://github.com/notbs-org/core/issues/971)).
 2. **Next:** goal 6, connections. A parcel service first, then design software.
 3. **Then:** goal 7, planning for a contract manufacturer, together with a real manufacturer who
-   tries it. Bills of materials already take metres and kilograms.
+   tries it. Bills of materials already take metres and kilograms, and the workload per week is
+   there.
 
 Beside this, what is there keeps getting more stable: the way from a quotation to the invoice, own
 assembly, the assistant and the handbook. Fixes and simplifications always help.
@@ -122,11 +123,12 @@ New capabilities start as a published contract (API first); the UI and the assis
    comes next, and can we take this enquiry by that date, and who would wait for it?
    - **Done:** bills of materials take metres and kilograms, not only pieces, from purchasing and stock
      to assembly: bars and sheets are what such a company works with.
-   - A module of the manufacturing service with its own switch; without it nothing shows. Machine
-     groups have hours per day. The hours of a job come from the calculation; there are no routings
-     to maintain. On the shop floor the only entry is "Done".
-   - Only the bottleneck is planned in sequence, starting with one machine group. All others show
-     their load per week. The plan is worked out anew each time and a person decides.
+   - **Done:** the workload, with its own switch; without it nothing shows. Machine groups have hours
+     per day, the hours of a job come from the calculation, and the page shows which week is too full
+     and which order will not be done in time. There are no routings to maintain. On the shop floor
+     the only entry is "Done".
+   - **Next, once companies have used it:** only the bottleneck is planned in sequence, starting with
+     one machine group. The plan is worked out anew each time and a person decides.
    - "Can we do this?" on a quotation shows three ways: at the end of the queue, by the wished date
      with the orders that would then be late, or with overtime. An enquiry kept in view blocks
      nothing and expires by itself.
