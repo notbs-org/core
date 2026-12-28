@@ -31,7 +31,8 @@ paths:
         bin, then from those of the warehouse that lie at no recorded location, and puts the measured
         good output into the same bin. Pieces reserved for orders are never taken. Finished pieces go to
         waiting order lines first, as received goods do; an order line that names the article without a
-        revision takes pieces of any built revision. Quantities are whole EA; there is no replenishment,
+        revision takes pieces of any built revision. Each input is taken in the unit the completion names
+        for it (EA when it names none); what was built is counted in EA. There is no replenishment,
         variance movement or valuation. All balances, movement
         rows and the posting commit together. One posting per scoped run ID. After commit the same
         Inventory actor can replay without contacting Manufacturing. If stock was insufficient, the
@@ -45,8 +46,9 @@ paths:
         '404': { description: 'No scoped Manufacturing completion, warehouse or bin' }
         '409':
           description: >
-            Inactive position, incompatible stock representation, or a different actor already posted
-            the run. With too few free parts (type inventory-inputs-short) `missing` names each one.
+            Inactive position, incompatible stock representation, an input kept in another unit (type
+            inventory-other-unit), or a different actor already posted the run. With too few free
+            parts (type inventory-inputs-short) `missing` names each one.
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/StockRunInputsShort' }
@@ -3224,6 +3226,8 @@ components:
         expected_physical: *whole
         expected_reserved: *whole
         variance: *whole
+        needed: *whole
+        free: *whole
         total: { $ref: '#/components/schemas/WholePieceTexts' }
         before: { $ref: '#/components/schemas/WholePieceTexts' }
         after: { $ref: '#/components/schemas/WholePieceTexts' }
@@ -3249,22 +3253,24 @@ components:
         location_id: { $ref: '#/components/schemas/CanonicalId' }
         posted_by: { $ref: '#/components/schemas/CanonicalId' }
         posted_at: { type: string, format: date-time }
-        unit: { const: EA }
+        unit: { const: EA, description: The unit of what was built. }
         movements:
           type: array
           minItems: 2
           maxItems: 33
           items:
             type: object
-            required: [movement_id, sku, revision, quantity]
+            $ref: '#/components/schemas/WholePieces'
+            required: [movement_id, sku, revision, unit, quantity]
             properties:
               movement_id: { $ref: '#/components/schemas/CanonicalId' }
               sku: { $ref: '#/components/schemas/ExecutionSku' }
               revision: { $ref: '#/components/schemas/NullableStockRevision' }
+              unit: { $ref: '#/components/schemas/StockUnit' }
               quantity:
                 type: string
-                pattern: '^-?([1-9][0-9]{0,5}|1000000)(?![\s\S])'
-                description: Signed physical delta; negative for input and positive for good output.
+                pattern: '^-?(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])'
+                description: Signed physical delta in the unit beside it; negative for input and positive for good output.
     KanbanBin:
       type: object
       additionalProperties: false
@@ -3497,10 +3503,12 @@ components:
           type: array
           items:
             type: object
-            required: [sku, revision, needed, free]
+            $ref: '#/components/schemas/WholePieces'
+            required: [sku, revision, unit, needed, free]
             properties:
               sku: { $ref: '#/components/schemas/ExecutionSku' }
               revision: { $ref: '#/components/schemas/NullableStockRevision' }
+              unit: { $ref: '#/components/schemas/StockUnit' }
               needed: { $ref: '#/components/schemas/StockCount' }
               free: { $ref: '#/components/schemas/StockCount' }
     WarehouseStock:

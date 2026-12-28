@@ -370,8 +370,8 @@ def check_stock_run_apis(manufacturing, inventory):
     assert "requestBody" not in inventory["paths"][inv_path]["post"]
     schema = api_validator(inventory, "StockRunPosting")
     movements = [
-        dict(movement_id=str(uuid4()), sku="RAW-BAR", revision=None, quantity="-10"),
-        dict(movement_id=str(uuid4()), sku="CUT-BLANK", revision="A", quantity="7"),
+        dict(movement_id=str(uuid4()), sku="RAW-BAR", revision=None, unit="M", quantity="-2.35"),
+        dict(movement_id=str(uuid4()), sku="CUT-BLANK", revision="A", unit="EA", quantity="7"),
     ]
     posting = dict(run_id=run, posting_id=str(uuid4()), warehouse_id=warehouse, location_id=bin_id,
                    posted_by=actor, posted_at="2026-12-14T00:00:00Z", unit="EA", movements=movements)
@@ -876,7 +876,7 @@ def check_order_purchasing(procurement, inventory):
     # Values keep their exact shapes; unknown fields and client scope are rejected.
     part = example["availability"]["parts"][0]
     for bad in ({"missing": "2"}, {"missing": {"value": "2.5", "unit": "EA"}},
-                {"missing": {"value": "2", "unit": "KG"}}, {"tenant_id": str(uuid4())}):
+                {"missing": {"value": "2.0005", "unit": "KG"}}, {"tenant_id": str(uuid4())}):
         assert not availability.is_valid({**example["availability"], "parts": [{**part, **bad}]}), bad
     unresolved = example["proposal"]["unresolved"][0]
     for reason in ("dropped", None):
@@ -1027,6 +1027,14 @@ def check_goods_receipt(inventory):
     expected = example["receipts"]["lines"][0]["article_version"]
     assert expected == example["receipt"]["lines"][0]["article_version"]
     assert expected == {"article_id": version["articleId"], "version_id": version["versionId"], "label": version["label"]}
+    # A line in metres needs schema 1.2.0, which is for nothing else.
+    cable = {**versioned["payload"]["lines"][0], "quantity": {"value": "2.35", "unit": "M"}}
+    measured = {**versioned, "payload": {**versioned["payload"], "lines": [cable]}}
+    assert not issued_wire.is_valid(measured)
+    issued_wire.validate({**measured, "schemaVersion": "1.2.0"})
+    assert not issued_wire.is_valid({**versioned, "schemaVersion": "1.2.0"})
+    amended_wire.validate({**amended, "schemaVersion": "1.2.0",
+                           "payload": {**amended["payload"], "lines": [cable]}})
     assert not amended_wire.is_valid({**amended, "payload": issued["payload"]})
     assert not amended_wire.is_valid(issued)
     cancelled_wire.validate(cancelled)

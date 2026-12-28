@@ -1333,3 +1333,67 @@ async fn cable_is_held_moved_and_counted_in_metres() {
     assert_eq!(booked["after"]["physical"], "6.25");
     assert_eq!(shop.stock(&pool).await.1, [(shop.bench, 6_250, 0)]);
 }
+
+#[tokio::test]
+#[ignore = "requires INVENTORY_RECEIPT_TEST_MONGO_URI replica set"]
+async fn a_build_to_stock_takes_metres_and_pieces() {
+    use super::stock_run::tests::posted;
+    use serde_json::json;
+    let shop = shop().await;
+    let (db, scope) = (&shop.db, shop.scope);
+    let provisioned = db.create_collection("stock_run_postings").await;
+    provisioned.unwrap();
+    let cable = shop.warehouse.stock_in("CABLE", None, "M");
+    let screw = shop.pool("SCREW", None);
+    shop.gain(&cable, shop.bench, 4_000).await;
+    shop.gain(&screw, shop.bench, 10).await;
+
+    // Two lamps of 2.35 M cable and three screws each. An old run names no unit for pieces.
+    let run = Uuid::new_v4();
+    let pins = ["CABLE", "SCREW", "LAMP"]
+        .map(|sku| json!({"sku": sku, "article_id": Uuid::new_v4(), "unit_roles_revision": 0}));
+    let completion = |unit: &str, quantity: &str| {
+        json!({
+            "run_id": run, "tenant_id": scope.tenant, "organization_id": scope.organization,
+            "warehouse_id": shop.warehouse.id, "location_id": shop.bench,
+            "sku": "LAMP", "revision": "A", "unit": "EA", "good_output": "2",
+            "inputs": [
+                {"sku": "CABLE", "revision": null, "unit": unit, "quantity": quantity},
+                {"sku": "SCREW", "revision": null, "quantity": "6"},
+            ],
+            "unit_role_pins": pins,
+        })
+    };
+    let (status, problem) = posted(db, scope, completion("M", "4.7")).await.unwrap_err();
+    assert_eq!(status, 409);
+    assert_eq!(problem["detail"], "CABLE: 4.7 M needed, 4 M free");
+    let short = json!([
+        {"sku": "CABLE", "revision": null, "unit": "M", "needed": "4.7", "free": "4"},
+    ]);
+    assert_eq!(problem["missing"], short);
+    let (status, problem) = posted(db, scope, completion("EA", "5")).await.unwrap_err();
+    assert_eq!(status, 409);
+    let kind = "https://notbs.org/problems/inventory-other-unit";
+    assert_eq!(problem["type"], kind, "{problem}");
+    assert_eq!(shop.stock(&screw).await.0, (10, 10));
+
+    shop.gain(&cable, shop.bench, 6_000).await;
+    let posting = posted(db, scope, completion("M", "4.7")).await.unwrap();
+    assert_eq!(posting["unit"], "EA");
+    let rows = posting["movements"].as_array().unwrap().iter();
+    let moved: Vec<_> = rows
+        .map(|row| ["sku", "quantity", "unit"].map(|name| row[name].as_str().unwrap()))
+        .collect();
+    let expected = [
+        ["CABLE", "-4.7", "M"],
+        ["SCREW", "-6", "EA"],
+        ["LAMP", "2", "EA"],
+    ];
+    assert_eq!(moved, expected);
+    assert_eq!(shop.stock(&cable).await.0, (5_300, 5_300));
+    assert_eq!(shop.stock(&screw).await.0, (4, 4));
+    let lamps = shop.pool("LAMP", posting["movements"][2]["revision"].as_str());
+    assert_eq!(shop.stock(&lamps).await.0, (2, 2));
+    let again = posted(db, scope, completion("M", "4.7")).await.unwrap();
+    assert_eq!(again, posting);
+}
