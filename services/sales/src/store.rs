@@ -30,6 +30,7 @@ mod quotation;
 pub(crate) mod recurring;
 pub(crate) use quotation::{NumberFilter, Pending, SavedQuotation, Validity};
 pub(crate) mod timeline;
+mod workload;
 
 /// Orders written since multi-line orders keep their state in `draft`.
 const SCHEMA_VERSION: u32 = 2;

@@ -3,7 +3,7 @@
 An article bought in cartons of twelve, a flat-rate service, sales texts, quotations with formatted
 line texts and a free line, an order without a quotation, files waiting in the document inbox, kanban
 points in every state, look-alike articles and partners, a machine with only a draft bill of materials,
-and a calculation in each status with its own margin, one of them without a customer. demo_history.py runs this for the machine builders,
+machine groups with orders for parts made to drawing, and a calculation in each status with its own margin, one of them without a customer. demo_history.py runs this for the machine builders,
 bookstore.py for the shop. Everything is invented and the same on every run; dates count from today.
 """
 from datetime import datetime, timedelta, timezone
@@ -39,6 +39,15 @@ TEXTS = {
                    ("PRT-3908", "Kabelbinder 200 mm, schwarz", "0.03", "0.07"),
                    ("PRT-3909", "Aderendhülse 1,5 mm² mit Kragen", "0.02", "0.05")),
         "opening": "Anfangsbestand",
+        "machines": {"milling": "Fräsen 5-Achs", "turning": "Drehen", "assembly": "Montage",
+                     "commissioning": "Inbetriebnahme"},
+        "maintenance": "Wartung",
+        "outside": "Härten beim Dienstleister",
+        "parts": {
+            "housings": ("Gehäuse nach Zeichnung, 20 Stück", "2400", (("milling", 96), ("turning", 24))),
+            "shafts": ("Wellen und Flansche", "1650", (("turning", 24), ("milling", 60))),
+            "brackets": ("Halterungen für eine Förderstrecke", "1900", (("milling", 70), ("turning", 30))),
+        },
         "drafted": "Etikettierstation ES 20",
         "built_in": "Vormontiert",
         "worked": ("Vormontage", "Verdrahtung", "Inbetriebnahme im Haus"),
@@ -80,6 +89,15 @@ TEXTS = {
                    ("PRT-3908", "Cable tie 200 mm, black", "0.03", "0.07"),
                    ("PRT-3909", "Wire ferrule 1.5 mm² with collar", "0.02", "0.05")),
         "opening": "Opening stock",
+        "machines": {"milling": "5-axis milling", "turning": "Turning", "assembly": "Assembly",
+                     "commissioning": "Commissioning"},
+        "maintenance": "Maintenance",
+        "outside": "Hardening by a supplier",
+        "parts": {
+            "housings": ("Housings to drawing, 20 pieces", "2400", (("milling", 96), ("turning", 24))),
+            "shafts": ("Shafts and flanges", "1650", (("turning", 24), ("milling", 60))),
+            "brackets": ("Brackets for a conveyor line", "1900", (("milling", 70), ("turning", 30))),
+        },
         "drafted": "Labelling station LS 20",
         "built_in": "Built beforehand",
         "worked": ("Pre-assembly", "Wiring", "Start-up in the workshop"),
@@ -127,6 +145,10 @@ TEXTS = {
 WORKED = (("partly-shipped", 6, 210), ("partly-shipped", 5, 465), ("received", 5, 45), ("partly-shipped", 4, 180),
           ("received", 3, 390), ("waiting", 2, 90), ("received", 1, 315), ("at-risk", 1, 75),
           ("project", 12, 480), ("project", 11, 450), ("project", 9, 480), ("project", 8, 420), ("project", 7, 510))
+# The machine groups: how many machines, and the usable hours of one from Monday to Friday.
+MACHINES = {"milling": (1, "8"), "turning": (1, "7.5"), "assembly": (3, "7.5"), "commissioning": (1, "7.5")}
+# When the orders for parts are due, in days; the third one is still a quotation.
+PARTS_DUE = {"housings": 40, "shafts": 32, "brackets": 45}
 # A person's own days: the orders and minutes of each working day, today's first.
 OWN_DAYS = ((("partly-shipped", 90),), (("received", 240), ("at-risk", 210)), (("partly-shipped", 450),),
             (("waiting", 120), ("partly-shipped", 330)), (("received", 435),), (("at-risk", 180), ("waiting", 285)))
@@ -482,6 +504,71 @@ class Functions:
             self.history.upload(f"inbox-{index}", title, name, pdf(lines[0], lines[1:]), [])
             self.count("documents_in_inbox")
 
+    # -- the machines ----------------------------------------------------------------------------
+    def production(self):
+        """Machine groups, two orders for parts made to drawing and a quotation for a third, so the
+        workload shows a week that is too full and what the quotation would add to it."""
+        manufacturing, path = self.history.manufacturing, "/v1/manufacturing/machine-groups"
+        status, plant = manufacturing.call("GET", path, expect=(200, 403, 404))
+        if status != 200 or plant["revision"]:
+            return
+        words, ids = self.text["machines"], {key: self.uuid("machine-group", key) for key in MACHINES}
+        services = dict(zip(("assembly", "commissioning"), self.services))
+        manufacturing.call("PUT", path, {"expected_revision": 0, "gap_days": 2, "groups": [
+            {"id": ids[key], "name": words[key], "machines": machines, "hours": [hours] * 4 + ["6", "0", "0"],
+             **({"services": [services[key]]} if key in services else {}),
+             **({"exceptions": [{"from": self.history.day(9), "through": self.history.day(10), "hours": "0",
+                                 "reason": self.text["maintenance"]}]} if key == "milling" else {})}
+            for key, (machines, hours) in MACHINES.items()]})
+        for index, (key, (subject, material, work)) in enumerate(self.text["parts"].items()):
+            order = self.parts_order(key, self.customers[index], subject, material, work, words)
+            if key == "housings":
+                # Hardened outside between the two machines; the calculation does not know that.
+                steps = [{"id": self.uuid("cost", f"{key}-{group}"), "title": words[group], "group_id": ids[group],
+                          "hours": str(hours)} for group, hours in work]
+                steps.insert(1, {"id": self.uuid("step", key), "title": self.text["outside"], "external_days": 5})
+                manufacturing.call("PUT", f"/v1/manufacturing/workload/orders/{order}/steps",
+                                   {"expected_revision": 0, "steps": steps})
+            elif key == "shafts":
+                step = self.uuid("cost", f"{key}-turning")
+                manufacturing.call("PUT", f"/v1/manufacturing/workload/orders/{order}/steps/{step}/done", {"done": True})
+        self.count("machine_groups", len(MACHINES))
+
+    def parts_order(self, key, customer, subject, material, work, words):
+        """A calculation of machine hours and its quotation, accepted and turned into an order unless it
+        is the one still open. Returns the order."""
+        quotation_id, order_id = self.uuid("calculation", key), self.uuid("order", key)
+        path, hour = f"/v1/sales/quotations/{quotation_id}", {"value": "1", "unit": "H"}
+        rate = lambda amount: {"amount": amount, "currency": "EUR", "per": hour}
+        costs = [{"id": self.uuid("cost", f"{key}-{group}"), "kind": "labour", "title": words[group],
+                  "quantity": {"value": str(hours), "unit": "H"}, "cost_rate": rate("62"), "charge_rate": rate("89")}
+                 for group, hours in work]
+        costs.append({"id": self.uuid("cost", f"{key}-material"), "kind": "material",
+                      "title": self.text["material"].format(package=subject), "quantity": each(1),
+                      "cost_rate": eur(material)})
+        _, quotation = self.sales.call("POST", "/v1/sales/calculations", {
+            "quotation_id": quotation_id, "subject": subject, "customer_id": customer,
+            "delivery_date": self.history.day(PARTS_DUE[key]),
+            "calculation": {"settings": {"material_markup_percent": "15", "reserve_percent": "5",
+                                         "rounding_step": {"amount": "10.00", "currency": "EUR"}},
+                            "packages": [{"id": self.uuid("package", key), "title": subject, "costs": costs}]}},
+            expect=(201,))
+        _, saved = self.sales.call("GET", f"{path}/calculation")
+        _, offered = self.sales.call("POST", f"{path}/calculation/offer", {
+            "expected_revision": saved["revision"], "expected_quotation_revision": quotation["revision"]})
+        issued = self.issue(quotation_id, offered["revision"], timedelta(days=21))
+        self.count("calculations")
+        self.count("quotations")
+        if key == "brackets":
+            self.count("quotations_open")
+            return None
+        _, accepted = self.sales.call("POST", f"{path}/accept", {"expected_revision": issued["revision"]})
+        self.sales.call("POST", f"{path}/conversion", {
+            "command_id": self.uuid("conversion", key), "expected_revision": accepted["revision"],
+            "order_id": order_id, "delivery_date": self.history.day(PARTS_DUE[key])}, expect=(201,))
+        self.count("sales_orders")
+        return order_id
+
     # -- optional functions ----------------------------------------------------------------------
     def company_functions(self):
         """Payments from the bank statement for both; the machine builder also records working time
@@ -490,7 +577,7 @@ class Functions:
         used = registry.call("GET", path)[1]
         if used["revision"] == 0:
             registry.call("PUT", path, {"expected_revision": 0, "working_time": not self.shop,
-                                        "bank_statement": True})
+                                        "bank_statement": True, "workload": not self.shop})
             self.count("functions_switched_on")
         if self.shop:
             return
@@ -517,7 +604,7 @@ class Functions:
         if self.history.documents is not None:
             steps.append(self.inbox)
         if self.history.manufacturing is not None and not self.shop:
-            steps += [self.measured_parts, self.drafted_machine, self.product_files]
+            steps += [self.measured_parts, self.drafted_machine, self.product_files, self.production]
         if self.history.registry is not None:
             steps.append(self.company_functions)
         # Each is an extra: an owner that refuses one leaves the others standing.

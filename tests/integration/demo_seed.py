@@ -62,11 +62,12 @@ def check(profile, summary):
                        ("stock_corrections", 1), ("classes", 10), ("classified_articles", 65),
                        ("articles_by_unit", 5), ("lifecycle_changes", 2), ("bom_revisions", 22),
                        ("bom_references", 2), ("bom_imports", 1),
-                       ("versions_spare_parts_only", 1), ("quotations_to_convert", 1), ("calculations", 8), ("quotation_versions_open", 1),
+                       ("versions_spare_parts_only", 1), ("quotations_to_convert", 1), ("calculations", 11), ("quotation_versions_open", 1),
                        ("articles_in_cartons", 1), ("flat_rate_services", 1), ("sales_texts", 2),
                        ("quotations_with_free_lines", 2), ("orders_without_quotation", 1), ("look_alikes", 2),
                        ("kanban_points", 4), ("machines_only_drafted", 1), ("product_files_in_assembly", 3),
-                       ("goods_receipts_partial", 2), ("measured_parts_in_stock", 2)):
+                       ("goods_receipts_partial", 2), ("measured_parts_in_stock", 2),
+                       ("machine_groups", 4)):
         assert history.get(key, 0) >= least, (profile, key, history)
     attention = read(PROCUREMENT, "/v1/procurement/order-purchase-orders/attention-today")
     assert attention["overdue"] >= 2 and attention["unconfirmed"] >= 2, attention
@@ -110,7 +111,7 @@ def check(profile, summary):
     calculations = read(SALES, "/v1/sales/calculations")
     assert {item["status"] for item in calculations["items"]} - {"expired"} == {
         "in_work", "offered", "issued", "accepted", "declined"}, calculations
-    assert calculations["total"] == 8, calculations
+    assert calculations["total"] == 11, calculations
     assert sum("customer" not in item for item in calculations["items"]) == 2, calculations
     # Delivered to another EU country without German VAT, and the invoice says why.
     abroad = next(item for item in invoices if item["order_id"] == orders["invoiced"])
@@ -123,6 +124,23 @@ def check(profile, summary):
     costs = read(SALES, f"/v1/sales/orders/{history['project_order']}/costs")
     assert costs["planned"]["material"]["amount"] == "11000.00", costs
     assert 0 < float(costs["so_far"]["material"]["amount"]) < 11000, costs
+    # The hours of the calculations fill the machine groups; the open quotation comes on top.
+    load = read(MANUFACTURING, "/v1/manufacturing/workload")
+    milling = load["groups"][0]["weeks"]
+    assert len(load["weeks"]) == len(milling) == 12 and max(week.get("percent", 0) for week in milling) > 100, load
+    assert any(float(week["quotations"]) > 0 for week in milling), milling
+    parts = [job for job in load["jobs"] if job["steps_from"] == "person"]
+    assert sorted(len(job["steps"]) for job in parts) == [2, 3], parts
+    assert sum("done" in step for job in parts for step in job["steps"]) == 1, parts
+    project = next(job for job in load["jobs"] if job["id"] == history["project_order"])
+    assert project["steps_from"] == "calculation" and project["ready"] < project["delivery_date"], project
+    assert not any(word in json.dumps(load) for word in ("price", "rate", "margin", "cost")), load
+    status, _, told = request("/v1/assistant/tools/machine_workload", b'{"weeks": 8}', bearer=token(subject=DEMO_SEED_SUBJECT),
+                              scope=(DEMO_TENANT, COMPANIES[profile]), origin=MANUFACTURING)
+    assert status == 200 and len(told["rows"]) == 32, told
+    status, _, told = request("/v1/assistant/tools/order_work_steps", json.dumps({"order": project["number"]}).encode(),
+                              bearer=token(subject=DEMO_SEED_SUBJECT), scope=(DEMO_TENANT, COMPANIES[profile]), origin=MANUFACTURING)
+    assert status == 200 and told["rows"][0]["order_id"] == project["id"], told
     for path in ("/v1/articles:duplicates", "/v1/partners:duplicates"):
         assert read(MASTER_DATA, path)["items"], path
     gaps = read(MASTER_DATA, "/v1/articles:gaps")["items"]

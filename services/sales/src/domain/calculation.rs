@@ -220,13 +220,27 @@ impl CostInput {
 
     /// Hours of labour, in hundredths; a flat rate has none.
     pub(crate) fn hours(&self) -> i128 {
-        self.quantity
-            .as_ref()
-            .filter(|quantity| self.kind == CostKind::Labour && quantity.unit.as_str() == HOURS)
-            .map_or(0, |quantity| {
-                quantity.value.units() * 10i128.pow(2 - u32::from(quantity.value.scale().min(2)))
-            })
+        hundredths(self.kind, self.quantity.as_ref())
     }
+}
+
+/// Hours of labour, in hundredths; anything else has none.
+pub(crate) fn hundredths(kind: CostKind, quantity: Option<&Quantity>) -> i128 {
+    quantity
+        .filter(|quantity| kind == CostKind::Labour && quantity.unit.as_str() == HOURS)
+        .map_or(0, |quantity| {
+            quantity.value.units() * 10i128.pow(2 - u32::from(quantity.value.scale().min(2)))
+        })
+}
+
+/// A cost line that is work by the hour.
+pub(crate) struct HoursLine {
+    pub id: Uuid,
+    pub name: String,
+    pub package: Option<String>,
+    pub sku: Option<String>,
+    /// In hundredths.
+    pub hours: i128,
 }
 
 impl CalculationInput {

@@ -619,6 +619,22 @@ const EXAMPLES: &[Example] = &[
         ],
     },
     Example {
+        tool: "machine_workload",
+        german: "Wo wird es in der Fertigung eng?",
+        english: "Where does it get tight in production?",
+        topics: &[
+            "auslast",
+            "eng",
+            "maschin",
+            "fertigung",
+            "kapazit",
+            "workload",
+            "machine",
+            "capacity",
+            "tight",
+        ],
+    },
+    Example {
         tool: "article_prices",
         german: "Was kostet NM-1000 bei welchem Lieferanten?",
         english: "What does NM-1000 cost at which supplier?",

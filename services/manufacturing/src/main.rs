@@ -6,6 +6,7 @@ mod products;
 mod settings;
 mod stock_run;
 mod structure;
+mod workload;
 
 use axum::{
     Router,
@@ -41,6 +42,7 @@ struct App {
     measured_runs: measured_run::Records,
     assembly: assembly::Records,
     settings: Collection<settings::Saved>,
+    workload: workload::Records,
     bom_tags: nabs_record_tags::RecordTags,
 }
 
@@ -78,6 +80,7 @@ async fn serve(database: Database) -> io::Result<()> {
     let measured_runs = measured_run::Records::new(&database);
     let assembly = assembly::Records::new(&database);
     let settings = settings::collection(&database);
+    let workload = workload::Records::new(&database);
     assembly.ensure_indexes().await.map_err(storage_failure)?;
     structure::store::ensure_indexes(&boms)
         .await
@@ -107,6 +110,7 @@ async fn serve(database: Database) -> io::Result<()> {
         .merge(measured_run::routes())
         .merge(assembly::routes())
         .merge(settings::routes())
+        .merge(workload::routes())
         .layer(middleware::from_fn(
             |request: Request, next: Next| async move {
                 let mut response: Response = next.run(request).await;
@@ -125,6 +129,7 @@ async fn serve(database: Database) -> io::Result<()> {
             measured_runs,
             assembly,
             settings,
+            workload,
             bom_tags,
         });
     let router = nabs_table_export::with_exports(router, &auth, &[], export::RECORDS);

@@ -1861,6 +1861,32 @@ paths:
         '404': { description: No matching order or line in this organization }
         '422': { description: 'The order is a draft or cancelled, or the line is goods, not a service' }
         '503': { description: Storage unavailable }
+  /v1/sales/workload:
+    get:
+      operationId: getSalesWorkload
+      description: >-
+        Requires manufacturing.workload.read. What Manufacturing plans with: the confirmed orders
+        with something left to ship or do, and the issued quotations that can still become an
+        order, with their delivery date and the hours in their calculation. No price, cost or
+        margin. Quotations without calculated hours are left out.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - in: query
+          name: quotation
+          required: false
+          schema: { type: string, format: uuid }
+          description: A quotation that is still written; needs sales.calculation.read too.
+      responses:
+        '200':
+          description: The open work
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SalesWorkload' }
+        '400': { description: Invalid scope or query }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/costs:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2525,6 +2551,44 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Order' }
   schemas:
+    SalesWorkload:
+      type: object
+      additionalProperties: false
+      required: [today, orders, quotations, truncated]
+      properties:
+        today: { type: string, format: date, description: The day of the company. }
+        orders:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/SalesWorkloadJob' }
+        quotations:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/SalesWorkloadJob' }
+        truncated: { type: boolean, description: There are more than are listed. }
+    SalesWorkloadJob:
+      type: object
+      additionalProperties: false
+      required: [id, work]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+        customer: { type: string }
+        subject: { type: string }
+        delivery_date: { type: string, format: date }
+        work:
+          type: array
+          description: The hours of the calculation in its order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, hours]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              package: { type: string, description: Absent for work of the whole project. }
+              sku: { type: string }
+              hours: { type: string, description: Up to two decimals. }
     InvoiceItem:
       type: object
       required: [invoice_id, invoice_number, order_id, order_number, issued_at, customer, due_date, total, remaining, status]

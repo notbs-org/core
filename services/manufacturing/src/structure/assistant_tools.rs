@@ -2,7 +2,10 @@
 //! article, and what an assembly consists of. They run the same where-used and explosion reads
 //! as the API, with the caller's own credentials.
 use super::{Api, Reply, explosion, model::times, plausibility, where_used};
-use crate::{App, PLAN_READ};
+use crate::{
+    App, PLAN_READ,
+    workload::{self, Kind, Workload},
+};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -15,7 +18,7 @@ use nabs_assistant_tools::{
     CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, quantity,
 };
 use nabs_identity::Denial;
-use nabs_values::Quantity;
+use nabs_values::{Decimal, Quantity};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,8 +125,101 @@ fn plausibility_spec() -> Spec {
     }
 }
 
-fn specs() -> [Spec; 3] {
-    [where_used_spec(), components_spec(), plausibility_spec()]
+fn workload_spec() -> Spec {
+    Spec {
+        name: "machine_workload".into(),
+        description: "How full the machine groups are per week: the hours they have, the hours \
+                      the customer orders need and the hours open quotations would need on top. \
+                      Over 100 percent the group is overbooked. Answers where it gets tight and \
+                      which week still has room."
+            .into(),
+        permission: workload::READ.into(),
+        kind: "machine_group".into(),
+        parameters: vec![
+            Param::new(
+                "group",
+                ParamType::Text,
+                "Part of the name of a machine group",
+            ),
+            Param::new(
+                "weeks",
+                ParamType::Integer,
+                "How many weeks from this one on, 1 to 26; 8 without it",
+            ),
+        ],
+        columns: vec![
+            Column::new("group", "Machine group", ColumnType::Text),
+            Column::new("week", "Week from", ColumnType::Date),
+            Column::new("capacity", "Hours available", ColumnType::Quantity),
+            Column::new("orders", "Hours for orders", ColumnType::Quantity),
+            Column::new("quotations", "Hours for quotations", ColumnType::Quantity),
+            Column::new("percent", "Orders in percent", ColumnType::Number),
+            Column::new(
+                "percent_with_quotations",
+                "With quotations in percent",
+                ColumnType::Number,
+            ),
+        ],
+    }
+}
+
+fn steps_spec() -> Spec {
+    Spec {
+        name: "order_work_steps".into(),
+        description: "The work steps of open customer orders and quotations on the machine \
+                      groups, with hours, when each is planned, what is done, and whether the \
+                      order is ready before its delivery date."
+            .into(),
+        permission: workload::READ.into(),
+        kind: "order".into(),
+        parameters: vec![
+            Param::new(
+                "order",
+                ParamType::Text,
+                "Number of an order or quotation, or part of the customer's name",
+            ),
+            Param::new(
+                "group",
+                ParamType::Text,
+                "Part of the name of a machine group",
+            ),
+            Param::new(
+                "late",
+                ParamType::Choice,
+                "yes: only orders that are not ready in time",
+            )
+            .choices(&["yes"]),
+        ],
+        columns: vec![
+            Column::new("number", "Number", ColumnType::Text),
+            Column::new("order_id", "Order ID", ColumnType::Id),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("step", "Step", ColumnType::Text),
+            Column::new("group", "Machine group", ColumnType::Text),
+            Column::new("hours", "Hours", ColumnType::Quantity),
+            Column::new("from", "From", ColumnType::Date),
+            Column::new("to", "To", ColumnType::Date),
+            Column::new("done", "Done", ColumnType::Text),
+            Column::new("ready", "Ready", ColumnType::Date),
+            Column::new("delivery_date", "Delivery date", ColumnType::Date),
+            Column::new("late", "Too late", ColumnType::Text),
+        ],
+    }
+}
+
+fn specs() -> [Spec; 5] {
+    [
+        where_used_spec(),
+        components_spec(),
+        plausibility_spec(),
+        workload_spec(),
+        steps_spec(),
+    ]
+}
+
+/// Machine groups are an extra; a company without any is not offered tools about them.
+fn about_machines(spec: &Spec) -> bool {
+    spec.permission == workload::READ
 }
 
 pub(super) fn routes() -> Router<App> {
@@ -137,7 +233,11 @@ async fn catalog(State(app): State<App>, headers: HeaderMap) -> Reply<Json<Catal
     let mut tools = Vec::new();
     for spec in specs() {
         match app.auth.authorize(&headers, &spec.permission) {
-            Ok(_) => tools.push(spec),
+            Ok(scope) => {
+                if !about_machines(&spec) || workload::used(&app, scope).await? {
+                    tools.push(spec);
+                }
+            }
             Err(Denial::Forbidden) => {}
             Err(denial) => return Err(Denial::scoped_http_status(denial).into()),
         }
@@ -154,9 +254,10 @@ async fn run(
     let Some(spec) = specs().into_iter().find(|spec| spec.name == name) else {
         return Api::not_found("Unknown assistant tool").into_response();
     };
-    if let Err(denial) = app.auth.authorize(&headers, &spec.permission) {
-        return Api::from(Denial::scoped_http_status(denial)).into_response();
-    }
+    let scope = match app.auth.authorize(&headers, &spec.permission) {
+        Ok(scope) => scope,
+        Err(denial) => return Api::from(Denial::scoped_http_status(denial)).into_response(),
+    };
     let invalid = |detail: &'static str| {
         Api::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -178,6 +279,29 @@ async fn run(
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
+    if about_machines(&spec) {
+        let weeks = arguments.get("weeks").and_then(Value::as_u64).unwrap_or(8);
+        if !(1..=26).contains(&weeks) {
+            return invalid("weeks must be 1 to 26");
+        }
+        let asked = workload::Asked {
+            weeks: u32::try_from(weeks).ok(),
+            quotation: None,
+        };
+        let load = match workload::read(&app, &headers, scope, asked).await {
+            Ok(load) => load,
+            Err(error) => return error.into_response(),
+        };
+        let group = text("group");
+        let rows = if spec.name == "machine_workload" {
+            machine_weeks(&load, group.as_deref())
+        } else {
+            let late = text("late").is_some();
+            work_steps(&load, text("order").as_deref(), group.as_deref(), late)
+        };
+        let total = rows.len() as u64;
+        return Json(Table::new(&spec, arguments, rows, total)).into_response();
+    }
     let sku = text("sku").unwrap_or_default().to_ascii_uppercase();
     if !crate::bom::valid_sku(&sku) {
         return invalid("Invalid SKU");
@@ -402,6 +526,79 @@ fn findings(report: &Value) -> Vec<Map<String, Value>> {
             "suggestion": "Prices and material cost were not checked: the person may not see \
                            purchase prices.",
         })));
+    }
+    rows
+}
+
+fn part_of(name: &str, wanted: Option<&str>) -> bool {
+    wanted.is_none_or(|wanted| name.to_lowercase().contains(&wanted.trim().to_lowercase()))
+}
+
+fn hours(hours: &Decimal) -> Value {
+    quantity(&hours.to_string(), "H")
+}
+
+fn machine_weeks(load: &Workload, group: Option<&str>) -> Vec<Map<String, Value>> {
+    let groups = load.groups.iter().filter(|own| part_of(&own.name, group));
+    groups
+        .flat_map(|own| {
+            load.weeks.iter().zip(&own.weeks).map(|(week, load)| {
+                row(json!({
+                    "group": own.name,
+                    "week": week.start,
+                    "capacity": hours(&load.capacity),
+                    "orders": hours(&load.orders),
+                    "quotations": hours(&load.quotations),
+                    "percent": load.percent,
+                    "percent_with_quotations": load.percent_with_quotations,
+                }))
+            })
+        })
+        .collect()
+}
+
+fn work_steps(
+    load: &Workload,
+    order: Option<&str>,
+    group: Option<&str>,
+    late: bool,
+) -> Vec<Map<String, Value>> {
+    let name = |id| {
+        (load.groups.iter())
+            .find(|group| Some(group.id) == id)
+            .map(|group| group.name.as_str())
+    };
+    let mut rows = Vec::new();
+    for job in &load.jobs {
+        let known = [&job.number, &job.customer].into_iter().flatten();
+        if (late && !job.late)
+            || (order.is_some() && !known.into_iter().any(|text| part_of(text, order)))
+        {
+            continue;
+        }
+        for step in &job.steps {
+            let own = name(step.group());
+            if group.is_some() && !own.is_some_and(|own| part_of(own, group)) {
+                continue;
+            }
+            let outside = step
+                .external_days()
+                .map(|days| format!("outside, {days} working days"));
+            rows.push(row(json!({
+                "number": job.number,
+                "order_id": (job.kind == Kind::Order).then(|| job.id.to_string()),
+                "customer": job.customer,
+                "step": step.title(),
+                "group": own.map(str::to_owned).or(outside),
+                "hours": step.hours().map(hours),
+                "from": step.from,
+                "to": step.to,
+                "done": if step.done() { "yes" } else { "no" },
+                "ready": job.ready,
+                "delivery_date": job.delivery_date,
+                "late": if job.late { "yes" } else { "no" },
+            })));
+        }
     }
     rows
 }

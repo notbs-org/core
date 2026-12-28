@@ -86,7 +86,9 @@
     {"id": "manufacturing.assembly-order.read", "area": "production", "label": "View assembly orders", "de": "Montageaufträge ansehen"},
     {"id": "manufacturing.assembly-order.create", "area": "production", "label": "Create assembly orders for Sales order lines", "de": "Montageaufträge für Auftragspositionen anlegen"},
     {"id": "manufacturing.assembly-order.complete", "area": "production", "label": "Report assembly orders as finished", "de": "Montageaufträge als fertig melden"},
-    {"id": "manufacturing.settings.write", "area": "production", "label": "Switch own assembly on and off", "de": "Eigene Montage ein- und ausschalten"},
+    {"id": "manufacturing.settings.write", "area": "production", "label": "Set up own assembly and machine groups", "de": "Eigene Montage und Maschinengruppen einrichten"},
+    {"id": "manufacturing.workload.read", "area": "production", "label": "View the workload of the machines", "de": "Auslastung der Maschinen ansehen"},
+    {"id": "manufacturing.workload.write", "area": "production", "label": "Change the work steps of an order and report them as done", "de": "Arbeitsschritte eines Auftrags ändern und fertig melden"},
 
     {"id": "master-data.article.read", "area": "master_data", "label": "View articles", "de": "Artikel ansehen"},
     {"id": "master-data.article.register", "area": "master_data", "label": "Create articles", "de": "Artikel anlegen"},
@@ -182,7 +184,7 @@
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
       "documents.metadata.write", "documents.link.write", "documents.mail.read", "documents.mail.send",
       "documents.mail.process",
-      "manufacturing.plan.read", "manufacturing.assembly-order.read",
+      "manufacturing.plan.read", "manufacturing.assembly-order.read", "manufacturing.workload.read",
       "procurement.purchase-order.read"
     ]},
     {"id": "calculation", "name": "Calculation", "de": "Kalkulation", "permissions": [
@@ -192,7 +194,7 @@
       "master-data.article.read", "master-data.article-image.read", "master-data.classification.read",
       "master-data.unit.read", "master-data.partner.read", "master-data.tag.read",
       "master-data.purchase-price.read", "master-data.company-profile.read",
-      "manufacturing.plan.read", "manufacturing.bom-revision.draft",
+      "manufacturing.plan.read", "manufacturing.bom-revision.draft", "manufacturing.workload.read",
       "documents.directory.read", "documents.document.read", "documents.version.read"
     ]},
     {"id": "purchasing", "name": "Purchasing", "de": "Einkauf", "permissions": [
@@ -235,7 +237,8 @@
       "master-data.tag.read", "master-data.tag.assign", "documents.tag.assign", "manufacturing.tag.assign",
       "documents.directory.read", "documents.document.read", "documents.version.read", "documents.upload",
       "documents.link.write",
-      "manufacturing.plan.read", "manufacturing.assembly-order.read", "manufacturing.assembly-order.create", "manufacturing.assembly-order.complete"
+      "manufacturing.plan.read", "manufacturing.assembly-order.read", "manufacturing.assembly-order.create", "manufacturing.assembly-order.complete",
+      "manufacturing.workload.read", "manufacturing.workload.write"
     ]}
   ]
 }

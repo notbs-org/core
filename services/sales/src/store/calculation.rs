@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-const CALCULATIONS: &str = "calculations";
+pub(super) const CALCULATIONS: &str = "calculations";
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct SavedCalculation {

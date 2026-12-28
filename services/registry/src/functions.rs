@@ -29,6 +29,9 @@ pub(crate) struct Functions {
     /// Nobody else is to be invited, so the first setup does not ask for it.
     #[serde(default)]
     pub(crate) works_alone: bool,
+    /// The company sees how full its machines are, from the hours of its calculations.
+    #[serde(default)]
+    pub(crate) workload: bool,
     /// The company keeps goods in stock; one that only sells services switches it off.
     #[serde(default = "on")]
     pub(crate) warehouse: bool,
@@ -45,6 +48,7 @@ impl Default for Functions {
             working_time: false,
             bank_statement: false,
             works_alone: false,
+            workload: false,
             warehouse: true,
         }
     }
@@ -58,6 +62,8 @@ struct Change {
     bank_statement: bool,
     #[serde(default)]
     works_alone: bool,
+    #[serde(default)]
+    workload: bool,
     #[serde(default = "on")]
     warehouse: bool,
 }
@@ -110,6 +116,7 @@ impl Store {
             working_time: change.working_time,
             bank_statement: change.bank_statement,
             works_alone: change.works_alone,
+            workload: change.workload,
             warehouse: change.warehouse,
         };
         let record = Record {

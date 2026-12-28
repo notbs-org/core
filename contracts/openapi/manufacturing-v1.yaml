@@ -858,6 +858,139 @@ paths:
         '415': { description: Expected application/json }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Settings unavailable }
+  /v1/manufacturing/machine-groups:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: getMachineGroups
+      description: >
+        Requires manufacturing.workload.read or manufacturing.settings.write. The machine groups of the company with
+        their usable hours; revision 0 and no groups before the first write.
+      responses:
+        '200': { $ref: '#/components/responses/MachineGroups' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '503': { description: Machine groups unavailable }
+    put:
+      operationId: putMachineGroups
+      description: >
+        Requires manufacturing.settings.write. Replaces all machine groups. expected_revision is the revision read
+        (0 before the first write); another one is 409 workload_changed. Names are unique, and the hours of a service
+        belong to one group.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, groups, gap_days]
+              properties:
+                expected_revision: { type: integer, minimum: 0 }
+                groups: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/MachineGroup' } }
+                gap_days: { $ref: '#/components/schemas/GapDays' }
+      responses:
+        '200': { $ref: '#/components/responses/MachineGroups' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing manufacturing.settings.write }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Machine groups unavailable }
+  /v1/manufacturing/workload:
+    get:
+      operationId: getWorkload
+      description: >
+        Requires manufacturing.workload.read. How full the machine groups are per week. The work is the hours in the
+        calculations of the open orders and of the issued quotations a customer may still accept (sales-v1,
+        getSalesWorkload), or the steps a person saved for the order. A line of the calculation belongs to the group
+        that takes its service, else to the group it is named after. The steps of an order follow each other and end
+        the working day before the delivery date; what no longer fits before today, and everything without a delivery
+        date, starts today. Nothing is moved because a group is full. No date is stored; every read works them out
+        anew.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: query, name: weeks, required: false, schema: { type: integer, minimum: 1, maximum: 52, default: 12 } }
+        - in: query
+          name: quotation
+          required: false
+          schema: { type: string, format: uuid }
+          description: A quotation that is still written and is to be counted too; needs sales.calculation.read.
+      responses:
+        '200':
+          description: The weeks, the machine groups and the work in them
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workload' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '503': { $ref: '#/components/responses/StructureProblem' }
+  /v1/manufacturing/workload/orders/{id}/steps:
+    put:
+      operationId: putOrderSteps
+      description: >
+        Requires manufacturing.workload.write. Replaces the work steps of an open order; until then they come from its
+        calculation (revision 0). A step that is done stays done while its ID is kept.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid }, description: The Sales order }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, steps]
+              properties:
+                expected_revision: { type: integer, minimum: 0 }
+                steps: { type: array, maxItems: 400, items: { $ref: '#/components/schemas/WorkStepInput' } }
+      responses:
+        '200': { $ref: '#/components/responses/OrderSteps' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { $ref: '#/components/responses/StructureProblem' }
+  /v1/manufacturing/workload/orders/{id}/steps/{step}/done:
+    put:
+      operationId: putOrderStepDone
+      description: >
+        Requires manufacturing.workload.write. Reports a work step as done or takes that back; its hours no longer
+        count. Repeating it changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid }, description: The Sales order }
+        - { in: path, name: step, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [done]
+              properties:
+                done: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/OrderSteps' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { $ref: '#/components/responses/StructureProblem' }
   /v1/manufacturing/assembly-orders/{id}:
     get:
       operationId: getAssemblyOrder
@@ -1225,6 +1358,32 @@ components:
       headers:
         Nabs-Rows: { required: true, schema: { type: integer, minimum: 0 } }
     TableTooLarge: { description: 'Problem `urn:nabs:problem:export-too-large`: more than 10000 rows' }
+    MachineGroups:
+      description: The machine groups of the company
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [revision, groups, gap_days]
+            properties:
+              revision: { type: integer, minimum: 0 }
+              groups: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/MachineGroup' } }
+              gap_days: { $ref: '#/components/schemas/GapDays' }
+              updated_at: { type: string, format: date-time }
+              updated_by: { type: string, format: uuid }
+    OrderSteps:
+      description: The saved work steps of the order
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [order_id, revision, steps]
+            properties:
+              order_id: { type: string, format: uuid }
+              revision: { type: integer, minimum: 0 }
+              steps: { type: array, maxItems: 400, items: { $ref: '#/components/schemas/WorkStep' } }
     ManufacturingSettings:
       description: The company's Manufacturing settings
       content:
@@ -1282,6 +1441,164 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Completion' }
   schemas:
+    GapDays:
+      type: integer
+      minimum: 0
+      maximum: 20
+      description: Working days between two steps of an order; 2 at first.
+    WorkHours:
+      type: string
+      pattern: '^\d{1,6}(\.\d{1,2})?$'
+      description: Hours as a decimal with up to two places.
+    MachineGroup:
+      type: object
+      additionalProperties: false
+      description: Machines or workplaces that can stand in for each other.
+      required: [id, name, machines, hours]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        machines: { type: integer, minimum: 1, maximum: 99 }
+        hours:
+          type: array
+          minItems: 7
+          maxItems: 7
+          description: Usable hours of one machine from Monday to Sunday, 0 to 24.
+          items: { $ref: '#/components/schemas/WorkHours' }
+        services:
+          type: array
+          maxItems: 20
+          description: The services of the calculation whose hours belong here.
+          items: { $ref: '#/components/schemas/ArticleSku' }
+        exceptions:
+          type: array
+          maxItems: 100
+          description: Other hours for a while; the last one that covers a day counts.
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, through, hours]
+            properties:
+              from: { type: string, format: date }
+              through: { type: string, format: date }
+              hours: { $ref: '#/components/schemas/WorkHours' }
+              reason: { type: string, minLength: 1, maxLength: 80 }
+      example:
+        id: 5a0c7d1e-3a55-4f0c-9b0e-6d1f7f1c0a01
+        name: Milling
+        machines: 2
+        hours: ['8', '8', '8', '8', '6', '0', '0']
+        services: [SRV-MILL]
+    WorkStepInput:
+      type: object
+      additionalProperties: false
+      required: [id, title]
+      properties:
+        id: { type: string, format: uuid, description: The line of the calculation it comes from, else chosen by the client. }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        group_id: { type: string, format: uuid, description: Absent for work outside and while nobody knows it. }
+        hours: { $ref: '#/components/schemas/WorkHours' }
+        external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
+        start: { type: string, format: date, description: The day a person set for it to start. }
+    WorkStepDone:
+      type: object
+      additionalProperties: false
+      required: [at, by]
+      properties:
+        at: { type: string, format: date-time }
+        by: { type: string, format: uuid }
+        by_name: { type: string }
+    WorkStep:
+      type: object
+      additionalProperties: false
+      required: [id, title]
+      properties:
+        id: { type: string, format: uuid, description: The line of the calculation it comes from, else chosen by the client. }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        group_id: { type: string, format: uuid, description: Absent for work outside and while nobody knows it. }
+        hours: { $ref: '#/components/schemas/WorkHours' }
+        external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
+        start: { type: string, format: date, description: The day a person set for it to start. }
+        done: { $ref: '#/components/schemas/WorkStepDone' }
+    PlannedStep:
+      type: object
+      additionalProperties: false
+      required: [id, title]
+      properties:
+        id: { type: string, format: uuid, description: The line of the calculation it comes from, else chosen by the client. }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        group_id: { type: string, format: uuid, description: Absent for work outside and while nobody knows it. }
+        hours: { $ref: '#/components/schemas/WorkHours' }
+        external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
+        start: { type: string, format: date, description: The day a person set for it to start. }
+        done: { $ref: '#/components/schemas/WorkStepDone' }
+        from: { type: string, format: date, description: Absent when it is done, or nobody knows where it is done. }
+        to: { type: string, format: date }
+        weeks:
+          type: object
+          description: Its hours by the Monday of the week.
+          additionalProperties: { $ref: '#/components/schemas/WorkHours' }
+        impossible: { type: boolean, description: The machine group has no hours for it. }
+    Workload:
+      type: object
+      additionalProperties: false
+      required: [today, weeks, groups, jobs, truncated]
+      properties:
+        today: { type: string, format: date, description: The day of the company. }
+        weeks:
+          type: array
+          maxItems: 52
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, number]
+            properties:
+              start: { type: string, format: date, description: Its Monday. }
+              number: { type: integer, minimum: 1, maximum: 53 }
+        groups:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, machines, weeks]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              machines: { type: integer }
+              weeks:
+                type: array
+                description: One per week; the first counts from today on.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [capacity, orders, quotations]
+                  properties:
+                    capacity: { $ref: '#/components/schemas/WorkHours' }
+                    orders: { $ref: '#/components/schemas/WorkHours' }
+                    quotations: { $ref: '#/components/schemas/WorkHours' }
+                    percent: { type: integer, description: The orders in percent of the capacity; absent without capacity. }
+                    percent_with_quotations: { type: integer }
+        jobs:
+          type: array
+          description: What is due first comes first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, id, late, steps_from, revision, steps]
+            properties:
+              kind: { type: string, enum: [order, quotation] }
+              id: { type: string, format: uuid }
+              number: { type: string }
+              customer: { type: string }
+              subject: { type: string }
+              delivery_date: { type: string, format: date }
+              ready: { type: string, format: date, description: The day the last step ends. }
+              late: { type: boolean, description: It is ready on the delivery date or later. }
+              steps_from: { type: string, enum: [calculation, person, missing] }
+              revision: { type: integer, minimum: 0, description: Of the saved steps; 0 while they come from the calculation. }
+              steps: { type: array, items: { $ref: '#/components/schemas/PlannedStep' } }
+        truncated: { type: boolean, description: There are more open orders or quotations than were counted. }
     Product:
       type: object
       required: [sku, name, revision, price_eur]

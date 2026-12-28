@@ -271,7 +271,7 @@ struct Worked {
     minutes: i64,
 }
 
-fn complete(order: &SavedOrder) -> bool {
+pub(crate) fn complete(order: &SavedOrder) -> bool {
     fulfillment(&order.current(), &order.shipments, &order.services_done).is_some_and(|state| {
         state.lines.iter().all(|line| line.open.value.is_zero())
             && state
