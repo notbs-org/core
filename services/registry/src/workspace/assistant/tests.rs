@@ -1395,6 +1395,25 @@ async fn a_number_the_model_made_up_is_refused_however_often_it_tries() {
 }
 
 #[tokio::test]
+async fn an_answer_about_a_made_up_number_becomes_the_question_which_one() {
+    let answer = || done("There is no order SO-1234 here.");
+    let ((_, body), _, _) = run(
+        Setup::new(),
+        vec![
+            tool("article_search", &json!({"query": "motor"})),
+            answer(),
+            answer(),
+            answer(),
+        ],
+        default_owner().await,
+    )
+    .await;
+    let said = body["answer"].as_str().unwrap();
+    assert!(said.starts_with("Which record do you mean?"), "{body}");
+    assert!(!said.contains("1234"), "{body}");
+}
+
+#[tokio::test]
 async fn a_follow_up_may_rest_on_what_was_looked_up_a_moment_ago() {
     let text = || done("Please deliver NM2-AUT-00002 earlier.");
     let model = scripted(vec![

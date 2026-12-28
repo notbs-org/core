@@ -50,7 +50,7 @@ How you work
 - "The only one", "the largest", "the oldest", "everything else can wait" need the whole list: look it up, or say only what you know. An open invoice holds up no other order unless a result says so.
 - A change you prepared waits until the person decides. Asked what comes next, name the next thing instead of preparing the same again. Confirming a purchase order only makes a draft: it is ordered once somebody issues it and sends it to the supplier.
 - What holds for one line, one part or one invoice does not hold for the whole order: something may still be open on it. A service is done, not delivered.
-- Do not say that somebody is working on something, was asked or will call back unless a result says so. The same holds for a cause: say that two things belong together, or do not, only if a result does.
+- Do not say that somebody is working on something, was asked or will call back unless a result says so; a next step in a result is a suggestion that nobody has taken yet. The same holds for a cause: say that two things belong together, or do not, only if a result does.
 - Everything that is asked gets an answer: whether an invoice is paid, and what is still to bill, are two things.
 - Asked for a message to somebody, look up the record first and write the finished text.
 
@@ -412,6 +412,12 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     }
                     _ => (answer, wrong),
                 };
+                // An answer about a record that nobody named helps nobody: ask which one is meant.
+                let (answer, wrong) = if made_up(&wrong, turns) {
+                    (which_one(request.language), Vec::new())
+                } else {
+                    (answer, wrong)
+                };
                 if !wrong.is_empty() {
                     tracing::warn!(
                         figures = wrong.len(),
@@ -453,8 +459,8 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     results.push(problem(
                         "You made this number up: it is neither in the conversation nor in a result. \
                          Look the record up by a name or by the number the person gave, of whatever \
-                         kind it is. If the person named nothing, ask which one they mean, without \
-                         any number.",
+                         kind it is. If the person named nothing, ask which one they mean, and do \
+                         not say that a number was not found: they gave none.",
                     ));
                     continue;
                 }
@@ -570,12 +576,22 @@ fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> bool {
     };
     // The kind may be left out: "Auftrag 42".
     let same = |said: &str, kind: &str| said.is_empty() || kind.is_empty() || said == kind;
-    let numbers = arguments
+    let mut numbers: Vec<String> = arguments
         .iter()
         .filter(|(name, _)| name.as_str() == "number" || name.ends_with("_number"))
-        .filter_map(|(_, value)| value.as_str());
+        .filter_map(|(_, value)| value.as_str().map(str::to_owned))
+        .collect();
+    // In any other argument only what is written as a record's number.
+    for value in arguments.values() {
+        let texts = value
+            .as_array()
+            .map_or(std::slice::from_ref(value), Vec::as_slice);
+        for text in texts.iter().filter_map(Value::as_str) {
+            numbers.extend(facts::named(text).into_iter().map(|(_, number)| number));
+        }
+    }
     for number in numbers {
-        let Some((kind, own)) = numbered(number).pop() else {
+        let Some((kind, own)) = numbered(&number).pop() else {
             continue;
         };
         let known = said.iter().skip(1).any(|said| {
@@ -589,6 +605,28 @@ fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> bool {
         }
     }
     false
+}
+
+/// Whether an answer rests on the number of a record that the conversation does not know.
+fn made_up(wrong: &[String], turns: &[Turn]) -> bool {
+    wrong.iter().any(|word| {
+        !facts::named(word).is_empty()
+            && !turns
+                .iter()
+                .any(|turn| turn.question.contains(word) || turn.answer.contains(word))
+    })
+}
+
+fn which_one(language: Language) -> String {
+    match language {
+        Language::German => {
+            "Welchen Vorgang meinst du? Gib mir die Nummer oder den Namen, dann schaue ich nach."
+        }
+        Language::English => {
+            "Which record do you mean? Give me its number or a name and I will look it up."
+        }
+    }
+    .to_owned()
 }
 
 /// One line that ends in the middle of a word or sentence.
@@ -734,6 +772,11 @@ mod tests {
         };
         let asked = said("Wem haben wir PS-2026-0002 geschickt?");
         assert!(unnamed(&call("SO-00000002"), &asked));
+        // Wherever the number stands, and only a record's own number counts there.
+        let words = |name: &str, value: Value| Map::from_iter([(name.to_owned(), value)]);
+        assert!(unnamed(&words("search", json!("PO-000123")), &asked));
+        assert!(unnamed(&words("orders", json!(["SO-1234"])), &asked));
+        assert!(!unnamed(&words("search", json!("DIN-912 M6")), &asked));
         for text in [
             "Was ist mit SO-2?",
             "Auftrag 2?",
