@@ -85,6 +85,10 @@
             }
           }
         },
+        "note": {
+          "type": "string",
+          "description": "What is true of every match, in English: counts by kind, or what was not checked. Left out when there is nothing to add."
+        },
         "query": {
           "type": "object",
           "additionalProperties": false,

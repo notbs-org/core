@@ -153,6 +153,10 @@ pub struct Table {
     /// What every match adds up to, also when fewer rows are returned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sums: Vec<Sum>,
+    /// What is true of every match, in English: counts by kind, or what was not checked. The
+    /// model sees only the first rows, so what must not get lost stands here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub query: Query,
 }
 
@@ -192,6 +196,7 @@ impl Table {
             rows,
             total,
             sums: Vec::new(),
+            note: None,
             query: Query {
                 service: None,
                 tool: spec.name.clone(),

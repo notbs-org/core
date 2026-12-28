@@ -320,6 +320,7 @@ mod tests {
             rows: Vec::new(),
             total: 0,
             sums: Vec::new(),
+            note: None,
             query: Query {
                 service: None,
                 tool: tool.into(),

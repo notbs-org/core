@@ -3138,6 +3138,7 @@ fn in_stock(previous: &Table, stock: Table) -> Table {
         total: rows.len() as u64,
         rows,
         sums: Vec::new(),
+        note: None,
         query: stock.query,
     }
 }
@@ -3434,6 +3435,7 @@ mod tests {
             rows: vec![row("A"), row("B")],
             total: 2,
             sums: Vec::new(),
+            note: None,
             query: nabs_assistant_tools::Query {
                 service: None,
                 tool: "bom_where_used".into(),

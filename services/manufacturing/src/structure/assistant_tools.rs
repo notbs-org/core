@@ -317,6 +317,8 @@ async fn run(
     {
         return invalid("Invalid version");
     }
+    let mut note = None;
+    let mut checked = None;
     let rows = if spec.name == "bom_plausibility" {
         let revision = match revision {
             Some(revision) => revision,
@@ -331,8 +333,15 @@ async fn run(
                 }
             }
         };
-        match plausibility::check(State(app), Path((sku, revision)), headers, Bytes::new()).await {
-            Ok(Json(report)) => findings(&value(&report)),
+        let pin = (sku, revision);
+        checked = Some(pin.clone());
+        match plausibility::check(State(app), Path(pin), headers, Bytes::new()).await {
+            Ok(Json(report)) => {
+                let report = value(&report);
+                let rows = findings(&report);
+                note = Some(findings_note(&report, &rows));
+                rows
+            }
             Err(error) => return error.into_response(),
         }
     } else if spec.name == "bom_where_used" {
@@ -361,7 +370,14 @@ async fn run(
         }
     };
     let total = rows.len() as u64;
-    Json(Table::new(&spec, arguments, rows, total)).into_response()
+    let mut table = Table::new(&spec, arguments, rows, total);
+    table.note = note;
+    if let Some((sku, revision)) = checked {
+        // Without a version the one in use was checked: the answer links to it.
+        table.query.arguments.insert("sku".into(), sku.into());
+        (table.query.arguments).insert("revision".into(), revision.into());
+    }
+    Json(table).into_response()
 }
 
 fn value(item: &impl Serialize) -> Value {
@@ -519,15 +535,51 @@ fn findings(report: &Value) -> Vec<Map<String, Value>> {
         })));
     }
     if report["costs_withheld"] == true {
-        rows.push(row(json!({
+        // First, so that it is not cut off behind many findings.
+        let withheld = row(json!({
             "severity": "info",
             "finding": "prices_withheld",
             "reference": reference,
             "suggestion": "Prices and material cost were not checked: the person may not see \
                            purchase prices.",
-        })));
+        }));
+        rows.insert(0, withheld);
     }
     rows
+}
+
+/// Whether prices were checked and how many findings there are of each severity and kind. The
+/// assistant keeps the first 200 characters.
+fn findings_note(report: &Value, rows: &[Map<String, Value>]) -> String {
+    let found: Vec<_> = (rows.iter())
+        .filter(|row| row["finding"] != "prices_withheld")
+        .collect();
+    let counted = |key: &str| {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for word in found.iter().filter_map(|row| row.get(key)?.as_str()) {
+            match counts.iter_mut().find(|(known, _)| *known == word) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((word, 1)),
+            }
+        }
+        let counts: Vec<_> = (counts.iter())
+            .map(|(word, count)| format!("{word} {count}"))
+            .collect();
+        counts.join(", ")
+    };
+    let prices = if report["costs_withheld"] == true {
+        "Prices and material cost were NOT checked: the person may not see them."
+    } else if report["reference"].is_null() {
+        "Missing prices were checked; there is no reference to compare with."
+    } else {
+        "Missing prices and the material cost were checked."
+    };
+    let all = found.len();
+    format!(
+        "{prices} Findings: {all} in all; {}; {}",
+        counted("severity"),
+        counted("finding")
+    )
 }
 
 fn part_of(name: &str, wanted: Option<&str>) -> bool {
@@ -633,8 +685,15 @@ mod tests {
         assert_eq!(rows[81]["suggestion"], "no_price no_supplier");
         let mut hidden = report(1);
         hidden["costs_withheld"] = json!(true);
-        assert_eq!(findings(&hidden)[1]["finding"], "prices_withheld");
+        let rows = findings(&hidden);
+        assert_eq!(rows[0]["finding"], "prices_withheld");
+        assert_eq!(
+            findings_note(&hidden, &rows),
+            "Prices and material cost were NOT checked: the person may not see them. Findings: 1 \
+             in all; warning 1; no_price_no_supplier 1"
+        );
         let rows = findings(&report(130));
+        assert!(findings_note(&report(130), &rows).contains(" 130 in all; warning 130;"));
         let table = Table::new(&plausibility_spec(), Map::new(), rows, 130);
         assert_eq!((table.rows.len(), table.total), (100, 130));
     }

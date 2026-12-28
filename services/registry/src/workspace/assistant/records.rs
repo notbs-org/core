@@ -935,6 +935,7 @@ mod tests {
             columns: Vec::new(),
             rows: vec![Map::new(); rows],
             total,
+            note: None,
             sums: serde_json::from_value(json!([
                 {"key": "total", "label": "Rechnungsbetrag", "sum": {"amount": "20.00", "currency": "EUR"}},
                 {"key": "remaining", "label": "Offener Betrag", "sum": {"amount": "1234.50", "currency": "EUR"}}
