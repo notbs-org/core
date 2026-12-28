@@ -260,12 +260,18 @@ class Functions:
 
     # -- warehouse -------------------------------------------------------------------------------
     def stock(self, rows):
-        """(SKU, pieces, material revision or "") as opening stock."""
-        lines = ["sku,quantity,product_revision,reason",
-                 *(f"{sku},{quantity},{revision},{self.text['opening']}" for sku, quantity, revision in rows)]
+        """(SKU, quantity, material revision or "", unit if not pieces) as opening stock."""
+        lines = ["sku,quantity,product_revision,unit,reason",
+                 *(f"{sku},{quantity},{revision},{unit[0] if unit else 'EA'},{self.text['opening']}"
+                   for sku, quantity, revision, *unit in rows)]
         _, checked = self.inventory.call("POST", "/v1/inventory/stock-imports", "\n".join(lines).encode() + b"\n",
                                          expect=(201,), content_type="text/csv")
         self.inventory.call("POST", f"/v1/inventory/stock-imports/{checked['id']}/apply")
+
+    def measured_parts(self):
+        """Cable in metres and grease in kilograms, for the assemblies that take them."""
+        self.stock([("PRT-3901", "237.5", "", "M"), ("PRT-3904", "8.75", "", "KG")])
+        self.count("measured_parts_in_stock", 2)
 
     def kanban(self):
         """Containers refilled from the shelf: one refilled, one reported empty; at the machine
@@ -511,7 +517,7 @@ class Functions:
         if self.history.documents is not None:
             steps.append(self.inbox)
         if self.history.manufacturing is not None and not self.shop:
-            steps += [self.drafted_machine, self.product_files]
+            steps += [self.measured_parts, self.drafted_machine, self.product_files]
         if self.history.registry is not None:
             steps.append(self.company_functions)
         # Each is an extra: an owner that refuses one leaves the others standing.

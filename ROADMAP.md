@@ -79,8 +79,8 @@ The order from here:
    lots; then its spare parts and service reports on the phone
    ([#971](https://github.com/notbs-org/core/issues/971)).
 2. **Next:** goal 6, connections. A parcel service first, then design software.
-3. **Then:** goal 7, planning for a contract manufacturer: first bills of materials in metres and
-   kilograms, then the planning itself, together with a real manufacturer who tries it.
+3. **Then:** goal 7, planning for a contract manufacturer, together with a real manufacturer who
+   tries it. Bills of materials already take metres and kilograms.
 
 Beside this, what is there keeps getting more stable: the way from a quotation to the invoice, own
 assembly, the assistant and the handbook. Fixes and simplifications always help.
@@ -120,8 +120,8 @@ New capabilities start as a published contract (API first); the UI and the assis
    and shows prices, costs, stock and delivery times while someone designs.
 6. **Goal 7: Planning for a contract manufacturer** (stages 06, 08): where does it get tight, what
    comes next, and can we take this enquiry by that date, and who would wait for it?
-   - First, bills of materials take metres and kilograms, not only pieces: bars and sheets are what
-     such a company works with.
+   - **Done:** bills of materials take metres and kilograms, not only pieces, from purchasing and stock
+     to assembly: bars and sheets are what such a company works with.
    - A module of the manufacturing service with its own switch; without it nothing shows. Machine
      groups have hours per day. The hours of a job come from the calculation; there are no routings
      to maintain. On the shop floor the only entry is "Done".

@@ -66,7 +66,7 @@ def check(profile, summary):
                        ("articles_in_cartons", 1), ("flat_rate_services", 1), ("sales_texts", 2),
                        ("quotations_with_free_lines", 2), ("orders_without_quotation", 1), ("look_alikes", 2),
                        ("kanban_points", 4), ("machines_only_drafted", 1), ("product_files_in_assembly", 3),
-                       ("goods_receipts_partial", 2)):
+                       ("goods_receipts_partial", 2), ("measured_parts_in_stock", 2)):
         assert history.get(key, 0) >= least, (profile, key, history)
     attention = read(PROCUREMENT, "/v1/procurement/order-purchase-orders/attention-today")
     assert attention["overdue"] >= 2 and attention["unconfirmed"] >= 2, attention
@@ -155,6 +155,8 @@ def check(profile, summary):
     # Three machine families with a reference each; the palletizer's draft came through the BOM import.
     references = {item["sku"] for item in read(MANUFACTURING, "/v1/manufacturing/references")["items"]}
     assert {"MCH-1901", "MCH-1902"} <= references and len(references) >= 3, references
+    cabinet = read(MANUFACTURING, "/v1/manufacturing/boms/BG-4003/v1.0")["lines"]
+    assert cabinet[-1]["quantity"] == {"value": "12.5", "unit": "M"}, cabinet
     origin = read(MANUFACTURING, "/v1/manufacturing/boms/MCH-1902/draft")["origin"]
     assert (origin["kind"], origin["cad_revision"], origin["drawing_number"]) == ("import", "C.1", "ZN-1902-000"), origin
     used = read(MANUFACTURING, "/v1/manufacturing/where-used/BG-4003?mode=direct")["items"]

@@ -10,7 +10,8 @@ data, so every run produces the same records, in the company's language:
   for spare parts;
 - with Manufacturing: a machine with a four-level bill of materials (machine, assemblies, a drive
   module and a gearbox unit, bought parts), parts used in several assemblies, a second released
-  version with a part replaced and a quantity changed, and a draft of the next version;
+  version with a part replaced and a quantity changed, and a draft of the next version; the control
+  cabinet takes cable in metres and the gearbox unit grease in kilograms;
 - two more machine families, a pick-and-place cell and a palletizer, of 30 to 40 positions on four
   levels with a released reference each, shared assemblies and parts, parts without a preferred
   supplier or stock, a deviating draft each and a draft that came through the BOM import with a CAD
@@ -257,8 +258,9 @@ class Structure:
                 labels.append(released[len(labels)])
             return
         body = {"sku": sku, "lines": [
-            {"sku": part, "pieces": pieces, **({"revision": self.versions[part][-1]} if part in self.versions else {})}
-            for part, pieces in lines]}
+            {"sku": part, **(amount if isinstance(amount, dict) else {"pieces": amount}),
+             **({"revision": self.versions[part][-1]} if part in self.versions else {})}
+            for part, amount in lines]}
         _, draft = self.manufacturing.call("POST", BOMS, body, expect=(201,))
         if release:
             answer = {"replaces_previous": True} if labels else {}
@@ -285,10 +287,11 @@ class Structure:
         for key, cost in (("frame", "1450"), ("drive_unit", "2380"), ("cabinet", "1960"), ("guard", "640")):
             self.commercial(a[key], Decimal(cost), "EA", supplier)
         self.bom(a["drive_module"], [(motor, 1), (drive, 1), (screw, 8)])
-        self.bom(a["gearbox"], [(gearbox, 1), (coupling, 1), (screw, 4)])
+        measured = lambda value, unit: {"quantity": {"value": value, "unit": unit}}
+        self.bom(a["gearbox"], [(gearbox, 1), (coupling, 1), (screw, 4), ("PRT-3904", measured("0.25", "KG"))])
         self.bom(a["drive_unit"], [(a["drive_module"], 1), (a["gearbox"], 1)])
         self.bom(a["frame"], [(profile, 6), (screw, 24)])
-        self.bom(a["cabinet"], [(plc, 1), (sensor, 2)])
+        self.bom(a["cabinet"], [(plc, 1), (sensor, 2), ("PRT-3901", measured("12.5", "M"))])
         self.bom(a["guard"], [(panel, 4), (sensor, 1), (screw, 16)])
         self.bom(machine, [(a["frame"], 1), (a["drive_unit"], 2), (a["cabinet"], 1),
                                 (a["guard"], 1), (valve, 2)])
