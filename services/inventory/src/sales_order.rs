@@ -380,30 +380,11 @@ async fn apply_once(
                     )
                     .await?;
                 }
-                let mut released: Vec<Document> = Vec::new();
-                let mut returned: Vec<Document> = Vec::new();
+                let mut freed = Vec::new();
                 for step in steps {
-                    let Some((stock, drawn)) =
-                        run(session, db, warehouse, fact, &rows, step).await?
-                    else {
-                        continue;
-                    };
-                    for home in crate::warehouse::return_built(db, session, &stock, drawn).await? {
-                        if !returned.contains(&home) {
-                            returned.push(home);
-                        }
-                    }
-                    if !released.contains(&stock) {
-                        released.push(stock);
-                    }
+                    freed.extend(run(session, db, warehouse, fact, &rows, step).await?);
                 }
-                // Released pieces go to waiting order lines first, as received goods do.
-                for stock in &released {
-                    serve_waiting(session, db, warehouse, stock).await?;
-                }
-                for home in &returned {
-                    crate::warehouse::serve_built(db, session, home).await?;
-                }
+                hand_on(session, db, warehouse, freed).await?;
                 let state = if fact.intent == Intent::Cancelled {
                     "cancelled"
                 } else {
@@ -449,6 +430,61 @@ async fn apply_once(
         .await
         .map_err(stock_admission::retry_first_write)?;
     Ok(outcome)
+}
+
+/// Pieces a row gave back go to waiting order lines first, as received goods do.
+async fn hand_on(
+    session: &mut ClientSession,
+    db: &Database,
+    warehouse: Warehouse,
+    freed: Vec<(Document, Vec<Drawn>)>,
+) -> Result<()> {
+    let mut released: Vec<Document> = Vec::new();
+    let mut returned: Vec<Document> = Vec::new();
+    for (stock, drawn) in freed {
+        for home in crate::warehouse::return_built(db, session, &stock, drawn).await? {
+            if !returned.contains(&home) {
+                returned.push(home);
+            }
+        }
+        if !released.contains(&stock) {
+            released.push(stock);
+        }
+    }
+    for stock in &released {
+        serve_waiting(session, db, warehouse, stock).await?;
+    }
+    for home in &returned {
+        crate::warehouse::serve_built(db, session, home).await?;
+    }
+    Ok(())
+}
+
+/// Lowers what component rows of an assembly order still need, each to its new amount, and hands
+/// on what they no longer hold.
+pub(crate) async fn shrink(
+    session: &mut ClientSession,
+    db: &Database,
+    warehouse: Warehouse,
+    rows: &[(Document, i32)],
+) -> Result<()> {
+    let mut freed = Vec::new();
+    for (row, requested) in rows {
+        let before = row.get_i32("reserved").map_err(Error::custom)?;
+        let mut set = doc! {"requested": requested, "updatedAt": DateTime::now()};
+        // An awaited part may have no stock pool yet: only what is held goes back to one.
+        if before <= *requested {
+            set.insert("outstanding", requested - before);
+            guarded(session, db, row, doc! {"$set": set}).await?;
+            continue;
+        }
+        let hold = rebalance(session, db, warehouse, row, *requested).await?;
+        set.insert("outstanding", requested - hold.reserved);
+        let back = Hold::read(row)?.give_back(before - hold.reserved);
+        guarded(session, db, row, hold.update(set)?).await?;
+        freed.push((stock_of(row)?, back));
+    }
+    hand_on(session, db, warehouse, freed).await
 }
 
 /// Applies one step. Returns the stock that got pieces back, and which of them were built from

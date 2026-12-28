@@ -26,7 +26,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
@@ -54,6 +54,8 @@ const MAX_STATES: usize = 50;
 const COMPLETIONS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/completions";
 /// The product files of the units people build now.
 const UNITS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/units";
+/// How many pieces it builds in all; people build fewer when the customer needs fewer.
+const QUANTITY: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/quantity";
 const LATE_PARTS: &str = "/v1/inventory/assembly-orders/{assembly_order_id}/late-parts";
 const READ: &str = "inventory.reservation.read";
 const CREATE: &str = "manufacturing.assembly-order.create";
@@ -163,8 +165,8 @@ struct Record {
     #[serde(with = "uuid::serde::hyphenated")]
     actor_id: Uuid,
     created_at: DateTime,
-    /// When the Sales order was cancelled: the components still reserved were released and
-    /// nothing more is assembled.
+    /// When the Sales order was cancelled, or people dropped the assembly before its first piece:
+    /// the components still reserved were released and nothing more is assembled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cancelled_at: Option<DateTime>,
 }
@@ -942,7 +944,7 @@ async fn complete_once(
     }
     if record.cancelled_at.is_some() {
         return Err(reject(Rejected::Conflict(
-            "The Sales order was cancelled; this assembly order builds nothing more".into(),
+            "This assembly order was cancelled; it builds nothing more".into(),
         )));
     }
     let open = record.open();
@@ -1068,6 +1070,95 @@ async fn complete_once(
     record.completed += complete.quantity;
     record.completions.push(completion);
     Ok((record, true))
+}
+
+/// Builds `quantity` pieces in all instead of more: the parts of the others go back to stock and to
+/// the next waiting orders. None at all cancels the assembly order. Repeating it changes nothing.
+async fn lower_once(
+    session: &mut ClientSession,
+    db: &Database,
+    (scope, id, quantity): (Scope, Uuid, i32),
+) -> Result<Record> {
+    let key = Key::new(scope, id);
+    let mut record = records(db)
+        .find_one(doc! {"_id": key.bson()?})
+        .session(&mut *session)
+        .await?
+        .ok_or_else(|| reject(Rejected::NotFound))?;
+    if record.cancelled_at.is_some() {
+        return if quantity == 0 {
+            Ok(record)
+        } else {
+            Err(reject(Rejected::Conflict(
+                "This assembly order was cancelled; it builds nothing more".into(),
+            )))
+        };
+    }
+    if quantity == record.quantity {
+        return Ok(record);
+    }
+    if quantity > record.quantity {
+        return Err(reject(Rejected::Conflict(format!(
+            "This assembly order builds {} pieces; it can only build fewer",
+            record.quantity
+        ))));
+    }
+    let started = building::unfinished(session, db, scope, &record.key.assembly_order_id)
+        .await?
+        .len();
+    let started = i32::try_from(started).map_err(|_| inconsistent())?;
+    let least = record.completed + started.min(record.open());
+    if quantity < least {
+        return Err(reject(Rejected::Conflict(format!(
+            "{} pieces are finished and {started} have a product file; it builds at least {least}",
+            record.completed
+        ))));
+    }
+    let dropped = record.quantity - quantity;
+    let mut rows = Vec::with_capacity(record.components.len());
+    for component in &record.components {
+        let row = preview::reservations(db)
+            .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
+            .session(&mut *session)
+            .await?
+            .ok_or_else(inconsistent)?;
+        let line = OpenLine::of(&row).ok_or_else(inconsistent)?;
+        // Parts of finished pieces that are still to be fitted stay needed.
+        let needed = component
+            .per_unit
+            .checked_mul(dropped)
+            .map(|less| line.requested - less)
+            .filter(|needed| *needed >= 0)
+            .ok_or_else(inconsistent)?;
+        rows.push((row, needed));
+    }
+    let line = order_line(session, db, scope, record.sales_order_id, record.line_id).await?;
+    let warehouse = preview::Warehouse {
+        tenant: scope.tenant,
+        organization: scope.organization,
+        id: line.warehouse,
+    };
+    sales_order::shrink(session, db, warehouse, &rows).await?;
+    let set = if quantity == 0 {
+        record.cancelled_at = Some(DateTime::now());
+        doc! {"cancelledAt": record.cancelled_at}
+    } else {
+        doc! {"quantity": quantity}
+    };
+    let result = records(db)
+        .update_one(
+            doc! {"_id": key.bson()?, "completed": record.completed, "quantity": record.quantity},
+            doc! {"$set": set},
+        )
+        .session(&mut *session)
+        .await?;
+    if result.matched_count != 1 {
+        return Err(Error::custom("assembly order changed meanwhile"));
+    }
+    if quantity > 0 {
+        record.quantity = quantity;
+    }
+    Ok(record)
 }
 
 /// What a row still needs for pieces that are finished already.
@@ -1380,6 +1471,10 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
             UNITS,
             post(start_unit).layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
+        .route(
+            QUANTITY,
+            put(lower).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
         .route(LATE_PARTS, post(late_parts))
 }
 
@@ -1632,6 +1727,38 @@ async fn complete(
         StatusCode::OK
     };
     Ok((status, Json(view)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LowerBody {
+    quantity: Quantity,
+}
+
+async fn lower(
+    State(state): State<Inventory>,
+    headers: HeaderMap,
+    Path(assembly): Path<String>,
+    payload: std::result::Result<Json<LowerBody>, JsonRejection>,
+) -> std::result::Result<Json<AssemblyView>, Refusal> {
+    authorize(&state.auth, &headers, READ).map_err(refuse)?;
+    let scope = authorize(&state.auth, &headers, CREATE).map_err(refuse)?;
+    let assembly = id(&assembly).map_err(refuse)?;
+    let Json(body) = payload.map_err(|_| refuse(StatusCode::BAD_REQUEST))?;
+    let quantity = if pieces(0).as_ref() == Some(&body.quantity) {
+        0
+    } else {
+        counted(&body.quantity, MAX_PIECES)
+            .ok_or_else(|| invalid("The quantity must be whole pieces in the count unit".into()))?
+    };
+    let db = &state.db;
+    let record = bounded(stock_admission::transaction(
+        db,
+        (db, (scope, assembly, quantity)),
+        |session, (db, command)| lower_once(session, db, *command).boxed(),
+    ))
+    .await?;
+    bounded(view(db, scope, &record)).await.map(Json)
 }
 
 /// Creates the counter outside the transaction so concurrent first numbers share it.

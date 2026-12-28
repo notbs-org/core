@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.19.0
+  version: 1.20.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -754,7 +754,7 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read. Manufacturing's part of a Sales order's file: its
         assembly orders as record-timeline entries (kind assembly-order, keys assembly-order.created and
-        assembly-order.completed with number and lines) and as links with their state; empty when there
+        assembly-order.completed with number and lines, assembly-order.lowered also with quantity) and as links with their state; empty when there
         are none. A read only.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -909,6 +909,42 @@ paths:
         '415': { description: Expected application/json }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Inventory or assembly orders unavailable; retry with the same command_id }
+  /v1/manufacturing/assembly-orders/{id}/quantity:
+    put:
+      operationId: lowerAssemblyQuantity
+      description: >
+        Requires manufacturing.assembly-order.read and manufacturing.assembly-order.create; Inventory independently
+        requires inventory.reservation.read. Builds this many pieces in all instead of more, for example when the
+        customer needs fewer. The parts reserved for the others are free again and go to waiting orders first. Parts
+        still to be fitted into finished pieces stay needed. 0 before the first finished piece cancels the assembly
+        order. Fewer than are finished or have a product file, or more than now, is 409. The same quantity again
+        changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [quantity]
+              properties:
+                quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+            example: { quantity: { value: '5', unit: EA } }
+      responses:
+        '200': { $ref: '#/components/responses/AssemblyOrder' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing Manufacturing or Inventory permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Inventory or assembly orders unavailable; retry with the same quantity }
   /v1/manufacturing/boms:tag:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -1314,7 +1350,7 @@ components:
         id: { type: string, format: uuid }
         assembly_order_number: { type: string, pattern: '^AO-[0-9]{8,}$' }
         state:
-          description: cancelled once Inventory released the order with its cancelled Sales order; open is then 0.
+          description: cancelled once its Sales order was cancelled, or people dropped it before its first piece; open is then 0.
           enum: [open, completed, cancelled]
         sales_order_id: { type: string, format: uuid }
         sales_order_number:

@@ -143,6 +143,50 @@ def cancelled_order_releases_its_assembly(customer):
           " parts released")
 
 
+def fewer_pieces_are_built(customer):
+    """An assembly order can build fewer pieces: the parts of the others are free again."""
+    before = {sku: stock(sku) for sku in (FILTER, FRAME)}
+    order, order_number = confirmed_order(customer, [{"sku": MACHINE, "quantity": each(3)}],
+                                          (date.today() + timedelta(days=20)).isoformat())
+    [line] = order["lines"]
+    eventually(lambda: in_coverage(order["id"]), "order reserved in Inventory")
+    assembly = f"{ASSEMBLY}/{uuid4()}"
+    body = {"id": assembly.rsplit("/", 1)[1], "sales_order_id": order["id"], "line_id": line["id"], "quantity": each(3)}
+    status, _, created = manufacturing(ASSEMBLY, body)
+    assert status == 201, (status, created)
+
+    def build(pieces, subject=ASSEMBLER):
+        status, _, answer = call(f"{assembly}/quantity", {"quantity": each(pieces)}, origin=MANUFACTURING,
+                                 subject=subject, method="PUT")
+        return status, answer
+    assert build(1, SHIPPER)[0] == 403
+    assert build(4)[0] == 409
+    status, lowered = build(1)
+    assert status == 200 and (lowered["quantity"], lowered["open"], lowered["state"]) == (
+        each(1), each(1), "open"), (status, lowered)
+    assert [part["quantity"] for part in lowered["components"]] == [
+        part["per_unit"] for part in lowered["components"]], lowered
+    held = stock(FILTER)["reserved"] - before[FILTER]["reserved"]
+    assert held == min(4, before[FILTER]["available"]), (before, stock(FILTER))
+    assert build(1) == (200, lowered) and build(2)[0] == 409
+    [covered] = [item for item in in_coverage(order["id"]) if item["line_id"] == line["id"]]
+    assert covered["in_assembly"] == each(1), covered
+    # The same creation again is still the same one.
+    assert manufacturing(ASSEMBLY, body)[0] == 200
+    # None at all: nothing was finished yet, so the assembly order is cancelled.
+    status, dropped = build(0)
+    assert status == 200 and (dropped["state"], dropped["open"]) == ("cancelled", each(0)), (status, dropped)
+    assert build(0) == (200, dropped) and manufacturing(assembly)[2] == dropped
+    assert {sku: stock(sku) for sku in (FILTER, FRAME)} == before
+    status, _, file = manufacturing(f"/v1/manufacturing/timeline/sales-order/{order['id']}")
+    said = [entry["title"]["params"]["quantity"] for entry in file["entries"]
+            if entry["title"]["key"] == "assembly-order.lowered"]
+    assert status == 200 and sorted(said) == ["0", "1"], file
+    assert sales(f"{ORDERS}/{order['id']}/cancellation", command(
+        expected_revision=order["revision"], reason="Test"))[0] == 200
+    print(f"Fewer pieces passed: {created['assembly_order_number']} for {order_number} built 1 instead of 3, then none")
+
+
 def in_coverage(order_id):
     status, _, body = inventory(f"/v1/inventory/sales-orders/{order_id}/stock-coverage", subject=SHIPPER)
     return status == 200 and body["lines"]
@@ -731,6 +775,7 @@ def main():
     net = 2 * Decimal(machine["sales_price"]["amount"]) + Decimal(spare["sales_price"]["amount"])
     assert invoice["net"] == eur(cents(net)), invoice
     cancelled_order_releases_its_assembly(customer)
+    fewer_pieces_are_built(customer)
     needs_of_the_next_machine()
     own_subassembly_is_built(customer, articles[FRAME], frames)
     measured_part_is_bought_and_used(customer, drives)

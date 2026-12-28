@@ -17,7 +17,7 @@ use axum::{
     Json, Router,
     extract::{Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use mongodb::{
     Collection, Database, IndexModel,
@@ -57,6 +57,10 @@ pub(crate) fn routes() -> Router<App> {
         .route(
             "/v1/manufacturing/assembly-orders/{id}/completions",
             post(complete),
+        )
+        .route(
+            "/v1/manufacturing/assembly-orders/{id}/quantity",
+            put(lower),
         )
 }
 
@@ -221,6 +225,17 @@ struct Completion {
     completed_at: String,
 }
 
+/// People decided to build fewer pieces; `to` is 0 when the order was dropped before its first one.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Lowered {
+    from: u32,
+    to: u32,
+    by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by_name: Option<String>,
+    at: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Saved {
     #[serde(rename = "_id")]
@@ -243,6 +258,8 @@ pub(crate) struct Saved {
     completed: u32,
     components: Vec<Component>,
     completions: Vec<Completion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lowered: Vec<Lowered>,
     created_by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created_by_name: Option<String>,
@@ -300,7 +317,15 @@ impl Saved {
         self.quantity.saturating_sub(self.completed)
     }
 
-    /// The view; `cancelled` when Inventory released the order with its cancelled Sales order.
+    /// What it was created for.
+    fn planned(&self) -> u32 {
+        self.lowered
+            .first()
+            .map_or(self.quantity, |first| first.from)
+    }
+
+    /// The view; `cancelled` when Inventory released the order: with its cancelled Sales order, or
+    /// because people dropped it before its first piece.
     fn view(&self, cancelled: bool) -> View<'_> {
         let open = if cancelled { 0 } else { self.open() };
         View {
@@ -332,7 +357,10 @@ impl Saved {
                     accepts: component.accepts.as_ref(),
                     name: &component.name,
                     per_unit: Amount(component.per_unit, &component.unit),
-                    quantity: Amount(component.quantity, &component.unit),
+                    quantity: Amount(
+                        component.per_unit.saturating_mul(self.quantity),
+                        &component.unit,
+                    ),
                 })
                 .collect(),
             completions: self
@@ -735,7 +763,7 @@ impl Saved {
     fn same_intent(&self, create: &Create, scope: Scope) -> bool {
         self.sales_order_id == create.sales_order_id.to_string()
             && self.line_id == create.line_id.to_string()
-            && self.quantity == create.quantity
+            && self.planned() == create.quantity
             && self.created_by == scope.actor.to_string()
     }
 }
@@ -964,6 +992,7 @@ async fn create(
             completed: 0,
             components,
             completions: Vec::new(),
+            lowered: Vec::new(),
             created_by: scope.actor.to_string(),
             created_by_name: named.actor_name,
             created_at: now()?,
@@ -1167,7 +1196,7 @@ async fn list(
 
 const RECORD: &str = "assembly-order";
 
-/// What happened to one assembly order: created, and each completion.
+/// What happened to one assembly order: created, each completion, and fewer pieces to build.
 fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
     let number = number_text(saved.number);
     let pieces = |quantity: u32| format!("{quantity} x {}", saved.sku);
@@ -1177,11 +1206,29 @@ fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
         &saved.created_at,
         Source::User,
         "assembly-order.created",
-        format!("Assembly order {number}: {}", pieces(saved.quantity)),
+        format!("Assembly order {number}: {}", pieces(saved.planned())),
     )
     .by(Some(&saved.created_by), saved.created_by_name.as_deref())
     .param("number", &number)
-    .param("lines", pieces(saved.quantity));
+    .param("lines", pieces(saved.planned()));
+    let lowered = saved.lowered.iter().map(|less| {
+        Entry::new(
+            record,
+            &format!("lowered:{}", less.to),
+            &less.at,
+            Source::User,
+            "assembly-order.lowered",
+            format!(
+                "Assembly order {number}: builds {} instead of {}",
+                less.to,
+                pieces(less.from)
+            ),
+        )
+        .by(Some(&less.by), less.by_name.as_deref())
+        .param("number", &number)
+        .param("quantity", less.to.to_string())
+        .param("lines", pieces(less.from))
+    });
     let completions = saved.completions.iter().map(|done| {
         Entry::new(
             record,
@@ -1198,7 +1245,10 @@ fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
         .param("number", &number)
         .param("lines", pieces(done.quantity))
     });
-    std::iter::once(created).chain(completions).collect()
+    std::iter::once(created)
+        .chain(completions)
+        .chain(lowered)
+        .collect()
 }
 
 /// Manufacturing's part of a Sales order's file: its assembly orders.
@@ -1383,6 +1433,76 @@ async fn complete(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LowerBody {
+    quantity: WireQuantity,
+}
+
+#[derive(Deserialize)]
+struct InventoryState {
+    state: String,
+}
+
+/// Builds fewer pieces in all. Inventory gives the parts of the others back first; repeating the
+/// same number after a failure changes nothing twice.
+async fn lower(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply<Json<serde_json::Value>> {
+    structure::require(&app, request.headers(), READ)?;
+    let named = structure::require_named(&app, request.headers(), CREATE)?;
+    let scope = named.scope;
+    let bearer = structure::bearer(request.headers())?;
+    let id = path_id(&id)?;
+    let body: LowerBody = structure::body(request).await?;
+    let none = body.quantity.value == "0" && body.quantity.unit == UNIT;
+    let quantity = if none {
+        Some(0)
+    } else {
+        body.quantity.pieces()
+    }
+    .ok_or_else(|| {
+        Api::invalid(
+            "invalid_quantity",
+            "The quantity is whole EA from 0 to 1000000",
+        )
+    })?;
+    structure::within(async {
+        let saved = load(&app, scope, id).await?;
+        let stock: InventoryState = ask_inventory(
+            &bearer,
+            scope,
+            Method::Put,
+            format!("/v1/inventory/assembly-orders/{id}/quantity"),
+            Some(serde_json::json!({"quantity": Pieces(quantity)})),
+        )
+        .await?;
+        let mut selector = Key::new(scope, id).selector()?;
+        // Another call may have gone lower meanwhile; the lowest one counts.
+        selector.insert("quantity", doc! {"$gt": i64::from(quantity)});
+        selector.insert("lowered.to", doc! {"$ne": i64::from(quantity)});
+        let less = Lowered {
+            from: saved.quantity,
+            to: quantity,
+            by: scope.actor.to_string(),
+            by_name: named.actor_name,
+            at: now()?,
+        };
+        let mut change =
+            doc! {"$push": {"lowered": bson::to_bson(&less).map_err(|_| unavailable())?}};
+        // Dropped before its first piece, it keeps what it was for and Inventory has it cancelled.
+        if quantity > 0 {
+            change.insert("$set", doc! {"quantity": i64::from(quantity)});
+        }
+        app.assembly.orders.update_one(selector, change).await?;
+        let saved = load(&app, scope, id).await?;
+        Ok(Json(view_json(&saved, stock.state == "cancelled")?))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1453,6 +1573,7 @@ mod tests {
             completed: 0,
             components: Vec::new(),
             completions: Vec::new(),
+            lowered: Vec::new(),
             created_by: scope.actor.to_string(),
             created_by_name: None,
             created_at: "2026-01-01T00:00:00Z".into(),

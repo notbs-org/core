@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.33.0
+  version: 1.34.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. An article is kept in one unit (EA for pieces, else such as M or KG); a command that names another one is refused with 409, inventory-other-unit, and a detail that names the unit. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -1053,6 +1053,38 @@ paths:
         '413': { description: Body too large }
         '415': { description: Expected application/json }
         '422': { description: Invalid quantity or serial numbers }
+        '503': { description: Inventory storage unavailable }
+  /v1/inventory/assembly-orders/{assembly_order_id}/quantity:
+    put:
+      operationId: lowerAssembly
+      description: >
+        Requires inventory.reservation.read and manufacturing.assembly-order.create. Manufacturing calls this when
+        people build fewer pieces in all. In one transaction the parts of the others are released and handed to waiting
+        orders. 0 before the first finished piece cancels the assembly order. The same quantity again changes nothing.
+      parameters:
+        - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: assembly_order_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [quantity]
+              properties:
+                quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+      responses:
+        '200': { description: The assembly's stock afterwards, content: { application/json: { schema: { $ref: '#/components/schemas/AssemblyStock' } } } }
+        '400': { description: Invalid scope or reference }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing grant }
+        '404': { description: No such assembly order in the authorized scope }
+        '409': { description: 'More pieces than now, fewer than are finished or have a product file, or already cancelled' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { description: Invalid quantity }
         '503': { description: Inventory storage unavailable }
   /v1/inventory/assembly-orders/{assembly_order_id}/units:
     post:
@@ -2374,7 +2406,7 @@ components:
       properties:
         assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
         state:
-          description: cancelled once the Sales order was cancelled; its components were released then and open is 0.
+          description: cancelled once the Sales order was cancelled or people dropped it before its first piece; its components were released then and open is 0.
           enum: [open, completed, cancelled]
         sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
         line_id: { $ref: '#/components/schemas/CanonicalId' }
