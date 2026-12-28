@@ -100,9 +100,9 @@ pub(crate) async fn prices(
     Ok(found)
 }
 
-/// `quantity` pieces at `price`, when the price is per piece.
-pub(crate) fn extended(quantity: &str, price: &UnitPrice) -> Option<Money> {
-    let quantity = Quantity::parse(quantity, super::model::UNIT).ok()?;
+/// `quantity` of `unit` at `price`, when the price is for that unit.
+pub(crate) fn extended(quantity: &str, unit: &str, price: &UnitPrice) -> Option<Money> {
+    let quantity = Quantity::parse(quantity, unit).ok()?;
     line_net(&quantity, price, Rounding::COMMERCIAL).ok()
 }
 
@@ -130,7 +130,7 @@ pub(crate) fn cost_tree(nodes: &mut [TreeNode], prices: &Prices) -> Option<Money
             node.cost = purchase
                 .unit_price
                 .as_ref()
-                .and_then(|price| extended(&node.quantity, price));
+                .and_then(|price| extended(&node.quantity, &node.unit, price));
             node.supplier = Some(supplier(&purchase));
             node.unit_price = purchase.unit_price;
         }
@@ -144,7 +144,7 @@ pub(crate) fn cost_totals(totals: &mut [Total], prices: &Prices) {
         total.cost = purchase
             .unit_price
             .as_ref()
-            .and_then(|price| extended(&total.quantity, price));
+            .and_then(|price| extended(&total.quantity, &total.unit, price));
         total.supplier = Some(supplier(&purchase));
         total.unit_price = purchase.unit_price;
     }
@@ -226,6 +226,20 @@ mod tests {
             (2, 0, 1)
         );
         assert_eq!(result.materials[0].cost.unwrap().amount(), "1.62");
+    }
+
+    #[test]
+    fn a_measured_part_costs_its_length_at_the_price_per_metre() {
+        let cable = |per: &str, unit: &str| -> UnitPrice {
+            serde_json::from_value(serde_json::json!({
+                "amount": "120", "currency": "EUR", "per": {"value": per, "unit": unit}
+            }))
+            .unwrap()
+        };
+        // 7.05 m at 120 EUR per 100 m.
+        let cost = extended("7.05", "M", &cable("100", "M")).unwrap();
+        assert_eq!(cost.amount(), "8.46");
+        assert_eq!(extended("7.05", "M", &cable("1", "EA")), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::{
     Api, Reply,
     engine::{MAX_DEPTH, label},
     graph::{Graph, Limit, MAX_DOCUMENTS, UsePath, next_frontier, paths},
-    model::Key,
+    model::{Key, pieces},
     parse_as_of, query, recipes, require, store, within,
 };
 use crate::{
@@ -15,8 +15,9 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri},
 };
+use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 const DEFAULT_LIMIT: usize = 25;
 const MAX_LIMIT: usize = 100;
@@ -62,12 +63,30 @@ impl Assembly {
     }
 }
 
+/// An amount, and the number of pieces where it is one.
+#[derive(Serialize)]
+struct Takes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pieces: Option<u32>,
+    quantity: Quantity,
+}
+
+impl Takes {
+    fn new(quantity: &Quantity) -> Self {
+        Self {
+            pieces: pieces(quantity),
+            quantity: quantity.clone(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct PathStep {
     #[serde(flatten)]
     assembly: Assembly,
-    /// Pieces of the next element on the path per one piece of this assembly.
-    pieces: u32,
+    /// How much of the next element on the path one piece of this assembly takes.
+    #[serde(flatten)]
+    takes: Takes,
 }
 
 #[derive(Serialize)]
@@ -77,7 +96,8 @@ enum Item {
         cursor: String,
         relation: &'static str,
         parent: Assembly,
-        pieces: u32,
+        #[serde(flatten)]
+        takes: Takes,
     },
     Path {
         cursor: String,
@@ -85,12 +105,14 @@ enum Item {
         top_level: Assembly,
         steps: Vec<PathStep>,
         quantity_per_top_level_piece: String,
+        unit: String,
     },
     Top {
         cursor: String,
         top_level: Assembly,
         path_count: usize,
         quantity_per_top_level_piece: String,
+        unit: String,
     },
 }
 
@@ -240,7 +262,7 @@ fn direct(graph: &Graph, sku: &str, revision: Option<&str>) -> Vec<Item> {
                 graph.name(&edge.parent).unwrap_or(""),
                 graph.is_draft(&edge.parent),
             ),
-            pieces: edge.pieces,
+            takes: Takes::new(&edge.quantity),
         })
         .collect();
     items.sort_by(|a, b| match (a, b) {
@@ -270,24 +292,36 @@ fn path_item(path: &UsePath) -> Item {
             .iter()
             .map(|step| PathStep {
                 assembly: assembly(step),
-                pieces: step.pieces,
+                takes: Takes::new(&step.quantity),
             })
             .collect(),
-        quantity_per_top_level_piece: path.quantity.to_string(),
+        quantity_per_top_level_piece: path.quantity.value.to_string(),
+        unit: path.quantity.unit.to_string(),
     }
 }
 
 fn top_level(found: &[UsePath]) -> Reply<Vec<Item>> {
-    let mut groups: BTreeMap<Key, (Assembly, usize, u64)> = BTreeMap::new();
+    let mut groups: BTreeMap<Key, (Assembly, usize, Quantity)> = BTreeMap::new();
     for path in found {
         let top = &path.steps[0];
-        let entry = groups
-            .entry(top.key.clone())
-            .or_insert_with(|| (assembly(top), 0, 0));
-        entry.1 += 1;
-        entry.2 = entry.2.checked_add(path.quantity).ok_or_else(|| {
-            Api::invalid("quantity_overflow", "Quantities exceed the supported range")
-        })?;
+        match groups.entry(top.key.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert((assembly(top), 1, path.quantity.clone()));
+            }
+            Entry::Occupied(mut slot) => {
+                let (_, count, sum) = slot.get_mut();
+                if sum.unit != path.quantity.unit {
+                    return Err(Api::invalid(
+                        "unit_mismatch",
+                        "The article is used with different units, so its uses cannot be added up",
+                    ));
+                }
+                *count += 1;
+                *sum = sum.checked_add(&path.quantity).map_err(|_| {
+                    Api::invalid("quantity_overflow", "Quantities exceed the supported range")
+                })?;
+            }
+        }
     }
     let mut items: Vec<Item> = groups
         .into_iter()
@@ -295,7 +329,8 @@ fn top_level(found: &[UsePath]) -> Reply<Vec<Item>> {
             cursor: label(&key),
             top_level,
             path_count,
-            quantity_per_top_level_piece: quantity.to_string(),
+            quantity_per_top_level_piece: quantity.value.to_string(),
+            unit: quantity.unit.to_string(),
         })
         .collect();
     items.sort_by(|a, b| match (a, b) {

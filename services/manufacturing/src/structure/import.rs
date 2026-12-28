@@ -6,12 +6,15 @@ use super::{
     ARTICLE_READ, Api, DRAFT, Issue, Reply, bearer, body,
     drafts::{self, Wanted},
     engine::label,
-    model::{BomDoc, Key, MAX_LINES, MAX_PIECES, Origin, Status, UNIT},
+    model::{self, BomDoc, Key, MAX_LINES, MAX_PIECES, Origin, Status, UNIT},
     plausibility, query, store,
 };
 use crate::{
     App,
-    bom::{DRAFT as DRAFT_KEY, article, serves, valid_sku},
+    bom::{
+        DRAFT as DRAFT_KEY, article, serves, valid_sku,
+        versions::{self, Stock},
+    },
 };
 use axum::{
     Json,
@@ -25,9 +28,13 @@ use mongodb::{
     options::IndexOptions,
 };
 use nabs_identity::Scope;
+use nabs_values::{Decimal, Quantity, UnitCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use uuid::Uuid;
 
 pub(super) const BODY: usize = 256 * 1024;
@@ -56,7 +63,9 @@ struct Node {
     sku: String,
     name: String,
     quantity: String,
-    unit: String,
+    /// Without one the quantity is in the unit the article is counted in.
+    #[serde(default)]
+    unit: Option<String>,
     #[serde(default)]
     drawing_number: Option<String>,
     #[serde(default)]
@@ -98,16 +107,31 @@ struct Wish {
     sku: String,
     name: String,
     leaf: bool,
+    /// What the structure says it is counted in; after [`Plan::count_in`] always known.
+    unit: Option<String>,
     supplier: Option<SupplierHint>,
     price: Option<PriceHint>,
 }
+
+impl Wish {
+    fn quantity(&self, value: &Decimal) -> Option<Quantity> {
+        Some(Quantity::new(*value, self.unit().parse().ok()?))
+    }
+
+    fn unit(&self) -> &str {
+        self.unit.as_deref().unwrap_or(UNIT)
+    }
+}
+
+/// A component, how much of it in the unit of its article, and the version of a subassembly.
+type Part = (String, Decimal, Option<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Assembly {
     key: Key,
     name: String,
-    /// Component SKU to pieces, and the version of a subassembly, in the order of the structure.
-    lines: Vec<(String, u32, Option<String>)>,
+    /// In the order of the structure.
+    lines: Vec<Part>,
     drawing_number: Option<String>,
     cad_revision: Option<String>,
 }
@@ -138,20 +162,30 @@ fn printable(text: &str, max: usize) -> bool {
         && !text.chars().any(char::is_control)
 }
 
-/// Whole pieces: `3`, `3.0`; anything else is not a quantity in EA.
-fn pieces(quantity: &str) -> Option<u32> {
-    let (whole, fraction) = quantity.split_once('.').unwrap_or((quantity, ""));
+/// `3`, `3.0` or `2.350`, as far as a line in this unit may name it. Without a unit only the
+/// decimals are known to be too many.
+fn amount(quantity: &str, unit: Option<&str>) -> Option<Decimal> {
+    let (whole, fraction) = quantity.split_once('.').unwrap_or((quantity, "0"));
     if whole.is_empty()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || !fraction.bytes().all(|b| b == b'0')
-        || (quantity.contains('.') && fraction.is_empty())
+        || fraction.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
     {
         return None;
     }
-    whole
-        .parse::<u32>()
-        .ok()
-        .filter(|count| (1..=MAX_PIECES).contains(count))
+    let value: Decimal = canonical(quantity).parse().ok()?;
+    let within = match unit {
+        Some(unit) => model::valid_amount(&Quantity::new(value, unit.parse().ok()?)),
+        None => value.is_positive() && value.scale() <= 3 && !too_much(&value),
+    };
+    within.then_some(value)
+}
+
+/// More than one line may name.
+fn too_much(value: &Decimal) -> bool {
+    value.units() > i128::from(MAX_PIECES) * 10_i128.pow(u32::from(value.scale()))
 }
 
 fn valid_amount(amount: &str) -> bool {
@@ -183,9 +217,24 @@ fn same_amount(a: &str, b: &str) -> bool {
     canonical(a) == canonical(b)
 }
 
+fn refused(issues: Vec<Issue>) -> Api {
+    Api::invalid("invalid_import", "The structure cannot be imported").with_issues(issues)
+}
+
 impl Plan {
     fn issue(issues: &mut Vec<Issue>, code: &'static str, sku: &str, detail: String) {
         issues.push(Issue::error(code, Some(sku), detail));
+    }
+
+    fn quantity(issues: &mut Vec<Issue>, sku: &str, unit: Option<&str>, quantity: &str) {
+        let detail = match unit {
+            Some(UNIT) => format!("{sku} needs 1 to 1000000 whole pieces, not {quantity}"),
+            unit => format!(
+                "{sku} needs more than 0 and up to 1000000 {} with at most three decimals, not {quantity}",
+                unit.unwrap_or("of its unit")
+            ),
+        };
+        Self::issue(issues, "invalid_quantity", sku, detail);
     }
 
     fn texts(issues: &mut Vec<Issue>, sku: &str, values: [&Option<String>; 2]) {
@@ -225,8 +274,19 @@ impl Plan {
                     format!("{} has two different price or supplier hints", wish.sku),
                 );
             }
+            Some(known)
+                if wish.unit.is_some() && known.unit.is_some() && known.unit != wish.unit =>
+            {
+                Self::issue(
+                    issues,
+                    "inconsistent_article",
+                    &wish.sku,
+                    format!("{} is used with two different units", wish.sku),
+                );
+            }
             Some(known) => {
                 let merged = Wish {
+                    unit: known.unit.clone().or(wish.unit),
                     leaf: known.leaf && wish.leaf,
                     supplier: known.supplier.clone().or(wish.supplier),
                     price: known.price.clone().or(wish.price),
@@ -245,10 +305,9 @@ impl Plan {
         &mut self,
         issues: &mut Vec<Issue>,
         node: &Node,
-        top: bool,
         depth: usize,
         above: &mut Vec<String>,
-    ) -> Option<(String, u32, Option<String>)> {
+    ) -> Option<Part> {
         self.nodes += 1;
         if self.nodes > MAX_NODES {
             return None;
@@ -282,31 +341,34 @@ impl Plan {
                 format!("The name of {sku} has 1 to 120 printable characters"),
             );
         }
-        let count = if top {
-            Some(1)
-        } else if node.unit != UNIT {
+        let assembled = !node.components.is_empty();
+        let unit = match &node.unit {
+            Some(unit) => Some(unit.to_uppercase()),
+            None => assembled.then(|| UNIT.to_owned()),
+        };
+        let count = if unit
+            .as_ref()
+            .is_some_and(|unit| unit.parse::<UnitCode>().is_err())
+        {
             Self::issue(
                 issues,
                 "unsupported_unit",
                 sku,
-                format!(
-                    "{sku} is in {}; only whole pieces (EA) are supported",
-                    node.unit
-                ),
+                format!("The unit of {sku} is not a unit code such as EA, M or KG"),
+            );
+            None
+        } else if assembled && unit.as_deref() != Some(UNIT) {
+            Self::issue(
+                issues,
+                "unsupported_unit",
+                sku,
+                format!("{sku} is an assembly and counted in whole pieces (EA)"),
             );
             None
         } else {
-            let count = pieces(&node.quantity);
+            let count = amount(&node.quantity, unit.as_deref());
             if count.is_none() {
-                Self::issue(
-                    issues,
-                    "invalid_quantity",
-                    sku,
-                    format!(
-                        "{sku} needs 1 to 1000000 whole pieces, not {}",
-                        node.quantity
-                    ),
-                );
+                Self::quantity(issues, sku, unit.as_deref(), &node.quantity);
             }
             count
         };
@@ -354,7 +416,8 @@ impl Plan {
             Wish {
                 sku: sku.to_owned(),
                 name: node.name.clone(),
-                leaf: node.components.is_empty(),
+                leaf: !assembled,
+                unit,
                 supplier: node.supplier.clone(),
                 price: node.purchase_price.clone(),
             },
@@ -367,26 +430,30 @@ impl Plan {
             return None;
         }
         above.push(sku.to_owned());
-        let mut lines: Vec<(String, u32, Option<String>)> = Vec::new();
+        let mut lines: Vec<Part> = Vec::new();
+        let mut beyond = false;
         for child in &node.components {
-            let Some(line) = self.node(issues, child, false, depth + 1, above) else {
+            let Some(line) = self.node(issues, child, depth + 1, above) else {
                 continue;
             };
             match lines.iter_mut().find(|known| known.0 == line.0) {
                 Some(known) => {
-                    known.1 = known.1.saturating_add(line.1).min(MAX_PIECES + 1);
+                    match known.1.checked_add(&line.1) {
+                        Ok(sum) => known.1 = sum,
+                        Err(_) => beyond = true,
+                    }
                     known.2 = known.2.take().or(line.2);
                 }
                 None => lines.push(line),
             }
         }
         above.pop();
-        if lines.len() > MAX_LINES || lines.iter().any(|line| line.1 > MAX_PIECES) {
+        if beyond || lines.len() > MAX_LINES || lines.iter().any(|line| too_much(&line.1)) {
             Self::issue(
                 issues,
                 "structure_limit_exceeded",
                 sku,
-                format!("{sku} may have at most 100 lines of at most 1000000 pieces"),
+                format!("{sku} may have at most 100 lines of at most 1000000 pieces or units"),
             );
         }
         let assembly = Assembly {
@@ -418,7 +485,7 @@ impl Plan {
             sku: command.sku.clone(),
             name: command.name.clone(),
             quantity: "1".into(),
-            unit: UNIT.into(),
+            unit: None,
             drawing_number: command.drawing_number.clone(),
             cad_revision: command.cad_revision.clone(),
             supplier: None,
@@ -434,7 +501,7 @@ impl Plan {
                 "The structure needs at least one component",
             ));
         }
-        plan.node(&mut issues, &top, true, 0, &mut Vec::new());
+        plan.node(&mut issues, &top, 0, &mut Vec::new());
         if plan.nodes > MAX_NODES {
             issues.push(Issue::error(
                 "structure_limit_exceeded",
@@ -443,12 +510,57 @@ impl Plan {
             ));
         }
         if !issues.is_empty() {
-            return Err(
-                Api::invalid("invalid_import", "The structure cannot be imported")
-                    .with_issues(issues),
-            );
+            return Err(refused(issues));
         }
         Ok(plan)
+    }
+
+    /// Counts every component in the unit its article has: `stock` holds the articles Master
+    /// Data knows; a new one takes the unit the structure gives, else pieces.
+    fn count_in(&mut self, stock: &BTreeMap<String, Stock>) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        for wish in self.articles.values_mut().filter(|wish| wish.leaf) {
+            match (stock.get(&wish.sku), &wish.unit) {
+                (Some(known), None) => wish.unit = Some(known.unit().to_owned()),
+                (None, None) => wish.unit = Some(UNIT.to_owned()),
+                _ => {}
+            }
+        }
+        let mut told = BTreeSet::new();
+        for (sku, value, _) in self.assemblies.iter().flat_map(|a| &a.lines) {
+            let Some(wish) = self.articles.get(sku) else {
+                continue;
+            };
+            let Some(quantity) = wish.quantity(value) else {
+                continue;
+            };
+            let refused = stock
+                .get(sku)
+                .and_then(|stock| stock.refuses(sku, &quantity));
+            if let Some(refused) = refused {
+                if told.insert(sku) {
+                    Self::issue(&mut issues, "unsupported_unit", sku, refused);
+                }
+            } else if !model::valid_amount(&quantity) && told.insert(sku) {
+                Self::quantity(&mut issues, sku, Some(wish.unit()), &value.to_string());
+            }
+        }
+        issues
+    }
+
+    /// The parts of an assembly with their exact quantities.
+    fn wanted(&self, assembly: &Assembly) -> Option<Vec<Wanted>> {
+        assembly
+            .lines
+            .iter()
+            .map(|(sku, value, revision)| {
+                Some(Wanted {
+                    sku: sku.clone(),
+                    quantity: self.articles.get(sku)?.quantity(value)?,
+                    revision: revision.clone(),
+                })
+            })
+            .collect()
     }
 
     /// The top assembly comes last.
@@ -653,13 +765,13 @@ struct Found {
 
 /// Whether a stored bill of materials has exactly these parts. A subassembly may name a later
 /// version that replaces the stored one.
-fn same_parts(lines: &[(String, u32, Option<String>)], document: &BomDoc) -> bool {
-    lines.len() == document.lines.len()
-        && lines.iter().all(|(sku, pieces, version)| {
+fn same_parts(parts: &[Wanted], document: &BomDoc) -> bool {
+    parts.len() == document.lines.len()
+        && parts.iter().all(|part| {
             document.lines.iter().any(|line| {
-                line.sku == *sku
-                    && line.pieces == *pieces
-                    && match (&line.revision, version) {
+                line.sku == part.sku
+                    && line.quantity == part.quantity
+                    && match (&line.revision, &part.revision) {
                         (Some(stored), Some(version)) => {
                             version == DRAFT_KEY || serves(stored, version)
                         }
@@ -675,21 +787,21 @@ fn same_parts(lines: &[(String, u32, Option<String>)], document: &BomDoc) -> boo
 async fn compare(app: &App, scope: Scope, plan: &mut Plan) -> Reply<Vec<Found>> {
     let mut all = Vec::new();
     let mut versions: BTreeMap<String, String> = BTreeMap::new();
-    for assembly in &mut plan.assemblies {
-        for (sku, _, version) in &mut assembly.lines {
+    for index in 0..plan.assemblies.len() {
+        for (sku, _, version) in &mut plan.assemblies[index].lines {
             if let Some(known) = versions.get(sku) {
                 *version = Some(known.clone());
             }
         }
+        let assembly = &plan.assemblies[index];
+        let parts = plan.wanted(assembly).ok_or_else(uncounted)?;
         let sku = &assembly.key.0;
         let draft = store::get(&app.boms, scope, sku, DRAFT_KEY).await?;
         let released = super::explosion::newest(app, scope, sku).await?;
         let mut replaced = None;
         let (outcome, stored) = match (draft, released) {
-            (Some(draft), _) if same_parts(&assembly.lines, &draft) => ("unchanged", Some(draft)),
-            (None, Some(newest)) if same_parts(&assembly.lines, &newest) => {
-                ("unchanged", Some(newest))
-            }
+            (Some(draft), _) if same_parts(&parts, &draft) => ("unchanged", Some(draft)),
+            (None, Some(newest)) if same_parts(&parts, &newest) => ("unchanged", Some(newest)),
             (Some(draft), _) if draft.untouched() => {
                 replaced = Some(draft);
                 ("created", None)
@@ -719,6 +831,56 @@ async fn compare(app: &App, scope: Scope, plan: &mut Plan) -> Reply<Vec<Found>> 
         });
     }
     Ok(all)
+}
+
+fn uncounted() -> Api {
+    Api::from(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+/// What Master Data counts the bought parts of the structure in; new ones are left out.
+async fn stock_units(
+    bearer: &HeaderValue,
+    scope: Scope,
+    plan: &Plan,
+) -> Reply<BTreeMap<String, Stock>> {
+    async fn stock(
+        bearer: &HeaderValue,
+        scope: Scope,
+        sku: &str,
+    ) -> Result<Option<Stock>, StatusCode> {
+        let Some(article) = article::find_by_sku(bearer, scope, sku).await? else {
+            return Ok(None);
+        };
+        let id = article["id"]
+            .as_str()
+            .and_then(|id| Uuid::try_parse(id).ok());
+        let id = id.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok(Some(versions::read(bearer, scope, id).await?.stock))
+    }
+    let mut found = BTreeMap::new();
+    let leaves: Vec<&String> = plan
+        .articles
+        .values()
+        .filter(|wish| wish.leaf)
+        .map(|wish| &wish.sku)
+        .collect();
+    for chunk in leaves.chunks(CONCURRENT) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for &sku in chunk {
+            let (bearer, sku) = (bearer.clone(), sku.clone());
+            tasks.spawn(async move {
+                let stock = stock(&bearer, scope, &sku).await;
+                (sku, stock)
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            let (sku, stock) = joined.map_err(|_| Api::from(StatusCode::SERVICE_UNAVAILABLE))?;
+            if let Some(stock) = stock.map_err(owner_failure)? {
+                found.insert(sku, stock);
+            }
+        }
+    }
+    Ok(found)
 }
 
 enum Settled {
@@ -782,15 +944,15 @@ fn fill(
         if stored.is_null() {
             facts["purchase_price"] = json!({
                 "amount": canonical(&price.amount), "currency": price.currency,
-                "per": { "value": "1", "unit": UNIT },
+                "per": { "value": "1", "unit": wish.unit() },
             });
             filled.push("purchase_price");
         } else {
-            let per_piece = stored["per"]["unit"] == UNIT
+            let per_unit = stored["per"]["unit"] == wish.unit()
                 && stored["per"]["value"]
                     .as_str()
                     .is_some_and(|v| same_amount(v, "1"));
-            let same = per_piece
+            let same = per_unit
                 && stored["currency"] == price.currency.as_str()
                 && stored["amount"]
                     .as_str()
@@ -805,7 +967,12 @@ fn fill(
                         stored["per"]["value"].as_str().unwrap_or("?"),
                         stored["per"]["unit"].as_str().unwrap_or("?"),
                     )),
-                    Some(format!("{} {} / 1 EA", price.amount, price.currency)),
+                    Some(format!(
+                        "{} {} / 1 {}",
+                        price.amount,
+                        price.currency,
+                        wish.unit()
+                    )),
                     format!("{} keeps its purchase price", wish.sku),
                 ));
             }
@@ -859,7 +1026,7 @@ fn owner_failure(status: StatusCode) -> Api {
         StatusCode::FORBIDDEN => Api::new(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "Importing needs master-data.article.read and, for new Articles, master-data.article.register",
+            "Importing needs master-data.article.read and, for new Articles, master-data.article.register, with a unit other than EA also master-data.article-unit-roles.write",
         ),
         StatusCode::UNPROCESSABLE_ENTITY => Api::invalid(
             "article_refused",
@@ -882,7 +1049,7 @@ async fn settle(
         .map_err(owner_failure)?;
     let mut created = false;
     if found.is_none() && !dry_run {
-        found = match article::register(&bearer, scope, &wish.sku, &wish.name)
+        found = match article::register(&bearer, scope, &wish.sku, &wish.name, wish.unit())
             .await
             .map_err(owner_failure)?
         {
@@ -1016,7 +1183,12 @@ async fn articles(
 }
 
 /// The revision as an import would create it, for the dry run's plausibility check.
-fn pending(scope: Scope, assembly: &Assembly, articles: &BTreeMap<String, Wish>) -> BomDoc {
+fn pending(
+    scope: Scope,
+    assembly: &Assembly,
+    parts: Vec<Wanted>,
+    articles: &BTreeMap<String, Wish>,
+) -> BomDoc {
     let mut document = BomDoc {
         id: None,
         tenant: scope.tenant.to_string(),
@@ -1027,7 +1199,7 @@ fn pending(scope: Scope, assembly: &Assembly, articles: &BTreeMap<String, Wish>)
         article_id: None,
         version_id: None,
         status: Status::Draft,
-        source: super::model::Source::Authored,
+        source: model::Source::Authored,
         version: 1,
         line_count: 0,
         lines: Vec::new(),
@@ -1043,21 +1215,19 @@ fn pending(scope: Scope, assembly: &Assembly, articles: &BTreeMap<String, Wish>)
         reference: None,
         origin: None,
     };
-    document.lines = assembly
-        .lines
-        .iter()
+    document.lines = parts
+        .into_iter()
         .enumerate()
-        .map(|(index, (sku, pieces, revision))| super::model::Line {
+        .map(|(index, part)| model::Line {
             accepts: None,
             requirement: None,
             position: u32::try_from(index + 1).unwrap_or(u32::MAX),
-            sku: sku.clone(),
             name: articles
-                .get(sku)
-                .map_or_else(|| sku.clone(), |wish| wish.name.clone()),
-            pieces: *pieces,
-            revision: revision.clone(),
-            unit: UNIT.into(),
+                .get(&part.sku)
+                .map_or_else(|| part.sku.clone(), |wish| wish.name.clone()),
+            sku: part.sku,
+            quantity: part.quantity,
+            revision: part.revision,
             article_id: None,
         })
         .collect();
@@ -1123,6 +1293,11 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
                 "This key was used for another structure; use a new Idempotency-Key",
             ));
         }
+        let stock = stock_units(&bearer, scope, &plan).await?;
+        let issues = plan.count_in(&stock);
+        if !issues.is_empty() {
+            return Err(refused(issues));
+        }
         let outcomes = compare(&app, scope, &mut plan).await?;
         let issues = conflict_issues(&outcomes);
         if !issues.is_empty() && !options.dry_run {
@@ -1160,15 +1335,7 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
         ) in plan.assemblies.iter().zip(outcomes)
         {
             if write && !options.dry_run {
-                let wanted = assembly
-                    .lines
-                    .iter()
-                    .map(|(sku, pieces, revision)| Wanted {
-                        sku: sku.clone(),
-                        pieces: *pieces,
-                        revision: revision.clone(),
-                    })
-                    .collect();
+                let wanted = plan.wanted(assembly).ok_or_else(uncounted)?;
                 let origin = Origin {
                     import_id: import_id.clone(),
                     actor: BsonUuid::from_bytes(*scope.actor.as_bytes()),
@@ -1190,7 +1357,8 @@ pub(super) async fn import(State(app): State<App>, uri: Uri, request: Request) -
                 outcome.version = Some(document.version);
                 created.push(document);
             } else if write {
-                created.push(pending(scope, assembly, &plan.articles));
+                let parts = plan.wanted(assembly).ok_or_else(uncounted)?;
+                created.push(pending(scope, assembly, parts, &plan.articles));
             }
             revisions.push(outcome);
         }
@@ -1283,7 +1451,7 @@ mod tests {
             sku: sku.into(),
             name: format!("Part {sku}"),
             quantity: quantity.into(),
-            unit: UNIT.into(),
+            unit: Some(UNIT.into()),
             drawing_number: None,
             cad_revision: (!components.is_empty()).then(|| "A".into()),
             supplier: None,
@@ -1307,16 +1475,70 @@ mod tests {
     }
 
     #[test]
-    fn quantities_are_whole_pieces() {
-        assert_eq!(pieces("3"), Some(3));
-        assert_eq!(pieces("3.00"), Some(3));
+    fn quantities_are_whole_pieces_or_exact_measures() {
+        let read = |text, unit| amount(text, unit).map(|value| value.to_string());
+        assert_eq!(read("3", Some("EA")).as_deref(), Some("3"));
+        assert_eq!(read("3.00", Some("EA")).as_deref(), Some("3"));
+        assert_eq!(read("2.350", Some("M")).as_deref(), Some("2.35"));
+        assert_eq!(read("2.35", None).as_deref(), Some("2.35"));
         for bad in ["0", "1.5", "", ".5", "3.", "-1", "1000001", "1e3"] {
-            assert_eq!(pieces(bad), None, "{bad}");
+            assert_eq!(read(bad, Some("EA")), None, "{bad}");
+        }
+        for bad in ["0", "2.3505", "1000001", "2,35"] {
+            assert_eq!(read(bad, Some("M")), None, "{bad}");
+            assert_eq!(read(bad, None), None, "{bad}");
         }
         assert!(same_amount("7.250", "7.25") && same_amount("07", "7.0"));
         assert!(!same_amount("7.25", "7.26"));
         assert_eq!(canonical("012.50"), "12.5");
         assert_eq!(canonical("0.00"), "0");
+    }
+
+    fn whole(value: &str) -> Decimal {
+        value.parse().unwrap()
+    }
+
+    #[test]
+    fn a_line_takes_the_unit_of_its_article() {
+        let stock = |unit: &str| -> Stock {
+            serde_json::from_value(json!({"unit": unit, "increment": "0.01"})).unwrap()
+        };
+        let known = BTreeMap::from([("CABLE".to_owned(), stock("M"))]);
+        let part = |sku: &str, quantity: &str, unit: Option<&str>| Node {
+            unit: unit.map(str::to_owned),
+            ..node(sku, quantity, vec![])
+        };
+        let counted = |parts: Vec<Node>| {
+            let mut plan = Plan::of(&command(parts)).unwrap();
+            let issues = plan.count_in(&known);
+            (plan, issues)
+        };
+        let (plan, issues) = counted(vec![
+            part("CABLE", "2.35", None),
+            part("GRAIN", "0.4", Some("kg")),
+            part("NUT", "3", None),
+        ]);
+        assert!(issues.is_empty());
+        let wanted = plan.wanted(plan.top().unwrap()).unwrap();
+        let said: Vec<_> = wanted.iter().map(|w| w.quantity.to_string()).collect();
+        assert_eq!(said, ["2.35 M", "0.4 KG", "3 EA"]);
+
+        let details = |parts| -> Vec<String> {
+            let (_, issues) = counted(parts);
+            issues.into_iter().map(|issue| issue.detail).collect()
+        };
+        assert_eq!(
+            details(vec![part("CABLE", "2", Some("EA"))]),
+            ["CABLE is counted in M. Give its quantity in M."]
+        );
+        assert_eq!(
+            details(vec![part("CABLE", "2.355", None)]),
+            ["CABLE is counted in steps of 0.01 M."]
+        );
+        assert_eq!(
+            details(vec![part("NUT", "0.5", None)]),
+            ["NUT needs 1 to 1000000 whole pieces, not 0.5"]
+        );
     }
 
     #[test]
@@ -1338,12 +1560,15 @@ mod tests {
                 &("PACKER".into(), DRAFT_KEY.into())
             ]
         );
-        assert_eq!(plan.assemblies[0].lines, [("BOLT".into(), 6, None)]);
+        assert_eq!(
+            plan.assemblies[0].lines,
+            [("BOLT".into(), whole("6"), None)]
+        );
         assert_eq!(
             plan.top().unwrap().lines,
             [
-                ("FRAME".into(), 1, Some(DRAFT_KEY.into())),
-                ("MOTOR".into(), 2, None)
+                ("FRAME".into(), whole("1"), Some(DRAFT_KEY.into())),
+                ("MOTOR".into(), whole("2"), None)
             ]
         );
         assert_eq!(plan.articles.len(), 4);
@@ -1353,7 +1578,7 @@ mod tests {
     #[test]
     fn bad_structures_are_reported_together() {
         let mut kilo = node("WIRE", "2", vec![]);
-        kilo.unit = "KG".into();
+        kilo.unit = Some("a coil".into());
         let error = Plan::of(&command(vec![kilo, node("NUT", "0.5", vec![])])).unwrap_err();
         assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let found = codes(error);
@@ -1375,6 +1600,7 @@ mod tests {
             sku: "BOLT".into(),
             name: "Bolt".into(),
             leaf: true,
+            unit: None,
             supplier: Some(SupplierHint {
                 code: "S-1".into(),
                 lead_time_days: 5,
@@ -1413,6 +1639,7 @@ mod tests {
             sku: "NM-1".into(),
             name: "Bolt".into(),
             leaf: true,
+            unit: None,
             supplier: None,
             price: Some(PriceHint {
                 amount: "0.40".into(),

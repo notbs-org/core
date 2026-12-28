@@ -1,5 +1,6 @@
 //! Stored and projected shape of one BOM revision.
 use mongodb::bson::{DateTime, Uuid as BsonUuid, oid::ObjectId};
+use nabs_values::{Decimal, Quantity};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const UNIT: &str = "EA";
@@ -40,16 +41,82 @@ pub(crate) struct Line {
     pub(crate) position: u32,
     pub(crate) sku: String,
     pub(crate) name: String,
-    pub(crate) pieces: u32,
+    /// How much of it one piece takes, in the component's stock unit.
+    #[serde(flatten, with = "amount")]
+    pub(crate) quantity: Quantity,
     /// A pinned revision makes the line a subassembly; none means a purchased or raw component.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) revision: Option<String>,
-    pub(crate) unit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) article_id: Option<BsonUuid>,
     /// The lowest version of the component the line takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) accepts: Option<crate::bom::ArticleVersion>,
+}
+
+/// Whole pieces are stored as `pieces`, measures as an exact `quantity`; both name their unit.
+mod amount {
+    use super::{Decimal, Quantity, pieces, whole};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<Decimal>,
+        unit: String,
+    }
+
+    pub(super) fn serialize<S: Serializer>(value: &Quantity, to: S) -> Result<S::Ok, S::Error> {
+        let pieces = pieces(value);
+        Stored {
+            pieces,
+            quantity: pieces.is_none().then_some(value.value),
+            unit: value.unit.to_string(),
+        }
+        .serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Quantity, D::Error> {
+        let stored = Stored::deserialize(from)?;
+        let value = match (stored.pieces, stored.quantity) {
+            (Some(pieces), None) => whole(pieces.into()).map(|pieces| pieces.value),
+            (None, value) => value,
+            (Some(_), Some(_)) => None,
+        };
+        let unit = stored.unit.parse().map_err(D::Error::custom)?;
+        value
+            .map(|value| Quantity::new(value, unit))
+            .ok_or_else(|| D::Error::custom("a line has either pieces or a quantity"))
+    }
+}
+
+/// `count` whole pieces.
+pub(crate) fn whole(count: u64) -> Option<Quantity> {
+    Some(Quantity::new(
+        Decimal::new(count.into(), 0).ok()?,
+        UNIT.parse().ok()?,
+    ))
+}
+
+/// The number of pieces, unless it is a measure.
+pub(crate) fn pieces(quantity: &Quantity) -> Option<u32> {
+    if quantity.unit.as_str() != UNIT || quantity.value.scale() != 0 {
+        return None;
+    }
+    u32::try_from(quantity.value.units()).ok()
+}
+
+/// The exact product, unless it is out of range.
+pub(crate) fn times(value: &Decimal, by: &Decimal) -> Option<Decimal> {
+    let units = value.units().checked_mul(by.units())?;
+    Decimal::new(units, value.scale().checked_add(by.scale())?).ok()
+}
+
+/// An amount one line may name: more than none, whole pieces or at most three decimals.
+pub(crate) fn valid_amount(quantity: &Quantity) -> bool {
+    nabs_stock_steps::from_quantity(quantity, UNIT).is_some_and(|steps| steps > 0)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,6 +255,51 @@ pub(crate) fn valid_date(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mongodb::bson::{doc, from_document, to_document};
+
+    #[test]
+    fn a_line_keeps_pieces_as_before_and_measures_exactly() {
+        let old = doc! {"position": 1, "sku": "PRT-1", "name": "Screw", "pieces": 4, "unit": "EA"};
+        let line: Line = from_document(old).unwrap();
+        assert_eq!(line.quantity, Quantity::parse("4", "EA").unwrap());
+        let stored = to_document(&line).unwrap();
+        assert!(stored.contains_key("pieces") && !stored.contains_key("quantity"));
+
+        let cable = Line {
+            quantity: Quantity::parse("2.35", "M").unwrap(),
+            ..line
+        };
+        let stored = to_document(&cable).unwrap();
+        assert_eq!(stored.get_str("quantity"), Ok("2.35"));
+        assert_eq!(stored.get_str("unit"), Ok("M"));
+        assert!(!stored.contains_key("pieces"));
+        assert_eq!(from_document::<Line>(stored).unwrap(), cable);
+        assert!(
+            from_document::<Line>(doc! {"position": 1, "sku": "X", "name": "X", "unit": "M"})
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_amount_has_at_most_three_decimals_and_pieces_have_none() {
+        let valid = |value, unit| valid_amount(&Quantity::parse(value, unit).unwrap());
+        for (value, unit) in [
+            ("1", "EA"),
+            ("2.35", "M"),
+            ("0.001", "KG"),
+            ("1000000", "M"),
+        ] {
+            assert!(valid(value, unit), "{value} {unit}");
+        }
+        for (value, unit) in [
+            ("0", "M"),
+            ("1.5", "EA"),
+            ("0.0001", "M"),
+            ("1000001", "EA"),
+        ] {
+            assert!(!valid(value, unit), "{value} {unit}");
+        }
+    }
 
     #[test]
     fn dates_are_real_calendar_days() {

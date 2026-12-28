@@ -1,7 +1,7 @@
 //! The assistant's typed read tools over released BOM structures: which assemblies contain an
 //! article, and what an assembly consists of. They run the same where-used and explosion reads
 //! as the API, with the caller's own credentials.
-use super::{Api, Reply, explosion, plausibility, where_used};
+use super::{Api, Reply, explosion, model::times, plausibility, where_used};
 use crate::{App, PLAN_READ};
 use axum::{
     Json, Router,
@@ -15,6 +15,7 @@ use nabs_assistant_tools::{
     CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Table, quantity,
 };
 use nabs_identity::Denial;
+use nabs_values::Quantity;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +37,7 @@ fn where_used_spec() -> Spec {
     Spec {
         name: "bom_where_used".into(),
         description: "Which assemblies and machines contain an article in their released bill \
-                      of materials, and how many pieces of it each one needs: quantity is the \
+                      of materials, and how much of it each one needs: quantity is the \
                       whole need with every sub-assembly inside; direct_quantity is what its own \
                       list names. Never add the two or the rows: they contain each other."
             .into(),
@@ -250,17 +251,41 @@ fn row(value: Value) -> Map<String, Value> {
     }
 }
 
-/// Every assembly on a path to the article, with the pieces of the article one piece of it
-/// needs over all its paths.
+/// How much of the article one piece of the first assembly takes along `steps`.
+fn along(steps: &[Value]) -> Option<Quantity> {
+    let mut taken: Option<Quantity> = None;
+    for step in steps {
+        let next: Quantity = serde_json::from_value(step["quantity"].clone()).ok()?;
+        taken = Some(match taken {
+            Some(taken) => Quantity::new(times(&taken.value, &next.value)?, next.unit),
+            None => next,
+        });
+    }
+    taken
+}
+
+fn sum(total: Option<Quantity>, more: &Quantity) -> Option<Quantity> {
+    match total {
+        Some(total) => total.checked_add(more).ok(),
+        None => Some(more.clone()),
+    }
+}
+
+fn shown(amount: &Quantity) -> Value {
+    quantity(&amount.value.to_string(), amount.unit.as_str())
+}
+
+/// Every assembly on a path to the article, with how much of the article one piece of it needs
+/// over all its paths.
 fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
     #[derive(Default)]
     struct Found {
         name: String,
         direct: bool,
         top: bool,
-        pieces: u64,
-        /// The pieces its own list names, without those inside its sub-assemblies.
-        own: u64,
+        total: Option<Quantity>,
+        /// What its own list names, without what is inside its sub-assemblies.
+        own: Option<Quantity>,
         /// The ways down from this assembly to the article, each counted once.
         below: BTreeSet<String>,
     }
@@ -273,10 +298,9 @@ fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
                 .iter()
                 .map(|step| step["identifier"].as_str().unwrap_or_default())
                 .collect();
-            let pieces = steps[index..]
-                .iter()
-                .map(|step| step["pieces"].as_u64().unwrap_or(0))
-                .fold(1u64, u64::saturating_mul);
+            let Some(taken) = along(&steps[index..]) else {
+                continue;
+            };
             let key = (
                 step["sku"].as_str().unwrap_or_default().to_owned(),
                 step["revision"].as_str().unwrap_or_default().to_owned(),
@@ -286,9 +310,9 @@ fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
             entry.direct |= index == last;
             entry.top |= index == 0;
             if entry.below.insert(below.join(">")) {
-                entry.pieces = entry.pieces.saturating_add(pieces);
+                entry.total = sum(entry.total.take(), &taken);
                 if index == last {
-                    entry.own = entry.own.saturating_add(pieces);
+                    entry.own = sum(entry.own.take(), &taken);
                 }
             }
         }
@@ -306,8 +330,8 @@ fn using(usage: &Value, level: Option<&str>) -> Vec<Map<String, Value>> {
                 "revision": revision,
                 "name": found.name,
                 "relation": if found.direct { "direct" } else { "indirect" },
-                "direct_quantity": found.direct.then(|| quantity(&found.own.to_string(), "EA")),
-                "quantity": quantity(&found.pieces.to_string(), "EA"),
+                "direct_quantity": found.own.as_ref().map(shown),
+                "quantity": found.total.as_ref().map(shown),
             }))
         })
         .collect()
@@ -339,10 +363,9 @@ fn parts(exploded: &Value, view: &str) -> Vec<Map<String, Value>> {
 /// One row per finding, with the reference it compares with.
 fn findings(report: &Value) -> Vec<Map<String, Value>> {
     let reference = report["reference"]["identifier"].clone();
-    let amount = |key: &str, finding: &Value| {
-        finding["evidence"][key]
-            .as_str()
-            .map(|value| quantity(value, "EA"))
+    let amount = |key: &str, unit: &str, finding: &Value| {
+        let evidence = &finding["evidence"];
+        Some(quantity(evidence[key].as_str()?, evidence[unit].as_str()?))
     };
     report["findings"]
         .as_array()
@@ -354,8 +377,8 @@ fn findings(report: &Value) -> Vec<Map<String, Value>> {
                 "finding": finding["code"],
                 "sku": finding["sku"],
                 "name": finding["name"],
-                "quantity": amount("quantity", finding),
-                "reference_quantity": amount("reference_quantity", finding),
+                "quantity": amount("quantity", "unit", finding),
+                "reference_quantity": amount("reference_quantity", "reference_unit", finding),
                 "change": finding["evidence"]["percent"],
                 "reference": reference,
                 "suggestion": finding["suggestion"],
@@ -377,7 +400,7 @@ mod tests {
 
     #[test]
     fn where_used_sums_every_path_per_assembly() {
-        let step = |sku: &str, pieces: u32| json!({"sku": sku, "revision": "A", "identifier": format!("{sku}/A"), "name": sku, "pieces": pieces});
+        let step = |sku: &str, pieces: u32| json!({"sku": sku, "revision": "A", "identifier": format!("{sku}/A"), "name": sku, "pieces": pieces, "quantity": {"value": pieces.to_string(), "unit": "EA"}});
         let usage = json!({"items": [
             {"steps": [step("M-1", 2), step("SUB-1", 3)]},
             {"steps": [step("M-1", 1)]},
@@ -392,5 +415,13 @@ mod tests {
         assert_eq!(get("SUB-1")["quantity"], quantity("3", "EA"));
         assert_eq!(using(&usage, Some("top_level")).len(), 3);
         assert_eq!(using(&usage, Some("direct")).len(), 3);
+
+        let mut cable = step("SUB-1", 1);
+        cable["quantity"] = json!({"value": "2.35", "unit": "M"});
+        let usage = json!({"items": [{"steps": [step("M-1", 3), cable]}]});
+        let rows = using(&usage, None);
+        assert_eq!(rows[0]["quantity"], quantity("7.05", "M"));
+        assert!(!rows[0].contains_key("direct_quantity"));
+        assert_eq!(rows[1]["direct_quantity"], quantity("2.35", "M"));
     }
 }

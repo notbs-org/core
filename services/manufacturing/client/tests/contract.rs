@@ -186,7 +186,8 @@ fn authoring_versions_and_patch_presence_match_the_owner() {
             requirement: None,
             sku: "CLIP".into(),
             revision: None,
-            pieces: 4.try_into().unwrap(),
+            pieces: Some(4.try_into().unwrap()),
+            quantity: None,
         }],
     };
     let initial_lines = serde_json::to_value(&command).unwrap();
@@ -213,14 +214,15 @@ fn authoring_versions_and_patch_presence_match_the_owner() {
     let line = LineChange {
         requirement: None,
         expected_version: version(patched.summary.version).expected_version,
-        pieces: 6.try_into().unwrap(),
+        pieces: Some(6.try_into().unwrap()),
+        quantity: None,
         revision: None,
         unit: Some(Unit::Each),
     };
     let edited = exchange("set_line")
         .set_line("KIT", "B", "CLIP", &line)
         .unwrap();
-    assert_eq!(edited.lines[0].pieces.get(), 6);
+    assert_eq!(edited.lines[0].pieces.unwrap().get(), 6);
     assert_eq!(edited.lines[0].kind, LineKind::Component);
     assert!(edited.lines[0].revision.is_none());
     assert!(matches!(
@@ -237,7 +239,7 @@ fn authoring_versions_and_patch_presence_match_the_owner() {
     assert_eq!(
         checked.gross_requirement_for_1000.unwrap().materials[0]
             .quantity
-            .get(),
+            .units(),
         6000
     );
     let release_token = VersionToken {
@@ -298,12 +300,13 @@ fn async_authoring_uses_the_same_pinned_exchanges() {
     let change = LineChange {
         requirement: None,
         expected_version: version(patched.summary.version).expected_version,
-        pieces: 6.try_into().unwrap(),
+        pieces: Some(6.try_into().unwrap()),
+        quantity: None,
         revision: None,
         unit: Some(Unit::Each),
     };
     let edited = complete(exchange("set_line").set_line("KIT", "B", "CLIP", &change)).unwrap();
-    assert_eq!(edited.lines[0].pieces.get(), 6);
+    assert_eq!(edited.lines[0].pieces.unwrap().get(), 6);
     assert!(matches!(
         complete(exchange("stale_line").set_line("KIT", "B", "CLIP", &change)),
         Err(Error::Conflict(Some(Problem {
@@ -398,15 +401,15 @@ fn exact_nested_explosion_and_ambiguous_revision_evidence() {
     let tree = result.tree.unwrap();
     let drive = &tree[0];
     assert_eq!(drive.revision.as_deref(), Some("A"));
-    assert_eq!(drive.pieces_per_parent.get(), 2);
-    assert_eq!(drive.children[1].quantity.get(), 160);
-    assert_eq!(result.materials.unwrap()[1].quantity.get(), 360);
+    assert_eq!(drive.pieces_per_parent.unwrap().get(), 2);
+    assert_eq!(drive.children[1].quantity.units(), 160);
+    assert_eq!(result.materials.unwrap()[1].quantity.units(), 360);
 
     let mut summary_only = fixture()["exchanges"]["explode"]["response"].clone();
     summary_only.as_object_mut().unwrap().remove("tree");
     let summary: Explosion = serde_json::from_value(summary_only).unwrap();
     assert!(summary.tree.is_none());
-    assert_eq!(summary.materials.unwrap()[0].quantity.get(), 20);
+    assert_eq!(summary.materials.unwrap()[0].quantity.units(), 20);
 
     let Err(Error::Conflict(Some(problem))) = exchange("ambiguous").explode(&ExplosionQuery {
         sku: "MACHINE-A".into(),
@@ -469,8 +472,8 @@ fn where_used_cursor_and_completeness_are_independent() {
         panic!("expected a path item");
     };
     assert_eq!(steps[1].assembly.identifier, "DRIVE/A");
-    assert_eq!(steps[1].pieces.get(), 8);
-    assert_eq!(quantity_per_top_level_piece.get(), 16);
+    assert_eq!(steps[1].pieces.unwrap().get(), 8);
+    assert_eq!(quantity_per_top_level_piece.units(), 16);
     query.after = page.next_after;
     let next = exchange("paths_next")
         .where_used("SCREW-M8", &query)
@@ -491,7 +494,7 @@ fn where_used_cursor_and_completeness_are_independent() {
     assert_eq!(direct.component, "DRIVE/A");
     assert!(
         matches!(&direct.items[0], WhereUsedItem::Direct { parent, pieces, .. }
-        if parent.identifier == "MACHINE-A/A" && pieces.get() == 2)
+        if parent.identifier == "MACHINE-A/A" && pieces.is_some_and(|pieces| pieces.get() == 2))
     );
     let partial = exchange("top_level_incomplete")
         .where_used(
@@ -658,10 +661,10 @@ fn async_bom_reads_use_the_same_pinned_exchanges() {
     };
     let result = complete(async_exchange("explode").explode(&explosion)).unwrap();
     let screws = &result.materials.unwrap()[1];
-    assert_eq!(screws.unit, Unit::Each);
-    assert_eq!(screws.quantity.get(), 10 * (2 * 8 + 4 + 16));
+    assert_eq!(screws.unit.as_str(), "EA");
+    assert_eq!(screws.quantity.units(), 10 * (2 * 8 + 4 + 16));
     assert_eq!(
-        result.tree.unwrap()[0].children[1].quantity.get(),
+        result.tree.unwrap()[0].children[1].quantity.units(),
         10 * 2 * 8
     );
     explosion.revision = None;
@@ -689,7 +692,7 @@ fn async_bom_reads_use_the_same_pinned_exchanges() {
     let tree = dated.tree.unwrap();
     assert_eq!(tree[0].revision.as_deref(), Some("Rev.01"));
     assert_eq!(tree[0].effective, Some(false));
-    assert_eq!(tree[0].children[0].quantity.get(), 8);
+    assert_eq!(tree[0].children[0].quantity.units(), 8);
 
     let mut usage = WhereUsedQuery {
         mode: Some(WhereUsedMode::Paths),
@@ -868,4 +871,33 @@ fn async_rejects_missing_or_inconsistent_owner_evidence() {
         complete(AsyncClient::with_transport(transport).detail("MACHINE-A", "A", None)),
         Err(Error::InvalidResponse)
     ));
+}
+
+#[test]
+fn a_measured_component_keeps_its_exact_quantity_and_unit() {
+    let mut fixture = fixture();
+    let item = &mut fixture["exchanges"]["paths"]["response"]["items"][0];
+    let cable = json!({"value": "2.35", "unit": "M"});
+    let step = item["steps"][1].as_object_mut().unwrap();
+    step.remove("pieces");
+    step.insert("quantity".into(), cable.clone());
+    item["quantity_per_top_level_piece"] = json!("4.7");
+    item["unit"] = json!("M");
+    let items = &fixture["exchanges"]["paths"]["response"]["items"];
+    let WhereUsedItem::Path { steps, unit, .. } = serde_json::from_value(items[0].clone()).unwrap()
+    else {
+        panic!("expected a path item");
+    };
+    assert_eq!((steps[1].pieces, unit.as_str()), (None, "M"));
+    let pin = ComponentPin {
+        requirement: None,
+        sku: "CABLE".into(),
+        revision: None,
+        pieces: None,
+        quantity: Some(serde_json::from_value(cable.clone()).unwrap()),
+    };
+    assert_eq!(
+        serde_json::to_value(pin).unwrap(),
+        json!({"sku": "CABLE", "quantity": cable})
+    );
 }

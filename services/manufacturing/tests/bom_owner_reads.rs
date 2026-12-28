@@ -97,7 +97,7 @@ async fn scoped_sdk_reads() {
     let materials = result.materials.unwrap();
     let totals: BTreeMap<_, _> = materials
         .iter()
-        .map(|row| (row.sku.as_str(), row.quantity.get()))
+        .map(|row| (row.sku.as_str(), row.quantity.units()))
         .collect();
     assert_eq!(totals, BTreeMap::from([("MOTOR", 20), ("SCREW-M8", 360)]));
     let newest = ExplosionQuery {
@@ -129,7 +129,7 @@ async fn scoped_sdk_reads() {
             panic!("expected one typed where-used path");
         };
         assert_eq!(top_level.identifier, assembly);
-        assert_eq!(quantity_per_top_level_piece.get(), pieces);
+        assert_eq!(quantity_per_top_level_piece.units(), pieces);
         usage.after = page.next_after;
         assert_eq!(usage.after.as_deref(), (pieces == 2).then_some(assembly));
     }

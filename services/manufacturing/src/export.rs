@@ -32,7 +32,7 @@ fn walk(nodes: &Value, position: &str, language: Language, rows: &mut Vec<Vec<Ce
                 "assembly" => label("Assembly", "Baugruppe"),
                 _ => label("Part", "Teil"),
             })),
-            Cell::Number(text(node, "/pieces_per_parent")),
+            Cell::Number(text(node, "/quantity_per_parent/value")),
             Cell::Number(text(node, "/quantity")),
             Cell::text(match text(node, "/unit").as_str() {
                 "EA" => language.say(label("EA", "Stk.")).to_owned(),
@@ -98,7 +98,7 @@ mod tests {
     fn every_position_has_a_row_and_prices_only_where_the_answer_has_them() {
         let node = |sku: &str, level: u32, children: Value| {
             json!({"sku": sku, "name": sku, "kind": "component", "level": level, "path": sku,
-                "pieces_per_parent": 2, "quantity": "4", "unit": "EA", "children": children})
+                "pieces_per_parent": 2, "quantity_per_parent": {"value": "2", "unit": "EA"}, "quantity": "4", "unit": "EA", "children": children})
         };
         let mut explosion = json!({"root": {"sku": "M", "revision": "A"}, "quantity": "2",
             "tree": [node("A", 1, json!([node("B", 2, json!([]))])), node("C", 1, json!([]))]});

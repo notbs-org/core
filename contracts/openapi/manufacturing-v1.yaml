@@ -232,7 +232,11 @@ paths:
         draft of an earlier import that nobody changed is replaced; one that people work on answers 409
         draft_exists and nothing is written. The CAD revision is kept as information; people give the version
         when they release. Nothing is released: a person checks the draft and releases subassemblies first, then the
-        top. Quantities are whole pieces (EA). The answer is the report, with the plausibility check of the
+        top. A quantity is in the unit the Article is
+        counted in (its stock unit in Master Data): whole pieces (EA) or, for a measured Article, at most three
+        decimals. The unit may be left out; another unit than the Article's is refused (unsupported_unit). A new
+        Article is registered with the unit given, which for another one than EA needs
+        master-data.article-unit-roles.write; without a unit it is counted in pieces. The answer is the report, with the plausibility check of the
         top draft. With dry_run=true nothing is written and the report says what would happen. The import
         is idempotent: the same body with the same Idempotency-Key answers the recorded report with 200; another body for that key answers 409
         idempotency_conflict. The draft keeps its origin (import, sender from the access token, CAD revision
@@ -348,7 +352,9 @@ paths:
         line of a draft. A supplied revision names an existing assembly's version or "draft" (a draft is
         released only once its subassemblies are). A version stands for the newest one that replaces it: v1.1
         takes v1.2, never v2.0. Omit it for a purchased or raw component.
-        Quantities are whole EA. Self reference and cycles are rejected.
+        Give pieces for a component counted in pieces, or quantity in the component's stock unit, such as 2.35 M;
+        another unit, or a finer step than the Article has, is refused (unsupported_unit) with what to do. A
+        subassembly is always whole pieces. Self reference and cycles are rejected.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -534,7 +540,7 @@ paths:
                     code: missing_part
                     sku: NM-CABLE
                     name: Control cable 7G1, 10 m
-                    evidence: { reference_quantity: '1' }
+                    evidence: { reference_quantity: '1', reference_unit: EA }
                     suggestion: 'Check whether Control cable 7G1, 10 m is missing: NM-PACKER/A needs 1 pieces.'
         '400': { $ref: '#/components/responses/StructureProblem' }
         '401': { description: Missing or invalid access token }
@@ -568,7 +574,7 @@ paths:
       operationId: explodeBom
       description: >
         Requires manufacturing.plan.read. Deterministic multi-level explosion of one released revision with exact
-        integer arithmetic. This is a gross BOM requirement; it considers no stock, reservation or purchasing.
+        arithmetic. This is a gross BOM requirement; it considers no stock, reservation or purchasing.
         A caller with manufacturing.bom-revision.draft may name a draft revision too. include=costs (also
         requires master-data.article.read) adds each bought part's purchase price, its cost for the
         quantity (rounded once, commercially) and whether it has a preferred supplier, the cost of each
@@ -661,9 +667,10 @@ paths:
                     relation: indirect
                     top_level: { sku: MACHINE-A, revision: A, identifier: MACHINE-A/A, name: Machine A }
                     steps:
-                      - { sku: MACHINE-A, revision: A, identifier: MACHINE-A/A, name: Machine A, pieces: 2 }
-                      - { sku: DRIVE, revision: A, identifier: DRIVE/A, name: Drive module, pieces: 8 }
+                      - { sku: MACHINE-A, revision: A, identifier: MACHINE-A/A, name: Machine A, pieces: 2, quantity: { value: '2', unit: EA } }
+                      - { sku: DRIVE, revision: A, identifier: DRIVE/A, name: Drive module, pieces: 8, quantity: { value: '8', unit: EA } }
                     quantity_per_top_level_piece: '16'
+                    unit: EA
                 next_after: null
                 complete: true
         '400': { $ref: '#/components/responses/StructureProblem' }
@@ -1253,6 +1260,20 @@ components:
       properties:
         value: { type: string, pattern: '^(?:0|[1-9][0-9]{0,6})(?![\s\S])' }
         unit: { const: EA }
+    ComponentUnit:
+      description: The unit an Article is counted in, its stock unit in Master Data.
+      type: string
+      pattern: '^[A-Z][A-Z0-9_-]{0,15}(?![\s\S])'
+    ComponentQuantity:
+      description: How much of a component, whole pieces (EA) or an exact measure in its stock unit with at most three decimals.
+      type: object
+      additionalProperties: false
+      required: [value, unit]
+      properties:
+        value: { type: string, pattern: '^(?:0|[1-9][0-9]*)(?:\.[0-9]{0,2}[1-9])?(?![\s\S])' }
+        unit: { $ref: '#/components/schemas/ComponentUnit' }
+      if: { properties: { unit: { const: EA } } }
+      then: { properties: { value: { pattern: '^(?:0|[1-9][0-9]*)(?![\s\S])' } } }
     PositivePieces:
       type: object
       additionalProperties: false
@@ -1321,8 +1342,8 @@ components:
               article_id: { type: string, format: uuid }
               accepts: { $ref: '#/components/schemas/ArticleVersion', description: The lowest version that fits; later ones that replace it fit too. }
               name: { type: string }
-              per_unit: { $ref: '#/components/schemas/AssemblyPieces' }
-              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+              per_unit: { $ref: '#/components/schemas/ComponentQuantity' }
+              quantity: { $ref: '#/components/schemas/ComponentQuantity' }
         completions:
           type: array
           items:
@@ -1427,7 +1448,11 @@ components:
         version_id: { type: string, format: uuid }
     BomComponentPin:
       type: object
-      required: [sku, pieces]
+      description: Either pieces or quantity.
+      required: [sku]
+      oneOf:
+        - required: [pieces]
+        - required: [quantity]
       properties:
         requirement: { $ref: '#/components/schemas/VersionRequirement' }
         sku: { $ref: '#/components/schemas/ArticleSku' }
@@ -1435,7 +1460,9 @@ components:
           oneOf:
             - { type: 'null' }
             - { $ref: '#/components/schemas/BomRevisionCode' }
-        pieces: { type: integer, minimum: 1, maximum: 1000000 }
+        pieces: { type: integer, minimum: 1, maximum: 1000000, description: Whole pieces of a component counted in pieces. }
+        quantity: { $ref: '#/components/schemas/ComponentQuantity' }
+        unit: { $ref: '#/components/schemas/ComponentUnit', description: May repeat the unit; EA beside pieces. }
     RunRevision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])' }
     Node:
       type: object
@@ -1495,15 +1522,16 @@ components:
                 revision: { type: string }
     BomLine:
       type: object
-      required: [position, sku, name, pieces, unit, kind]
+      required: [position, sku, name, quantity, unit, kind]
       properties:
         requirement: { $ref: '#/components/schemas/VersionRequirement' }
         position: { type: integer }
         sku: { $ref: '#/components/schemas/ArticleSku' }
         name: { type: string }
         revision: { $ref: '#/components/schemas/BomRevisionCode' }
-        pieces: { type: integer, minimum: 1, maximum: 1000000 }
-        unit: { type: string, const: EA }
+        pieces: { type: integer, minimum: 1, maximum: 1000000, description: Only on a line in EA. }
+        quantity: { $ref: '#/components/schemas/ComponentQuantity' }
+        unit: { $ref: '#/components/schemas/ComponentUnit' }
         kind: { type: string, enum: [assembly, component] }
         article:
           type: object
@@ -1544,19 +1572,19 @@ components:
     BomImportPart:
       type: object
       additionalProperties: false
-      required: [sku, name, quantity, unit]
+      required: [sku, name, quantity]
       properties:
         sku: { $ref: '#/components/schemas/ArticleSku' }
         name: { type: string, minLength: 1, maxLength: 120 }
-        quantity: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$', description: Whole pieces per parent, e.g. '4' or '4.0'. }
-        unit: { type: string, description: Only EA is accepted. }
+        quantity: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$', description: 'Per parent: whole pieces such as 4 or 4.0, or a measure with at most three decimals such as 2.35.' }
+        unit: { type: string, description: The unit of quantity; when missing the one the Article is counted in. }
         drawing_number: { $ref: '#/components/schemas/ImportText' }
         cad_revision: { $ref: '#/components/schemas/ImportText', description: Information for the draft; no version is derived from it. }
         purchase_price:
           type: object
           additionalProperties: false
           required: [amount, currency]
-          description: Per piece; filled only where the Article has no purchase price.
+          description: Per one of the unit; filled only where the Article has no purchase price.
           properties:
             amount: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
             currency: { type: string, pattern: '^[A-Z]{3}$' }
@@ -1693,13 +1721,18 @@ components:
     LineChange:
       type: object
       additionalProperties: false
-      required: [expected_version, pieces]
+      description: Either pieces or quantity.
+      required: [expected_version]
+      oneOf:
+        - required: [pieces]
+        - required: [quantity]
       properties:
         requirement: { $ref: '#/components/schemas/VersionRequirement', description: When omitted preserve the requirement of an existing line. A new line defaults to the current release or a later one that replaces it. }
         expected_version: { type: integer, minimum: 1 }
-        pieces: { type: integer, minimum: 1, maximum: 1000000 }
+        pieces: { type: integer, minimum: 1, maximum: 1000000, description: Whole pieces of a component counted in pieces. }
+        quantity: { $ref: '#/components/schemas/ComponentQuantity' }
         revision: { $ref: '#/components/schemas/BomRevisionCode' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/ComponentUnit', description: May repeat the unit; EA beside pieces. }
     DraftProperties:
       type: object
       additionalProperties: false
@@ -1744,7 +1777,7 @@ components:
           description: >
             Examples: stale_revision, revision_released, draft_exists, release_blocked (409);
             cycle, self_reference, article_missing, article_not_usable, missing_assembly, empty_assembly,
-            unsupported_unit, invalid_line, replaces_previous_missing, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
+            unsupported_unit, unit_mismatch, invalid_line, replaces_previous_missing, quantity_overflow, structure_limit_exceeded, invalid_effectivity (422);
             invalid_import, draft_exists, idempotency_conflict for an import (422, 409, 409);
             invalid_query, invalid_body, invalid_identifier, invalid_idempotency_key (400); for assembly orders sales_order_line_not_found (404),
             assembly_order_exists, completion_exists, over_completion, inventory_refused, assembly_off,
@@ -1753,7 +1786,7 @@ components:
         detail: { type: string }
         issues: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
         missing:
-          description: inventory_refused on a completion; each component reserved too few, with the pieces missing.
+          description: inventory_refused on a completion; each component reserved too few, with what is missing of it.
           type: array
           maxItems: 100
           items:
@@ -1762,7 +1795,7 @@ components:
             required: [sku, quantity]
             properties:
               sku: { $ref: '#/components/schemas/ArticleSku' }
-              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+              quantity: { $ref: '#/components/schemas/ComponentQuantity' }
         pieces_left:
           description: inventory_refused when asked for too many pieces; what the line has left to assemble, or the order to complete.
           $ref: '#/components/schemas/AssemblyPieces'
@@ -1774,14 +1807,14 @@ components:
         sku: { type: string }
         name: { type: string }
         revision: { type: string }
-        quantity: { type: string, pattern: '^[1-9][0-9]*$' }
-        unit: { type: string, const: EA }
+        quantity: { type: string, pattern: '^(?:0|[1-9][0-9]*)(?:\.[0-9]{0,2}[1-9])?$' }
+        unit: { $ref: '#/components/schemas/ComponentUnit' }
         unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
         cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
         supplier: { type: string, enum: [preferred, missing] }
     StructureNode:
       type: object
-      required: [sku, name, kind, level, path, pieces_per_parent, quantity, unit, children]
+      required: [sku, name, kind, level, path, quantity_per_parent, quantity, unit, children]
       properties:
         requirement: { $ref: '#/components/schemas/VersionRequirement' }
         sku: { type: string }
@@ -1790,7 +1823,8 @@ components:
         kind: { type: string, enum: [assembly, component] }
         level: { type: integer }
         path: { type: string }
-        pieces_per_parent: { type: integer }
+        pieces_per_parent: { type: integer, description: Only for a component in EA. }
+        quantity_per_parent: { $ref: '#/components/schemas/ComponentQuantity' }
         quantity: { type: string, description: Extended quantity for the requested root quantity }
         unit: { type: string }
         effective: { type: boolean }
@@ -1871,7 +1905,9 @@ components:
                 type: object
                 properties:
                   quantity: { type: string }
+                  unit: { $ref: '#/components/schemas/ComponentUnit', description: The unit of quantity. }
                   reference_quantity: { type: string }
+                  reference_unit: { $ref: '#/components/schemas/ComponentUnit', description: The unit of reference_quantity. }
                   unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
                   reference_unit_price: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
                   cost: { $ref: '../schemas/business-values-v1.json#/$defs/Money' }
@@ -1908,7 +1944,8 @@ components:
               cursor: { type: string }
               relation: { type: string, enum: [direct, indirect] }
               parent: { $ref: '#/components/schemas/UsageAssembly' }
-              pieces: { type: integer }
+              pieces: { type: integer, description: Only for a component in EA. }
+              quantity: { $ref: '#/components/schemas/ComponentQuantity' }
               top_level: { $ref: '#/components/schemas/UsageAssembly' }
               steps:
                 type: array
@@ -1916,11 +1953,13 @@ components:
                   allOf:
                     - $ref: '#/components/schemas/UsageAssembly'
                     - type: object
-                      required: [pieces]
+                      required: [quantity]
                       properties:
-                        pieces: { type: integer, description: Pieces of the next element on the path per one piece of this assembly }
+                        quantity: { $ref: '#/components/schemas/ComponentQuantity', description: How much of the next element on the path one piece of this assembly takes. }
+                        pieces: { type: integer, description: The same as a number where the next element is counted in EA. }
               path_count: { type: integer }
               quantity_per_top_level_piece: { type: string }
+              unit: { $ref: '#/components/schemas/ComponentUnit', description: The unit of quantity_per_top_level_piece. }
         next_after: { type: [string, 'null'] }
         complete: { type: boolean }
         incomplete_reason: { type: string }

@@ -1,4 +1,5 @@
 use crate::{Issue, Unit, WholeEa};
+use nabs_values::{Decimal, Quantity, UnitCode};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -136,8 +137,10 @@ pub struct BomLine {
     pub sku: String,
     pub name: String,
     pub revision: Option<String>,
-    pub pieces: NonZeroU32,
-    pub unit: Unit,
+    /// Only where the component is counted in pieces.
+    pub pieces: Option<NonZeroU32>,
+    pub quantity: Quantity,
+    pub unit: UnitCode,
     pub kind: LineKind,
     pub article: Option<ArticleFacts>,
 }
@@ -256,9 +259,10 @@ pub struct StructureNode {
     pub kind: LineKind,
     pub level: u32,
     pub path: String,
-    pub pieces_per_parent: NonZeroU32,
-    pub quantity: WholeEa,
-    pub unit: Unit,
+    pub pieces_per_parent: Option<NonZeroU32>,
+    pub quantity_per_parent: Quantity,
+    pub quantity: Decimal,
+    pub unit: UnitCode,
     pub effective: Option<bool>,
     pub children: Vec<StructureNode>,
 }
@@ -269,8 +273,8 @@ pub struct StructureTotal {
     pub sku: String,
     pub name: String,
     pub revision: Option<String>,
-    pub quantity: WholeEa,
-    pub unit: Unit,
+    pub quantity: Decimal,
+    pub unit: UnitCode,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -320,20 +324,23 @@ pub enum WhereUsedItem {
         cursor: String,
         relation: UsageRelation,
         parent: UsageAssembly,
-        pieces: NonZeroU32,
+        pieces: Option<NonZeroU32>,
+        quantity: Quantity,
     },
     Path {
         cursor: String,
         relation: UsageRelation,
         top_level: UsageAssembly,
         steps: Vec<UsageStep>,
-        quantity_per_top_level_piece: WholeEa,
+        quantity_per_top_level_piece: Decimal,
+        unit: UnitCode,
     },
     TopLevel {
         cursor: String,
         top_level: UsageAssembly,
         path_count: u32,
-        quantity_per_top_level_piece: WholeEa,
+        quantity_per_top_level_piece: Decimal,
+        unit: UnitCode,
     },
 }
 
@@ -366,6 +373,7 @@ pub struct UsageAssembly {
 pub struct UsageStep {
     #[serde(flatten)]
     pub assembly: UsageAssembly,
-    /// Pieces of the next element required by one piece of this assembly.
-    pub pieces: NonZeroU32,
+    /// How much of the next element one piece of this assembly takes.
+    pub quantity: Quantity,
+    pub pieces: Option<NonZeroU32>,
 }

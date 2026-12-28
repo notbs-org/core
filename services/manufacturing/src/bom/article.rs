@@ -1,3 +1,4 @@
+use crate::structure::model::UNIT;
 use axum::http::{HeaderValue, StatusCode};
 use nabs_article_catalog::{
     AsyncClient, CATALOG_PATH, CatalogOptions, CatalogRequest, ClientError, Lifecycle,
@@ -272,14 +273,19 @@ pub(crate) async fn find_by_sku(
     }
 }
 
-/// Registers an active Article; `None` when another request registered the SKU first.
+/// Registers an active Article counted in `unit`; `None` when another request registered the SKU
+/// first. A measured one is counted to the thousandth, which is what stock can hold.
 pub(crate) async fn register(
     bearer: &HeaderValue,
     scope: Scope,
     sku: &str,
     name: &str,
+    unit: &str,
 ) -> Result<Option<serde_json::Value>, StatusCode> {
-    let body = serde_json::json!({ "sku": sku, "name": name });
+    let mut body = serde_json::json!({ "sku": sku, "name": name });
+    if unit != UNIT {
+        body["units"] = serde_json::json!({ "stock": { "unit": unit, "increment": "0.001" } });
+    }
     match exchange(
         bearer,
         scope,

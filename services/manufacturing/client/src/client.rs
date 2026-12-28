@@ -5,6 +5,7 @@ use crate::{
     ValidationReport, VersionToken, WhereUsedItem, WhereUsedMode, WhereUsedPage, WhereUsedQuery,
 };
 use nabs_owner_http::{Method as HttpMethod, Request as HttpRequest, ResponseWithMetadata};
+use nabs_values::Decimal;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{future::Future, num::NonZeroU64};
 
@@ -687,6 +688,7 @@ fn valid_usage_item(mode: WhereUsedMode, item: &WhereUsedItem) -> bool {
                 top_level,
                 steps,
                 quantity_per_top_level_piece,
+                unit,
                 ..
             },
         ) => {
@@ -701,9 +703,18 @@ fn valid_usage_item(mode: WhereUsedMode, item: &WhereUsedItem) -> bool {
                     let assembly = &step.assembly;
                     label_matches(&assembly.sku, &assembly.revision, &assembly.identifier)
                 })
-                && steps.iter().try_fold(1u64, |total, step| {
-                    total.checked_mul(u64::from(step.pieces.get()))
-                }) == Some(quantity_per_top_level_piece.get())
+                && steps.last().is_some_and(|step| step.quantity.unit == *unit)
+                && steps
+                    .iter()
+                    .try_fold((1_i128, 0_u8), |(units, scale), step| {
+                        let next = &step.quantity.value;
+                        Some((
+                            units.checked_mul(next.units())?,
+                            scale.checked_add(next.scale())?,
+                        ))
+                    })
+                    .and_then(|(units, scale)| Decimal::new(units, scale).ok())
+                    == Some(*quantity_per_top_level_piece)
         }
         (
             WhereUsedMode::TopLevel,

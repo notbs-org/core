@@ -1,4 +1,5 @@
 use crate::{Issue, StructureTotal, Unit};
+use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -46,8 +47,11 @@ pub struct ComponentPin {
     pub sku: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
-    /// Integer pieces in the request body, in whole EA.
-    pub pieces: NonZeroU32,
+    /// Whole EA; a component counted in another unit has `quantity` instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<Quantity>,
 }
 
 /// Body for release; query parameters for line removal and draft discard.
@@ -61,7 +65,11 @@ pub struct LineChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requirement: Option<VersionRequirement>,
     pub expected_version: NonZeroU64,
-    pub pieces: NonZeroU32,
+    /// Whole EA; a component counted in another unit has `quantity` instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<Quantity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

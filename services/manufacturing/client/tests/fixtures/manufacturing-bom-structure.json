@@ -36,9 +36,9 @@
         "sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","status":"released","source":"authored","version":2,"line_count":3,
         "usage":"top_level","released_at":"2026-12-11T12:00:00Z","article_status":"unavailable",
         "lines":[
-          {"position":1,"sku":"DRIVE","name":"Drive module","revision":"A","pieces":2,"unit":"EA","kind":"assembly"},
-          {"position":2,"sku":"GRIPPER","name":"Gripper module","revision":"A","pieces":1,"unit":"EA","kind":"assembly"},
-          {"position":3,"sku":"FRAME","name":"Base frame","revision":"A","pieces":1,"unit":"EA","kind":"assembly"}
+          {"position":1,"sku":"DRIVE","name":"Drive module","revision":"A","pieces":2,"quantity":{"value":"2","unit":"EA"},"unit":"EA","kind":"assembly"},
+          {"position":2,"sku":"GRIPPER","name":"Gripper module","revision":"A","pieces":1,"quantity":{"value":"1","unit":"EA"},"unit":"EA","kind":"assembly"},
+          {"position":3,"sku":"FRAME","name":"Base frame","revision":"A","pieces":1,"quantity":{"value":"1","unit":"EA"},"unit":"EA","kind":"assembly"}
         ],
         "revisions":[
           {"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","status":"released","source":"authored","version":2,"line_count":3,"released_at":"2026-12-11T12:00:00Z"},
@@ -53,7 +53,7 @@
       "response": {
         "sku":"KIT","revision":"B","identifier":"KIT/B","name":"Kit","status":"draft","source":"authored","version":1,"line_count":1,
         "valid_from":"2026-12-01","note":"Copied from A","based_on_revision":"A",
-        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":4,"unit":"EA","kind":"component"}]
+        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":4,"quantity":{"value":"4","unit":"EA"},"unit":"EA","kind":"component"}]
       }
     },
     "patch": {
@@ -63,7 +63,7 @@
       "response": {
         "sku":"KIT","revision":"B","identifier":"KIT/B","name":"Kit","status":"draft","source":"authored","version":2,"line_count":1,
         "valid_from":"2026-12-01","valid_to":"2026-12-31","based_on_revision":"A",
-        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":4,"unit":"EA","kind":"component"}]
+        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":4,"quantity":{"value":"4","unit":"EA"},"unit":"EA","kind":"component"}]
       }
     },
     "set_line": {
@@ -73,7 +73,7 @@
       "response": {
         "sku":"KIT","revision":"B","identifier":"KIT/B","name":"Kit","status":"draft","source":"authored","version":3,"line_count":1,
         "valid_from":"2026-12-01","valid_to":"2026-12-31","based_on_revision":"A",
-        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":6,"unit":"EA","kind":"component"}]
+        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":6,"quantity":{"value":"6","unit":"EA"},"unit":"EA","kind":"component"}]
       }
     },
     "stale_line": {
@@ -98,7 +98,7 @@
       "response": {
         "sku":"KIT","revision":"B","identifier":"KIT/B","name":"Kit","status":"released","source":"authored","version":4,"line_count":1,
         "valid_from":"2026-12-01","valid_to":"2026-12-31","based_on_revision":"A","released_at":"2026-12-12T12:00:00Z",
-        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":6,"unit":"EA","kind":"component"}]
+        "lines":[{"position":1,"sku":"CLIP","name":"Clip","pieces":6,"quantity":{"value":"6","unit":"EA"},"unit":"EA","kind":"component"}]
       }
     },
     "remove_line": {
@@ -128,15 +128,15 @@
         "basis":"gross","root":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","source":"authored"},
         "quantity":"10","unit":"EA","edges":7,"depth":2,
         "tree":[
-          {"sku":"DRIVE","name":"Drive module","revision":"A","kind":"assembly","level":1,"path":"MACHINE-A/A>DRIVE/A","pieces_per_parent":2,"quantity":"20","unit":"EA","children":[
-            {"sku":"MOTOR","name":"Servo motor","kind":"component","level":2,"path":"MACHINE-A/A>DRIVE/A>MOTOR","pieces_per_parent":1,"quantity":"20","unit":"EA","children":[]},
-            {"sku":"SCREW-M8","name":"M8 screw","kind":"component","level":2,"path":"MACHINE-A/A>DRIVE/A>SCREW-M8","pieces_per_parent":8,"quantity":"160","unit":"EA","children":[]}
+          {"sku":"DRIVE","name":"Drive module","revision":"A","kind":"assembly","level":1,"path":"MACHINE-A/A>DRIVE/A","pieces_per_parent":2,"quantity_per_parent":{"value":"2","unit":"EA"},"quantity":"20","unit":"EA","children":[
+            {"sku":"MOTOR","name":"Servo motor","kind":"component","level":2,"path":"MACHINE-A/A>DRIVE/A>MOTOR","pieces_per_parent":1,"quantity_per_parent":{"value":"1","unit":"EA"},"quantity":"20","unit":"EA","children":[]},
+            {"sku":"SCREW-M8","name":"M8 screw","kind":"component","level":2,"path":"MACHINE-A/A>DRIVE/A>SCREW-M8","pieces_per_parent":8,"quantity_per_parent":{"value":"8","unit":"EA"},"quantity":"160","unit":"EA","children":[]}
           ]},
-          {"sku":"GRIPPER","name":"Gripper module","revision":"A","kind":"assembly","level":1,"path":"MACHINE-A/A>GRIPPER/A","pieces_per_parent":1,"quantity":"10","unit":"EA","children":[
-            {"sku":"SCREW-M8","name":"M8 screw","kind":"component","level":2,"path":"MACHINE-A/A>GRIPPER/A>SCREW-M8","pieces_per_parent":4,"quantity":"40","unit":"EA","children":[]}
+          {"sku":"GRIPPER","name":"Gripper module","revision":"A","kind":"assembly","level":1,"path":"MACHINE-A/A>GRIPPER/A","pieces_per_parent":1,"quantity_per_parent":{"value":"1","unit":"EA"},"quantity":"10","unit":"EA","children":[
+            {"sku":"SCREW-M8","name":"M8 screw","kind":"component","level":2,"path":"MACHINE-A/A>GRIPPER/A>SCREW-M8","pieces_per_parent":4,"quantity_per_parent":{"value":"4","unit":"EA"},"quantity":"40","unit":"EA","children":[]}
           ]},
-          {"sku":"FRAME","name":"Base frame","revision":"A","kind":"assembly","level":1,"path":"MACHINE-A/A>FRAME/A","pieces_per_parent":1,"quantity":"10","unit":"EA","children":[
-            {"sku":"SCREW-M8","name":"M8 screw","kind":"component","level":2,"path":"MACHINE-A/A>FRAME/A>SCREW-M8","pieces_per_parent":16,"quantity":"160","unit":"EA","children":[]}
+          {"sku":"FRAME","name":"Base frame","revision":"A","kind":"assembly","level":1,"path":"MACHINE-A/A>FRAME/A","pieces_per_parent":1,"quantity_per_parent":{"value":"1","unit":"EA"},"quantity":"10","unit":"EA","children":[
+            {"sku":"SCREW-M8","name":"M8 screw","kind":"component","level":2,"path":"MACHINE-A/A>FRAME/A>SCREW-M8","pieces_per_parent":16,"quantity_per_parent":{"value":"16","unit":"EA"},"quantity":"160","unit":"EA","children":[]}
           ]}
         ],
         "materials":[{"sku":"MOTOR","name":"Servo motor","quantity":"20","unit":"EA"},{"sku":"SCREW-M8","name":"M8 screw","quantity":"360","unit":"EA"}],
@@ -151,8 +151,8 @@
         "basis":"gross","root":{"sku":"KIT","revision":"B","identifier":"KIT/B","name":"Kit","source":"authored"},
         "quantity":"1","unit":"EA","as_of":"2026-12-12","edges":2,"depth":2,
         "tree":[
-          {"sku":"TRAY","name":"Tray","revision":"Rev.01","kind":"assembly","level":1,"path":"KIT/B>TRAY/Rev.01","pieces_per_parent":2,"quantity":"2","unit":"EA","effective":false,"children":[
-            {"sku":"CLIP","name":"Clip","kind":"component","level":2,"path":"KIT/B>TRAY/Rev.01>CLIP","pieces_per_parent":4,"quantity":"8","unit":"EA","children":[]}
+          {"sku":"TRAY","name":"Tray","revision":"Rev.01","kind":"assembly","level":1,"path":"KIT/B>TRAY/Rev.01","pieces_per_parent":2,"quantity_per_parent":{"value":"2","unit":"EA"},"quantity":"2","unit":"EA","effective":false,"children":[
+            {"sku":"CLIP","name":"Clip","kind":"component","level":2,"path":"KIT/B>TRAY/Rev.01>CLIP","pieces_per_parent":4,"quantity_per_parent":{"value":"4","unit":"EA"},"quantity":"8","unit":"EA","children":[]}
           ]}
         ]
       }
@@ -173,8 +173,8 @@
       "response": {
         "component":"SCREW-M8","mode":"paths","next_after":"MACHINE-A/A>DRIVE/A","complete":true,
         "items":[{"cursor":"MACHINE-A/A>DRIVE/A","relation":"indirect","top_level":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A"},
-          "steps":[{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","pieces":2},{"sku":"DRIVE","revision":"A","identifier":"DRIVE/A","name":"Drive module","pieces":8}],
-          "quantity_per_top_level_piece":"16"}]
+          "steps":[{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","pieces":2,"quantity":{"value":"2","unit":"EA"}},{"sku":"DRIVE","revision":"A","identifier":"DRIVE/A","name":"Drive module","pieces":8,"quantity":{"value":"8","unit":"EA"}}],
+          "quantity_per_top_level_piece":"16","unit":"EA"}]
       }
     },
     "paths_next": {
@@ -184,8 +184,8 @@
       "response": {
         "component":"SCREW-M8","mode":"paths","next_after":"MACHINE-A/A>FRAME/A","complete":true,
         "items":[{"cursor":"MACHINE-A/A>FRAME/A","relation":"indirect","top_level":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A"},
-          "steps":[{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","pieces":1},{"sku":"FRAME","revision":"A","identifier":"FRAME/A","name":"Base frame","pieces":16}],
-          "quantity_per_top_level_piece":"16"}]
+          "steps":[{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A","pieces":1,"quantity":{"value":"1","unit":"EA"}},{"sku":"FRAME","revision":"A","identifier":"FRAME/A","name":"Base frame","pieces":16,"quantity":{"value":"16","unit":"EA"}}],
+          "quantity_per_top_level_piece":"16","unit":"EA"}]
       }
     },
     "direct": {
@@ -194,7 +194,7 @@
       "status": 200,
       "response": {
         "component":"DRIVE/A","mode":"direct","as_of":"2026-12-12","next_after":null,"complete":true,
-        "items":[{"cursor":"MACHINE-A/A","relation":"direct","parent":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A"},"pieces":2}]
+        "items":[{"cursor":"MACHINE-A/A","relation":"direct","parent":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A"},"pieces":2,"quantity":{"value":"2","unit":"EA"}}]
       }
     },
     "where_used_empty": {
@@ -209,7 +209,7 @@
       "status": 200,
       "response": {
         "component":"SCREW-M8","mode":"top-level","next_after":null,"complete":false,"incomplete_reason":"document_limit",
-        "items":[{"cursor":"MACHINE-A/A","top_level":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A"},"path_count":3,"quantity_per_top_level_piece":"36"}]
+        "items":[{"cursor":"MACHINE-A/A","top_level":{"sku":"MACHINE-A","revision":"A","identifier":"MACHINE-A/A","name":"Machine A"},"path_count":3,"quantity_per_top_level_piece":"36","unit":"EA"}]
       }
     }
   }

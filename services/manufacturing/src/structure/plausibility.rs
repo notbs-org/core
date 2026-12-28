@@ -3,9 +3,9 @@
 //! replaced parts at another price, and the material cost. Deterministic; reading books nothing.
 use super::{
     ARTICLE_READ, Api, Reply, costs,
-    engine::{Total, explode, label},
+    engine::{ExplodeError, Total, explode, label},
     explosion::{released, revision_or_draft},
-    model::{BomDoc, Key, Status},
+    model::{BomDoc, Key, Status, UNIT},
     path_key, recipes, require, store, within, working_recipes,
 };
 use crate::{App, PLAN_READ};
@@ -16,13 +16,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use nabs_identity::Scope;
-use nabs_values::{Money, UnitPrice};
+use nabs_values::{Decimal, Money, Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// A quantity counts as far off from 1.5 times the reference, or from two thirds of it, on.
-const RATIO_UP: (u64, u64) = (3, 2);
-const RATIO_DOWN: (u64, u64) = (2, 3);
+const RATIO_UP: (i128, i128) = (3, 2);
+const RATIO_DOWN: (i128, i128) = (2, 3);
 /// A replacement part is notably dearer or cheaper from this many percent on.
 const PRICE_PERCENT: i128 = 20;
 /// The material cost is notably off from this many percent on.
@@ -34,7 +34,7 @@ const MAX_REFERENCES: usize = 20;
 pub(crate) struct Part {
     pub(crate) sku: String,
     pub(crate) name: String,
-    pub(crate) quantity: u64,
+    pub(crate) quantity: Quantity,
     pub(crate) unit_price: Option<UnitPrice>,
     pub(crate) cost: Option<Money>,
     pub(crate) preferred_supplier: bool,
@@ -53,7 +53,11 @@ pub(crate) struct Evidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) quantity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reference_quantity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reference_unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unit_price: Option<UnitPrice>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +90,18 @@ pub(crate) struct Finding {
     pub(crate) name: Option<String>,
     pub(crate) evidence: Evidence,
     pub(crate) suggestion: String,
+}
+
+impl Evidence {
+    fn ours(&mut self, quantity: &Quantity) {
+        self.quantity = Some(quantity.value.to_string());
+        self.unit = Some(quantity.unit.to_string());
+    }
+
+    fn theirs(&mut self, quantity: &Quantity) {
+        self.reference_quantity = Some(quantity.value.to_string());
+        self.reference_unit = Some(quantity.unit.to_string());
+    }
 }
 
 impl Finding {
@@ -130,15 +146,34 @@ fn signed(value: i128) -> String {
     }
 }
 
-/// The price of 1000 pieces in minor units, so prices per piece and per box compare exactly enough.
+/// The price of 1000 of its unit in minor units, so prices per piece and per hundred compare
+/// exactly enough.
 fn thousand(price: &UnitPrice) -> Option<i128> {
-    costs::extended("1000", price).map(|money| money.minor_units())
+    costs::extended("1000", price.per.unit.as_str(), price).map(|money| money.minor_units())
 }
 
-fn ratio_far_off(candidate: u64, reference: u64) -> bool {
-    let (c, r) = (u128::from(candidate), u128::from(reference));
-    c * u128::from(RATIO_UP.1) >= r * u128::from(RATIO_UP.0)
-        || c * u128::from(RATIO_DOWN.1) <= r * u128::from(RATIO_DOWN.0)
+/// Two amounts of one unit as integers on a common scale.
+fn aligned(candidate: &Quantity, reference: &Quantity) -> Option<(i128, i128)> {
+    let (c, r) = (&candidate.value, &reference.value);
+    let scale = c.scale().max(r.scale());
+    let at = |n: &Decimal| {
+        n.units()
+            .checked_mul(10_i128.pow(u32::from(scale - n.scale())))
+    };
+    (candidate.unit == reference.unit).then_some((at(c)?, at(r)?))
+}
+
+fn ratio_far_off((c, r): (i128, i128)) -> bool {
+    c * RATIO_UP.1 >= r * RATIO_UP.0 || c * RATIO_DOWN.1 <= r * RATIO_DOWN.0
+}
+
+/// `80 pieces`, `2.35 M`.
+fn said(quantity: &Quantity) -> String {
+    if quantity.unit.as_str() == UNIT {
+        format!("{} pieces", quantity.value)
+    } else {
+        quantity.to_string()
+    }
 }
 
 /// Findings that need no reference: parts without a price, as far as the person may see
@@ -175,20 +210,28 @@ pub(crate) fn compare(candidate: &[Part], reference: &[Part], against: &str) -> 
         let Some(model) = theirs.get(sku) else {
             continue;
         };
-        if ratio_far_off(part.quantity, model.quantity) {
+        let Some(amounts) = aligned(&part.quantity, &model.quantity) else {
+            continue;
+        };
+        if ratio_far_off(amounts) {
+            let there = if part.quantity.unit.as_str() == UNIT {
+                model.quantity.value.to_string()
+            } else {
+                model.quantity.to_string()
+            };
             let mut finding = Finding::part(
                 Severity::Warning,
                 "quantity_deviation",
                 part,
                 format!(
-                    "Check the quantity of {}: {} pieces here, {} in {against}.",
-                    part.name, part.quantity, model.quantity
+                    "Check the quantity of {}: {} here, {there} in {against}.",
+                    part.name,
+                    said(&part.quantity)
                 ),
             );
-            finding.evidence.quantity = Some(part.quantity.to_string());
-            finding.evidence.reference_quantity = Some(model.quantity.to_string());
-            finding.evidence.percent =
-                percent(i128::from(part.quantity), i128::from(model.quantity)).map(signed);
+            finding.evidence.ours(&part.quantity);
+            finding.evidence.theirs(&model.quantity);
+            finding.evidence.percent = percent(amounts.0, amounts.1).map(signed);
             findings.push(finding);
         }
     }
@@ -210,9 +253,11 @@ pub(crate) fn compare(candidate: &[Part], reference: &[Part], against: &str) -> 
             Some(index) => {
                 let part = extra.remove(index);
                 let change = match (&part.unit_price, &model.unit_price) {
-                    (Some(ours), Some(theirs)) => thousand(ours)
-                        .zip(thousand(theirs))
-                        .and_then(|(c, r)| percent(c, r)),
+                    (Some(ours), Some(theirs)) if ours.per.unit == theirs.per.unit => {
+                        thousand(ours)
+                            .zip(thousand(theirs))
+                            .and_then(|(c, r)| percent(c, r))
+                    }
                     _ => None,
                 };
                 let notable = change.is_some_and(|value| value.abs() >= PRICE_PERCENT);
@@ -235,8 +280,6 @@ pub(crate) fn compare(candidate: &[Part], reference: &[Part], against: &str) -> 
                     },
                 );
                 finding.evidence = Evidence {
-                    quantity: Some(part.quantity.to_string()),
-                    reference_quantity: Some(model.quantity.to_string()),
                     unit_price: part.unit_price.clone(),
                     reference_unit_price: model.unit_price.clone(),
                     cost: part.cost,
@@ -246,7 +289,10 @@ pub(crate) fn compare(candidate: &[Part], reference: &[Part], against: &str) -> 
                         sku: model.sku.clone(),
                         name: model.name.clone(),
                     }),
+                    ..Evidence::default()
                 };
+                finding.evidence.ours(&part.quantity);
+                finding.evidence.theirs(&model.quantity);
                 findings.push(finding);
             }
             None => {
@@ -255,11 +301,12 @@ pub(crate) fn compare(candidate: &[Part], reference: &[Part], against: &str) -> 
                     "missing_part",
                     model,
                     format!(
-                        "Check whether {} is missing: {against} needs {} pieces.",
-                        model.name, model.quantity
+                        "Check whether {} is missing: {against} needs {}.",
+                        model.name,
+                        said(&model.quantity)
                     ),
                 );
-                finding.evidence.reference_quantity = Some(model.quantity.to_string());
+                finding.evidence.theirs(&model.quantity);
                 finding.evidence.reference_unit_price = model.unit_price.clone();
                 finding.evidence.reference_cost = model.cost;
                 findings.push(finding);
@@ -276,7 +323,7 @@ pub(crate) fn compare(candidate: &[Part], reference: &[Part], against: &str) -> 
                 part.name
             ),
         );
-        finding.evidence.quantity = Some(part.quantity.to_string());
+        finding.evidence.ours(&part.quantity);
         finding.evidence.unit_price = part.unit_price.clone();
         finding.evidence.cost = part.cost;
         findings.push(finding);
@@ -369,19 +416,23 @@ pub(super) struct Report {
     pub(super) findings: Vec<Finding>,
 }
 
-fn parts(materials: &[Total]) -> Vec<Part> {
-    materials
-        .iter()
-        // The same part with different version requirements counts once.
-        .fold(BTreeMap::<String, Part>::new(), |mut found, total| {
-            let quantity = total.quantity.parse::<u64>().unwrap_or(0);
-            found
-                .entry(total.sku.clone())
-                .and_modify(|part| {
-                    part.quantity = part.quantity.saturating_add(quantity);
-                    part.cost = costs::sum([part.cost.as_ref(), total.cost.as_ref()]);
-                })
-                .or_insert_with(|| Part {
+/// The materials by article: the same part with different version requirements counts once.
+fn parts(materials: &[Total]) -> Reply<Vec<Part>> {
+    let mut found = BTreeMap::<&str, Part>::new();
+    for total in materials {
+        let quantity =
+            Quantity::parse(&total.quantity, &total.unit).map_err(|_| ExplodeError::Overflow)?;
+        match found.entry(total.sku.as_str()) {
+            Entry::Occupied(mut slot) => {
+                let part = slot.get_mut();
+                part.quantity = part
+                    .quantity
+                    .checked_add(&quantity)
+                    .map_err(|_| ExplodeError::Overflow)?;
+                part.cost = costs::sum([part.cost.as_ref(), total.cost.as_ref()]);
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(Part {
                     sku: total.sku.clone(),
                     name: total.name.clone(),
                     quantity,
@@ -389,10 +440,10 @@ fn parts(materials: &[Total]) -> Vec<Part> {
                     cost: total.cost,
                     preferred_supplier: total.supplier == Some("preferred"),
                 });
-            found
-        })
-        .into_values()
-        .collect()
+            }
+        }
+    }
+    Ok(found.into_values().collect())
 }
 
 pub(crate) fn valid_family(family: &str) -> bool {
@@ -517,7 +568,7 @@ pub(super) async fn evaluate(
             costs::cost_totals(&mut result.materials, &prices);
             parts(&result.materials)
         })
-        .collect();
+        .collect::<Reply<_>>()?;
     let ours = structures.remove(0);
     let closest = structures
         .iter()
@@ -574,13 +625,17 @@ mod tests {
         .unwrap()
     }
 
+    fn pieces(count: u64) -> Quantity {
+        super::super::model::whole(count).unwrap()
+    }
+
     fn part(sku: &str, name: &str, quantity: u64, price: &str) -> Part {
         let unit_price = eur(price);
         Part {
             sku: sku.into(),
             name: name.into(),
-            quantity,
-            cost: costs::extended(&quantity.to_string(), &unit_price),
+            quantity: pieces(quantity),
+            cost: costs::extended(&quantity.to_string(), "EA", &unit_price),
             unit_price: Some(unit_price),
             preferred_supplier: true,
         }
@@ -643,15 +698,47 @@ mod tests {
     #[test]
     fn small_differences_are_no_finding() {
         let mut candidate = reference();
-        candidate[2].quantity = 50;
-        candidate[2].cost = costs::extended("50", &eur("0.1"));
+        candidate[2].quantity = pieces(50);
+        candidate[2].cost = costs::extended("50", "EA", &eur("0.1"));
         assert!(compare(&candidate, &reference(), "REF/A").is_empty());
-        candidate[2].quantity = 26;
-        candidate[2].cost = costs::extended("26", &eur("0.1"));
+        candidate[2].quantity = pieces(26);
+        candidate[2].cost = costs::extended("26", "EA", &eur("0.1"));
         assert_eq!(
             codes(&compare(&candidate, &reference(), "REF/A")),
             [("quantity_deviation", "SCREW")]
         );
+    }
+
+    #[test]
+    fn measures_are_compared_exactly_and_named_with_their_unit() {
+        let mut candidate = reference();
+        candidate[0].quantity = Quantity::parse("2.35", "M").unwrap();
+        let mut model = reference();
+        model[0].quantity = Quantity::parse("2", "M").unwrap();
+        assert!(compare(&candidate, &model, "REF/A").is_empty());
+        model[0].quantity = Quantity::parse("1.5", "M").unwrap();
+        let findings = compare(&candidate, &model, "REF/A");
+        assert_eq!(codes(&findings), [("quantity_deviation", "CABLE")]);
+        assert_eq!(
+            findings[0].suggestion,
+            "Check the quantity of Control cable 7G1 25 m: 2.35 M here, 1.5 M in REF/A."
+        );
+        assert_eq!(findings[0].evidence.percent.as_deref(), Some("+57"));
+        assert_eq!(findings[0].evidence.unit.as_deref(), Some("M"));
+
+        let total = |quantity: &str| Total {
+            requirement: None,
+            sku: "CABLE".into(),
+            name: "Cable".into(),
+            revision: None,
+            quantity: quantity.into(),
+            unit: "M".into(),
+            unit_price: None,
+            cost: None,
+            supplier: None,
+        };
+        let found = parts(&[total("2.35"), total("0.65")]).unwrap();
+        assert_eq!(found[0].quantity.to_string(), "3 M");
     }
 
     #[test]

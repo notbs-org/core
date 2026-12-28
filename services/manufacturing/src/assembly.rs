@@ -31,6 +31,7 @@ use nabs_owner_http::{
     hyper_transport::Peer,
 };
 use nabs_record_file::{Entry, Link, RecordRef, Source, Timeline};
+use nabs_values::Quantity;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{env, sync::OnceLock, time::Duration};
 use uuid::Uuid;
@@ -122,6 +123,17 @@ impl Serialize for Pieces {
     }
 }
 
+/// Stored steps of a component on the wire, as the amount they are in their unit.
+struct Amount<'a>(u32, &'a str);
+
+impl Serialize for Amount<'_> {
+    fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+        nabs_stock_steps::to_quantity(self.0.into(), self.1, UNIT)
+            .ok_or_else(|| serde::ser::Error::custom("an amount is out of range"))?
+            .serialize(output)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireQuantity {
@@ -172,8 +184,27 @@ struct Component {
     #[serde(default)]
     article_id: Option<String>,
     name: String,
+    /// Both in steps of the unit.
     per_unit: u32,
     quantity: u32,
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    unit: String,
+}
+
+fn pieces_unit() -> String {
+    UNIT.to_owned()
+}
+
+fn is_pieces(unit: &str) -> bool {
+    unit == UNIT
+}
+
+/// The steps in one finished piece and in all of them.
+fn taken(per_piece: &Quantity, pieces: u32) -> Option<(u32, u32)> {
+    let one = nabs_stock_steps::from_quantity(per_piece, UNIT)?;
+    let all = i32::try_from(pieces).ok()?.checked_mul(one)?;
+    (one > 0 && all <= nabs_stock_steps::limit(per_piece.unit.as_str(), UNIT))
+        .then_some((u32::try_from(one).ok()?, u32::try_from(all).ok()?))
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -227,8 +258,8 @@ struct ComponentView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     accepts: Option<&'a bom::ArticleVersion>,
     name: &'a str,
-    per_unit: Pieces,
-    quantity: Pieces,
+    per_unit: Amount<'a>,
+    quantity: Amount<'a>,
 }
 
 #[derive(Serialize)]
@@ -300,8 +331,8 @@ impl Saved {
                     article_id: component.article_id.as_deref(),
                     accepts: component.accepts.as_ref(),
                     name: &component.name,
-                    per_unit: Pieces(component.per_unit),
-                    quantity: Pieces(component.quantity),
+                    per_unit: Amount(component.per_unit, &component.unit),
+                    quantity: Amount(component.quantity, &component.unit),
                 })
                 .collect(),
             completions: self
@@ -516,7 +547,24 @@ struct InventoryProblem {
 #[derive(Deserialize)]
 struct MissingComponent {
     sku: String,
-    quantity: u32,
+    quantity: Missing,
+}
+
+/// Inventory names pieces as their number and a measure with its unit.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Missing {
+    Pieces(u32),
+    Measure(Quantity),
+}
+
+impl Serialize for Missing {
+    fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Pieces(pieces) => Pieces(*pieces).serialize(output),
+            Self::Measure(quantity) => quantity.serialize(output),
+        }
+    }
 }
 
 impl InventoryProblem {
@@ -528,7 +576,7 @@ impl InventoryProblem {
                 .into_iter()
                 .take(MAX_MISSING)
                 .map(|component| {
-                    serde_json::json!({"sku": component.sku, "quantity": Pieces(component.quantity)})
+                    serde_json::json!({"sku": component.sku, "quantity": component.quantity})
                 })
                 .collect::<Vec<_>>();
             refusal = refusal.with_fact("missing", missing.into());
@@ -828,11 +876,8 @@ async fn create(
             .lines
             .iter()
             .map(|component| {
-                let quantity = component
-                    .pieces
-                    .checked_mul(create.quantity)
-                    .filter(|n| *n <= MAX_PIECES)
-                    .ok_or_else(|| {
+                let (per_unit, quantity) =
+                    taken(&component.quantity, create.quantity).ok_or_else(|| {
                         Api::invalid("quantity_too_large", "Too many components for one order")
                     })?;
                 Ok(Component {
@@ -844,15 +889,16 @@ async fn create(
                         .article_id
                         .map(|id| Uuid::from_bytes(id.bytes()).to_string()),
                     name: component.name.clone(),
-                    per_unit: component.pieces,
+                    per_unit,
                     quantity,
+                    unit: component.quantity.unit.to_string(),
                 })
             })
             .collect::<Reply<Vec<_>>>()?;
-        if components.is_empty() || bom.lines.iter().any(|line| line.unit != UNIT) {
+        if components.is_empty() {
             return Err(Api::invalid(
                 "no_released_bom",
-                "The released bill of materials has no whole-piece components",
+                "The released bill of materials has no components",
             ));
         }
         // What is built counts as the sold version when the parts did not change with it.
@@ -890,7 +936,7 @@ async fn create(
                     "article_version": version,
                     "exact_version": component.exact,
                     "assembled": component.revision.is_some(),
-                    "quantity": Pieces(component.quantity),
+                    "quantity": Amount(component.quantity, &component.unit),
                 })
             }).collect::<Vec<_>>(),
         });
@@ -1452,10 +1498,33 @@ mod tests {
         assert_eq!(entries[2]["actor"]["name"], "service-account-api-1");
     }
 
+    #[test]
+    fn components_are_stored_in_steps_and_said_in_their_unit() {
+        let cable = Quantity::parse("2.35", "M").unwrap();
+        assert_eq!(taken(&cable, 3), Some((2350, 7050)));
+        assert_eq!(
+            taken(&Quantity::parse("4", "EA").unwrap(), 3),
+            Some((4, 12))
+        );
+        assert_eq!(taken(&Quantity::parse("500", "KG").unwrap(), 3000), None);
+        let said = serde_json::to_value(Amount(7050, "M")).unwrap();
+        assert_eq!(said, serde_json::json!({"value": "7.05", "unit": "M"}));
+        // Orders from before have no unit and count pieces.
+        let old = serde_json::json!({"sku": "PRT-1", "revision": null, "name": "Screw", "per_unit": 4, "quantity": 12});
+        let component: Component = serde_json::from_value(old).unwrap();
+        assert_eq!(component.unit, "EA");
+        assert!(
+            serde_json::to_value(&component)
+                .unwrap()
+                .get("unit")
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn inventory_refusals_keep_what_is_missing_and_left_as_facts() {
         use http_body_util::BodyExt;
-        let body = br#"{"type":"about:blank","title":"Conflict","status":409,"detail":"Not enough components reserved for 2 pieces: missing 3 SCREW-1","missing":[{"sku":"SCREW-1","quantity":3}]}"#;
+        let body = br#"{"type":"about:blank","title":"Conflict","status":409,"detail":"Not enough components reserved for 2 pieces: missing 3 SCREW-1, 2.35 M CABLE-1","missing":[{"sku":"SCREW-1","quantity":3},{"sku":"CABLE-1","quantity":{"value":"2.35","unit":"M"}}]}"#;
         let problem: InventoryProblem = serde_json::from_slice(body).unwrap();
         let refusal = problem.facts(Api::conflict("inventory_refused", "missing"));
         let response = axum::response::IntoResponse::into_response(refusal);
@@ -1464,7 +1533,10 @@ mod tests {
         assert_eq!(json["code"], "inventory_refused");
         assert_eq!(
             json["missing"],
-            serde_json::json!([{"sku": "SCREW-1", "quantity": {"value": "3", "unit": "EA"}}])
+            serde_json::json!([
+                {"sku": "SCREW-1", "quantity": {"value": "3", "unit": "EA"}},
+                {"sku": "CABLE-1", "quantity": {"value": "2.35", "unit": "M"}},
+            ])
         );
         assert!(json.get("pieces_left").is_none());
         let left: InventoryProblem =

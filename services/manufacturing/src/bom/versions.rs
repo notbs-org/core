@@ -3,12 +3,14 @@ use super::{
     ArticleVersion,
     article::{owner_scope, peer},
 };
+use crate::structure::model::UNIT;
 use axum::http::{HeaderValue, StatusCode};
 use nabs_identity::Scope;
 use nabs_owner_http::{
     Method, Request,
     hyper_transport::{JsonResponseError, check_no_store_json_response},
 };
+use nabs_values::{Decimal, Quantity};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -35,7 +37,46 @@ pub(crate) struct Requirement {
 struct Response {
     article_id: Uuid,
     current_version_id: Option<Uuid>,
+    stock: Stock,
     items: Vec<Version>,
+}
+
+/// What the article is counted in, and the smallest amount of it.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Stock {
+    unit: String,
+    increment: Decimal,
+}
+
+impl Stock {
+    /// Why a line cannot take `quantity` of the article, if so.
+    pub(crate) fn refuses(&self, sku: &str, quantity: &Quantity) -> Option<String> {
+        let Self { unit, increment } = self;
+        if quantity.unit.as_str() != unit {
+            return Some(format!(
+                "{sku} is counted in {unit}. Give its quantity in {unit}."
+            ));
+        }
+        // Pieces are whole whatever the article says.
+        (unit != UNIT && !multiple(&quantity.value, increment))
+            .then(|| format!("{sku} is counted in steps of {increment} {unit}."))
+    }
+
+    pub(crate) fn unit(&self) -> &str {
+        &self.unit
+    }
+}
+
+fn multiple(value: &Decimal, step: &Decimal) -> bool {
+    let scale = value.scale().max(step.scale());
+    let at = |n: &Decimal| {
+        n.units()
+            .checked_mul(10_i128.pow(u32::from(scale - n.scale())))
+    };
+    match (at(value), at(step)) {
+        (Some(value), Some(step)) => step > 0 && value % step == 0,
+        _ => false,
+    }
 }
 
 #[derive(Deserialize)]
@@ -64,6 +105,7 @@ pub(crate) enum NotBuilt {
 }
 
 pub(crate) struct Versions {
+    pub(crate) stock: Stock,
     current: Option<Uuid>,
     numbered: BTreeMap<Uuid, (u32, u32)>,
     released: BTreeSet<Uuid>,
@@ -263,6 +305,7 @@ pub(crate) async fn read(
         }
     }
     Ok(Versions {
+        stock: response.stock,
         numbered,
         current: response.current_version_id,
         released,
@@ -273,10 +316,37 @@ pub(crate) async fn read(
 mod tests {
     use super::*;
 
+    fn stock(unit: &str, increment: &str) -> Stock {
+        Stock {
+            unit: unit.into(),
+            increment: increment.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_line_names_the_stock_unit_in_steps_the_article_has() {
+        let refuses = |unit, increment, value, named| {
+            let quantity = Quantity::parse(value, named).unwrap();
+            stock(unit, increment).refuses("PRT-1", &quantity)
+        };
+        assert_eq!(refuses("M", "0.01", "2.35", "M"), None);
+        assert_eq!(refuses("M", "0.000001", "0.001", "M"), None);
+        assert_eq!(refuses("EA", "1", "4", "EA"), None);
+        assert_eq!(
+            refuses("M", "0.01", "2", "EA").unwrap(),
+            "PRT-1 is counted in M. Give its quantity in M."
+        );
+        assert_eq!(
+            refuses("M", "0.01", "2.355", "M").unwrap(),
+            "PRT-1 is counted in steps of 0.01 M."
+        );
+    }
+
     #[test]
     fn a_run_names_its_release_once_there_are_several() {
         let [article, a, b] = [9, 1, 2].map(Uuid::from_u128);
         let mut versions = Versions {
+            stock: stock("EA", "1"),
             current: Some(a),
             numbered: BTreeMap::from([(a, (1, 0))]),
             released: BTreeSet::from([a]),
@@ -300,6 +370,7 @@ mod tests {
     fn older_requirements_never_cross_a_major_and_retired_releases_cannot_be_chosen() {
         let [a, b, c, d] = [4, 3, 2, 1].map(Uuid::from_u128);
         let mut versions = Versions {
+            stock: stock("EA", "1"),
             current: Some(d),
             numbered: BTreeMap::from([(a, (1, 0)), (b, (1, 2)), (c, (1, 10)), (d, (2, 0))]),
             released: BTreeSet::from([a, b, c, d]),

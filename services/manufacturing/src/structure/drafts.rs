@@ -2,7 +2,7 @@
 use super::{
     ARTICLE_READ, Api, DRAFT, Detail, Issue, RELEASE, Reply, bearer, body,
     engine::{ExplodeError, Recipes, Total, explode},
-    model::{BomDoc, Key, Line, MAX_LINES, MAX_PIECES, Source, Status, UNIT, valid_date},
+    model::{BomDoc, Key, Line, MAX_LINES, Source, Status, UNIT, valid_amount, valid_date, whole},
     path_key, query, recipes, require, store, valid_note, within, working_recipes,
 };
 use crate::{
@@ -21,6 +21,7 @@ use axum::{
 };
 use mongodb::bson::{Bson, DateTime, Document, Uuid as BsonUuid, doc};
 use nabs_article_catalog::{Lifecycle, NewDocumentUse};
+use nabs_values::Quantity;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
@@ -32,7 +33,9 @@ const CHECK_QUANTITY: u64 = 1000;
 pub(super) struct Candidate {
     requirement: Option<Requirement>,
     sku: String,
-    pieces: u32,
+    /// Whole pieces, or `quantity` with its unit.
+    pieces: Option<u32>,
+    quantity: Option<Quantity>,
     revision: Option<String>,
     unit: Option<String>,
 }
@@ -53,7 +56,8 @@ pub(super) struct Create {
 pub(super) struct LineChange {
     requirement: Option<Requirement>,
     expected_version: i64,
-    pieces: u32,
+    pieces: Option<u32>,
+    quantity: Option<Quantity>,
     revision: Option<String>,
     unit: Option<String>,
 }
@@ -94,20 +98,53 @@ fn window(from: Option<&str>, to: Option<&str>) -> Reply<()> {
     Ok(())
 }
 
+impl Candidate {
+    /// How much of the component one piece takes: `pieces`, or `quantity` in its unit.
+    fn amount(&self) -> Reply<Quantity> {
+        let invalid = || {
+            Api::invalid(
+                "invalid_line",
+                "A line needs a valid component SKU, an optional pinned revision and either 1 to 1000000 whole pieces or a quantity up to 1000000 with at most three decimals and its unit",
+            )
+        };
+        let amount = match (self.pieces, &self.quantity) {
+            (Some(pieces), None) => whole(pieces.into()).ok_or_else(invalid)?,
+            (None, Some(quantity)) => quantity.clone(),
+            _ => return Err(invalid()),
+        };
+        if !valid_amount(&amount) {
+            return Err(invalid());
+        }
+        // The unit of `quantity` is its own; beside `pieces` it can only be EA.
+        if self
+            .unit
+            .as_deref()
+            .is_some_and(|unit| unit != amount.unit.as_str())
+        {
+            return Err(Api::invalid(
+                "unsupported_unit",
+                "Pieces are counted in EA; for another unit give quantity with a value and that unit",
+            ));
+        }
+        if self.revision.is_some() && amount.unit.as_str() != UNIT {
+            return Err(Api::invalid(
+                "unsupported_unit",
+                format!(
+                    "{} is an assembly and counted in whole pieces (EA)",
+                    self.sku
+                ),
+            ));
+        }
+        Ok(amount)
+    }
+}
+
 fn check_candidate(root: &str, candidate: &Candidate) -> Reply<()> {
-    if !valid_sku(&candidate.sku)
-        || !candidate.revision.as_deref().is_none_or(valid_revision)
-        || !(1..=MAX_PIECES).contains(&candidate.pieces)
-    {
+    candidate.amount()?;
+    if !valid_sku(&candidate.sku) || !candidate.revision.as_deref().is_none_or(valid_revision) {
         return Err(Api::invalid(
             "invalid_line",
-            "A line needs a valid component SKU, an optional pinned revision and 1 to 1000000 whole pieces",
-        ));
-    }
-    if candidate.unit.as_deref().is_some_and(|unit| unit != UNIT) {
-        return Err(Api::invalid(
-            "unsupported_unit",
-            "Only whole pieces (unit EA) are supported by Manufacturing planning",
+            "A line needs a valid component SKU and an optional pinned revision",
         ));
     }
     if candidate.sku == root {
@@ -211,18 +248,21 @@ fn line(
     facts: &Facts,
     versions: &Versions,
     requirement: Requirement,
-) -> Line {
-    Line {
+) -> Reply<Line> {
+    let quantity = candidate.amount()?;
+    if let Some(refused) = versions.stock.refuses(&candidate.sku, &quantity) {
+        return Err(Api::invalid("unsupported_unit", refused));
+    }
+    Ok(Line {
         accepts: versions.lowest(requirement),
         requirement: Some(requirement),
         position: u32::try_from(position).unwrap_or(u32::MAX),
         sku: candidate.sku.clone(),
         name: facts.name.clone(),
-        pieces: candidate.pieces,
+        quantity,
         revision: candidate.revision.clone(),
-        unit: UNIT.into(),
         article_id: Some(BsonUuid::from_bytes(*facts.id.as_bytes())),
-    }
+    })
 }
 
 fn renumber(lines: &mut [Line]) {
@@ -312,7 +352,7 @@ async fn admit(
         let requirement = versions
             .select(chosen(versions, candidate))
             .ok_or_else(|| unavailable_version(&candidate.sku))?;
-        lines.push(line(index + 1, candidate, &facts, versions, requirement));
+        lines.push(line(index + 1, candidate, &facts, versions, requirement)?);
     }
     let mut candidate = root.clone();
     candidate.lines = lines;
@@ -472,7 +512,7 @@ async fn insert(app: &App, scope: nabs_identity::Scope, key: &Key, document: &Bo
 /// One line of an imported draft: a component, or a subassembly at its revision.
 pub(super) struct Wanted {
     pub(super) sku: String,
-    pub(super) pieces: u32,
+    pub(super) quantity: Quantity,
     pub(super) revision: Option<String>,
 }
 
@@ -492,7 +532,8 @@ pub(super) async fn create_imported(
         .map(|line| Candidate {
             requirement: None,
             sku: line.sku,
-            pieces: line.pieces,
+            pieces: None,
+            quantity: Some(line.quantity),
             revision: line.revision,
             unit: None,
         })
@@ -553,6 +594,7 @@ pub(super) async fn set_line(
         requirement: change.requirement,
         sku: component,
         pieces: change.pieces,
+        quantity: change.quantity,
         revision: change.revision,
         unit: change.unit,
     };
@@ -582,7 +624,7 @@ pub(super) async fn set_line(
         let requirement = versions
             .select(choice)
             .ok_or_else(|| unavailable_version(&candidate.sku))?;
-        let changed = line(0, &candidate, &facts, &versions, requirement);
+        let changed = line(0, &candidate, &facts, &versions, requirement)?;
         match draft
             .lines
             .iter_mut()
@@ -793,6 +835,11 @@ async fn assess(
                     format!("Choose a released version of {} for this line", line.sku),
                 ));
                 continue;
+            }
+            // The article may have got another unit since the line was written.
+            if let Some(refused) = versions.and_then(|v| v.stock.refuses(&line.sku, &line.quantity))
+            {
+                issues.push(Issue::error("unsupported_unit", Some(&line.sku), refused));
             }
             line.requirement = requirement;
             line.accepts = requirement.and_then(|r| versions?.lowest(r));
@@ -1075,4 +1122,51 @@ pub(super) async fn release(
         Ok(Json(detail))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amount(line: serde_json::Value) -> Result<String, StatusCode> {
+        let mut line = line;
+        line["sku"] = "PRT-1".into();
+        let candidate: Candidate = serde_json::from_value(line).unwrap();
+        candidate
+            .amount()
+            .map(|amount| amount.to_string())
+            .map_err(|error| error.status())
+    }
+
+    #[test]
+    fn a_line_names_pieces_or_a_quantity_with_its_unit() {
+        let cable = serde_json::json!({"value": "2.35", "unit": "M"});
+        let good = [
+            (serde_json::json!({"pieces": 4}), "4 EA"),
+            (serde_json::json!({"pieces": 4, "unit": "EA"}), "4 EA"),
+            (serde_json::json!({"quantity": cable}), "2.35 M"),
+            (
+                serde_json::json!({"quantity": {"value": "2", "unit": "EA"}, "revision": "v1.0"}),
+                "2 EA",
+            ),
+        ];
+        for (line, said) in good {
+            assert_eq!(amount(line).unwrap(), said);
+        }
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"pieces": 0}),
+            serde_json::json!({"pieces": 2, "unit": "KG"}),
+            serde_json::json!({"pieces": 2, "quantity": cable}),
+            serde_json::json!({"quantity": cable, "revision": "v1.0"}),
+            serde_json::json!({"quantity": {"value": "1.5", "unit": "EA"}}),
+            serde_json::json!({"quantity": {"value": "0.0001", "unit": "M"}}),
+        ] {
+            assert_eq!(
+                amount(bad.clone()),
+                Err(StatusCode::UNPROCESSABLE_ENTITY),
+                "{bad}"
+            );
+        }
+    }
 }

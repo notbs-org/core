@@ -17,6 +17,7 @@ nabs-record-tags.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "response-headers", "problem"] }
 nabs-service-runtime.workspace = true
 nabs-table-export.workspace = true
+nabs-stock-steps.workspace = true
 nabs-values.workspace = true
 mongodb = "=3.10.2"
 serde.workspace = true

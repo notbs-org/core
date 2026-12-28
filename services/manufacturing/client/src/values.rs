@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{fmt, num::NonZeroU64};
 
-/// Manufacturing structures support whole eaches only.
+/// Finished products and assemblies are whole eaches only.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Unit {
     #[serde(rename = "EA")]

@@ -200,7 +200,9 @@ impl Actuals {
         lines.sort_unstable_by(|a, b| a.sku.cmp(&b.sku));
         if self.inputs.len() != lines.len()
             || self.inputs.iter().zip(lines).any(|(input, line)| {
-                line.unit != self.unit || line.sku != input.sku || line.revision != input.revision
+                line.quantity.unit.as_str() != self.unit
+                    || line.sku != input.sku
+                    || line.revision != input.revision
             })
         {
             return Err(Api::invalid(

@@ -1,11 +1,13 @@
 //! Deterministic gross explosion of a revision-pinned product structure.
 //!
-//! Quantities are whole pieces in integer arithmetic; any overflow, unit conflict,
-//! missing revision or cycle is an error, never a truncated or approximate result.
-use super::model::{BomDoc, Key, UNIT};
+//! Assemblies are whole pieces, components whole pieces or exact decimals of their unit; any
+//! overflow, unit conflict, missing revision or cycle is an error, never a truncated or
+//! approximate result.
+use super::model::{BomDoc, Key, UNIT, pieces, times, whole};
 use crate::bom::versions::Requirement;
+use nabs_values::{Quantity, UnitCode};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// The planning limits of every explosion.
 pub(crate) const MAX_DEPTH: usize = 16;
@@ -35,7 +37,10 @@ pub(crate) struct TreeNode {
     pub(crate) kind: &'static str,
     pub(crate) level: usize,
     pub(crate) path: String,
-    pub(crate) pieces_per_parent: u32,
+    /// Only where the component is counted in pieces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pieces_per_parent: Option<u32>,
+    pub(crate) quantity_per_parent: Quantity,
     pub(crate) quantity: String,
     pub(crate) unit: String,
     /// Present when an `as_of` date was supplied: is the pinned revision valid on that date?
@@ -88,7 +93,9 @@ struct Walk<'a> {
     edges: usize,
     depth: usize,
     path: Vec<Key>,
-    materials: BTreeMap<(String, Option<Requirement>), (String, String, u64)>,
+    materials: BTreeMap<(String, Option<Requirement>), (String, Quantity)>,
+    /// The unit each component is used in; one article has one.
+    units: BTreeMap<String, UnitCode>,
     assemblies: BTreeMap<(Key, Option<Requirement>), (String, u64)>,
 }
 
@@ -106,6 +113,7 @@ pub(crate) fn explode(
         depth: 1,
         path: vec![root.key()],
         materials: BTreeMap::new(),
+        units: BTreeMap::new(),
         assemblies: BTreeMap::new(),
     };
     let tree = walk.expand(root, quantity, &label(&root.key()))?;
@@ -114,13 +122,13 @@ pub(crate) fn explode(
         materials: walk
             .materials
             .into_iter()
-            .map(|((sku, requirement), (name, unit, quantity))| Total {
+            .map(|((sku, requirement), (name, quantity))| Total {
                 requirement,
                 sku,
                 name,
                 revision: None,
-                quantity: quantity.to_string(),
-                unit,
+                quantity: quantity.value.to_string(),
+                unit: quantity.unit.to_string(),
                 unit_price: None,
                 cost: None,
                 supplier: None,
@@ -166,12 +174,14 @@ impl Walk<'_> {
             if self.edges > MAX_EDGES {
                 return Err(ExplodeError::Edges);
             }
-            if line.unit != UNIT {
+            let unit = &line.quantity.unit;
+            if self.units.entry(line.sku.clone()).or_insert(unit.clone()) != unit {
                 return Err(ExplodeError::Unit(line.sku.clone()));
             }
-            let total = quantity
-                .checked_mul(u64::from(line.pieces))
+            let total = whole(quantity)
+                .and_then(|parents| times(&line.quantity.value, &parents.value))
                 .ok_or(ExplodeError::Overflow)?;
+            let total = Quantity::new(total, unit.clone());
             // An article may not contain itself at any revision or level.
             let child_path = match &line.revision {
                 Some(revision) => format!("{path}>{}/{revision}", line.sku),
@@ -203,9 +213,10 @@ impl Walk<'_> {
                 },
                 level: self.path.len(),
                 path: child_path.clone(),
-                pieces_per_parent: line.pieces,
-                quantity: total.to_string(),
-                unit: line.unit.clone(),
+                pieces_per_parent: pieces(&line.quantity),
+                quantity_per_parent: line.quantity.clone(),
+                quantity: total.value.to_string(),
+                unit: unit.to_string(),
                 effective: None,
                 unit_price: None,
                 cost: None,
@@ -217,6 +228,12 @@ impl Walk<'_> {
                     if self.path.len() >= MAX_DEPTH {
                         return Err(ExplodeError::Depth);
                     }
+                    // Only whole assemblies can be built and pinned to a revision.
+                    let built = pieces(&line.quantity)
+                        .ok_or_else(|| ExplodeError::Unit(line.sku.clone()))?;
+                    let total = quantity
+                        .checked_mul(built.into())
+                        .ok_or(ExplodeError::Overflow)?;
                     let key = child.key();
                     node.effective = self.as_of.map(|date| child.applicable(Some(date)));
                     self.path.push(key.clone());
@@ -230,14 +247,18 @@ impl Walk<'_> {
                     entry.1 = entry.1.checked_add(total).ok_or(ExplodeError::Overflow)?;
                 }
                 None => {
-                    let entry = self
-                        .materials
-                        .entry((line.sku.clone(), line.requirement))
-                        .or_insert_with(|| (line.name.clone(), line.unit.clone(), 0));
-                    if entry.1 != line.unit {
-                        return Err(ExplodeError::Unit(line.sku.clone()));
+                    let key = (line.sku.clone(), line.requirement);
+                    match self.materials.entry(key) {
+                        Entry::Vacant(slot) => {
+                            slot.insert((line.name.clone(), total));
+                        }
+                        Entry::Occupied(mut slot) => {
+                            let sum = &mut slot.get_mut().1;
+                            *sum = sum
+                                .checked_add(&total)
+                                .map_err(|_| ExplodeError::Overflow)?;
+                        }
                     }
-                    entry.2 = entry.2.checked_add(total).ok_or(ExplodeError::Overflow)?;
                 }
             }
             children.push(node);
@@ -274,9 +295,8 @@ pub(crate) mod fixtures {
                     position: u32::try_from(index + 1).unwrap(),
                     sku: (*sku).into(),
                     name: format!("{sku} name"),
-                    pieces: *pieces,
+                    quantity: whole((*pieces).into()).unwrap(),
                     revision: revision.map(Into::into),
-                    unit: UNIT.into(),
                     article_id: None,
                 })
                 .collect(),
@@ -374,6 +394,41 @@ mod tests {
     }
 
     #[test]
+    fn three_pieces_take_three_times_the_measure() {
+        let mut recipes = machines();
+        let cable = Quantity::parse("2.35", "M").unwrap();
+        let drive = recipes.get_mut(&("DRIVE".into(), "A".into())).unwrap();
+        drive.lines[1].sku = "CABLE".into();
+        drive.lines[1].quantity = cable.clone();
+        let result = explode(&recipes, &recipes[&("DRIVE".into(), "A".into())], 3, None).unwrap();
+        let node = serde_json::to_value(&result.tree[1]).unwrap();
+        assert_eq!(
+            (&node["quantity"], &node["unit"]),
+            (&"7.05".into(), &"M".into())
+        );
+        assert_eq!(
+            node["quantity_per_parent"],
+            serde_json::json!({"value": "2.35", "unit": "M"})
+        );
+        assert!(node.get("pieces_per_parent").is_none());
+        assert_eq!(
+            totals(&result.materials),
+            [("CABLE", "7.05"), ("MOTOR", "3")]
+        );
+        // Two drives in each of three machines.
+        let machine = recipes[&("MACHINE-A".into(), "A".into())].clone();
+        let result = explode(&recipes, &machine, 3, None).unwrap();
+        assert_eq!(totals(&result.materials)[0], ("CABLE", "14.1"));
+        // An assembly is built whole.
+        let mut machine = machine;
+        machine.lines[0].quantity = cable;
+        assert_eq!(
+            explode(&recipes, &machine, 1, None).err(),
+            Some(ExplodeError::Unit("DRIVE".into()))
+        );
+    }
+
+    #[test]
     fn reports_structure_errors_instead_of_partial_results() {
         let mut recipes = machines();
         let root = recipes[&("MACHINE-A".to_owned(), "A".to_owned())].clone();
@@ -397,8 +452,8 @@ mod tests {
             explode(&Recipes::new(), &big, u64::MAX / 10, None).err(),
             Some(ExplodeError::Overflow)
         );
-        let mut mixed = bom("MIX", "A", &[("M8", None, 1)]);
-        mixed.lines[0].unit = "KG".into();
+        let mut mixed = bom("MIX", "A", &[("M8", None, 1), ("M8", None, 1)]);
+        mixed.lines[0].quantity = Quantity::parse("0.4", "KG").unwrap();
         assert_eq!(
             explode(&Recipes::new(), &mixed, 1, None).err(),
             Some(ExplodeError::Unit("M8".into()))

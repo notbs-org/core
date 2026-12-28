@@ -5,8 +5,9 @@
 //! Every distinct path to a top-level structure is kept; none is merged by SKU.
 use super::{
     engine::{MAX_DEPTH, label},
-    model::{BomDoc, Key, Status},
+    model::{BomDoc, Key, Status, times},
 };
+use nabs_values::{Decimal, Quantity};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAX_PATHS: usize = 5000;
@@ -16,7 +17,7 @@ pub(crate) const MAX_DOCUMENTS: usize = 20_000;
 pub(crate) struct UpEdge {
     pub(crate) child_revision: Option<String>,
     pub(crate) parent: Key,
-    pub(crate) pieces: u32,
+    pub(crate) quantity: Quantity,
 }
 
 #[derive(Default)]
@@ -42,7 +43,7 @@ impl Graph {
             self.up.entry(line.sku.clone()).or_default().push(UpEdge {
                 child_revision: line.revision.clone(),
                 parent: doc.key(),
-                pieces: line.pieces,
+                quantity: line.quantity.clone(),
             });
         }
     }
@@ -76,8 +77,8 @@ pub(crate) struct Step {
     pub(crate) key: Key,
     pub(crate) name: String,
     pub(crate) draft: bool,
-    /// Pieces of the next element per one piece of this assembly.
-    pub(crate) pieces: u32,
+    /// How much of the next element one piece of this assembly takes.
+    pub(crate) quantity: Quantity,
 }
 
 #[derive(Debug, Clone)]
@@ -86,8 +87,8 @@ pub(crate) struct UsePath {
     pub(crate) id: String,
     /// Top-level assembly first, direct parent last.
     pub(crate) steps: Vec<Step>,
-    /// Pieces of the component per one top-level piece.
-    pub(crate) quantity: u64,
+    /// How much of the component one top-level piece takes.
+    pub(crate) quantity: Quantity,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -132,7 +133,7 @@ pub(crate) fn paths(
         incomplete: carried,
     };
     for edge in graph.using(sku, revision) {
-        walk.climb(&edge.parent, edge.pieces)?;
+        walk.climb(&edge.parent, &edge.quantity)?;
     }
     let mut found = walk.found;
     found.sort_by(|a, b| a.id.cmp(&b.id));
@@ -145,13 +146,13 @@ pub(crate) fn paths(
 struct Climb<'a> {
     graph: &'a Graph,
     target: &'a str,
-    up: Vec<(&'a Key, u32)>,
+    up: Vec<(&'a Key, &'a Quantity)>,
     found: Vec<UsePath>,
     incomplete: Option<Limit>,
 }
 
 impl<'a> Climb<'a> {
-    fn climb(&mut self, parent: &'a Key, pieces: u32) -> Result<(), Overflow> {
+    fn climb(&mut self, parent: &'a Key, quantity: &'a Quantity) -> Result<(), Overflow> {
         if self.found.len() >= MAX_PATHS {
             self.incomplete.get_or_insert(Limit::Paths);
             return Ok(());
@@ -164,23 +165,23 @@ impl<'a> Climb<'a> {
             self.incomplete.get_or_insert(Limit::Depth);
             return Ok(());
         }
-        self.up.push((parent, pieces));
+        self.up.push((parent, quantity));
         let above: Vec<&'a UpEdge> = self.graph.using(&parent.0, Some(&parent.1)).collect();
         if above.is_empty() {
             self.emit()?;
         }
         for edge in above {
-            self.climb(&edge.parent, edge.pieces)?;
+            self.climb(&edge.parent, &edge.quantity)?;
         }
         self.up.pop();
         Ok(())
     }
 
     fn emit(&mut self) -> Result<(), Overflow> {
-        let mut quantity = 1u64;
+        let mut total = Decimal::new(1, 0).map_err(|_| Overflow)?;
         let mut steps = Vec::with_capacity(self.up.len());
-        for (key, pieces) in self.up.iter().rev() {
-            quantity = quantity.checked_mul(u64::from(*pieces)).ok_or(Overflow)?;
+        for (key, quantity) in self.up.iter().rev() {
+            total = times(&total, &quantity.value).ok_or(Overflow)?;
             let name = self
                 .graph
                 .name(key)
@@ -189,7 +190,7 @@ impl<'a> Climb<'a> {
                 key: (*key).clone(),
                 name,
                 draft: self.graph.is_draft(key),
-                pieces: *pieces,
+                quantity: (*quantity).clone(),
             });
         }
         let id = steps
@@ -197,10 +198,14 @@ impl<'a> Climb<'a> {
             .map(|step| label(&step.key))
             .collect::<Vec<_>>()
             .join(">");
+        // Every step above the component is a whole assembly, so its own unit is the answer's.
+        let Some((_, last)) = self.up.first() else {
+            return Ok(());
+        };
         self.found.push(UsePath {
             id,
             steps,
-            quantity,
+            quantity: Quantity::new(total, last.unit.clone()),
         });
         Ok(())
     }
@@ -243,7 +248,7 @@ mod tests {
         let ids: Vec<_> = found
             .paths
             .iter()
-            .map(|p| (p.id.as_str(), p.quantity))
+            .map(|p| (p.id.as_str(), p.quantity.value.units()))
             .collect();
         assert_eq!(
             ids,
@@ -258,7 +263,23 @@ mod tests {
         assert!(found.incomplete.is_none());
         let motor = paths(&graph(None), "MOTOR", None, None).unwrap();
         assert_eq!(motor.paths.len(), 2);
-        assert_eq!(motor.paths[0].steps[1].pieces, 1);
+        assert_eq!(motor.paths[0].steps[1].quantity.to_string(), "1 EA");
+    }
+
+    #[test]
+    fn a_measured_component_is_used_in_its_unit() {
+        let mut machines = machines();
+        let drive = machines.get_mut(&("DRIVE".into(), "A".into())).unwrap();
+        drive.lines[1].sku = "CABLE".into();
+        drive.lines[1].quantity = Quantity::parse("2.35", "M").unwrap();
+        let mut graph = Graph::default();
+        for doc in machines.values() {
+            graph.add(doc, None);
+        }
+        let found = paths(&graph, "CABLE", None, None).unwrap().paths;
+        let uses: Vec<_> = found.iter().map(|p| p.quantity.to_string()).collect();
+        assert_eq!(uses, ["4.7 M", "2.35 M"]);
+        assert_eq!(found[0].steps[0].quantity.to_string(), "2 EA");
     }
 
     #[test]
@@ -279,7 +300,7 @@ mod tests {
         let only_b = paths(&graph, "DRIVE", Some("B"), None).unwrap();
         assert_eq!(only_b.paths.len(), 1);
         assert_eq!(only_b.paths[0].id, "MACHINE-C/A");
-        assert_eq!(only_b.paths[0].quantity, 3);
+        assert_eq!(only_b.paths[0].quantity.to_string(), "3 EA");
         let mut early = Graph::default();
         for doc in machines.values() {
             early.add(doc, Some("2026-03-01"));
