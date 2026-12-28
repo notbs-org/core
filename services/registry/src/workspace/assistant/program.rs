@@ -3,7 +3,7 @@
 //! confirms it in the Workspace. Users, roles, uploaded files and the company's letterhead stay out.
 use super::{
     Answer, Kind,
-    actions::{self, Command, Item, Party, Wanted},
+    actions::{self, Amount, Command, Item, Party, Wanted},
     article_list::{self, Listed},
     company,
     papers::{self, Paper},
@@ -17,6 +17,7 @@ use crate::workspace::{intent::Catalog, owner::Owners};
 use axum::http::{HeaderValue, StatusCode};
 use nabs_identity::Scope;
 use nabs_mcp::{Effect, Refusal, Tool as Description};
+use nabs_values::Quantity;
 use serde_json::{Map, Value, json};
 
 /// One command a program may prepare for this person.
@@ -109,6 +110,18 @@ fn lines(most: usize) -> Value {
     })
 }
 
+/// Lines of parts and stock, which may be measured: 2.35 M of a cable.
+fn measured_lines(most: usize) -> Value {
+    let mut lines = lines(most);
+    lines["items"]["properties"]["quantity"] =
+        json!({"type": "number", "exclusiveMinimum": 0, "maximum": actions::MAX_QUANTITY});
+    lines["items"]["properties"]["unit"] = text(
+        "The unit the article is counted in, for example M or KG; without it whole pieces",
+        16,
+    );
+    lines
+}
+
 /// What a program may state about a new article.
 fn article_properties() -> Value {
     json!({
@@ -119,8 +132,8 @@ fn article_properties() -> Value {
             "description": "Only if the person or a paper says it. service: own work, never bought or stocked",
         },
         "unit": {
-            "type": "string", "enum": ["EA", "H", "LS"],
-            "description": "What the prices are for: a piece, or an hour or flat rate of a service",
+            "type": "string", "enum": ["EA", "M", "KG", "H", "LS"],
+            "description": "What it is counted in and its prices are for: a piece, metres, kilograms, or an hour or flat rate of a service",
         },
         "sales_price": price("What customers pay for one unit"),
         "purchase_price": price("What the supplier asks for one unit"),
@@ -171,7 +184,7 @@ pub(super) fn parts_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "lines": lines(parts_list::MAX_LINES),
+            "lines": measured_lines(parts_list::MAX_LINES),
             "assembly": text("SKU of the assembly it belongs to, to compare its bill of materials", 120),
         },
         "required": ["lines"],
@@ -188,7 +201,7 @@ pub(super) fn parts(arguments: &Map<String, Value>) -> Option<(Option<String>, V
         return None;
     }
     let assembly = optional(arguments, "assembly").ok()?;
-    let lines = wanted(arguments.get("lines"), parts_list::MAX_LINES).ok()?;
+    let lines = measured(arguments.get("lines"), parts_list::MAX_LINES).ok()?;
     Some((assembly, lines))
 }
 
@@ -205,7 +218,7 @@ impl Proposable {
             Kind::StockPurchaseOrder => (
                 "propose_stock_purchase",
                 "A draft purchase order for stock from one supplier.",
-                json!({"supplier": text("The supplier's code or exact name", 120), "lines": lines(actions::MAX_LINES)}),
+                json!({"supplier": text("The supplier's code or exact name", 120), "lines": measured_lines(actions::MAX_LINES)}),
                 &["supplier", "lines"],
             ),
             Kind::SalesOrderFromQuotation => (
@@ -222,13 +235,13 @@ impl Proposable {
             ),
             Kind::GoodsReceipt => (
                 "propose_goods_receipt",
-                "Book what arrived of an issued purchase order: the counted pieces, or everything \
+                "Book what arrived of an issued purchase order: what was counted, or everything \
                  still open.",
                 json!({
                     "purchase_order_number": text("The number as the person or a result gives it", 24),
                     "lines": described(
-                        lines(actions::MAX_LINES),
-                        "Only if not everything arrived: the articles with the pieces that did",
+                        measured_lines(actions::MAX_LINES),
+                        "Only if not everything arrived: the articles with how much did",
                     ),
                 }),
                 &["purchase_order_number"],
@@ -336,11 +349,12 @@ impl Proposable {
             ),
             Kind::BillOfMaterials => (
                 "propose_bill_of_materials",
-                "The draft bill of materials of an article, all lines at once in whole pieces. \
+                "The draft bill of materials of an article, all lines at once, each in whole \
+                 pieces or in the unit its article is counted in, such as 2.35 M per piece. \
                  Create missing articles first; a service is no part. A person releases it.",
                 json!({
                     "article": text("SKU of the article that is built", 120),
-                    "lines": lines(parts_list::MAX_LINES),
+                    "lines": measured_lines(parts_list::MAX_LINES),
                 }),
                 &["article", "lines"],
             ),
@@ -502,20 +516,21 @@ impl Proposable {
             },
             Kind::StockPurchaseOrder => Command::StockPurchase {
                 supplier: of("supplier")?,
-                lines: wanted(arguments.get("lines"), actions::MAX_LINES)?,
+                lines: measured(arguments.get("lines"), actions::MAX_LINES)?,
             },
             Kind::GoodsReceipt => Command::Receipt {
                 number: actions::number(&of("purchase_order_number")?, "PO-")
                     .ok_or(InvalidArguments)?,
                 lines: match arguments.get("lines") {
-                    Some(lines) => wanted(Some(lines), actions::MAX_LINES)?,
+                    Some(lines) => measured(Some(lines), actions::MAX_LINES)?,
                     None => Vec::new(),
                 },
             },
             Kind::ArticleRegistration => {
                 let (sku, name, facts) = (of("sku")?, of("name")?, facts(arguments)?);
-                // Class, attributes and tags are set together with the article by the import.
-                if facts.describes() {
+                // Class, attributes, tags and a unit it is measured in are set together with the
+                // article by the import.
+                if facts.describes() || facts.measured().is_some() {
                     Command::NewArticles(vec![Listed { sku, name, facts }])
                 } else {
                     Command::NewArticle {
@@ -552,7 +567,7 @@ impl Proposable {
             },
             Kind::BillOfMaterials => Command::BillOfMaterials {
                 of: of("article")?,
-                lines: wanted(arguments.get("lines"), parts_list::MAX_LINES)?,
+                lines: measured(arguments.get("lines"), parts_list::MAX_LINES)?,
             },
             Kind::PartnerRegistration => Command::Partner {
                 role: match of("role")?.as_str() {
@@ -688,7 +703,7 @@ fn optional(arguments: &Map<String, Value>, key: &str) -> Result<Option<String>,
 }
 
 /// What a program states about a new article. A service is own work: it has a price per hour or
-/// flat rate and no supplier; everything else is counted in pieces.
+/// flat rate and no supplier; everything else is counted in pieces, metres or kilograms.
 /// Attributes with their values, each on one line.
 fn pairs(attributes: Option<&Value>) -> Result<Vec<(String, String)>, InvalidArguments> {
     let Some(attributes) = attributes else {
@@ -726,7 +741,7 @@ fn facts(arguments: &Map<String, Value>) -> Result<ArticleFacts, InvalidArgument
     };
     let facts = ArticleFacts {
         kind: choice("kind", &ARTICLE_KINDS.map(|(kind, ..)| kind))?,
-        unit: choice("unit", &["EA", "H", "LS"])?,
+        unit: choice("unit", &["EA", "M", "KG", "H", "LS"])?,
         sales_price: price("sales_price")?,
         price: price("purchase_price")?,
         supplier: optional(arguments, "supplier")?,
@@ -756,12 +771,12 @@ fn facts(arguments: &Map<String, Value>) -> Result<ArticleFacts, InvalidArgument
     };
     let service = facts.kind == Some("service");
     let fits = if service {
-        facts.unit != Some("EA")
+        !matches!(facts.unit, Some("EA" | "M" | "KG"))
             && (facts.unit.is_some() || facts.sales_price.is_none())
             && facts.price.is_none()
             && facts.supplier.is_none()
     } else {
-        matches!(facts.unit, None | Some("EA"))
+        !matches!(facts.unit, Some("H" | "LS"))
     };
     fits.then_some(facts).ok_or(InvalidArguments)
 }
@@ -794,29 +809,63 @@ fn number_of(arguments: &Map<String, Value>, prefix: &str) -> Result<String, Inv
     actions::number(&said, prefix).ok_or(InvalidArguments)
 }
 
+/// Lines in whole pieces.
 fn wanted(lines: Option<&Value>, most: usize) -> Result<Vec<Wanted>, InvalidArguments> {
+    let measured = measured(lines, most)?;
+    let named = |line: &Value| line.get("unit").is_some();
+    if lines
+        .and_then(Value::as_array)
+        .is_some_and(|lines| lines.iter().any(named))
+    {
+        return Err(InvalidArguments);
+    }
+    Ok(measured)
+}
+
+/// Lines in whole pieces, or in the unit each names.
+fn measured(lines: Option<&Value>, most: usize) -> Result<Vec<Wanted>, InvalidArguments> {
     lines
         .and_then(Value::as_array)
         .filter(|lines| (1..=most).contains(&lines.len()))
         .ok_or(InvalidArguments)?
         .iter()
         .map(|line| {
+            let known = |key: &String| ["article", "quantity", "unit"].contains(&key.as_str());
             let line = line
                 .as_object()
-                .filter(|line| line.len() == 2)
+                .filter(|line| line.keys().all(known))
                 .ok_or(InvalidArguments)?;
-            let quantity = line
-                .get("quantity")
-                .and_then(Value::as_u64)
-                .and_then(|value| u32::try_from(value).ok())
-                .filter(|value| (1..=actions::MAX_QUANTITY).contains(value))
-                .ok_or(InvalidArguments)?;
-            Ok(Wanted::new(
-                quantity,
-                Item::Text(said(line.get("article"))?),
-            ))
+            let quantity = amount(
+                line.get("quantity").ok_or(InvalidArguments)?,
+                optional(line, "unit")?,
+            )?;
+            Ok(Wanted::of(quantity, Item::Text(said(line.get("article"))?)))
         })
         .collect()
+}
+
+fn amount(value: &Value, unit: Option<String>) -> Result<Amount, InvalidArguments> {
+    let unit = unit.map(|unit| {
+        super::register::unit_code(&unit).map_or_else(|| unit.to_uppercase(), str::to_owned)
+    });
+    let Some(unit) = unit.filter(|unit| unit != "EA") else {
+        return value
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (1..=actions::MAX_QUANTITY).contains(value))
+            .map(Amount::Pieces)
+            .ok_or(InvalidArguments);
+    };
+    // The number as it was written, never as a binary fraction: 2.35, and 7.0 as 7.
+    let value = value.as_number().ok_or(InvalidArguments)?.to_string();
+    let value = value.strip_suffix(".0").unwrap_or(&value);
+    Quantity::parse(value, &unit)
+        .ok()
+        .filter(|quantity| {
+            nabs_stock_steps::from_quantity(quantity, "EA").is_some_and(|steps| steps > 0)
+        })
+        .map(Amount::Measure)
+        .ok_or(InvalidArguments)
 }
 
 #[cfg(test)]
@@ -876,6 +925,40 @@ mod tests {
     }
 
     #[test]
+    fn a_part_is_counted_or_measured() {
+        let parts = Proposable(Kind::BillOfMaterials);
+        let of = |quantity: Value, unit: Value| {
+            let mut line = json!({"article": "PRT-1", "quantity": quantity});
+            if !unit.is_null() {
+                line["unit"] = unit;
+            }
+            match parts.command(&arguments(json!({"article": "LAMP-1", "lines": [line]}))) {
+                Ok(Command::BillOfMaterials { mut lines, .. }) => {
+                    lines.pop().map(|line| line.parts().0.said("EA"))
+                }
+                _ => None,
+            }
+        };
+        for (quantity, unit, read) in [
+            (json!(2.35), json!("M"), Some("2.35 M")),
+            (json!(7.0), json!("kg"), Some("7 KG")),
+            (json!(100), json!("Meter"), Some("100 M")),
+            (json!(4), json!("EA"), Some("4 EA")),
+            (json!(4), Value::Null, Some("4 EA")),
+            (json!(2.35), Value::Null, None),
+            (json!(2.3505), json!("M"), None),
+            (json!(0), json!("M"), None),
+            (json!(1_000_001), json!("M"), None),
+        ] {
+            assert_eq!(
+                of(quantity.clone(), unit.clone()).as_deref(),
+                read,
+                "{quantity} {unit}"
+            );
+        }
+    }
+
+    #[test]
     fn a_program_names_the_words_and_never_more_than_allowed() {
         let quotation = Proposable(Kind::SalesQuotation);
         let of = |lines: Value| {
@@ -894,6 +977,7 @@ mod tests {
             json!([{"article": "SPR-2001", "quantity": 0}]),
             json!([{"article": "SPR-2001", "quantity": 1_000_001}]),
             json!([{"article": "SPR-2001", "quantity": 1, "price": "0.01"}]),
+            json!([{"article": "SPR-2001", "quantity": 2.35, "unit": "M"}]),
             json!("SPR-2001"),
         ] {
             assert!(of(lines).is_err());

@@ -5,7 +5,7 @@
 use super::{
     Language,
     actions::{Kind, Prepared, assembly_number, sales_order},
-    process::{Run, bare, order_missing, part, text},
+    process::{Run, bare, order_missing, part, quantity, text},
     tools::{Outcome, Tool},
 };
 use axum::http::StatusCode;
@@ -150,6 +150,12 @@ pub(super) async fn prepare_order(run: &mut Run<'_>, number: &str) -> Result<(),
     Ok(())
 }
 
+/// Whole pieces or thousandths of a measure, the same for every quantity in one unit.
+fn steps(value: &Value) -> Option<u64> {
+    let steps = nabs_stock_steps::total(&quantity(value)?, "EA")?;
+    u64::try_from(steps).ok()
+}
+
 /// Whole pieces the reserved components allow, at most what is open.
 fn buildable(stock: &Value, open: u64) -> u64 {
     stock["components"]
@@ -157,9 +163,12 @@ fn buildable(stock: &Value, open: u64) -> u64 {
         .into_iter()
         .flatten()
         .map(|component| {
-            let per_unit = count(&component["per_unit"]).filter(|n| *n > 0);
-            let reserved = count(&component["reserved"]).unwrap_or_default();
-            per_unit.map_or(0, |per_unit| reserved / per_unit)
+            let (per_unit, reserved) = (&component["per_unit"], &component["reserved"]);
+            if per_unit["unit"] != reserved["unit"] {
+                return 0;
+            }
+            let per_unit = steps(per_unit).filter(|n| *n > 0);
+            per_unit.map_or(0, |n| steps(reserved).unwrap_or_default() / n)
         })
         .fold(open, u64::min)
 }
@@ -310,15 +319,21 @@ pub(super) async fn answer(
     }
 }
 
-/// The components an assembly order still waits for, "4 BG-4002 A, 2 PRT-3170".
+/// The components an assembly order still waits for, "4 BG-4002 A, 2.35 M PRT-3170".
 fn outstanding(stock: &Value) -> String {
     stock["components"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|component| {
-            let outstanding = count(&component["outstanding"]).filter(|n| *n > 0)?;
-            Some(format!("{outstanding} {}", part(component)))
+            let outstanding = quantity(&component["outstanding"])?;
+            if !outstanding.value.is_positive() {
+                return None;
+            }
+            Some(match outstanding.unit.as_str() {
+                "EA" => format!("{} {}", outstanding.value, part(component)),
+                _ => format!("{outstanding} {}", part(component)),
+            })
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -452,6 +467,14 @@ mod tests {
         assert_eq!(buildable(&stock, 1), 1);
         let short = json!({"components": [{"per_unit": pieces(3), "reserved": pieces(2)}]});
         assert_eq!(buildable(&short, 3), 0);
+        // 7 M of a cable are enough for two lamps of 2.35 M.
+        let metres = |value: &str| json!({"value": value, "unit": "M"});
+        let mut cable = json!({"sku": "PRT-1", "per_unit": metres("2.35"),
+                               "reserved": metres("7"), "outstanding": metres("0.05")});
+        assert_eq!(buildable(&json!({"components": [cable]}), 3), 2);
+        assert_eq!(outstanding(&json!({"components": [cable]})), "0.05 M PRT-1");
+        cable["reserved"] = metres("7.05");
+        assert_eq!(buildable(&json!({"components": [cable]}), 3), 3);
         let orders = json!({"items": [
             {"line_id": "a", "open": pieces(2)},
             {"line_id": "a", "open": pieces(0)},

@@ -11,7 +11,7 @@ use super::{
     confirmation, delivery, mail, offer,
     papers::{self, Paper},
     parts_list,
-    process::{Language, Run, chosen, de_date, part, quantity, text},
+    process::{Language, Run, chosen, de_date, minus, part, quantity, text},
     register::{self, ArticleFacts, Attached, Like, Role},
     service_case::{self, Reported},
     stock,
@@ -300,18 +300,46 @@ pub(super) enum Item {
     Text(String),
 }
 
+/// How much of an article: whole pieces, or a measure in the unit the article is counted in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Amount {
+    Pieces(u32),
+    Measure(Quantity),
+}
+
+impl Amount {
+    pub(super) fn wire(&self) -> Value {
+        match self {
+            Self::Pieces(pieces) => count(*pieces),
+            Self::Measure(quantity) => json!(quantity),
+        }
+    }
+
+    /// "4 pcs" with the word for pieces, or "2.35 M".
+    pub(super) fn said(&self, piece: &str) -> String {
+        match self {
+            Self::Pieces(pieces) => format!("{pieces} {piece}"),
+            Self::Measure(quantity) => quantity.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Wanted {
-    quantity: u32,
+    quantity: Amount,
     item: Item,
 }
 
 impl Wanted {
     pub(super) fn new(quantity: u32, item: Item) -> Self {
+        Self::of(Amount::Pieces(quantity), item)
+    }
+
+    pub(super) fn of(quantity: Amount, item: Item) -> Self {
         Self { quantity, item }
     }
 
-    pub(super) fn parts(self) -> (u32, Item) {
+    pub(super) fn parts(self) -> (Amount, Item) {
         (self.quantity, self.item)
     }
 }
@@ -488,10 +516,7 @@ impl Recognized {
                 customer: Party::Id(customer),
                 lines: lines
                     .into_iter()
-                    .map(|(quantity, sku)| Wanted {
-                        quantity,
-                        item: Item::Text(sku),
-                    })
+                    .map(|(quantity, sku)| Wanted::new(quantity, Item::Text(sku)))
                     .collect(),
             },
             language,
@@ -845,10 +870,7 @@ fn wanted(text: &str) -> Option<Wanted> {
     if !(1..=MAX_QUANTITY).contains(&quantity) || quantity.to_string() != count {
         return None;
     }
-    plain(without_pieces(rest.trim_start())).map(|item| Wanted {
-        quantity,
-        item: Item::Text(item),
-    })
+    plain(without_pieces(rest.trim_start())).map(|item| Wanted::new(quantity, Item::Text(item)))
 }
 
 fn lines(text: &str) -> Option<Vec<Wanted>> {
@@ -1576,7 +1598,11 @@ pub(super) async fn prepare_quotation(
         let Some((sku, name)) = article(run, line.item).await? else {
             return Ok(());
         };
-        articles.push((line.quantity, sku, name));
+        // Sales sells pieces, hours and flat rates; a measure is never read for a quotation.
+        let Amount::Pieces(quantity) = line.quantity else {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        };
+        articles.push((quantity, sku, name));
     }
     let mut lines = Vec::new();
     let mut body_lines = Vec::new();
@@ -1709,7 +1735,7 @@ async fn prepare_stock_purchase(
 }
 
 pub(super) struct StockLine {
-    pub(super) quantity: u32,
+    pub(super) quantity: Amount,
     pub(super) sku: String,
     pub(super) name: String,
     /// Without one, Procurement takes the article's purchase price when it saves the draft.
@@ -1727,8 +1753,8 @@ pub(super) fn propose_stock_purchase(
     let mut lines = Vec::with_capacity(stock_lines.len());
     let mut said = Vec::with_capacity(stock_lines.len());
     for line in stock_lines {
-        let mut shown = format!("{} EA {} {}", line.quantity, line.sku, line.name);
-        let mut body = json!({"sku": line.sku, "quantity": count(line.quantity)});
+        let mut shown = format!("{} {} {}", line.quantity.said("EA"), line.sku, line.name);
+        let mut body = json!({"sku": line.sku, "quantity": line.quantity.wire()});
         if let Some(price) = line.unit_price {
             shown.push_str(" @ ");
             shown.push_str(&shown_price(&price, run.language));
@@ -2123,14 +2149,31 @@ async fn prepare_receipt(
     let mut said = Vec::new();
     let mut booked = Vec::new();
     let everything = arrived.is_empty();
-    let mut counted: Vec<(String, u32)> = Vec::new();
-    for Wanted { quantity, item } in arrived {
-        let Some((sku, _)) = article(run, item).await? else {
+    let mut counted: Vec<(String, Quantity)> = Vec::new();
+    for line in arrived {
+        let arrived = quantity(&line.quantity.wire()).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+        let Some((sku, _)) = article(run, line.item).await? else {
             return Ok(());
         };
+        let ordered = receipts["lines"].as_array().into_iter().flatten();
+        let unit = ordered
+            .filter(|line| text(&line["sku"]) == Some(sku.as_str()))
+            .find_map(|line| quantity(&line["open"]))
+            .map(|open| open.unit);
+        if let Some(unit) = unit.filter(|unit| *unit != arrived.unit) {
+            run.say(
+                format!("{sku} is counted in {unit}. How much of it arrived in {unit}?"),
+                format!("{sku} zählt in {unit}. Wie viel {unit} sind angekommen?"),
+            );
+            return Ok(());
+        }
         match counted.iter_mut().find(|(known, _)| *known == sku) {
-            Some((_, pieces)) => *pieces = pieces.saturating_add(quantity),
-            None => counted.push((sku, quantity)),
+            Some((_, sum)) => {
+                *sum = sum
+                    .checked_add(&arrived)
+                    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            }
+            None => counted.push((sku, arrived)),
         }
     }
     for line in receipts["lines"].as_array().into_iter().flatten() {
@@ -2148,36 +2191,30 @@ async fn prepare_receipt(
             continue;
         }
         // An article on two lines fills the first one, then the next.
-        let Some((_, left)) = counted
-            .iter_mut()
-            .find(|(sku, left)| *left > 0 && Some(sku.as_str()) == text(&line["sku"]))
-        else {
+        let Some((_, left)) = counted.iter_mut().find(|(sku, left)| {
+            left.value.is_positive() && Some(sku.as_str()) == text(&line["sku"])
+        }) else {
             continue;
         };
-        let most = u32::try_from(open.value.units()).unwrap_or(u32::MAX);
-        let taken = if open.value.scale() == 0 {
-            most.min(*left)
+        let taken = if open.value < left.value {
+            open
         } else {
-            0
+            left.clone()
         };
-        if taken == 0 {
-            continue;
-        }
-        *left -= taken;
+        *left = minus(left, &taken).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let mut line = line.clone();
-        line["quantity"] = count(taken);
-        said.push(format!(
-            "{} {}",
-            quantity(&line["quantity"]).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
-            part(&line)
-        ));
+        line["quantity"] = json!(taken);
+        said.push(format!("{taken} {}", part(&line)));
         body_lines.push(json!({"line_id": line_id, "quantity": line["quantity"]}));
         booked.push(line);
     }
     let too_many: Vec<String> = counted
         .iter()
-        .filter(|(_, left)| *left > 0)
-        .map(|(sku, left)| format!("{left} × {sku}"))
+        .filter(|(_, left)| left.value.is_positive())
+        .map(|(sku, left)| match left.unit.as_str() {
+            "EA" => format!("{} × {sku}", left.value),
+            _ => format!("{left} {sku}"),
+        })
         .collect();
     if !too_many.is_empty() {
         let list = too_many.join(", ");
@@ -2557,27 +2594,30 @@ async fn order_label(run: &mut Run<'_>, id: Uuid) -> Result<String, StatusCode> 
     })
 }
 
-/// The orders of `lines` with their pieces, at most five named: `SO-00000042 (Customer) 2 EA`.
+/// The orders of `lines` with what each gets, at most five named: `SO-00000042 (Customer) 2 EA`.
 async fn order_list(run: &mut Run<'_>, lines: &Value) -> Result<String, StatusCode> {
     const SHOWN: usize = 5;
-    let mut orders: Vec<(Uuid, i64)> = Vec::new();
+    let mut orders: Vec<(Uuid, Quantity)> = Vec::new();
     for line in lines.as_array().into_iter().flatten() {
+        let given = &line["quantity"];
         let (Some(order), Some(quantity)) = (
             canonical(&line["sales_order_id"]),
-            line["quantity"]
-                .as_i64()
-                .or_else(|| pieces(&line["quantity"])),
+            quantity(given).or_else(|| Quantity::parse(&given.as_i64()?.to_string(), "EA").ok()),
         ) else {
             continue;
         };
         match orders.iter_mut().find(|(known, _)| *known == order) {
-            Some((_, total)) => *total += quantity,
+            Some((_, total)) => {
+                *total = total
+                    .checked_add(&quantity)
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            }
             None => orders.push((order, quantity)),
         }
     }
     let mut listed = Vec::new();
     for (order, quantity) in orders.iter().take(SHOWN) {
-        listed.push(format!("{} {quantity} EA", order_label(run, *order).await?));
+        listed.push(format!("{} {quantity}", order_label(run, *order).await?));
     }
     if orders.len() > SHOWN {
         listed.push("…".to_owned());
@@ -2644,39 +2684,45 @@ async fn prepare_stock_correction(
             return Ok(());
         }
     }
-    let (Some(expected), Some(difference)) =
-        (pieces(&preview["expected"]), pieces(&preview["difference"]))
-    else {
+    let (Some(expected), Some(difference)) = (
+        quantity(&preview["expected"]),
+        quantity(&preview["difference"]),
+    ) else {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let expected = u32::try_from(expected).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    // The count is in the unit Inventory keeps the article in.
+    let counted = Quantity::parse(&counted.to_string(), expected.unit.as_str())
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let label = match &revision {
         Some(revision) => format!("{sku} {revision} {name}"),
         None => format!("{sku} {name}"),
     };
-    if difference == 0 {
+    if difference.value.is_zero() {
         run.say(
+            format!("Inventory already keeps {counted} of {label}; there is nothing to correct."),
             format!(
-                "Inventory already keeps {counted} EA of {label}; there is nothing to correct."
-            ),
-            format!(
-                "Das Lager führt bereits {counted} EA von {label}; es gibt nichts zu korrigieren."
+                "Das Lager führt bereits {counted} von {label}; es gibt nichts zu korrigieren."
             ),
         );
         return Ok(());
     }
-    let mut said = if expected == 0 {
+    let sign = if difference.value.is_positive() {
+        "+"
+    } else {
+        ""
+    };
+    let mut said = if expected.value.is_zero() {
         (
-            format!("Set the opening stock of {label} to {counted} EA."),
-            format!("Anfangsbestand von {label} auf {counted} EA setzen."),
+            format!("Set the opening stock of {label} to {counted}."),
+            format!("Anfangsbestand von {label} auf {counted} setzen."),
         )
     } else {
         (
             format!(
-                "Correct the stock of {label}: Inventory expects {expected} EA, counted {counted} EA, difference {difference:+} EA."
+                "Correct the stock of {label}: Inventory expects {expected}, counted {counted}, difference {sign}{difference}."
             ),
             format!(
-                "Bestand von {label} korrigieren: Das Lager erwartet {expected} EA, gezählt {counted} EA, Differenz {difference:+} EA."
+                "Bestand von {label} korrigieren: Das Lager erwartet {expected}, gezählt {counted}, Differenz {sign}{difference}."
             ),
         )
     };
@@ -2699,15 +2745,15 @@ async fn prepare_stock_correction(
         ));
     }
     said.0.push_str(&format!(
-        " Inventory books it as one correction if the stock is still {expected} EA when you confirm."
+        " Inventory books it as one correction if the stock is still {expected} when you confirm."
     ));
     said.1.push_str(&format!(
-        " Das Lager bucht sie als eine Korrektur, wenn der Bestand beim Bestätigen noch {expected} EA ist."
+        " Das Lager bucht sie als eine Korrektur, wenn der Bestand beim Bestätigen noch {expected} ist."
     ));
     run.say(said.0, said.1);
     let mut body = json!({
-        "command_id": Uuid::new_v4(), "sku": sku, "counted": count(counted),
-        "expected": count(expected), "reason": reason,
+        "command_id": Uuid::new_v4(), "sku": sku, "counted": counted,
+        "expected": expected, "reason": reason,
     });
     if let Some(revision) = &revision {
         body["product_revision"] = json!(revision);
@@ -2835,10 +2881,7 @@ mod tests {
     }
 
     fn line(quantity: u32, item: &str) -> Wanted {
-        Wanted {
-            quantity,
-            item: Item::Text(item.to_owned()),
-        }
+        Wanted::new(quantity, Item::Text(item.to_owned()))
     }
 
     #[test]

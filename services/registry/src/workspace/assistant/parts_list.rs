@@ -2,7 +2,7 @@
 //! Manufacturing, who checks it there first.
 use super::{
     Kind, Prepared,
-    actions::{self, Item, Wanted},
+    actions::{self, Amount, Item, Wanted},
     papers,
     process::{Run, text},
 };
@@ -21,7 +21,7 @@ pub(super) async fn prepare(
     let Some((sku, name)) = actions::article(run, Item::Text(of)).await? else {
         return Ok(());
     };
-    let mut lines: Vec<(String, String, u32)> = Vec::new();
+    let mut lines: Vec<(String, String, Amount)> = Vec::new();
     let mut unknown = false;
     for (quantity, item) in wanted.into_iter().map(Wanted::parts) {
         // Every unknown one is named, so that they can be created in one go.
@@ -38,8 +38,8 @@ pub(super) async fn prepare(
         }
         if lines.iter().any(|(listed, ..)| *listed == part) {
             run.say(
-                format!("{part} is listed twice; name it once with all its pieces."),
-                format!("{part} steht doppelt darin; nenn ihn einmal mit allen Stück."),
+                format!("{part} is listed twice; name it once with all of it."),
+                format!("{part} steht doppelt darin; nenn ihn einmal mit der ganzen Menge."),
             );
             return Ok(());
         }
@@ -74,8 +74,11 @@ pub(super) async fn prepare(
     }
     let body: Vec<Value> = lines
         .iter()
-        .map(|(part, _, pieces)| {
-            let mut line = json!({"sku": part, "pieces": pieces});
+        .map(|(part, _, amount)| {
+            let mut line = match amount {
+                Amount::Pieces(pieces) => json!({"sku": part, "pieces": pieces}),
+                Amount::Measure(quantity) => json!({"sku": part, "quantity": quantity}),
+            };
             // An assembly is built from its own list: the released one, else its draft.
             if let Some(revision) = pin(&versions(part)) {
                 line["revision"] = json!(revision);
@@ -101,9 +104,8 @@ pub(super) async fn prepare(
             "article": {"sku": sku, "name": name},
             "lines": lines
                 .iter()
-                .map(|(sku, name, pieces)| json!({
-                    "sku": sku, "name": name,
-                    "quantity": {"value": pieces.to_string(), "unit": "EA"},
+                .map(|(sku, name, amount)| json!({
+                    "sku": sku, "name": name, "quantity": amount.wire(),
                 }))
                 .collect::<Vec<_>>(),
         }),
@@ -113,7 +115,7 @@ pub(super) async fn prepare(
 
 /// The lines in a sentence, English and German. A long list is read line by line below it, so
 /// only its first lines are named, with how many there are.
-fn named(lines: &[(String, String, u32)]) -> (String, String) {
+fn named(lines: &[(String, String, Amount)]) -> (String, String) {
     const NAMED: usize = 5;
     let first = if lines.len() > 2 * NAMED {
         NAMED
@@ -123,14 +125,20 @@ fn named(lines: &[(String, String, u32)]) -> (String, String) {
     let list = |piece: &str| -> String {
         lines[..first]
             .iter()
-            .map(|(part, name, pieces)| format!("{pieces} {piece} {part} {name}"))
+            .map(|(part, name, amount)| format!("{} {part} {name}", amount.said(piece)))
             .collect::<Vec<_>>()
             .join("; ")
     };
     let (mut english, mut german) = (list("pcs"), list("Stück"));
     if first < lines.len() {
         let (rest, all) = (lines.len() - first, lines.len());
-        let pieces: u64 = lines.iter().map(|(.., pieces)| u64::from(*pieces)).sum();
+        let pieces: u64 = lines
+            .iter()
+            .filter_map(|(.., amount)| match amount {
+                Amount::Pieces(pieces) => Some(u64::from(*pieces)),
+                Amount::Measure(_) => None,
+            })
+            .sum();
         english.push_str(&format!("; and {rest} more ({all} lines, {pieces} pcs)"));
         german.push_str(&format!(
             "; und {rest} weitere ({all} Positionen, {pieces} Stück)"
@@ -154,9 +162,9 @@ mod tests {
 
     #[test]
     fn a_long_list_is_counted_in_the_sentence_not_spelled_out() {
-        let lines = |count: u32| -> Vec<(String, String, u32)> {
+        let lines = |count: u32| -> Vec<(String, String, Amount)> {
             (1..=count)
-                .map(|line| (format!("P-{line}"), "Plate".to_owned(), 2))
+                .map(|line| (format!("P-{line}"), "Plate".to_owned(), Amount::Pieces(2)))
                 .collect()
         };
         assert_eq!(named(&lines(2)).0, "2 pcs P-1 Plate; 2 pcs P-2 Plate");

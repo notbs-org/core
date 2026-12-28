@@ -215,8 +215,13 @@ pub(super) fn reorder_command(lower: &str) -> Option<Language> {
     exactly(lower, COMMAND).or_else(|| reorder_all(lower))
 }
 
-fn pieces(value: &Value) -> &str {
-    text(&value["value"]).unwrap_or("?")
+/// The number of pieces, or a measure with its unit: "2.35 M".
+fn pieces(value: &Value) -> String {
+    let count = text(&value["value"]).unwrap_or("?");
+    match text(&value["unit"]) {
+        None | Some("EA") => count.to_owned(),
+        Some(unit) => format!("{count} {unit}"),
+    }
 }
 
 fn reason(reason: &str) -> (&'static str, &'static str) {
@@ -295,9 +300,11 @@ fn say_proposal(run: &mut Run<'_>, proposal: &Value, calculated: bool) -> bool {
                         .find(|row| text(&row["sku"]) == Some(sku))
                         .and_then(|row| text(&row["name"]))
                         .unwrap_or_default();
-                    format!("{} {unit} {sku} {name}", pieces(&line["quantity"]))
-                        .trim_end()
-                        .to_owned()
+                    let mut quantity = pieces(&line["quantity"]);
+                    if line["quantity"]["unit"] == "EA" {
+                        quantity = format!("{quantity} {unit}");
+                    }
+                    format!("{quantity} {sku} {name}").trim_end().to_owned()
                 })
                 .collect::<Vec<_>>()
                 .join(", ")

@@ -6,7 +6,7 @@
 //! own number first, then by our SKU, both exactly. A price counts only when it times the
 //! quantity gives the row's total. What cannot be read or found is named, never dropped.
 use super::{
-    actions::{self, Kind, StockLine},
+    actions::{self, Amount, Kind, StockLine},
     from_mail::UNITS,
     process::{Run, text},
     register::{self, Attached, Role},
@@ -374,7 +374,7 @@ pub(super) async fn prepare(run: &mut Run<'_>, attached: Attached) -> Result<(),
         };
         match article {
             Some((quantity, sku, name)) => lines.push(StockLine {
-                quantity,
+                quantity: Amount::Pieces(quantity),
                 sku,
                 name,
                 unit_price: row.price,

@@ -17,6 +17,7 @@ nabs-model-adapter = { version = "=0.1.0", path = "../../crates/nabs-model-adapt
 nabs-record-file.workspace = true
 nabs-owner-http = { workspace = true, features = ["problem"] }
 nabs-service-runtime.workspace = true
+nabs-stock-steps.workspace = true
 nabs-values.workspace = true
 form_urlencoded = "=1.2.3"
 futures-util = "=0.3.32"

@@ -3,11 +3,12 @@
 use super::{
     actions::{self, Item, Wanted},
     papers, parts_list,
-    process::{Run, text},
+    process::{Run, quantity, text},
     tools::Tool,
 };
 use crate::workspace::owner::Owner;
 use axum::http::StatusCode;
+use nabs_values::Quantity;
 use serde_json::{Map, Value, json};
 
 pub(super) const TOOL: &str = "compare_parts_list";
@@ -28,23 +29,39 @@ pub(super) fn asked(arguments: &Map<String, Value>) -> Option<Asked> {
 struct Part {
     sku: String,
     name: String,
-    pieces: u64,
+    quantity: Quantity,
+}
+
+/// Pieces are a number, a measure names its unit.
+fn told(quantity: &Quantity) -> Value {
+    let pieces = (quantity.unit.as_str() == "EA").then(|| quantity.value.to_string().parse());
+    match pieces {
+        Some(Ok(pieces)) => Value::Number(pieces),
+        _ => json!(quantity),
+    }
 }
 
 pub(super) async fn compare(run: &mut Run<'_>, asked: Asked) -> Result<Value, StatusCode> {
     let mut missing = Vec::new();
     let mut unclear = Vec::new();
     let mut parts: Vec<Part> = Vec::new();
-    for (pieces, item) in asked.lines.into_iter().map(Wanted::parts) {
+    for (amount, item) in asked.lines.into_iter().map(Wanted::parts) {
         let Item::Text(said) = &item;
         let said = said.clone();
+        let wanted = quantity(&amount.wire()).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
         if let Some((sku, name)) = actions::article(run, item).await? {
-            match parts.iter_mut().find(|part| part.sku == sku) {
-                Some(part) => part.pieces += u64::from(pieces),
+            let same = |part: &&mut Part| part.sku == sku && part.quantity.unit == wanted.unit;
+            match parts.iter_mut().find(same) {
+                Some(part) => {
+                    part.quantity = part
+                        .quantity
+                        .checked_add(&wanted)
+                        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+                }
                 None => parts.push(Part {
                     sku,
                     name,
-                    pieces: pieces.into(),
+                    quantity: wanted,
                 }),
             }
             continue;
@@ -63,15 +80,15 @@ pub(super) async fn compare(run: &mut Run<'_>, asked: Asked) -> Result<Value, St
             .map(|row| json!({"sku": row["sku"], "name": row["name"]}))
             .collect();
         if alike.is_empty() {
-            missing.push(json!({"article": said, "quantity": pieces}));
+            missing.push(json!({"article": said, "quantity": told(&wanted)}));
         } else {
-            unclear.push(json!({"article": said, "quantity": pieces, "could_be": alike}));
+            unclear.push(json!({"article": said, "quantity": told(&wanted), "could_be": alike}));
         }
     }
     let mut result = json!({
         "found": parts
             .iter()
-            .map(|part| json!({"sku": part.sku, "name": part.name, "quantity": part.pieces}))
+            .map(|part| json!({"sku": part.sku, "name": part.name, "quantity": told(&part.quantity)}))
             .collect::<Vec<_>>(),
         "missing": missing,
         "unclear": unclear,
@@ -114,7 +131,7 @@ async fn with_bom(
             Some(Part {
                 sku: text(&line["sku"])?.to_owned(),
                 name: text(&line["name"]).unwrap_or_default().to_owned(),
-                pieces: line["pieces"].as_u64()?,
+                quantity: quantity(&line["quantity"])?,
             })
         })
         .collect();
@@ -126,7 +143,8 @@ async fn with_bom(
 }
 
 fn differences(parts: &[Part], lines: &[Part]) -> Value {
-    let named = |part: &Part| json!({"sku": part.sku, "name": part.name, "quantity": part.pieces});
+    let named =
+        |part: &Part| json!({"sku": part.sku, "name": part.name, "quantity": told(&part.quantity)});
     let without = |these: &[Part], those: &[Part]| -> Vec<Value> {
         these
             .iter()
@@ -138,10 +156,11 @@ fn differences(parts: &[Part], lines: &[Part]) -> Value {
     let mut same = 0;
     for part in parts {
         match lines.iter().find(|line| line.sku == part.sku) {
-            Some(line) if line.pieces == part.pieces => same += 1,
+            Some(line) if line.quantity == part.quantity => same += 1,
             Some(line) => other.push(json!({
                 "sku": part.sku, "name": part.name,
-                "quantity": part.pieces, "in_bill_of_materials": line.pieces,
+                "quantity": told(&part.quantity),
+                "in_bill_of_materials": told(&line.quantity),
             })),
             None => {}
         }
@@ -160,17 +179,28 @@ mod tests {
 
     #[test]
     fn a_list_is_compared_line_by_line() {
-        let part = |sku: &str, pieces| Part {
+        let of = |sku: &str, value: &str, unit: &str| Part {
             sku: sku.into(),
             name: sku.to_lowercase(),
-            pieces,
+            quantity: Quantity::parse(value, unit).unwrap(),
         };
-        let paper = [part("A-1", 4), part("B-1", 2), part("C-1", 1)];
-        let known = [part("A-1", 4), part("B-1", 3), part("D-1", 7)];
+        let part = |sku: &str, pieces: u32| of(sku, &pieces.to_string(), "EA");
+        let cable = |metres| of("E-1", metres, "M");
+        let paper = [
+            part("A-1", 4),
+            part("B-1", 2),
+            part("C-1", 1),
+            cable("2.35"),
+        ];
+        let known = [part("A-1", 4), part("B-1", 3), part("D-1", 7), cable("2.5")];
         let result = differences(&paper, &known);
         assert_eq!(result["same"], 1);
         assert_eq!(result["other_quantity"][0]["quantity"], 2);
         assert_eq!(result["other_quantity"][0]["in_bill_of_materials"], 3);
+        assert_eq!(
+            result["other_quantity"][1]["in_bill_of_materials"],
+            json!({"value": "2.5", "unit": "M"})
+        );
         assert_eq!(result["only_in_the_list"][0]["sku"], "C-1");
         assert_eq!(result["only_in_the_bill_of_materials"][0]["sku"], "D-1");
     }

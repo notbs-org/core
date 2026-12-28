@@ -23,11 +23,12 @@ pub(super) struct Listed {
     pub(super) facts: ArticleFacts,
 }
 
-const COLUMNS: [&str; 13] = [
+const COLUMNS: [&str; 14] = [
     "sku",
     "name",
     "kind",
     "unit",
+    "stock_unit",
     "currency",
     "sales_price",
     "purchase_price",
@@ -202,6 +203,10 @@ pub(super) async fn prepare(
             .as_ref()
             .and_then(|named| suppliers.get(named).cloned().flatten());
         let unit = facts.unit.unwrap_or("EA");
+        if let Some(unit) = facts.measured() {
+            row.insert("stock_unit", unit.into());
+            seen.insert("stock_unit".into(), json!(unit));
+        }
         for (column, price) in [
             ("sales_price", &facts.sales_price),
             ("purchase_price", &facts.price),

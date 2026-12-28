@@ -3475,6 +3475,7 @@ dependencies = [
  "nabs-owner-http",
  "nabs-record-file",
  "nabs-service-runtime",
+ "nabs-stock-steps",
  "nabs-values",
  "serde",
  "serde_json",

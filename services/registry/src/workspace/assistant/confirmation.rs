@@ -133,7 +133,7 @@ fn parse_line(text: &str) -> Option<(&str, Terms)> {
     .ok()?;
     if item.is_empty()
         || !quantity.value.is_positive()
-        || quantity.value.scale() != 0
+        || nabs_stock_steps::total(&quantity, "EA").is_none()
         || unit_price.amount.is_negative()
         || unit_price.per.unit != quantity.unit
     {
@@ -346,7 +346,7 @@ fn proposal(run: &mut Run<'_>, order: &Order, lines: &[Comparison], from: From<'
         let terms = &line.confirmed;
         dates.push(json!({"line_id":line.line_id,"delivery_date":terms.delivery_date}));
         let changed = terms.quantity != line.ordered.quantity;
-        if terms.quantity.value.units() > 1_000_000 {
+        if nabs_stock_steps::from_quantity(&terms.quantity, "EA").is_none() {
             run.say(
                 "The quantity exceeds the warehouse limit. Which quantity should the supplier confirm?".into(),
                 "Die Menge überschreitet das Limit für den Wareneingang. Welche Menge soll der Lieferant bestätigen?".into(),

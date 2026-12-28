@@ -706,6 +706,11 @@ pub(in crate::workspace) struct ArticleFacts {
 
 impl ArticleFacts {
     /// Whether it says more than the commercial data.
+    /// The unit it is measured in, when it is not counted in pieces.
+    pub(super) fn measured(&self) -> Option<&'static str> {
+        self.unit.filter(|unit| matches!(*unit, "M" | "KG"))
+    }
+
     pub(super) fn describes(&self) -> bool {
         self.class.is_some() || !self.attributes.is_empty() || !self.tags.is_empty()
     }

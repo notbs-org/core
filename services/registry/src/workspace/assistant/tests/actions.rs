@@ -284,8 +284,10 @@ fn read(seen: &super::support::Seen) -> (u16, Value) {
         "/v1/manufacturing/boms/NM-1000/v1.0" => (
             200,
             json!({"sku": "NM-1000", "revision": "v1.0", "lines": [
-                {"position": 1, "sku": "NM-2000", "name": "Synthetic part", "pieces": 4},
-                {"position": 2, "sku": "NM-3000", "name": "Synthetic drive", "pieces": 1}]}),
+                {"position": 1, "sku": "NM-2000", "name": "Synthetic part", "pieces": 4,
+                 "unit": "EA", "quantity": each(4)},
+                {"position": 2, "sku": "NM-3000", "name": "Synthetic drive", "pieces": 1,
+                 "unit": "EA", "quantity": each(1)}]}),
         ),
         "/v1/manufacturing/bom-articles?skus=NM-2000,NM-3000" => (
             200,
@@ -977,6 +979,24 @@ async fn an_article_and_a_bill_of_materials_are_prepared_with_everything_known()
             {"sku": "NM-2000", "pieces": 8}, {"sku": "NM-3000", "pieces": 1, "revision": "v1.1"}]}),
         "{body}"
     );
+    // A measured part is asked for in its unit.
+    let lines = json!([{"article": "NM-2000", "quantity": 2.35, "unit": "m"},
+                       {"article": "NM-3000", "quantity": 1}]);
+    let body = prepared(
+        "propose_bill_of_materials",
+        &json!({"article": "NM-1000", "lines": lines}),
+    )
+    .await;
+    let cable = json!({"value": "2.35", "unit": "M"});
+    let proposal = &body["proposal"];
+    assert_eq!(
+        proposal["request"]["body"]["lines"][0],
+        json!({"sku": "NM-2000", "quantity": cable}),
+        "{body}"
+    );
+    assert_eq!(proposal["details"]["lines"][0]["quantity"], cable);
+    let summary = proposal["summary"].as_str().unwrap();
+    assert!(summary.contains("2.35 M NM-2000"), "{summary}");
     // One draft per article: the same again finds it.
     let body = prepared(
         "propose_bill_of_materials",
