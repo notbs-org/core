@@ -1397,3 +1397,347 @@ async fn a_build_to_stock_takes_metres_and_pieces() {
     let again = posted(db, scope, completion("M", "4.7")).await.unwrap();
     assert_eq!(again, posting);
 }
+
+/// An order for machines of 2.35 M cable and four screws each, with the parts in stock.
+async fn machines(shop: &Shop, pieces: i32, version: Option<ArticleVersion>) -> Machines {
+    use super::journal;
+    use crate::{assembly, order_receipt::PurchaseFact};
+    let (db, scope) = (&shop.db, shop.scope);
+    store::ledger(db)
+        .create_indexes(journal::indexes())
+        .await
+        .unwrap();
+    let receive = |sku: &str, unit: &str, quantity: i32| {
+        let (purchase_order_id, line_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let fact = PurchaseFact::Issued {
+            amended: false,
+            purchase_order_id,
+            revision: 2,
+            number: "PO-00000001".into(),
+            expected_date: "2027-01-01".into(),
+            sales_order_id: None,
+            lines: vec![order_receipt::OrderedLine {
+                line_id,
+                sku: sku.into(),
+                product_revision: None,
+                article_version: None,
+                ordered: quantity,
+                unit: unit.into(),
+            }],
+        };
+        let receipt = order_receipt::Command {
+            scope,
+            purchase_order_id,
+            receipt_id: Uuid::new_v4(),
+            actor_name: None,
+            received_on: None,
+            verified: Default::default(),
+            initial: Default::default(),
+            lines: vec![order_receipt::ReceivedQuantity {
+                line_id,
+                version_id: None,
+                quantity,
+                unit: unit.into(),
+                location_id: Some(shop.bench),
+                lot: None,
+            }],
+        };
+        async move {
+            let id = Uuid::new_v4();
+            order_receipt::apply(db, shop.warehouse, id, &fact)
+                .await
+                .unwrap();
+            order_receipt::receive(db, &receipt).await.unwrap();
+        }
+    };
+    receive("CABLE", "M", 100_000).await;
+    receive("SCREW", "EA", 50).await;
+    let line = shop.order("MACHINE", pieces, version).await;
+    let id = (scope, Uuid::new_v4());
+    let tenths = 235 * pieces;
+    let parts = serde_json::json!([
+        {"sku": "CABLE", "quantity": {"value": amount(tenths * 10, "M"), "unit": "M"}},
+        {"sku": "SCREW", "quantity": {"value": (4 * pieces).to_string(), "unit": "EA"}},
+    ]);
+    assembly::tests::reserved(db, id, line, pieces, parts)
+        .await
+        .unwrap();
+    Machines { line, id }
+}
+
+fn amount(steps: i32, unit: &str) -> String {
+    let quantity = crate::values::amount(steps, unit).unwrap();
+    quantity.value.to_string()
+}
+
+struct Machines {
+    line: (Uuid, Uuid),
+    id: (Scope, Uuid),
+}
+
+impl Shop {
+    /// Everything stock and reservations say, without when it was written.
+    async fn books(&self) -> Vec<Document> {
+        let mut books = Vec::new();
+        for collection in ["balances", "reservations"] {
+            let mine = doc! {"$or": [
+                {"_id.tenantId": self.scope.tenant.to_string()},
+                {"_id.stock.tenantId": self.scope.tenant.to_string()},
+            ]};
+            let rows: Vec<Document> = self
+                .db
+                .collection::<Document>(collection)
+                .find(mine)
+                .sort(doc! {"_id": 1})
+                .await
+                .unwrap()
+                .try_collect()
+                .await
+                .unwrap();
+            books.extend(rows.into_iter().map(|mut row| {
+                row.remove("updatedAt");
+                row.remove("stockRevision");
+                row
+            }));
+        }
+        assert!(books.len() > 5, "{books:#?}");
+        books
+    }
+
+    /// The bookings of a command: article, change and reason.
+    async fn booked(&self, command: Uuid) -> Vec<(String, i32, Option<String>)> {
+        let rows: Vec<Document> = store::ledger(&self.db)
+            .find(doc! {"_id.bookingId": command.to_string()})
+            .sort(doc! {"_id.line": 1})
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        rows.iter()
+            .map(|row| {
+                let id = row.get_document("_id").unwrap();
+                let stock = id.get_document("stock").unwrap();
+                (
+                    stock.get_str("catalogSku").unwrap().to_owned(),
+                    row.get_i32("quantity").unwrap(),
+                    row.get_str("reason").ok().map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+}
+
+fn report(quantity: i32) -> (Uuid, serde_json::Value) {
+    let id = Uuid::new_v4();
+    let quantity = serde_json::json!({"value": quantity.to_string(), "unit": "EA"});
+    (
+        id,
+        serde_json::json!({"command_id": id, "quantity": quantity}),
+    )
+}
+
+fn take_back(completion: Uuid, quantity: i32) -> (Uuid, serde_json::Value) {
+    let (id, mut body) = report(quantity);
+    body["completion_id"] = serde_json::json!(completion);
+    body["reason"] = "Counted twice".into();
+    (id, body)
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn a_piece_reported_too_many_is_taken_back_as_if_it_never_was() {
+    use crate::assembly::tests::{refused, sent};
+    for version in [None, Some(release(Uuid::new_v4(), "v1.0"))] {
+        let shop = shop().await;
+        let Machines { line, id } = machines(&shop, 10, version).await;
+        let db = &shop.db;
+        let ea = |n: i32| serde_json::json!({"value": n.to_string(), "unit": "EA"});
+        let (right, body) = report(3);
+        sent(db, id, false, body).await.unwrap();
+        let before = shop.books().await;
+        let (wrong, body) = report(2);
+        sent(db, id, false, body).await.unwrap();
+        assert_eq!(shop.reserved(line).await, 5);
+
+        // One of the two, then the other; each command counts once.
+        let (first, body) = take_back(wrong, 1);
+        let (seen, new) = sent(db, id, false, body.clone()).await.unwrap();
+        assert!(new);
+        assert_eq!((&seen["completed"], &seen["open"]), (&ea(4), &ea(6)));
+        assert_eq!(shop.reserved(line).await, 4);
+        let (again, new) = sent(db, id, false, body.clone()).await.unwrap();
+        assert!(!new && again == seen);
+        let mut other = body;
+        other["reason"] = "Something else".into();
+        let error = sent(db, id, false, other).await.unwrap_err();
+        assert_eq!(refused(&error), "command_reused");
+        assert_eq!(
+            shop.booked(first).await,
+            [("MACHINE", -1), ("CABLE", 2350), ("SCREW", 4)].map(|(sku, change)| (
+                sku.to_owned(),
+                change,
+                Some("Counted twice".to_owned())
+            ))
+        );
+        let (_, body) = take_back(wrong, 1);
+        let (seen, _) = sent(db, id, false, body).await.unwrap();
+        assert_eq!(shop.books().await, before);
+        // The report stays, and what was taken back stands next to it.
+        assert_eq!(seen["completions"].as_array().unwrap().len(), 2);
+        assert_eq!(seen["completions"][1]["quantity"], ea(2));
+        assert_eq!(seen["take_backs"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            seen["take_backs"][0]["completion_id"],
+            serde_json::json!(wrong)
+        );
+        let (_, body) = take_back(wrong, 1);
+        let error = sent(db, id, false, body).await.unwrap_err();
+        assert_eq!(refused(&error), "pieces_left");
+        let (_, body) = take_back(Uuid::new_v4(), 1);
+        let error = sent(db, id, false, body).await.unwrap_err();
+        assert_eq!(refused(&error), "unknown_completion");
+
+        // The machines are finished all the same, also after one of the last was taken back.
+        let (last, body) = report(7);
+        let (seen, _) = sent(db, id, false, body).await.unwrap();
+        assert_eq!(seen["state"], "completed");
+        let done = shop.books().await;
+        let (_, body) = take_back(last, 1);
+        assert_eq!(sent(db, id, false, body).await.unwrap().0["state"], "open");
+        let (seen, _) = sent(db, id, false, report(1).1).await.unwrap();
+        assert_eq!(seen["state"], "completed");
+        assert_eq!(shop.books().await, done);
+        assert_eq!(seen["components"][0]["consumed"]["value"], "23.5");
+        let pool = shop.warehouse.stock_in("CABLE", None, "M");
+        assert_eq!(shop.stock(&pool).await.0, (76_500, 76_500));
+        assert_eq!(shop.stock(&shop.pool("SCREW", None)).await.0, (10, 10));
+        assert_eq!(shop.stock(&shop.pool("MACHINE", None)).await.0, (10, 0));
+
+        // A piece that left the warehouse is not taken back.
+        shipment::indexes(db).await.unwrap();
+        let command = shipment::Command {
+            shipped_on: None,
+            scope: shop.scope,
+            order_id: line.0,
+            shipment_id: Uuid::new_v4(),
+            actor_name: None,
+            serial_numbered: Default::default(),
+            lines: vec![shipment::ShippedQuantity {
+                line_id: line.1,
+                quantity: 9,
+                serial_numbers: vec![],
+                version_ids: vec![],
+                components: vec![],
+                location_id: None,
+            }],
+        };
+        shipment::ship(db, &command).await.unwrap();
+        let shipped = shop.books().await;
+        let (_, body) = take_back(right, 2);
+        let error = sent(db, id, false, body).await.unwrap_err();
+        assert_eq!(refused(&error), "already_shipped");
+        assert_eq!(shop.books().await, shipped);
+        let (_, body) = take_back(right, 1);
+        sent(db, id, false, body).await.unwrap();
+        assert_eq!(shop.stock(&shop.pool("MACHINE", None)).await.0, (0, 0));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn a_taken_back_piece_returns_only_the_parts_it_had() {
+    use crate::assembly::tests::{late_parts_fitted, sent};
+    let shop = shop().await;
+    // 50 screws are there; the thirteenth machine lacks two, the last lacks four.
+    let Machines { line, id } = machines(&shop, 14, None).await;
+    let db = &shop.db;
+    let (_, body) = report(12);
+    sent(db, id, false, body).await.unwrap();
+    let before = shop.books().await;
+    let (short, mut body) = report(2);
+    body["parts_later"] = true.into();
+    let (seen, _) = sent(db, id, false, body).await.unwrap();
+    let ea = |n: i32| serde_json::json!({"value": n.to_string(), "unit": "EA"});
+    assert_eq!(seen["components"][1]["late"], ea(6));
+    let (_, body) = take_back(short, 1);
+    let (seen, _) = sent(db, id, false, body).await.unwrap();
+    // Six were missing in both: the piece had none, the two fitted ones stay in the other.
+    assert_eq!(seen["components"][1]["late"], ea(2));
+    assert_eq!(seen["components"][1]["consumed"], ea(50));
+    let (_, body) = take_back(short, 1);
+    let (seen, _) = sent(db, id, false, body).await.unwrap();
+    assert_eq!(seen["components"][1]["late"], ea(0));
+    assert_eq!(shop.books().await, before);
+
+    // Parts that were fitted later come back, too.
+    let (late, mut body) = report(1);
+    body["parts_later"] = true.into();
+    sent(db, id, false, body).await.unwrap();
+    shop.gain(&shop.pool("SCREW", None), shop.bench, 6).await;
+    let seen = late_parts_fitted(db, id).await.unwrap();
+    assert_eq!(seen["components"][1]["consumed"], ea(52));
+    let (_, body) = take_back(late, 1);
+    let (seen, _) = sent(db, id, false, body).await.unwrap();
+    assert_eq!(seen["components"][1]["consumed"], ea(48));
+    assert_eq!(seen["components"][1]["reserved"], ea(8));
+    let (seen, _) = sent(db, id, false, report(2).1).await.unwrap();
+    assert_eq!(seen["state"], "completed");
+    assert_eq!(shop.reserved(line).await, 14);
+    assert_eq!(shop.stock(&shop.pool("SCREW", None)).await.0, (0, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn a_taken_back_machine_keeps_its_number_and_a_cancelled_order_stays_as_it_is() {
+    use crate::assembly::tests::{refused, sent};
+    let shop = shop().await;
+    let db = &shop.db;
+    let mut fact = shop.fact("MACHINE", 3, None);
+    let Machines { id, .. } = {
+        let made = machines(&shop, 3, None).await;
+        fact.order_id = made.line.0;
+        fact.lines[0].line_id = made.line.1;
+        made
+    };
+    let (three, body) = report(3);
+    let (seen, _) = sent(db, id, true, body).await.unwrap();
+    let numbers: Vec<String> =
+        serde_json::from_value(seen["completions"][0]["serial_numbers"].clone()).unwrap();
+    assert_eq!(numbers.len(), 3);
+    let (_, mut body) = take_back(three, 1);
+    let error = sent(db, id, true, body.clone()).await.unwrap_err();
+    assert_eq!(refused(&error), "serial_numbers_needed");
+    body["serial_numbers"] = serde_json::json!([numbers[1]]);
+    let (seen, _) = sent(db, id, true, body).await.unwrap();
+    assert_eq!(seen["take_backs"][0]["serial_numbers"][0], numbers[1]);
+    let building: Vec<_> = (seen["units"].as_array().unwrap().iter())
+        .filter(|unit| unit["finished"] == false)
+        .map(|unit| unit["serial_number"].as_str().unwrap())
+        .collect();
+    assert_eq!(building, [&numbers[1]]);
+    // The next piece is the same unit.
+    let (_, body) = report(1);
+    let (seen, _) = sent(db, id, true, body).await.unwrap();
+    assert_eq!(seen["completions"][1]["serial_numbers"][0], numbers[1]);
+    assert_eq!(seen["units"].as_array().unwrap().len(), 3);
+    // The rest of the first report needs no names.
+    let (_, body) = take_back(three, 2);
+    let (seen, _) = sent(db, id, true, body).await.unwrap();
+    assert_eq!(
+        seen["take_backs"][1]["serial_numbers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (last, body) = report(2);
+    sent(db, id, true, body).await.unwrap();
+
+    fact.message_id = Uuid::new_v4();
+    fact.revision = 3;
+    fact.intent = Intent::Cancelled;
+    sales_order::apply(db, shop.warehouse, &fact).await.unwrap();
+    let error = sent(db, id, true, take_back(last, 2).1).await.unwrap_err();
+    assert_eq!(refused(&error), "order_cancelled");
+}

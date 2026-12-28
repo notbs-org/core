@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Manufacturing planning
-  version: 1.20.0
+  version: 1.21.0
   description: Gross planning against stored, revisioned manufacturing structures; BOM authoring with multi-level explosion and where-used navigation; BOM import from CAD or PDM systems as drafts; measured planning definitions and run release; and assembly orders that build a Sales order line from its released BOM. Manufacturing posts no stock itself; Inventory books assembly orders and measured runs.
 security:
   - AccessToken: []
@@ -754,7 +754,7 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read. Manufacturing's part of a Sales order's file: its
         assembly orders as record-timeline entries (kind assembly-order, keys assembly-order.created and
-        assembly-order.completed with number and lines, assembly-order.lowered also with quantity) and as links with their state; empty when there
+        assembly-order.completed with number and lines, assembly-order.lowered also with quantity, assembly-order.taken-back also with reason) and as links with their state; empty when there
         are none. A read only.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -1016,7 +1016,7 @@ paths:
         Inventory books the components out, books the finished article in and reserves it for the Sales order line,
         ready to ship. A serial-numbered article gets one serial number per piece: the given ones, otherwise the next
         numbers Inventory proposes. Not enough reserved components is 409 inventory_refused with missing, each
-        component SKU with the pieces still to reserve; with parts_later the pieces are finished anyway and the missing
+        component SKU with the pieces still to reserve; anything else Inventory refuses has a stable reason; with parts_later the pieces are finished anyway and the missing
         parts are fitted later (Inventory's fitLateParts). More than is open is 409 with pieces_left. The same command_id, quantity, serial numbers and actor replays with 200 and books
         nothing twice.
       parameters:
@@ -1031,6 +1031,52 @@ paths:
             example:
               command_id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c004
               quantity: { value: '1', unit: EA }
+      responses:
+        '201': { $ref: '#/components/responses/AssemblyOrder' }
+        '200': { $ref: '#/components/responses/AssemblyOrder' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing Manufacturing or Inventory permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '413': { description: Body too large }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { description: Inventory or assembly orders unavailable; retry with the same command_id }
+  /v1/manufacturing/assembly-orders/{id}/take-backs:
+    post:
+      operationId: takeBackAssemblyCompletion
+      description: >
+        Requires manufacturing.assembly-order.read, manufacturing.assembly-order.create and manufacturing.assembly-order.complete, so a program that only
+        reports finished pieces cannot take them back; Inventory independently requires inventory.reservation.read. Takes back pieces of a completion that was
+        reported by mistake, all or some. In one transaction the finished pieces leave the stock, and the parts they used come back and are
+        reserved for this order again. The pieces are open again, so a completed order is, too. The completion stays as
+        reported and take_backs names who took back what, when and why. A serial number and its product file stay with the unit; the next
+        completion finishes it. A piece that is shipped or built in, or whose Sales order was cancelled, is 409 inventory_refused with its reason. The same
+        command_id and facts replay with 200 and book nothing twice.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [command_id, completion_id, quantity, reason]
+              properties:
+                command_id: { type: string, format: uuid }
+                completion_id: { type: string, format: uuid, description: The command_id of the completion. }
+                quantity: { $ref: '#/components/schemas/PositivePieces' }
+                serial_numbers: { type: array, maxItems: 1000, items: { type: string, minLength: 1, maxLength: 64 }, description: Which pieces; needed when only some numbered pieces are taken back. }
+                reason: { type: string, minLength: 1, maxLength: 200 }
+            example:
+              command_id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c009
+              completion_id: 0b6f3c4e-8f57-4a43-9d6c-53c4d3a1c004
+              quantity: { value: '1', unit: EA }
+              reason: Counted twice
       responses:
         '201': { $ref: '#/components/responses/AssemblyOrder' }
         '200': { $ref: '#/components/responses/AssemblyOrder' }
@@ -1712,6 +1758,22 @@ components:
               serial_numbers: { type: array, items: { type: string } }
               completed_by: { type: string, format: uuid }
               completed_at: { type: string, format: date-time }
+        take_backs:
+          description: Pieces reported by mistake and taken back, oldest first; absent while there are none.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [command_id, completion_id, quantity, reason, taken_back_by, taken_back_at]
+            properties:
+              command_id: { type: string, format: uuid }
+              completion_id: { type: string, format: uuid }
+              quantity: { $ref: '#/components/schemas/AssemblyPieces' }
+              serial_numbers: { type: array, items: { type: string } }
+              reason: { type: string }
+              taken_back_by: { type: string, format: uuid }
+              taken_back_by_name: { type: string }
+              taken_back_at: { type: string, format: date-time }
         created_by: { type: string, format: uuid }
         created_at: { type: string, format: date-time }
     StockRunCompletion:
@@ -2148,7 +2210,7 @@ components:
             invalid_query, invalid_body, invalid_identifier, invalid_idempotency_key (400); for assembly orders sales_order_line_not_found (404),
             assembly_order_exists, completion_exists, over_completion, inventory_refused, assembly_off,
             settings_changed (409), no_released_bom,
-            invalid_assembly_order, invalid_completion (422).
+            invalid_assembly_order, invalid_completion, invalid_take_back (422).
         detail: { type: string }
         issues: { type: array, items: { $ref: '#/components/schemas/StructureIssue' } }
         missing:
@@ -2165,6 +2227,14 @@ components:
         pieces_left:
           description: inventory_refused when asked for too many pieces; what the line has left to assemble, or the order to complete.
           $ref: '#/components/schemas/AssemblyPieces'
+        reason:
+          description: >
+            inventory_refused for anything else, as a stable code that a program can say in its own language:
+            order_cancelled, command_reused, more_pieces, pieces_finished, unknown_completion, already_shipped, already_installed, not_in_stock,
+            serial_numbers_needed, serial_number_used, serial_number_count, no_serial_numbers, product_file_started,
+            not_kept_in_pieces, own_component, too_many_components. More may follow.
+          type: string
+          pattern: '^[a-z_]{1,40}$'
     StructureTotal:
       type: object
       required: [sku, name, quantity, unit]

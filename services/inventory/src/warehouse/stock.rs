@@ -304,6 +304,23 @@ pub(super) async fn put_on(
     change(db, session, pool, location, pieces, 0).await
 }
 
+/// Returned pieces go back to the only place their article has. With several, or with pieces
+/// that lie nowhere, people say where they put them. The caller saves the pool after it.
+pub(crate) async fn put_home(
+    db: &Database,
+    session: &mut ClientSession,
+    row: &Document,
+    pieces: i32,
+) -> Result<()> {
+    let pool = row.get_document("_id").map_err(Error::custom)?;
+    let loose = (row.get_document("unshelved"))
+        .is_ok_and(|rest| rest.get_i32("onHand").is_ok_and(|n| n > 0));
+    match spots(db, session, pool).await?.as_slice() {
+        [only] if !loose => put_on(db, session, pool, only.location, pieces).await,
+        _ => Ok(()),
+    }
+}
+
 /// Takes pieces off a location; `Err` with what may leave it when that is less.
 pub(super) async fn take_off(
     db: &Database,

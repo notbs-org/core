@@ -107,6 +107,10 @@ async fn booked(db: &Database, scope: Scope) -> Result<(Vec<journal::Flow>, bool
     let minus = |quantity: Bson| doc! {"$multiply": [-1, quantity]};
     let lines = || vec![doc! {"$unwind": "$lines"}];
     let completed = || doc! {"$unwind": "$completions"};
+    // Pieces people took back were never built.
+    let built = doc! {"$subtract": [
+        "$completions.quantity", {"$ifNull": ["$completions.takenBack", 0]},
+    ]};
     let mut flows = Vec::new();
     let mut complete = true;
     for (collection, at, steps, sku, delta) in [
@@ -136,14 +140,14 @@ async fn booked(db: &Database, scope: Scope) -> Result<(Vec<journal::Flow>, bool
             "$completions.completedAt",
             vec![completed()],
             "$sku",
-            doc! {"$add": ["$completions.quantity"]},
+            built.clone(),
         ),
         (
             assembly::RECORDS,
             "$completions.completedAt",
             vec![completed(), doc! {"$unwind": "$components"}],
             "$components.sku",
-            minus(doc! {"$multiply": ["$completions.quantity", "$components.perUnit"]}.into()),
+            minus(doc! {"$multiply": [&built, "$components.perUnit"]}.into()),
         ),
     ] {
         let records = db.collection::<Document>(collection);

@@ -514,6 +514,25 @@ def measured_part_is_bought_and_used(customer, supplier):
         assert status == 201 and done["state"] == state, (status, done)
         assert in_metres(cable) == (metres(left), metres("0"), metres(left)), left
     assert stock(lamp) == {"in_stock": 2, "available": 0, "reserved": 2}
+
+    # The second was reported by mistake: its cable is back, the lamp is still to build.
+    mistake = done["completions"][1]["command_id"]
+    back = {"command_id": str(uuid4()), "completion_id": mistake, "quantity": each(1), "reason": "Counted twice"}
+    take_backs = f"{ASSEMBLY}/{assembly_id}/take-backs"
+    status, _, taken = manufacturing(take_backs, back)
+    assert status == 201 and (taken["state"], taken["completed"], taken["open"]) == ("open", each(1), each(1)), taken
+    assert len(taken["completions"]) == 2 and taken["take_backs"][0]["reason"] == "Counted twice", taken
+    assert manufacturing(take_backs, back)[::2] == (200, taken)
+    assert in_metres(cable) == (metres("2.35"), metres("0"), metres("2.35"))
+    assert stock(lamp) == {"in_stock": 1, "available": 0, "reserved": 1}
+    status, _, problem = manufacturing(take_backs, {**back, "command_id": str(uuid4())})
+    assert status == 409 and problem["pieces_left"] == each(0), problem
+    status, _, problem = manufacturing(take_backs, {**back, "reason": "Another"})
+    assert status == 409 and problem["reason"] == "command_reused", problem
+    status, _, done = manufacturing(completions, {"command_id": str(uuid4()), "quantity": each(1)})
+    assert status == 201 and done["state"] == "completed", done
+    assert in_metres(cable) == (metres("0"), metres("0"), metres("0"))
+    assert stock(lamp) == {"in_stock": 2, "available": 0, "reserved": 2}
     print(f"Measured part passed: {number} needed 4.7 M of {cable}, bought, received and used")
 
 

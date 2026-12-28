@@ -14,7 +14,7 @@ use crate::{
     preview,
     query::{Inventory, authorize},
     sales_order,
-    shipment::{self, OpenLine, building},
+    shipment::{self, OpenLine, Pick, building},
     stock_admission,
     stock_identity::CatalogStock,
     values::{
@@ -45,6 +45,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod take_back;
+
 pub(crate) const PATH: &str = "/v1/inventory/assembly-orders/{assembly_order_id}";
 const LIST: &str = "/v1/inventory/assembly-orders";
 /// Manufacturing reads the state of the assembly orders it lists with this permission.
@@ -74,12 +76,13 @@ const MAX_PER_LINE: i64 = 50;
 #[derive(Debug)]
 pub(crate) enum Rejected {
     NotFound,
-    Conflict(String),
+    /// A stable code next to the words, so that a program can say it in its own language.
+    Conflict(&'static str, String),
     /// Too few reserved components: what is still missing of each.
     Short(String, Vec<(String, Quantity)>),
     /// More pieces than are left: how many are.
     Left(String, i64),
-    Invalid(String),
+    Invalid(&'static str, String),
     Inconsistent,
 }
 
@@ -127,6 +130,9 @@ struct Component {
     per_unit: i32,
     #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
     unit: String,
+    /// The versions built in so far, as far as they are known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    used: Vec<Pick>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -141,6 +147,12 @@ struct Completion {
     #[serde(with = "uuid::serde::hyphenated")]
     actor_id: Uuid,
     completed_at: DateTime,
+    /// The parts its pieces were finished without, per component.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<take_back::Missing>,
+    /// How many of its pieces people took back.
+    #[serde(default, skip_serializing_if = "take_back::none")]
+    taken_back: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -162,6 +174,8 @@ struct Record {
     completed: i32,
     components: Vec<Component>,
     completions: Vec<Completion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    take_backs: Vec<take_back::TakeBack>,
     #[serde(with = "uuid::serde::hyphenated")]
     actor_id: Uuid,
     created_at: DateTime,
@@ -579,6 +593,7 @@ async fn reserve_once(
     {
         if !record.same_material(reserve) {
             return Err(reject(Rejected::Conflict(
+                "command_reused",
                 "This assembly order ID already reserved other material".into(),
             )));
         }
@@ -590,10 +605,10 @@ async fn reserve_once(
     }
     let unit = unit_of(&line.stock)?;
     if !is_pieces(unit) {
-        return Err(reject(Rejected::Invalid(format!(
-            "{} is kept in {unit}; only pieces are assembled",
-            line.sku
-        ))));
+        return Err(reject(Rejected::Invalid(
+            "not_kept_in_pieces",
+            format!("{} is kept in {unit}; only pieces are assembled", line.sku),
+        )));
     }
     if reserve
         .components
@@ -601,6 +616,7 @@ async fn reserve_once(
         .any(|component| component.sku == line.sku)
     {
         return Err(reject(Rejected::Invalid(
+            "own_component",
             "An article cannot be its own component".into(),
         )));
     }
@@ -636,7 +652,12 @@ async fn reserve_once(
             .per_unit
             .checked_mul(reserve.quantity)
             .filter(|n| *n <= most(&wanted.unit))
-            .ok_or_else(|| reject(Rejected::Invalid("Too many components".into())))?;
+            .ok_or_else(|| {
+                reject(Rejected::Invalid(
+                    "too_many_components",
+                    "Too many components".into(),
+                ))
+            })?;
         let mut row = doc! {
             "_id": crate::line_key(&scope_key, reserve.sales_order_id, line_id),
             "stock": &stock, "requested": requested, "schemaVersion": 1,
@@ -660,6 +681,7 @@ async fn reserve_once(
             article_version: wanted.article_version.clone(),
             per_unit: wanted.per_unit,
             unit: wanted.unit.clone(),
+            used: Vec::new(),
         });
     }
     let record = Record {
@@ -674,6 +696,7 @@ async fn reserve_once(
         completed: 0,
         components,
         completions: Vec::new(),
+        take_backs: Vec::new(),
         actor_id: scope.actor,
         created_at: now,
         cancelled_at: None,
@@ -706,9 +729,10 @@ fn order_of(scope: Scope, record: &Record) -> building::Order<'_> {
 }
 
 fn in_use(serial: &str) -> Error {
-    reject(Rejected::Conflict(format!(
-        "Serial number {serial} is already used for this article"
-    )))
+    reject(Rejected::Conflict(
+        "serial_number_used",
+        format!("Serial number {serial} is already used for this article"),
+    ))
 }
 
 /// Serial numbers for `quantity` units: the ones named, else the units people started, oldest
@@ -725,6 +749,7 @@ async fn serial_numbers(
     if !numbered {
         if !complete.serial_numbers.is_empty() {
             return Err(reject(Rejected::Invalid(
+                "no_serial_numbers",
                 "This article has no serial numbers".into(),
             )));
         }
@@ -742,13 +767,15 @@ async fn serial_numbers(
         started.retain(|number| !complete.serial_numbers.contains(number));
         let left = usize::try_from(record.open()).map_err(|_| inconsistent())? - wanted;
         if let Some(number) = started.get(left) {
-            return Err(reject(Rejected::Conflict(format!(
-                "The product file of {number} is started; finish that unit"
-            ))));
+            return Err(reject(Rejected::Conflict(
+                "product_file_started",
+                format!("The product file of {number} is started; finish that unit"),
+            )));
         }
         complete.serial_numbers.clone()
     } else {
         return Err(reject(Rejected::Invalid(
+            "serial_number_count",
             "Enter one serial number per unit, or none to have them assigned".into(),
         )));
     };
@@ -782,6 +809,7 @@ async fn start_once(
         Some(true) => return Ok((record, false)),
         Some(false) => {
             return Err(reject(Rejected::Conflict(
+                "command_reused",
                 "This unit ID is already used".into(),
             )));
         }
@@ -937,6 +965,7 @@ async fn complete_once(
             || done.actor_id != scope.actor
         {
             return Err(reject(Rejected::Conflict(
+                "command_reused",
                 "This completion was already recorded with other facts".into(),
             )));
         }
@@ -944,6 +973,7 @@ async fn complete_once(
     }
     if record.cancelled_at.is_some() {
         return Err(reject(Rejected::Conflict(
+            "order_cancelled",
             "This assembly order was cancelled; it builds nothing more".into(),
         )));
     }
@@ -961,7 +991,7 @@ async fn complete_once(
     // unless the missing parts are to follow.
     let mut rows = Vec::with_capacity(record.components.len());
     let mut missing = Vec::new();
-    for component in &record.components {
+    for (index, component) in record.components.iter().enumerate() {
         let row = preview::reservations(db)
             .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
             .session(&mut *session)
@@ -977,7 +1007,7 @@ async fn complete_once(
         }
         let used = needed.min(line.reserved);
         if used > 0 {
-            rows.push((row, line, used));
+            rows.push((index, row, line, used));
         }
     }
     if !missing.is_empty() && !complete.parts_later {
@@ -998,8 +1028,15 @@ async fn complete_once(
                 .ok_or_else(inconsistent)?,
         )));
     }
-    for (row, line, used) in &rows {
-        shipment::book_out(session, db, scope, row, line, *used).await?;
+    let missing: Vec<_> = (missing.iter())
+        .map(|(part, steps)| take_back::Missing {
+            line_id: part.line_id,
+            steps: *steps,
+        })
+        .collect();
+    for (index, row, line, used) in &rows {
+        let picks = shipment::book_out(session, db, scope, row, line, *used).await?;
+        take_back::note_used(&mut record.components[*index], picks);
     }
     let line = order_line(session, db, scope, record.sales_order_id, record.line_id).await?;
     if line.sku != record.sku {
@@ -1019,7 +1056,7 @@ async fn complete_once(
     )
     .await?;
     let mut moved = vec![(&line.stock, complete.quantity)];
-    for (row, _, used) in &rows {
+    for (_, row, _, used) in &rows {
         moved.push((
             row.get_document("stock").map_err(|_| inconsistent())?,
             -used,
@@ -1051,12 +1088,15 @@ async fn complete_once(
         serial_numbers: serials,
         actor_id: scope.actor,
         completed_at,
+        missing,
+        taken_back: 0,
     };
     let result = records(db)
         .update_one(
             doc! {"_id": key.bson()?, "completed": record.completed},
             doc! {
                 "$inc": {"completed": complete.quantity},
+                "$set": {"components": bson::to_bson(&record.components).map_err(Error::custom)?},
                 "$push": {"completions": bson::to_bson(&completion).map_err(Error::custom)?},
             },
         )
@@ -1090,6 +1130,7 @@ async fn lower_once(
             Ok(record)
         } else {
             Err(reject(Rejected::Conflict(
+                "order_cancelled",
                 "This assembly order was cancelled; it builds nothing more".into(),
             )))
         };
@@ -1098,10 +1139,13 @@ async fn lower_once(
         return Ok(record);
     }
     if quantity > record.quantity {
-        return Err(reject(Rejected::Conflict(format!(
-            "This assembly order builds {} pieces; it can only build fewer",
-            record.quantity
-        ))));
+        return Err(reject(Rejected::Conflict(
+            "more_pieces",
+            format!(
+                "This assembly order builds {} pieces; it can only build fewer",
+                record.quantity
+            ),
+        )));
     }
     let started = building::unfinished(session, db, scope, &record.key.assembly_order_id)
         .await?
@@ -1109,10 +1153,13 @@ async fn lower_once(
     let started = i32::try_from(started).map_err(|_| inconsistent())?;
     let least = record.completed + started.min(record.open());
     if quantity < least {
-        return Err(reject(Rejected::Conflict(format!(
-            "{} pieces are finished and {started} have a product file; it builds at least {least}",
-            record.completed
-        ))));
+        return Err(reject(Rejected::Conflict(
+            "pieces_finished",
+            format!(
+                "{} pieces are finished and {started} have a product file; it builds at least {least}",
+                record.completed
+            ),
+        )));
     }
     let dropped = record.quantity - quantity;
     let mut rows = Vec::with_capacity(record.components.len());
@@ -1173,12 +1220,13 @@ async fn fit_late_parts(
     db: &Database,
     (scope, id): (Scope, Uuid),
 ) -> Result<Record> {
-    let record = records(db)
+    let mut record = records(db)
         .find_one(doc! {"_id": Key::new(scope, id).bson()?})
         .session(&mut *session)
         .await?
         .ok_or_else(|| reject(Rejected::NotFound))?;
     let (booking, at) = (Uuid::new_v4(), DateTime::now());
+    let mut components = record.components.clone();
     for (index, component) in record.components.iter().enumerate() {
         let row = preview::reservations(db)
             .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
@@ -1193,7 +1241,8 @@ async fn fit_late_parts(
         if used == 0 {
             continue;
         }
-        shipment::book_out(session, db, scope, &row, &line, used).await?;
+        let picks = shipment::book_out(session, db, scope, &row, &line, used).await?;
+        take_back::note_used(&mut components[index], picks);
         journal::book(
             session,
             db,
@@ -1211,6 +1260,16 @@ async fn fit_late_parts(
             },
         )
         .await?;
+    }
+    if components != record.components {
+        records(db)
+            .update_one(
+                doc! {"_id": record.key.bson()?},
+                doc! {"$set": {"components": bson::to_bson(&components).map_err(Error::custom)?}},
+            )
+            .session(&mut *session)
+            .await?;
+        record.components = components;
     }
     Ok(record)
 }
@@ -1255,6 +1314,8 @@ struct AssemblyView {
     open: Quantity,
     components: Vec<ComponentView>,
     completions: Vec<CompletionView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    take_backs: Vec<take_back::View>,
     /// Units with a product file, oldest first.
     units: Vec<building::UnitView>,
     /// Said when the order is read: each piece has a serial number, so its file can be started.
@@ -1323,6 +1384,9 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
                         .map_err(|_| inconsistent())?,
                 })
             })
+            .collect::<Result<_>>()?,
+        take_backs: (record.take_backs.iter())
+            .map(take_back::TakeBack::view)
             .collect::<Result<_>>()?,
         units: building::of_order(db, scope, &record.key.assembly_order_id).await?,
         serial_numbered: false,
@@ -1425,8 +1489,8 @@ pub(crate) async fn serial_numbers_by_line(
     let mut lines: HashMap<Uuid, Vec<String>> = HashMap::new();
     for record in records {
         let numbers = lines.entry(record.line_id).or_default();
-        for done in record.completions {
-            numbers.extend(done.serial_numbers);
+        for done in &record.completions {
+            numbers.extend(record.still_built(done).cloned());
         }
     }
     Ok(lines)
@@ -1476,6 +1540,10 @@ pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
             put(lower).layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
         .route(LATE_PARTS, post(late_parts))
+        .route(
+            take_back::PATH,
+            post(take_back::take_back).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
 }
 
 fn id(value: &str) -> std::result::Result<Uuid, StatusCode> {
@@ -1499,12 +1567,15 @@ fn refuse(answer: impl IntoResponse) -> Refusal {
 }
 
 fn refusal(error: &Error) -> Refusal {
-    let (status, detail) = match error.get_custom::<Rejected>() {
-        Some(Rejected::NotFound) => (
-            StatusCode::NOT_FOUND,
-            "No such assembly order or confirmed Sales order line".to_owned(),
+    match error.get_custom::<Rejected>() {
+        Some(Rejected::NotFound) => refuse(
+            Problem::new(StatusCode::NOT_FOUND)
+                .with_detail("No such assembly order or confirmed Sales order line"),
         ),
-        Some(Rejected::Conflict(detail)) => (StatusCode::CONFLICT, detail.clone()),
+        Some(Rejected::Conflict(code, detail)) => {
+            let status = StatusCode::CONFLICT;
+            refuse(problem(status, detail, "reason", (*code).into()))
+        }
         Some(Rejected::Short(detail, missing)) => {
             let missing = missing
                 .iter()
@@ -1517,28 +1588,29 @@ fn refusal(error: &Error) -> Refusal {
                     serde_json::json!({"sku": sku, "quantity": quantity})
                 })
                 .collect::<Vec<_>>();
-            return refuse(conflict(detail, "missing", missing.into()));
+            let status = StatusCode::CONFLICT;
+            refuse(problem(status, detail, "missing", missing.into()))
         }
         Some(Rejected::Left(detail, pieces)) => {
-            return refuse(conflict(detail, "pieces_left", (*pieces).into()));
+            let status = StatusCode::CONFLICT;
+            refuse(problem(status, detail, "pieces_left", (*pieces).into()))
         }
-        Some(Rejected::Invalid(detail)) => (StatusCode::UNPROCESSABLE_ENTITY, detail.clone()),
-        _ => {
-            return match stock_admission::refusal(error) {
-                Some(detail) => refuse(crate::refusal::other_unit(detail)),
-                None => refuse(shipment_status(error)),
-            };
+        Some(Rejected::Invalid(code, detail)) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            refuse(problem(status, detail, "reason", (*code).into()))
         }
-    };
-    refuse(Problem::new(status).with_detail(&detail))
+        _ => match stock_admission::refusal(error) {
+            Some(detail) => refuse(crate::refusal::other_unit(detail)),
+            None => refuse(shipment_status(error)),
+        },
+    }
 }
 
-/// A 409 problem with one structured fact next to its detail, so a client need not parse text.
-fn conflict(detail: &str, name: &str, fact: serde_json::Value) -> Response {
-    let status = StatusCode::CONFLICT;
+/// A problem with one structured fact next to its detail, so a client need not parse text.
+fn problem(status: StatusCode, detail: &str, name: &str, fact: serde_json::Value) -> Response {
     let body = serde_json::json!({
         "type": nabs_owner_http::problem::ABOUT_BLANK,
-        "title": status.canonical_reason().unwrap_or("Conflict"),
+        "title": status.canonical_reason().unwrap_or("Refused"),
         "status": status.as_u16(),
         "detail": detail,
         name: fact,
@@ -1910,6 +1982,61 @@ pub(crate) mod tests {
             })
             .await?;
         Ok(json!(view(db, scope, &record).await?))
+    }
+
+    /// Reports pieces as the API takes them, or takes a report back; answers as the API does.
+    pub(crate) async fn sent(
+        db: &Database,
+        (scope, assembly): (Scope, Uuid),
+        numbered: bool,
+        body: serde_json::Value,
+    ) -> Result<(serde_json::Value, bool)> {
+        let (record, new) = if body.get("completion_id").is_some() {
+            let body = serde_json::from_value::<take_back::Body>(body).unwrap();
+            let command = body.validate().unwrap();
+            stock_admission::transaction(db, (db, scope, assembly, &command), |session, ctx| {
+                take_back::take_back_once(session, ctx.0, (ctx.1, ctx.2, ctx.3)).boxed()
+            })
+            .await?
+        } else {
+            let body = serde_json::from_value::<CompleteBody>(body).unwrap();
+            let command = body.validate().unwrap();
+            if numbered {
+                let sku = view_sku(db, scope, assembly).await?;
+                counter(db, scope, &sku).await?;
+            }
+            let ctx = (db, scope, assembly, &command, numbered);
+            stock_admission::transaction(db, ctx, |session, ctx| {
+                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, ctx.4), None).boxed()
+            })
+            .await?
+        };
+        Ok((json!(view(db, scope, &record).await?), new))
+    }
+
+    async fn view_sku(db: &Database, scope: Scope, assembly: Uuid) -> Result<String> {
+        let key = doc! {"_id": Key::new(scope, assembly).bson()?};
+        Ok(records(db).find_one(key).await?.unwrap().sku)
+    }
+
+    pub(crate) async fn late_parts_fitted(
+        db: &Database,
+        assembly: (Scope, Uuid),
+    ) -> Result<serde_json::Value> {
+        let record = stock_admission::transaction(db, (db, assembly), |session, ctx| {
+            fit_late_parts(session, ctx.0, ctx.1).boxed()
+        })
+        .await?;
+        Ok(json!(view(db, assembly.0, &record).await?))
+    }
+
+    /// The stable code of a refusal.
+    pub(crate) fn refused(error: &Error) -> &'static str {
+        match error.get_custom::<Rejected>() {
+            Some(Rejected::Conflict(code, _) | Rejected::Invalid(code, _)) => code,
+            Some(Rejected::Left(..)) => "pieces_left",
+            other => panic!("{other:?} {error}"),
+        }
     }
 
     #[tokio::test]

@@ -45,6 +45,8 @@ const MAX_PIECES: u32 = 1_000_000;
 const MAX_SERIAL_NUMBERS: usize = 200;
 const PAGE: i64 = 50;
 const INVENTORY_LIMIT: usize = 4 * 1024 * 1024;
+/// Characters of the reason for a take-back.
+const MAX_REASON: usize = 200;
 /// A BOM has at most this many direct components.
 const MAX_MISSING: usize = 100;
 
@@ -57,6 +59,10 @@ pub(crate) fn routes() -> Router<App> {
         .route(
             "/v1/manufacturing/assembly-orders/{id}/completions",
             post(complete),
+        )
+        .route(
+            "/v1/manufacturing/assembly-orders/{id}/take-backs",
+            post(take_back),
         )
         .route(
             "/v1/manufacturing/assembly-orders/{id}/quantity",
@@ -236,6 +242,21 @@ struct Lowered {
     at: String,
 }
 
+/// A completion reported by mistake, taken back in whole or in part. The completion itself stays
+/// as it was reported.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct TakeBack {
+    command_id: String,
+    completion_id: String,
+    quantity: u32,
+    serial_numbers: Vec<String>,
+    reason: String,
+    taken_back_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken_back_by_name: Option<String>,
+    taken_back_at: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Saved {
     #[serde(rename = "_id")]
@@ -260,6 +281,8 @@ pub(crate) struct Saved {
     completions: Vec<Completion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lowered: Vec<Lowered>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    take_backs: Vec<TakeBack>,
     created_by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created_by_name: Option<String>,
@@ -290,6 +313,20 @@ struct CompletionView<'a> {
 }
 
 #[derive(Serialize)]
+struct TakeBackView<'a> {
+    command_id: &'a str,
+    completion_id: &'a str,
+    quantity: Pieces,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    serial_numbers: &'a [String],
+    reason: &'a str,
+    taken_back_by: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    taken_back_by_name: Option<&'a str>,
+    taken_back_at: &'a str,
+}
+
+#[derive(Serialize)]
 struct View<'a> {
     id: &'a str,
     assembly_order_number: String,
@@ -308,6 +345,8 @@ struct View<'a> {
     open: Pieces,
     components: Vec<ComponentView<'a>>,
     completions: Vec<CompletionView<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    take_backs: Vec<TakeBackView<'a>>,
     created_by: &'a str,
     created_at: &'a str,
 }
@@ -372,6 +411,20 @@ impl Saved {
                     serial_numbers: &done.serial_numbers,
                     completed_by: &done.completed_by,
                     completed_at: &done.completed_at,
+                })
+                .collect(),
+            take_backs: self
+                .take_backs
+                .iter()
+                .map(|back| TakeBackView {
+                    command_id: &back.command_id,
+                    completion_id: &back.completion_id,
+                    quantity: Pieces(back.quantity),
+                    serial_numbers: &back.serial_numbers,
+                    reason: &back.reason,
+                    taken_back_by: &back.taken_back_by,
+                    taken_back_by_name: back.taken_back_by_name.as_deref(),
+                    taken_back_at: &back.taken_back_at,
                 })
                 .collect(),
             created_by: &self.created_by,
@@ -570,6 +623,9 @@ struct InventoryProblem {
     /// Pieces left to assemble on the line, or to complete on the order.
     #[serde(default)]
     pieces_left: Option<u32>,
+    /// A stable code of any other refusal, so that a program can say it in its own language.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -608,6 +664,9 @@ impl InventoryProblem {
                 })
                 .collect::<Vec<_>>();
             refusal = refusal.with_fact("missing", missing.into());
+        }
+        if let Some(reason) = self.reason {
+            refusal = refusal.with_fact("reason", reason.into());
         }
         match self.pieces_left {
             Some(left) => refusal.with_fact("pieces_left", serde_json::json!(Pieces(left))),
@@ -993,6 +1052,7 @@ async fn create(
             components,
             completions: Vec::new(),
             lowered: Vec::new(),
+            take_backs: Vec::new(),
             created_by: scope.actor.to_string(),
             created_by_name: named.actor_name,
             created_at: now()?,
@@ -1194,9 +1254,16 @@ async fn list(
     .await
 }
 
+/// A text of 1 to `most` characters, trimmed.
+fn said(text: &str, most: usize) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty() && text.chars().count() <= most).then(|| text.to_owned())
+}
+
 const RECORD: &str = "assembly-order";
 
-/// What happened to one assembly order: created, each completion, and fewer pieces to build.
+/// What happened to one assembly order: created, each completion, what was taken back of it, and
+/// fewer pieces to build.
 fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
     let number = number_text(saved.number);
     let pieces = |quantity: u32| format!("{quantity} x {}", saved.sku);
@@ -1245,8 +1312,30 @@ fn entries(saved: &Saved, record: &RecordRef) -> Vec<Entry> {
         .param("number", &number)
         .param("lines", pieces(done.quantity))
     });
+    let taken_back = saved.take_backs.iter().map(|back| {
+        Entry::new(
+            record,
+            &format!("taken-back:{}", back.command_id),
+            &back.taken_back_at,
+            Source::User,
+            "assembly-order.taken-back",
+            format!(
+                "Assembly order {number}: {} taken back as not finished. {}",
+                pieces(back.quantity),
+                back.reason
+            ),
+        )
+        .by(
+            Some(&back.taken_back_by),
+            back.taken_back_by_name.as_deref(),
+        )
+        .param("number", &number)
+        .param("lines", pieces(back.quantity))
+        .param("reason", &back.reason)
+    });
     std::iter::once(created)
         .chain(completions)
+        .chain(taken_back)
         .chain(lowered)
         .collect()
 }
@@ -1377,7 +1466,8 @@ async fn complete(
                     saved.open(),
                     saved.quantity
                 ),
-            ));
+            )
+            .with_fact("pieces_left", serde_json::json!(Pieces(saved.open()))));
         }
         let booked: InventoryAssembly = ask_inventory(
             &bearer,
@@ -1419,6 +1509,112 @@ async fn complete(
                 doc! {
                     "$inc": {"completed": i64::from(quantity)},
                     "$push": {"completions": bson::to_bson(&completion).map_err(|_| unavailable())?},
+                },
+            )
+            .await?;
+        let saved = load(&app, scope, id).await?;
+        let status = if recorded.modified_count == 1 {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        };
+        Ok((status, Json(json(&saved)?)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeBackBody {
+    command_id: String,
+    completion_id: String,
+    quantity: WireQuantity,
+    #[serde(default)]
+    serial_numbers: Vec<String>,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct InventoryTakeBack {
+    command_id: Uuid,
+    #[serde(default)]
+    serial_numbers: Vec<String>,
+    taken_back_at: String,
+}
+
+#[derive(Deserialize)]
+struct InventoryTakeBacks {
+    #[serde(default)]
+    take_backs: Vec<InventoryTakeBack>,
+}
+
+/// Takes back pieces somebody reported by mistake. Inventory books first and refuses what cannot
+/// be taken back; repeating the command after a failure books nothing twice. It needs the right to
+/// plan as well as the one to report, so a program that only reports cannot do it.
+async fn take_back(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply<(StatusCode, Json<serde_json::Value>)> {
+    structure::require(&app, request.headers(), READ)?;
+    structure::require(&app, request.headers(), CREATE)?;
+    let named = structure::require_named(&app, request.headers(), COMPLETE)?;
+    let scope = named.scope;
+    let bearer = structure::bearer(request.headers())?;
+    let id = path_id(&id)?;
+    let body: TakeBackBody = structure::body(request).await?;
+    let invalid = |detail: &'static str| Api::invalid("invalid_take_back", detail);
+    let command_id = canonical_id(&body.command_id)
+        .ok_or_else(|| invalid("command_id is a canonical, non-nil UUID"))?;
+    let completion_id = canonical_id(&body.completion_id)
+        .ok_or_else(|| invalid("completion_id is the command_id of the completion"))?;
+    let quantity = body
+        .quantity
+        .pieces()
+        .ok_or_else(|| invalid("The quantity is whole EA from 1 to 1000000"))?;
+    let reason =
+        said(&body.reason, MAX_REASON).ok_or_else(|| invalid("Say why in 1 to 200 characters"))?;
+    structure::within(async {
+        load(&app, scope, id).await?;
+        let booked: InventoryTakeBacks = ask_inventory(
+            &bearer,
+            scope,
+            Method::Post,
+            format!("/v1/inventory/assembly-orders/{id}/take-backs"),
+            Some(serde_json::json!({
+                "command_id": command_id,
+                "completion_id": completion_id,
+                "quantity": Pieces(quantity),
+                "serial_numbers": body.serial_numbers,
+                "reason": reason,
+            })),
+        )
+        .await?;
+        let booked = booked
+            .take_backs
+            .into_iter()
+            .find(|back| back.command_id == command_id)
+            .ok_or_else(unavailable)?;
+        let back = TakeBack {
+            command_id: command_id.to_string(),
+            completion_id: completion_id.to_string(),
+            quantity,
+            serial_numbers: booked.serial_numbers,
+            reason,
+            taken_back_by: scope.actor.to_string(),
+            taken_back_by_name: named.actor_name,
+            taken_back_at: booked.taken_back_at,
+        };
+        let mut selector = Key::new(scope, id).selector()?;
+        selector.insert("take_backs.command_id", doc! {"$ne": &back.command_id});
+        let recorded = app
+            .assembly
+            .orders
+            .update_one(
+                selector,
+                doc! {
+                    "$inc": {"completed": -i64::from(quantity)},
+                    "$push": {"take_backs": bson::to_bson(&back).map_err(|_| unavailable())?},
                 },
             )
             .await?;
@@ -1574,6 +1770,7 @@ mod tests {
             components: Vec::new(),
             completions: Vec::new(),
             lowered: Vec::new(),
+            take_backs: Vec::new(),
             created_by: scope.actor.to_string(),
             created_by_name: None,
             created_at: "2026-01-01T00:00:00Z".into(),
@@ -1609,6 +1806,11 @@ mod tests {
             "line_id": Uuid::from_u128(6), "sku": "MCH-1", "article_name": "Machine",
             "bom_revision": "A", "bom_version": 1, "quantity": 2, "completed": 2,
             "components": [], "completions": [done, named],
+            "take_backs": [{
+                "command_id": Uuid::from_u128(8), "completion_id": Uuid::from_u128(7), "quantity": 1,
+                "serial_numbers": [], "reason": "Counted twice", "taken_back_by": Uuid::from_u128(1),
+                "taken_back_by_name": "Anna", "taken_back_at": "2026-01-02T00:00:00Z",
+            }],
             "created_by": Uuid::from_u128(1), "created_at": "2026-01-01T00:00:00Z",
         }))
         .unwrap();
@@ -1617,6 +1819,8 @@ mod tests {
         // Bookings from before keep their entry without a name.
         assert!(entries[1]["actor"]["name"].is_null(), "{entries}");
         assert_eq!(entries[2]["actor"]["name"], "service-account-api-1");
+        assert_eq!(entries[3]["title"]["key"], "assembly-order.taken-back");
+        assert_eq!(entries[3]["title"]["params"]["reason"], "Counted twice");
     }
 
     #[test]
@@ -1661,7 +1865,8 @@ mod tests {
         );
         assert!(json.get("pieces_left").is_none());
         let left: InventoryProblem =
-            serde_json::from_str(r#"{"detail":"x","pieces_left":1}"#).unwrap();
+            serde_json::from_str(r#"{"detail":"x","pieces_left":1,"reason":"order_cancelled"}"#)
+                .unwrap();
         let response = axum::response::IntoResponse::into_response(
             left.facts(Api::conflict("inventory_refused", "x")),
         );
@@ -1672,5 +1877,6 @@ mod tests {
             serde_json::json!({"value": "1", "unit": "EA"})
         );
         assert!(json.get("missing").is_none());
+        assert_eq!(json["reason"], "order_cancelled");
     }
 }

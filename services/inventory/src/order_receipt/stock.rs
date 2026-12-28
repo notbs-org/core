@@ -300,6 +300,24 @@ impl Pool {
         quantity
     }
 
+    /// Takes pieces of a release that a line held until now.
+    pub(crate) fn take_held(
+        &mut self,
+        version: Option<&ArticleVersion>,
+        quantity: i32,
+    ) -> Result<()> {
+        let invalid = || reject(Rejected::Inconsistent);
+        let mut layers = self.0.iter_mut();
+        let layer = (layers.find(|l| l.version.as_ref() == version)).ok_or_else(invalid)?;
+        if let Some(on_hand) = &mut layer.on_hand {
+            if *on_hand - layer.available < quantity {
+                return Err(invalid());
+            }
+            *on_hand -= quantity;
+        }
+        Ok(())
+    }
+
     /// Adds pieces. Without a release that fits this stock they count as its oldest one, never
     /// as a newer one. Returns the release unversioned stock became.
     pub(crate) fn put(

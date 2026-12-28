@@ -116,6 +116,38 @@ pub(crate) async fn finish(
         || start(session, db, order, (Uuid::new_v4(), serial), Some(at)).await?)
 }
 
+/// Where a finished unit is that cannot go back to being built.
+pub(crate) enum Gone {
+    Shipped,
+    Installed,
+}
+
+/// A finished unit is being built again: its serial number and its file stay.
+pub(crate) async fn reopen(
+    session: &mut ClientSession,
+    db: &Database,
+    order: &Order<'_>,
+    serial: &str,
+) -> Result<Option<Gone>> {
+    let id = doc! {
+        "_id": super::serial_key(order.scope, order.sku, serial), "assemblyOrderId": order.id,
+    };
+    let unit = units(db)
+        .find_one(id.clone())
+        .session(&mut *session)
+        .await?;
+    match unit {
+        Some(unit) if unit.shipped_at.is_some() => return Ok(Some(Gone::Shipped)),
+        Some(unit) if unit.installed_in.is_some() => return Ok(Some(Gone::Installed)),
+        _ => {}
+    }
+    units(db)
+        .update_one(id, doc! {"$unset": {"builtAt": ""}})
+        .session(session)
+        .await?;
+    Ok(None)
+}
+
 /// The serial numbers the order started and has not finished, oldest first.
 pub(crate) async fn unfinished(
     session: &mut ClientSession,
