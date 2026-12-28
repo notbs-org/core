@@ -1,5 +1,5 @@
 //! Bounded observation of the Inventory-owned catalog balance snapshot.
-use crate::values::count_unit;
+use crate::values::shown;
 use crate::{
     exact_stock,
     item::{Item, positive},
@@ -38,7 +38,7 @@ pub(super) struct Filters {
 #[derive(Serialize)]
 pub(super) struct Answer {
     warehouse_id: Uuid,
-    unit: &'static str,
+    unit: String,
     threshold: String,
     observed_at: String,
     rows: Vec<Row>,
@@ -46,8 +46,8 @@ pub(super) struct Answer {
 
 #[derive(Serialize)]
 struct Row {
-    #[serde(flatten)]
-    item: Item,
+    sku: String,
+    revision: Option<String>,
     available: String,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     physical_stock: Option<PhysicalStock>,
@@ -69,6 +69,7 @@ impl Balance {
     fn decode(row: &Document, warehouse: Warehouse) -> Option<Self> {
         let key = row.get_document("_id").ok()?;
         let item = Item {
+            unit: key.get_str("unit").ok()?.into(),
             sku: key.get_str("catalogSku").ok()?.into(),
             revision: match key.get("productRevision")? {
                 Bson::Null => None,
@@ -77,7 +78,7 @@ impl Balance {
             },
         };
         if !item.valid()
-            || *key != warehouse.stock_key(&item.sku, item.revision.as_deref())
+            || *key != warehouse.stock_in(&item.sku, item.revision.as_deref(), &item.unit)
             || row.get_i32("schemaVersion") != Ok(1)
         {
             return None;
@@ -96,13 +97,15 @@ impl Balance {
     }
 
     fn view(self) -> Row {
+        let text = |steps| shown(steps, &self.item.unit);
         Row {
-            item: self.item,
-            available: self.available.to_string(),
+            available: text(self.available),
             physical_stock: self.physical.map(|physical| PhysicalStock {
-                physical: physical.to_string(),
-                held: (physical - self.available).to_string(),
+                physical: text(physical),
+                held: text(physical - self.available),
             }),
+            sku: self.item.sku,
+            revision: self.item.revision,
         }
     }
 }
@@ -128,13 +131,11 @@ pub(super) async fn get(
         return Err(StatusCode::FORBIDDEN);
     }
     let Query(filters) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
-    let threshold = positive(&filters.threshold)
-        .filter(|_| filters.unit == count_unit())
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    let threshold = positive(&filters.threshold, &filters.unit).ok_or(StatusCode::BAD_REQUEST)?;
 
     tokio::time::timeout(
         Duration::from_secs(5),
-        observe(&state.db, warehouse, threshold),
+        observe(&state.db, warehouse, threshold, filters.unit),
     )
     .await
     .map_err(|_| UNAVAILABLE)?
@@ -145,6 +146,7 @@ async fn observe(
     db: &Database,
     warehouse: Warehouse,
     threshold: i32,
+    unit: String,
 ) -> Result<Answer, StatusCode> {
     let mut session = db
         .client()
@@ -158,7 +160,7 @@ async fn observe(
             "_id.tenantId": warehouse.tenant.to_string(),
             "_id.organizationId": warehouse.organization.to_string(),
             "_id.warehouseId": warehouse.id.to_string(),
-            "_id.unit": count_unit(),
+            "_id.unit": &unit,
             "_id.catalogSku": {"$exists": true},
             "$nor": [exact_stock::pool_shape()],
         })
@@ -200,8 +202,8 @@ async fn observe(
     });
     Ok(Answer {
         warehouse_id: warehouse.id,
-        unit: count_unit(),
-        threshold: threshold.to_string(),
+        threshold: shown(threshold, &unit),
+        unit,
         observed_at,
         rows: matches.into_iter().map(Balance::view).collect(),
     })

@@ -1,5 +1,5 @@
 use super::{Reject, stock, store};
-use crate::values::{CountUnit, whole_count};
+use crate::values::{CountUnit, count_unit, whole_count};
 use mongodb::{
     Database,
     error::{Error, Result},
@@ -72,6 +72,8 @@ pub(super) async fn read(db: &Database, scope: Scope, warehouse: Uuid) -> Result
     let mut filter = store::scoped_warehouse(&key);
     filter.insert("_id.locationId", mongodb::bson::doc! {"$exists": true});
     filter.insert("schemaVersion", stock::LOCATED);
+    // A capacity is a number of pieces, so measured articles do not count toward it.
+    filter.insert("_id.item.unit", count_unit());
     let mut cursor = store::balances(db)
         .find(filter)
         .session(&mut session)

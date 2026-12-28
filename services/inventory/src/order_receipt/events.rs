@@ -1,19 +1,17 @@
 //! Purchase order events Inventory reads, the receipt event it publishes, the durable
 //! consumer of the one and the relay of the other.
-use super::{
-    Applied, ArticleVersion, ConflictingMessage, MAX_LINES, MAX_PIECES, OrderedLine, PurchaseFact,
-};
+use super::{Applied, ArticleVersion, ConflictingMessage, MAX_LINES, OrderedLine, PurchaseFact};
 use crate::{
     consumer::{Step, retry_delay, valid_date},
     preview::{self, Warehouses},
     quarantine,
-    values::counted,
+    values::{is_pieces, steps},
 };
 use futures_util::StreamExt;
 use mongodb::Database;
 use nabs_messaging::{
     AckKind, Actor, ConnectOptions, Connection, Contract, Delivery, Envelope, Error, HeaderMap,
-    Kind, Layer, Route, Scope, Version, consumer, stream,
+    JetStream, Kind, Layer, Route, Scope, Version, consumer, stream,
 };
 use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
@@ -149,8 +147,8 @@ contract!(
     "procurement",
     "purchase-order",
     "issued",
-    "1.1.0",
-    ">=1.0.0, <1.2.0",
+    "1.2.0",
+    ">=1.0.0, <1.3.0",
     |event| {
         !event.purchase_order_id.is_nil()
             && event.sales_order_id.is_none_or(|id| !id.is_nil())
@@ -173,7 +171,7 @@ contract!(
                         .article_version
                         .as_ref()
                         .is_none_or(ArticleVersion::valid)
-                    && counted(&line.quantity, MAX_PIECES).is_some()
+                    && steps(&line.quantity).is_some()
             })
     }
 );
@@ -183,8 +181,8 @@ contract!(
     "procurement",
     "purchase-order",
     "amended",
-    "1.1.0",
-    ">=1.0.0, <1.2.0",
+    "1.2.0",
+    ">=1.0.0, <1.3.0",
     |event| event.0.revision >= 3 && event.0.validate().is_ok()
 );
 
@@ -204,6 +202,12 @@ contract!(
     }
 );
 
+/// The same event with a line that is not in pieces. An older reader takes only pieces, so a
+/// receipt of pieces stays at 1.0.0; the messaging crate ties one version to one type.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+struct MeasuredReceiptRecorded(PurchaseReceiptRecorded);
+
 contract!(
     PurchaseReceiptRecorded,
     "inventory",
@@ -211,7 +215,28 @@ contract!(
     "recorded",
     "1.0.0",
     "=1.0.0",
-    |event| {
+    |event| event.whole() && event.consistent()
+);
+
+contract!(
+    MeasuredReceiptRecorded,
+    "inventory",
+    "purchase-receipt",
+    "recorded",
+    "1.1.0",
+    "=1.1.0",
+    |event| !event.0.whole() && event.0.consistent()
+);
+
+impl PurchaseReceiptRecorded {
+    fn whole(&self) -> bool {
+        self.lines
+            .iter()
+            .all(|line| is_pieces(line.quantity.unit.as_str()))
+    }
+
+    fn consistent(&self) -> bool {
+        let event = self;
         !event.receipt_id.is_nil()
             && !event.purchase_order_id.is_nil()
             && (1..=MAX_LINES).contains(&event.lines.len())
@@ -223,30 +248,43 @@ contract!(
                     .collect::<Vec<_>>(),
             )
             && event.lines.iter().all(|line| {
-                let quantity = counted(&line.quantity, MAX_PIECES);
-                let total = counted(&line.received_total, MAX_PIECES);
+                let quantity = steps(&line.quantity);
+                let total = steps(&line.received_total);
                 !line.line_id.is_nil()
+                    && line.quantity.unit == line.received_total.unit
                     && valid_item(&line.sku, line.product_revision.as_deref())
                     && quantity.zip(total).is_some_and(|(q, t)| q <= t)
             })
     }
-);
+}
+
+/// An event as the outbox keeps it.
+pub(super) struct Outgoing {
+    pub(super) message_id: Uuid,
+    pub(super) json: String,
+}
 
 /// The receipt event of a receipt by the verified actor; it starts a correlation.
 pub(super) fn recorded(
     scope: nabs_identity::Scope,
     payload: PurchaseReceiptRecorded,
-) -> Result<Envelope<PurchaseReceiptRecorded>, Error> {
+) -> Result<Outgoing, Error> {
+    if payload.whole() {
+        enveloped(scope, payload)
+    } else {
+        enveloped(scope, MeasuredReceiptRecorded(payload))
+    }
+}
+
+fn enveloped<T: Contract + Serialize>(
+    scope: nabs_identity::Scope,
+    payload: T,
+) -> Result<Outgoing, Error> {
     let message_id = Uuid::new_v4();
-    let schema = Version::parse(PurchaseReceiptRecorded::SCHEMA_VERSION)
-        .map_err(|_| Error::InvalidContract)?;
+    let schema = Version::parse(T::SCHEMA_VERSION).map_err(|_| Error::InvalidContract)?;
     let event = Envelope {
         message_id,
-        message_type: PurchaseReceiptRecorded::ROUTE.subject(
-            1,
-            Scope::Tenant(scope.tenant),
-            schema.major,
-        )?,
+        message_type: T::ROUTE.subject(1, Scope::Tenant(scope.tenant), schema.major)?,
         protocol_version: Version::new(1, 0, 0),
         schema_version: schema,
         service_version: Version::parse(env!("CARGO_PKG_VERSION"))
@@ -268,7 +306,8 @@ pub(super) fn recorded(
         payload,
     };
     event.validate()?;
-    Ok(event)
+    let json = serde_json::to_string(&event).map_err(Error::Serialize)?;
+    Ok(Outgoing { message_id, json })
 }
 
 /// The company (tenant, organization) of a purchase order event and the event as Inventory
@@ -312,11 +351,10 @@ fn permitted(subject: &str, headers: &HeaderMap, body: &[u8]) -> Option<Scoped> 
                 )
             };
             if schema.patch != 0
-                || (schema.minor == 0
-                    && order
-                        .lines
-                        .iter()
-                        .any(|line| line.article_version.is_some()))
+                || order.lines.iter().any(|line| {
+                    (schema.minor == 0 && line.article_version.is_some())
+                        || (schema.minor < 2 && !is_pieces(line.quantity.unit.as_str()))
+                })
             {
                 return None;
             }
@@ -329,7 +367,8 @@ fn permitted(subject: &str, headers: &HeaderMap, body: &[u8]) -> Option<Scoped> 
                         sku: line.sku,
                         product_revision: line.product_revision,
                         article_version: line.article_version,
-                        ordered: counted(&line.quantity, MAX_PIECES)?,
+                        ordered: steps(&line.quantity)?,
+                        unit: line.quantity.unit.to_string(),
                     })
                 })
                 .collect::<Option<_>>()?;
@@ -534,6 +573,18 @@ pub(crate) async fn consume(warehouses: Warehouses) -> io::Result<()> {
     Err(io::Error::other("Inventory purchase order consumer ended"))
 }
 
+async fn publish<T: Contract + Serialize>(
+    jetstream: &JetStream,
+    event: &Envelope<T>,
+) -> Result<(), &'static str> {
+    event.validate().map_err(|_| "invalid")?;
+    timeout(PUBLISH_TIMEOUT, jetstream.publish(event))
+        .await
+        .map_err(|_| "timeout")?
+        .map_err(|_| "publish")?;
+    Ok(())
+}
+
 /// Publishes the receipt and shipment events of every tenant; each goes to its own tenant's
 /// subject.
 pub(crate) async fn relay() -> io::Result<()> {
@@ -561,7 +612,6 @@ pub(crate) async fn relay() -> io::Result<()> {
                 .ok_or("outbox")?;
             let event: Envelope<PurchaseReceiptRecorded> =
                 serde_json::from_str(&pending.envelope_json).map_err(|_| "decode")?;
-            event.validate().map_err(|_| "invalid")?;
             if event.message_id != pending.message_id
                 || event.tenant_id != Some(order.key.tenant_id)
                 || event.organization_id != Some(order.key.organization_id)
@@ -569,10 +619,13 @@ pub(crate) async fn relay() -> io::Result<()> {
             {
                 return Err("identity");
             }
-            timeout(PUBLISH_TIMEOUT, jetstream.publish(&event))
-                .await
-                .map_err(|_| "timeout")?
-                .map_err(|_| "publish")?;
+            if event.payload.whole() {
+                publish(&jetstream, &event).await?;
+            } else {
+                let event: Envelope<MeasuredReceiptRecorded> =
+                    serde_json::from_str(&pending.envelope_json).map_err(|_| "decode")?;
+                publish(&jetstream, &event).await?;
+            }
             super::mark_sent(&db, &order, pending.message_id)
                 .await
                 .map_err(|_| "mark")?;
@@ -632,14 +685,29 @@ mod tests {
             }],
         };
         let event = recorded(scope, payload.clone()).unwrap();
+        let event: Envelope<PurchaseReceiptRecorded> = serde_json::from_str(&event.json).unwrap();
+        event.validate().unwrap();
         assert_eq!(
             event.message_type,
             "v1.business.00000000-0000-0000-0000-000000000001.inventory.event.purchase-receipt.recorded.v1"
         );
         assert_eq!(event.correlation_id, event.message_id);
-        let mut over = payload;
+        let mut over = payload.clone();
         over.lines[0].quantity = quantity("4");
         assert!(recorded(scope, over).is_err());
+        // Only a receipt with a measured line has the newer schema.
+        let mut measured = payload;
+        measured.lines[0].quantity = Quantity::parse("2.35", "M").unwrap();
+        assert!(recorded(scope, measured.clone()).is_err());
+        measured.lines[0].received_total = Quantity::parse("100", "M").unwrap();
+        let event = recorded(scope, measured).unwrap();
+        let event: Envelope<MeasuredReceiptRecorded> = serde_json::from_str(&event.json).unwrap();
+        event.validate().unwrap();
+        assert_eq!(event.schema_version.to_string(), "1.1.0");
+        assert_eq!(
+            serde_json::to_value(&event.payload).unwrap()["lines"][0]["quantity"],
+            serde_json::json!({"value": "2.35", "unit": "M"})
+        );
     }
 
     #[test]
@@ -709,6 +777,22 @@ mod tests {
         let version = lines[0].article_version.as_ref().unwrap();
         assert_eq!(version.label, "v1.2");
         assert_ne!(version.version_id, version.article_id);
+        // Metres need the schema that allows them.
+        let metres = raw.replace("\"EA\"", "\"M\"");
+        assert!(decode(&metres).is_none());
+        let mut newer = headers.clone();
+        newer.insert("Nabs-Schema-Version", "1.2.0");
+        let metres = metres.replace(
+            "\"schemaVersion\": \"1.1.0\"",
+            "\"schemaVersion\": \"1.2.0\"",
+        );
+        let Some((_, _, PurchaseFact::Issued { lines: metres, .. })) =
+            permitted(&event.message_type, &newer, metres.as_bytes())
+        else {
+            panic!("expected a measured purchase order")
+        };
+        assert_eq!(metres[0].unit, "M");
+        assert_eq!(metres[0].ordered, 1000 * lines[0].ordered);
         for invalid in ["v0.1", "v1.02", "v1.2.0", "v1.-1"] {
             assert!(decode(&raw.replace("v1.2", invalid)).is_none());
         }
@@ -747,6 +831,10 @@ mod tests {
         );
         let mut half = line;
         half["quantity"]["value"] = "1.5".into();
+        assert!(issued(serde_json::json!([half])).validate().is_err());
+        half["quantity"]["unit"] = "M".into();
+        assert!(issued(serde_json::json!([half])).validate().is_ok());
+        half["quantity"]["value"] = "1.5005".into();
         assert!(issued(serde_json::json!([half])).validate().is_err());
     }
 }

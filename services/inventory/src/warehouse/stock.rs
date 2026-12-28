@@ -5,9 +5,9 @@
 //! pieces that leave without a named location, and pieces reserved for orders, come first from
 //! the rest and then from the locations in code order.
 use super::{Reject, store};
-use crate::values::count_unit;
+use crate::values::{shown, unit_of};
 use crate::{
-    item::Item,
+    item::{self, Item},
     legacy_stock,
     order_receipt::{
         self, ArticleVersion,
@@ -963,6 +963,7 @@ pub(super) fn stock_key(scope: Scope, warehouse: Uuid, item: &Item) -> CatalogSt
         warehouse,
         sku: &item.sku,
         revision: item.revision.as_deref(),
+        unit: &item.unit,
     }
 }
 
@@ -970,9 +971,8 @@ pub(super) fn stock_key(scope: Scope, warehouse: Uuid, item: &Item) -> CatalogSt
 pub(super) struct Observation {
     warehouse_id: Uuid,
     location_id: Option<Uuid>,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "item::with_unit")]
     item: Item,
-    unit: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     count_snapshot: Option<CountSnapshot>,
     total: Option<Quantities>,
@@ -991,19 +991,23 @@ pub(super) struct Quantities {
     physical: Option<String>,
     reserved: Option<String>,
     available: String,
+    /// The same in steps, for sums: physical, if recorded, and available.
+    #[serde(skip)]
+    pub steps: (Option<i64>, i64),
 }
 
 impl Quantities {
-    fn new(available: i64, physical: Option<i64>) -> Self {
+    fn new(available: i64, physical: Option<i64>, unit: &str) -> Self {
         Self {
-            physical: physical.map(|quantity| quantity.to_string()),
-            reserved: physical.map(|quantity| (quantity - available).to_string()),
-            available: available.to_string(),
+            physical: physical.map(|steps| shown(steps, unit)),
+            reserved: physical.map(|steps| shown(steps - available, unit)),
+            available: shown(available, unit),
+            steps: (physical, available),
         }
     }
 
     /// The pieces of a balance row: those at its location, or a pool's rest at none.
-    pub(super) fn from_row(row: &Document) -> Result<Self> {
+    pub(super) fn from_row(row: &Document, unit: &str) -> Result<Self> {
         if row
             .get_document("_id")
             .is_ok_and(|id| id.contains_key("locationId"))
@@ -1012,6 +1016,7 @@ impl Quantities {
             return Ok(Self::new(
                 i64::from(spot.available),
                 Some(i64::from(spot.physical)),
+                unit,
             ));
         }
         let rest = match row.get("unshelved") {
@@ -1026,11 +1031,19 @@ impl Quantities {
         if physical.is_some_and(|physical| physical < available) {
             return Err(inconsistent());
         }
-        Ok(Self::new(i64::from(available), physical.map(i64::from)))
+        Ok(Self::new(
+            i64::from(available),
+            physical.map(i64::from),
+            unit,
+        ))
     }
 
-    pub(super) fn located(physical: i32, reserved: i32) -> Self {
-        Self::new(i64::from(physical - reserved), Some(i64::from(physical)))
+    pub(super) fn located(physical: i32, reserved: i32, unit: &str) -> Self {
+        Self::new(
+            i64::from(physical - reserved),
+            Some(i64::from(physical)),
+            unit,
+        )
     }
 }
 
@@ -1089,13 +1102,11 @@ pub(super) async fn observe(
     let buckets = rows
         .iter()
         .map(|(location_id, row)| {
-            let quantities = Quantities::from_row(row)?;
-            let count = |text: &str| text.parse::<i64>().map_err(Error::custom);
-            available += count(&quantities.available)?;
-            physical = match (physical, &quantities.physical) {
-                (Some(sum), Some(more)) => Some(sum + count(more)?),
-                _ => None,
-            };
+            let quantities = Quantities::from_row(row, &item.unit)?;
+            available += quantities.steps.1;
+            physical = physical
+                .zip(quantities.steps.0)
+                .map(|(sum, more)| sum + more);
             Ok(Bucket {
                 location_id: *location_id,
                 quantities,
@@ -1105,10 +1116,9 @@ pub(super) async fn observe(
     Ok(Observation {
         warehouse_id: warehouse,
         location_id: location,
-        item,
-        unit: count_unit(),
         count_snapshot,
-        total: (!buckets.is_empty()).then(|| Quantities::new(available, physical)),
+        total: (!buckets.is_empty()).then(|| Quantities::new(available, physical, &item.unit)),
+        item,
         buckets,
     })
 }
@@ -1168,13 +1178,18 @@ pub(super) async fn move_free(
         let after = count_state(db, session, position)
             .await?
             .ok_or_else(inconsistent)?;
-        moved.push(Moved { before, after });
+        moved.push(Moved {
+            unit: unit_of(position)?.to_owned(),
+            before,
+            after,
+        });
     }
     moved.try_into().map_err(|_| inconsistent())
 }
 
 /// A position before and after a movement.
 pub(super) struct Moved {
+    pub unit: String,
     pub before: Option<CountState>,
     pub after: CountState,
 }

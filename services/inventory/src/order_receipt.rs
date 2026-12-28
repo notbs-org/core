@@ -16,7 +16,10 @@ pub(crate) mod stock;
 pub(crate) mod timeline;
 
 use crate::warehouse::journal;
-use crate::{preview, sales_order, stock_admission, values::count_unit};
+use crate::{
+    preview, sales_order, stock_admission,
+    values::{amount, count_unit, is_pieces, pieces_unit, unit_of},
+};
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
@@ -24,12 +27,12 @@ use mongodb::{
     error::{Error, Result},
     options::IndexOptions,
 };
-use nabs_values::{Decimal, Quantity};
+use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const ORDERS: &str = "purchase_order_receipts";
+pub(crate) const ORDERS: &str = "purchase_order_receipts";
 pub(crate) const RECEIPTS: &str = "purchase_receipts";
 const INBOX: &str = "purchase_order_inbox";
 /// Bound on one line quantity; far above any real order and within `i32` stock balances.
@@ -53,13 +56,35 @@ pub(crate) enum Rejected {
     Inconsistent,
 }
 
+/// A receipt names a line in another unit than it was ordered in.
+#[derive(Clone, Debug)]
+pub(crate) struct OtherUnit {
+    sku: String,
+    ordered: String,
+    received: String,
+}
+
+impl std::fmt::Display for OtherUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            sku,
+            ordered,
+            received,
+        } = self;
+        write!(
+            f,
+            "{sku} is ordered in {ordered}, not in {received}. Name the received quantity in {ordered}."
+        )
+    }
+}
+
 fn reject(rule: Rejected) -> Error {
     Error::custom(rule)
 }
 
+/// Whole pieces, as everything sold and built is counted.
 pub(crate) fn pieces(value: i32) -> Option<Quantity> {
-    let value = Decimal::new(i128::from(value), 0).ok()?;
-    Some(Quantity::new(value, count_unit().parse().ok()?))
+    amount(value, count_unit())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -188,11 +213,13 @@ impl ArticleVersion {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OrderedLine {
-    line_id: Uuid,
-    sku: String,
-    product_revision: Option<String>,
-    article_version: Option<ArticleVersion>,
-    ordered: i32,
+    pub(crate) line_id: Uuid,
+    pub(crate) sku: String,
+    pub(crate) product_revision: Option<String>,
+    pub(crate) article_version: Option<ArticleVersion>,
+    /// In steps of the unit.
+    pub(crate) ordered: i32,
+    pub(crate) unit: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -204,7 +231,7 @@ struct ExpectedLine {
     product_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     article_version: Option<ArticleVersion>,
-    /// The warehouse stock the line is received into.
+    /// The warehouse stock the line is received into. Its unit is the line's.
     stock: Document,
     ordered: i32,
     received: i32,
@@ -297,6 +324,7 @@ impl ExpectedOrder {
                 item.line_id == line.line_id
                     && item.sku == line.sku
                     && item.product_revision == line.product_revision
+                    && unit_of(&line.stock).is_ok_and(|unit| unit == item.unit)
             }) else {
                 return Err(Error::custom(ConflictingMessage));
             };
@@ -344,8 +372,10 @@ pub(crate) struct ReceivedQuantity {
     #[serde(with = "uuid::serde::hyphenated")]
     pub line_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    version_id: Option<Uuid>,
+    pub(crate) version_id: Option<Uuid>,
     pub quantity: i32,
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    pub unit: String,
     /// The shelf the pieces go onto; none leaves them on no shelf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_id: Option<Uuid>,
@@ -366,6 +396,8 @@ struct ReceiptLine {
     quantity: i32,
     received_total: i32,
     ordered: i32,
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    unit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lot: Option<String>,
 }
@@ -381,6 +413,8 @@ struct Allocation {
     sku: String,
     product_revision: Option<String>,
     quantity: i32,
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    unit: String,
     delivery_date: Option<String>,
 }
 
@@ -553,7 +587,10 @@ impl PurchaseFact {
             lines,
             ..
         } = self
-            && (*amended || lines.iter().any(|line| line.article_version.is_some()))
+            && (*amended
+                || lines
+                    .iter()
+                    .any(|line| line.article_version.is_some() || !is_pieces(&line.unit)))
         {
             intent.insert("number", number);
             intent.insert("salesOrderId", sales_order_id.map(|id| id.to_string()));
@@ -567,6 +604,9 @@ impl PurchaseFact {
                     };
                     if let Some(version) = &line.article_version {
                         row.insert("articleVersion", version.document());
+                    }
+                    if !is_pieces(&line.unit) {
+                        row.insert("unit", &line.unit);
                     }
                     row
                 })
@@ -678,7 +718,11 @@ async fn apply_once(
                         sku: line.sku.clone(),
                         product_revision: line.product_revision.clone(),
                         article_version: line.article_version.clone(),
-                        stock: warehouse.stock_key(&line.sku, line.product_revision.as_deref()),
+                        stock: warehouse.stock_in(
+                            &line.sku,
+                            line.product_revision.as_deref(),
+                            &line.unit,
+                        ),
                         ordered: line.ordered,
                         received: 0,
                     })
@@ -884,6 +928,7 @@ async fn book(
     quantity: i32,
 ) -> Result<(Option<ArticleVersion>, Vec<Allocation>)> {
     let stock = &line.stock;
+    let unit = unit_of(stock)?;
     for (field, expected) in [
         ("tenantId", scope.tenant),
         ("organizationId", scope.organization),
@@ -919,6 +964,7 @@ async fn book(
                 sku: line.sku.clone(),
                 product_revision: line.product_revision.clone(),
                 quantity: served.quantity,
+                unit: unit.to_owned(),
                 delivery_date: served.delivery_date,
             })
             .collect(),
@@ -1055,9 +1101,9 @@ pub(crate) struct Command {
     pub lines: Vec<ReceivedQuantity>,
     /// The day the goods arrived, when they are booked later.
     pub received_on: Option<time::Date>,
-    verified: HashMap<Uuid, ArticleVersion>,
+    pub(crate) verified: HashMap<Uuid, ArticleVersion>,
     /// The first release of articles whose stock predates versions, looked up beforehand.
-    initial: HashMap<String, ArticleVersion>,
+    pub(crate) initial: HashMap<String, ArticleVersion>,
     /// The actor's display name from the token, recorded with the receipt.
     pub actor_name: Option<String>,
 }
@@ -1107,8 +1153,9 @@ fn recorded_lines(lines: &[ReceiptLine]) -> Result<Vec<events::RecordedLine>> {
         .into_iter()
         .map(|line| {
             Ok(events::RecordedLine {
-                quantity: pieces(line.quantity).ok_or_else(|| reject(Rejected::Inconsistent))?,
-                received_total: pieces(line.received_total)
+                quantity: amount(line.quantity, &line.unit)
+                    .ok_or_else(|| reject(Rejected::Inconsistent))?,
+                received_total: amount(line.received_total, &line.unit)
                     .ok_or_else(|| reject(Rejected::Inconsistent))?,
                 line_id: line.line_id,
                 sku: line.sku,
@@ -1162,6 +1209,14 @@ async fn receive_once(
             .iter_mut()
             .find(|line| line.line_id == received.line_id)
             .ok_or_else(|| reject(Rejected::OverReceipt))?;
+        let unit = unit_of(&line.stock)?.to_owned();
+        if unit != received.unit {
+            return Err(Error::custom(OtherUnit {
+                sku: line.sku.clone(),
+                ordered: unit,
+                received: received.unit.clone(),
+            }));
+        }
         let total = line
             .received
             .checked_add(received.quantity)
@@ -1222,6 +1277,7 @@ async fn receive_once(
             quantity: received.quantity,
             received_total: total,
             ordered: line.ordered,
+            unit,
             lot: received.lot.clone(),
         });
     }
@@ -1240,9 +1296,10 @@ async fn receive_once(
         },
     )
     .map_err(Error::custom)?;
+    let message_id = event.message_id;
     let outbox = OutboxEvent {
-        message_id: event.message_id,
-        envelope_json: serde_json::to_string(&event).map_err(Error::custom)?,
+        message_id,
+        envelope_json: event.json,
         pending: true,
     };
     let result = orders(db)
@@ -1276,7 +1333,7 @@ async fn receive_once(
         lines,
         completes_order: Some(state == OrderState::Received),
         allocations,
-        message_id: event.message_id,
+        message_id,
         recorded_at,
         schema_version: SCHEMA_VERSION,
     };
@@ -1387,7 +1444,7 @@ mod tests {
             line_id: Uuid::from_u128(6),
             sku: "MB-GUIDE".into(),
             product_revision: Some("A".into()),
-            stock: doc! {"tenantId": "t"},
+            stock: doc! {"tenantId": "t", "unit": "EA"},
             ordered: 5,
             received: 2,
         };
@@ -1430,6 +1487,7 @@ mod tests {
                 product_revision: Some("A".into()),
                 article_version: None,
                 ordered: count,
+                unit: "EA".into(),
             }],
         };
         let mut changed = order.clone();
@@ -1455,6 +1513,13 @@ mod tests {
             bson::from_document::<ExpectedOrder>(bson::to_document(&changed).unwrap()).unwrap(),
             changed
         );
+        // The unit of a line stays; the kept intent names it only when it is not pieces.
+        let mut measured = amendment(4);
+        if let PurchaseFact::Issued { lines, .. } = &mut measured {
+            lines[0].unit = "M".into();
+        }
+        assert!(order.clone().amend(&measured).is_err());
+        assert_ne!(measured.intent(), amendment(4).intent());
         changed.state = OrderState::Cancelled;
         changed.cancellation = Some(Cancellation {
             reason: "Cancelled".into(),
@@ -1491,6 +1556,7 @@ mod tests {
                 line_id: Uuid::from_u128(6),
                 version_id: None,
                 quantity: 2,
+                unit: "EA".into(),
                 location_id: None,
                 lot: None,
             }],

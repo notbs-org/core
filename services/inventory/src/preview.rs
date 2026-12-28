@@ -1,4 +1,4 @@
-use crate::stock_identity::CatalogStock;
+use crate::{stock_identity::CatalogStock, values::count_unit};
 use mongodb::{
     Collection, Database,
     bson::{Document, doc},
@@ -145,13 +145,19 @@ impl Warehouse {
         })
     }
 
+    /// The pool of an article kept in pieces, as everything sold is.
     pub(super) fn stock_key(&self, sku: &str, revision: Option<&str>) -> Document {
+        self.stock_in(sku, revision, count_unit())
+    }
+
+    pub(super) fn stock_in(&self, sku: &str, revision: Option<&str>, unit: &str) -> Document {
         CatalogStock {
             tenant: self.tenant,
             organization: self.organization,
             warehouse: self.id,
             sku,
             revision,
+            unit,
         }
         .balance_id()
     }

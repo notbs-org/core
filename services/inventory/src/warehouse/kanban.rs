@@ -1,7 +1,11 @@
 //! Managed Kanban: an empty signal records demand, and only explicit
 //! fulfillment moves stock. The request outcome shares the movement transaction.
-use super::{Layout, Reject, journal, relocation, stock::CountSnapshot, store, transfer};
-use crate::{Unit, item, preview, stock_admission};
+use super::{
+    Layout, Reject, journal, relocation,
+    stock::{self, CountSnapshot},
+    store, transfer,
+};
+use crate::{item, preview, stock_admission};
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
@@ -61,7 +65,7 @@ struct Terms {
     sku: String,
     /// None is stock without a version, as goods usually are.
     revision: Option<String>,
-    unit: Unit,
+    unit: String,
     container_quantity: String,
 }
 
@@ -70,6 +74,7 @@ impl Terms {
         item::Item {
             sku: self.sku.clone(),
             revision: self.revision.clone(),
+            unit: self.unit.clone(),
         }
     }
 
@@ -79,7 +84,7 @@ impl Terms {
             && self.source != self.destination
             && self.item().valid()
         {
-            item::positive(&self.container_quantity)
+            item::positive(&self.container_quantity, &self.unit)
         } else {
             None
         }
@@ -323,6 +328,7 @@ pub(super) struct Refill {
     pub source: String,
     pub destination: String,
     pub container: String,
+    pub unit: String,
     pub active: bool,
     pub waiting: usize,
 }
@@ -361,6 +367,7 @@ pub(super) async fn refills(db: &Database, scope: Scope, limit: usize) -> Result
                 .count(),
             sku: point.terms.sku,
             container: point.terms.container_quantity,
+            unit: point.terms.unit,
             active: point.active,
         })
         .collect();
@@ -379,6 +386,13 @@ pub(super) async fn setup(
         || (command.expected_revision == 0 && !command.active)
     {
         return Err(Error::custom(Reject::Invalid));
+    }
+    if command.active {
+        let item = command.terms.item();
+        for bin in [command.terms.source, command.terms.destination] {
+            let pool = stock::stock_key(scope, bin.warehouse_id, &item).balance_id();
+            stock_admission::check_unit(db, &pool).await?;
+        }
     }
     stock_admission::transaction(
         db,

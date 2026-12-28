@@ -36,6 +36,7 @@ mod stock_correction;
 mod stock_identity;
 mod stock_import;
 mod stock_threshold;
+mod stock_unit;
 mod values;
 mod warehouse;
 

@@ -5,7 +5,7 @@ use crate::{
     order_receipt::{ArticleVersion, http::VersionView, stock::Pool},
     preview,
     query::{Inventory, authorize},
-    values::count_unit,
+    values::{amount, count_unit, most, unit_of},
 };
 use axum::{
     Json,
@@ -14,7 +14,7 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use mongodb::bson::{Document, doc};
-use nabs_values::{Decimal, Quantity};
+use nabs_values::Quantity;
 use serde::Serialize;
 use std::time::Duration;
 use uuid::Uuid;
@@ -66,15 +66,10 @@ struct Line {
     assembly_line_id: Option<Uuid>,
 }
 
-fn pieces(value: i32) -> Option<Quantity> {
-    let value = Decimal::new(i128::from(value), 0).ok()?;
-    Some(Quantity::new(value, count_unit().parse().ok()?))
-}
-
-fn count(row: &Document, field: &str) -> Option<i32> {
+fn count(row: &Document, field: &str, unit: &str) -> Option<i32> {
     row.get_i32(field)
         .ok()
-        .filter(|n| (0..=1_000_000).contains(n))
+        .filter(|n| (0..=most(unit)).contains(n))
 }
 
 /// One open reservation row as a coverage line. Released rows (removed or cancelled lines)
@@ -85,9 +80,8 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
         return Ok(None);
     }
     let stock = row.get_document("stock").map_err(|_| ())?;
-    if stock.get_str("unit") != Ok(count_unit()) {
-        return Err(());
-    }
+    let unit = unit_of(stock).map_err(|_| ())?;
+    let quantity = |steps: i32| amount(steps, unit).ok_or(());
     let line_id = row
         .get_document("_id")
         .ok()
@@ -95,9 +89,9 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
         .and_then(|id| Uuid::parse_str(id).ok())
         .ok_or(())?;
     let (needed, reserved, outstanding) = (
-        count(row, "requested").ok_or(())?,
-        count(row, "reserved").ok_or(())?,
-        count(row, "outstanding").ok_or(())?,
+        count(row, "requested", unit).ok_or(())?,
+        count(row, "reserved", unit).ok_or(())?,
+        count(row, "outstanding", unit).ok_or(())?,
     );
     if reserved.checked_add(outstanding) != Some(needed) {
         return Err(());
@@ -119,11 +113,11 @@ fn line(row: &Document, balance: Option<&Document>) -> Result<Option<Line>, ()> 
             .ok_or(())?,
         sku: stock.get_str("catalogSku").map_err(|_| ())?.to_owned(),
         product_revision: stock.get_str("productRevision").ok().map(str::to_owned),
-        needed: pieces(needed).ok_or(())?,
-        reserved: pieces(reserved).ok_or(())?,
-        outstanding: pieces(outstanding).ok_or(())?,
-        in_stock: in_stock.map(pieces).map(|q| q.ok_or(())).transpose()?,
-        available: pieces(available).ok_or(())?,
+        needed: quantity(needed)?,
+        reserved: quantity(reserved)?,
+        outstanding: quantity(outstanding)?,
+        in_stock: in_stock.map(quantity).transpose()?,
+        available: quantity(available)?,
         in_assembly: None,
         assembled: row.get_bool("assembled").unwrap_or(false),
         assembly_line_id: None,
@@ -226,7 +220,8 @@ pub(crate) async fn get(
             .find(|balance| balance.get_document("_id") == Ok(stock));
         if let Some(mut line) = line(row, balance).map_err(|()| StatusCode::SERVICE_UNAVAILABLE)? {
             if let Some(n) = assembling.open.get(&line.line_id).filter(|n| **n > 0) {
-                line.in_assembly = Some(pieces(*n).ok_or(StatusCode::SERVICE_UNAVAILABLE)?);
+                line.in_assembly =
+                    Some(amount(*n, count_unit()).ok_or(StatusCode::SERVICE_UNAVAILABLE)?);
             }
             line.assembly_line_id = line
                 .assembly_order_id
@@ -288,7 +283,24 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(legacy.in_stock, None);
-        assert_eq!(legacy.available, pieces(0).unwrap());
+        assert_eq!(legacy.available, Quantity::parse("0", "EA").unwrap());
+    }
+
+    #[test]
+    fn a_measured_component_is_shown_in_its_unit() {
+        let mut cable = row(7_050, 2_350);
+        cable.get_document_mut("stock").unwrap().insert("unit", "M");
+        let balance = doc! {"available": 90_000, "onHand": 2_000_000_000, "schemaVersion": 1};
+        let covered = line(&cable, Some(&balance)).unwrap().unwrap();
+        let shown = [
+            Some(covered.needed),
+            Some(covered.reserved),
+            Some(covered.outstanding),
+            covered.in_stock,
+            Some(covered.available),
+        ]
+        .map(|quantity| quantity.unwrap().to_string());
+        assert_eq!(shown, ["7.05 M", "2.35 M", "4.7 M", "2000000 M", "90 M"]);
     }
 
     #[test]
@@ -299,12 +311,9 @@ mod tests {
         let mut broken = row(4, 1);
         broken.insert("outstanding", 1);
         assert_eq!(line(&broken, None), Err(()));
-        let mut other_unit = row(4, 1);
-        other_unit
-            .get_document_mut("stock")
-            .unwrap()
-            .insert("unit", "KG");
-        assert_eq!(line(&other_unit, None), Err(()));
+        let mut no_unit = row(4, 1);
+        no_unit.get_document_mut("stock").unwrap().remove("unit");
+        assert_eq!(line(&no_unit, None), Err(()));
         let less_on_hand = doc! {"available": 5, "onHand": 2, "schemaVersion": 1};
         assert_eq!(line(&row(4, 1), Some(&less_on_hand)), Err(()));
     }

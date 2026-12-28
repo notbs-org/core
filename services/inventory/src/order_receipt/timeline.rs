@@ -4,7 +4,10 @@
 //! its purchase orders and those that reserved stock for it). Read from the stored receipts;
 //! nothing is written. Requires `inventory.reservation.read`, as the receipts read does.
 use super::{ExpectedOrder, Receipt, orders, receipts};
-use crate::query::{Inventory, authorize};
+use crate::{
+    query::{Inventory, authorize},
+    values::{is_pieces, of_article, shown},
+};
 use axum::{
     Json,
     extract::{Path, State},
@@ -13,7 +16,10 @@ use axum::{
 use futures_util::TryStreamExt;
 use mongodb::bson::{Document, doc};
 use nabs_record_file::{Entry, Link, RecordRef, Source, Timeline};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 use uuid::Uuid;
 
 const READ: &str = "inventory.reservation.read";
@@ -50,7 +56,13 @@ fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
     let lines = receipt
         .lines
         .iter()
-        .map(|line| format!("{} x {}", line.quantity, line.sku))
+        .map(|line| {
+            if is_pieces(&line.unit) {
+                format!("{} x {}", line.quantity, line.sku)
+            } else {
+                of_article(line.quantity, &line.unit, &line.sku)
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let complete = receipt.completes_order.unwrap_or_else(|| {
@@ -88,8 +100,19 @@ fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
         }
     }
     if !reserved.is_empty() {
-        let pieces: i32 = receipt.allocations.iter().map(|a| a.quantity).sum();
-        entry = entry.param("reserved", pieces.to_string());
+        let mut units: BTreeMap<&str, i64> = BTreeMap::new();
+        for allocation in &receipt.allocations {
+            *units.entry(&allocation.unit).or_default() += i64::from(allocation.quantity);
+        }
+        let sums = units.into_iter().map(|(unit, steps)| {
+            let value = shown(steps, unit);
+            if is_pieces(unit) {
+                value
+            } else {
+                format!("{value} {unit}")
+            }
+        });
+        entry = entry.param("reserved", sums.collect::<Vec<_>>().join(", "));
     }
     for order in reserved {
         entry = entry.refer(RecordRef::new(SALES_ORDER, order, None));

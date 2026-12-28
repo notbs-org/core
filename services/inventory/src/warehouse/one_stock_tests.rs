@@ -281,6 +281,7 @@ async fn older_stock_joins_once_and_loses_nothing() {
     let item = Item {
         sku: "PART-1".into(),
         revision: None,
+        unit: "EA".into(),
     };
     let place =
         stock::stock_key(shop.scope, shop.warehouse.id, &item).located_balance_id(shop.bench);
@@ -605,6 +606,7 @@ async fn a_second_update_adds_to_the_places_of_the_first() {
     let item = Item {
         sku: "PART-1".into(),
         revision: None,
+        unit: "EA".into(),
     };
     let held = Uuid::new_v4();
     let hold = reservation::Hold {
@@ -1022,6 +1024,7 @@ async fn the_newest_count_is_listed_first() {
         item: Item {
             sku: "BOOK".into(),
             revision: None,
+            unit: "EA".into(),
         },
     };
     for position in [None, Some(position)] {
@@ -1044,4 +1047,289 @@ async fn the_newest_count_is_listed_first() {
         }
         assert_eq!(listed, [2, 1, 3].map(|id| Uuid::from_u128(id).to_string()));
     }
+}
+
+#[tokio::test]
+#[ignore = "requires INVENTORY_RECEIPT_TEST_MONGO_URI"]
+async fn cable_is_received_reserved_and_used_in_metres() {
+    use super::{directory, journal};
+    use crate::{assembly, order_receipt::PurchaseFact, stock_correction, stock_unit};
+    let shop = shop().await;
+    let (db, scope) = (&shop.db, shop.scope);
+    let company = (scope.tenant, scope.organization);
+    store::ledger(db)
+        .create_indexes(journal::indexes())
+        .await
+        .unwrap();
+    assert_eq!(stock_unit::of(db, company, "CABLE").await.unwrap(), "EA");
+
+    // Three machines take 2.35 M each. The parts wait until the drum is there.
+    let machines = shop.order("MACHINE", 3, None).await;
+    let assembly = (scope, Uuid::new_v4());
+    let parts = serde_json::json!([
+        {"sku": "CABLE", "quantity": {"value": "7.05", "unit": "M"}},
+    ]);
+    let seen = assembly::tests::reserved(db, assembly, machines, 3, parts)
+        .await
+        .unwrap();
+    let metres = |value: &str| serde_json::json!({"value": value, "unit": "M"});
+    assert_eq!(seen["components"][0]["outstanding"], metres("7.05"));
+    let short = assembly::tests::completed(db, assembly, 3)
+        .await
+        .unwrap_err();
+    let Some(assembly::Rejected::Short(detail, _)) = short.get_custom() else {
+        panic!("{short}");
+    };
+    assert!(detail.ends_with("missing 7.05 M CABLE"), "{detail}");
+
+    let (purchase_order_id, line_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let ordered = PurchaseFact::Issued {
+        amended: false,
+        purchase_order_id,
+        revision: 2,
+        number: "PO-00000001".into(),
+        expected_date: "2027-01-01".into(),
+        sales_order_id: None,
+        lines: vec![order_receipt::OrderedLine {
+            line_id,
+            sku: "CABLE".into(),
+            product_revision: None,
+            article_version: None,
+            ordered: 100_000,
+            unit: "M".into(),
+        }],
+    };
+    order_receipt::apply(db, shop.warehouse, Uuid::new_v4(), &ordered)
+        .await
+        .unwrap();
+    assert_eq!(stock_unit::of(db, company, "CABLE").await.unwrap(), "M");
+    let receipt = |unit: &str, quantity| order_receipt::Command {
+        scope,
+        purchase_order_id,
+        receipt_id: Uuid::new_v4(),
+        actor_name: None,
+        received_on: None,
+        verified: Default::default(),
+        initial: Default::default(),
+        lines: vec![order_receipt::ReceivedQuantity {
+            line_id,
+            version_id: None,
+            quantity,
+            unit: unit.into(),
+            location_id: Some(shop.bench),
+            lot: None,
+        }],
+    };
+    assert!(
+        order_receipt::receive(db, &receipt("EA", 100))
+            .await
+            .is_err()
+    );
+    let (received, _) = order_receipt::receive(db, &receipt("M", 100_000))
+        .await
+        .unwrap();
+    let received = serde_json::to_value(received).unwrap();
+    assert_eq!(received["lines"][0]["quantity"], metres("100"));
+    assert_eq!(received["allocations"][0]["quantity"], metres("7.05"));
+
+    let seen = assembly::tests::completed(db, assembly, 3).await.unwrap();
+    assert_eq!(seen["components"][0]["consumed"], metres("7.05"));
+    let pool = shop.warehouse.stock_in("CABLE", None, "M");
+    let left = ((92_950, 92_950), vec![(shop.bench, 92_950, 0)]);
+    assert_eq!(shop.stock(&pool).await, left);
+    let page = journal::list(db, scope, shop.warehouse.id, None, 50)
+        .await
+        .unwrap();
+    let page = serde_json::to_value(page).unwrap();
+    let changes: Vec<_> = page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["item"]["sku"] == "CABLE")
+        .map(|row| [&row["quantity"], &row["unit"]].map(|text| text.as_str().unwrap()))
+        .collect();
+    assert_eq!(changes, [["-7.05", "M"], ["100", "M"]]);
+    let filter = directory::Filter {
+        sku: Some(directory::Sku::Exact("CABLE".into())),
+        revision: None,
+        warehouse: None,
+        location: None,
+        placement: None,
+        include_empty: false,
+        sort: directory::Sort::Physical,
+        order: directory::Order::Desc,
+    };
+    let page = directory::list(db, scope, filter, None, 50).await.unwrap();
+    let page = serde_json::to_value(page).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(page["rows"][0]["physical"], "92.95");
+    assert_eq!(page["rows"][0]["unit"], "M");
+
+    // Pieces of the same article are refused with the unit to use, and nothing changes.
+    let kept = "CABLE is kept in M, not in EA. Name its quantity in M.";
+    let mut count = stock_correction::Command {
+        warehouse: shop.warehouse,
+        actor: scope.actor,
+        correction_id: Uuid::new_v4(),
+        request: stock_correction::Request {
+            sku: "CABLE".into(),
+            version_id: None,
+            product_revision: None,
+            unit: "EA".into(),
+            counted: 5,
+            expected: None,
+            reason: "Count".into(),
+        },
+    };
+    let refused = stock_correction::correct(db, &count).await.unwrap_err();
+    assert_eq!(stock_admission::refusal(&refused), Some(kept));
+    let sale = shop.fact("CABLE", 1, None);
+    assert!(matches!(
+        consumer::apply(db, shop.warehouse, &sale).await,
+        Step::Quarantine("other-unit")
+    ));
+    assert_eq!(shop.stock(&pool).await, left);
+    count.request.unit = "M".into();
+    count.request.counted = 90_500;
+    let (booked, _) = stock_correction::correct(db, &count).await.unwrap();
+    let booked = stock_correction::http::correction_view(&booked);
+    let booked = serde_json::to_value(booked).unwrap();
+    assert_eq!(booked["difference"], metres("-2.45"));
+    assert_eq!(shop.stock(&pool).await.0, (90_500, 90_500));
+}
+
+#[tokio::test]
+#[ignore = "requires INVENTORY_RECEIPT_TEST_MONGO_URI replica set"]
+async fn cable_is_held_moved_and_counted_in_metres() {
+    use super::{relocation, stock_count};
+    use crate::stock_correction;
+    let shop = shop().await;
+    let (db, scope, warehouse) = (&shop.db, shop.scope, shop.warehouse.id);
+    let opening = stock_correction::Command {
+        warehouse: shop.warehouse,
+        actor: scope.actor,
+        correction_id: Uuid::new_v4(),
+        request: stock_correction::Request {
+            sku: "CABLE".into(),
+            version_id: None,
+            product_revision: None,
+            unit: "M".into(),
+            counted: 1_000,
+            expected: None,
+            reason: "Opening stock".into(),
+        },
+    };
+    stock_correction::correct(db, &opening).await.unwrap();
+    let pool = shop.warehouse.stock_in("CABLE", None, "M");
+    shop.gain(&pool, shop.bench, 10_000).await;
+    let cable = |unit: &str| Item {
+        sku: "CABLE".into(),
+        revision: None,
+        unit: unit.into(),
+    };
+
+    let held = Uuid::new_v4();
+    let hold = reservation::Hold {
+        location_id: shop.bench,
+        expected_revision: 2,
+        item: cable("M"),
+        requested: 2_350,
+        business_reference: "JOB-1".into(),
+    };
+    reservation::reserve(db, scope, warehouse, held, hold)
+        .await
+        .unwrap();
+    let close = reservation::Close {
+        action: reservation::Action::Consume,
+        reason: "Used".into(),
+    };
+    let (closed, _) = reservation::close(db, scope, warehouse, held, close)
+        .await
+        .unwrap();
+    let closed = serde_json::to_value(closed).unwrap();
+    assert_eq!(closed["physical_delta"], "-2.35");
+    let read = reservation::get(db, scope, warehouse, held).await.unwrap();
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(read["allocation"]["unit"], "M");
+    assert_eq!(read["allocation"]["allocated"], "2.35");
+
+    // A second warehouse gets some; its unit is the same, and the answer says so.
+    let (movement_id, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let layout = super::Layout::new(other, "OTHER".into(), "Other".into(), false);
+    let shelf = layout.locations[0].id;
+    store::create(db, store::key(scope, other), layout, false)
+        .await
+        .unwrap();
+    let transfer = relocation::Relocation {
+        movement_id,
+        source: relocation::Site {
+            warehouse,
+            location: shop.bench,
+            expected_revision: 2,
+        },
+        destination: relocation::Site {
+            warehouse: other,
+            location: shelf,
+            expected_revision: 1,
+        },
+        item: cable("M"),
+        quantity: 1_150,
+        business_reference: "MOVE-1".into(),
+        reason: None,
+    };
+    relocation::post(db, scope, transfer).await.unwrap();
+    let moved = relocation::get(db, scope, other, movement_id)
+        .await
+        .unwrap();
+    let moved = serde_json::to_value(moved).unwrap();
+    assert_eq!([&moved["quantity"], &moved["unit"]], ["1.15", "M"]);
+    assert_eq!(
+        moved["reconciliation"]["destination"]["after"]["physical"],
+        "1.15"
+    );
+    assert_eq!(shop.stock(&pool).await.1, [(shop.bench, 6_500, 0)]);
+
+    // The count is kept with its unit and read back when it is booked.
+    let row = store::balances(db)
+        .find_one(doc! {"_id": stock::located_id(&pool, shop.bench)})
+        .await
+        .unwrap()
+        .unwrap();
+    let count = |unit: &str| stock_count::Record {
+        count_id: Uuid::new_v4(),
+        position: stock_count::Position {
+            location_id: shop.bench,
+            item: cable(unit),
+        },
+        snapshot: stock::CountSnapshot {
+            warehouse_revision: 2,
+            stock_revision: row.get_i32("stockRevision").unwrap(),
+        },
+        observed: 6_250,
+        reason: "Count".into(),
+    };
+    let refused = stock_count::record(db, scope, warehouse, count("EA"))
+        .await
+        .err()
+        .unwrap();
+    assert!(stock_admission::refusal(&refused).is_some(), "{refused}");
+    let counted = count("M");
+    let count_id = counted.count_id;
+    let (counted, _) = stock_count::record(db, scope, warehouse, counted)
+        .await
+        .unwrap();
+    let counted = serde_json::to_value(counted).unwrap();
+    assert_eq!(counted["unit"], "M", "{counted}");
+    assert_eq!(counted["variance"], "-0.25");
+    let book = stock_count::Reconcile {
+        movement_id: Uuid::new_v4(),
+        reason: "Reviewed".into(),
+    };
+    let (booked, _) = stock_count::reconcile(db, scope, warehouse, count_id, book)
+        .await
+        .unwrap();
+    let booked = serde_json::to_value(booked).unwrap();
+    assert_eq!(booked["unit"], "M", "{booked}");
+    assert_eq!(booked["after"]["physical"], "6.25");
+    assert_eq!(shop.stock(&pool).await.1, [(shop.bench, 6_250, 0)]);
 }

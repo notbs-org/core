@@ -1,9 +1,12 @@
-//! Explicit Inventory commitments against one located whole-EA balance.
+//! Explicit Inventory commitments against one located balance.
 //! Allocation and settlement are immutable ledger facts. Only a settlement
 //! referencing this allocation can release or consume its held quantity.
 use super::{Reject, journal, stock, store};
-use crate::values::count_unit;
-use crate::{item::Item, stock_admission};
+use crate::values::{shown, unit_of};
+use crate::{
+    item::{self, Item},
+    stock_admission,
+};
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Collection, Database,
@@ -44,9 +47,8 @@ pub(super) struct Close {
 pub(super) struct Allocation {
     reservation_id: Uuid,
     location_id: Uuid,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "item::with_unit")]
     item: Item,
-    unit: &'static str,
     requested: String,
     allocated: String,
     shortage: String,
@@ -143,27 +145,30 @@ fn held(row: &Document) -> Result<(Hold, i32)> {
 
 fn allocation(row: &Document, reservation_id: Uuid) -> Result<Allocation> {
     let (hold, allocated) = held(row)?;
+    let text = |steps| shown(steps, &hold.item.unit);
     Ok(Allocation {
         reservation_id,
         location_id: hold.location_id,
+        requested: text(hold.requested),
+        allocated: text(allocated),
+        shortage: text(hold.requested - allocated),
         item: hold.item,
-        unit: count_unit(),
-        requested: hold.requested.to_string(),
-        allocated: allocated.to_string(),
-        shortage: (hold.requested - allocated).to_string(),
         business_reference: hold.business_reference,
         audit: Audit::read(row)?,
     })
 }
 
 fn settlement(row: &Document) -> Result<Settlement> {
+    let unit = unit_of(row.get_document("stock").map_err(Error::custom)?)?;
+    let text = |field| {
+        row.get_i32(field)
+            .map(|steps| shown(steps, unit))
+            .map_err(Error::custom)
+    };
     Ok(Settlement {
         command: intent(row)?,
-        quantity: row.get_i32("quantity").map_err(Error::custom)?.to_string(),
-        physical_delta: row
-            .get_i32("physicalDelta")
-            .map_err(Error::custom)?
-            .to_string(),
+        quantity: text("quantity")?,
+        physical_delta: text("physicalDelta")?,
         audit: Audit::read(row)?,
     })
 }

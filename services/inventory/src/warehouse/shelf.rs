@@ -2,7 +2,10 @@
 //! them and hand over from them. What lies where is the located stock of the warehouse
 //! (see `stock`); a shelf change happens in the transaction that changes the stock.
 use super::{Layout, Location, MAX_LOCATIONS, Reject, stock, store, valid_code, valid_name};
-use crate::stock_admission;
+use crate::{
+    stock_admission,
+    values::{is_pieces, shown, unit_of},
+};
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Database,
@@ -19,8 +22,12 @@ use uuid::Uuid;
 pub(crate) enum ShelfRefused {
     /// The location is not an active location of the pool's warehouse.
     UnknownShelf,
-    /// The shelf (or "no shelf" for `None`) holds fewer pieces than asked.
-    NotEnough { shelf: Option<String>, pieces: i32 },
+    /// The shelf (or "no shelf" for `None`) holds less than asked; `pieces` are steps of `unit`.
+    NotEnough {
+        shelf: Option<String>,
+        pieces: i32,
+        unit: String,
+    },
 }
 
 impl ShelfRefused {
@@ -28,13 +35,17 @@ impl ShelfRefused {
         match self {
             Self::UnknownShelf => "No such shelf in this warehouse".to_owned(),
             Self::NotEnough {
-                shelf: Some(code),
+                shelf,
                 pieces,
-            } => format!("Only {pieces} pieces lie on shelf {code}"),
-            Self::NotEnough {
-                shelf: None,
-                pieces,
-            } => format!("Only {pieces} pieces lie on no shelf"),
+                unit,
+            } => {
+                let there = shown(*pieces, unit);
+                let unit = if is_pieces(unit) { "pieces" } else { unit };
+                match shelf {
+                    Some(code) => format!("Only {there} {unit} lie on shelf {code}"),
+                    None => format!("Only {there} {unit} lie on no shelf"),
+                }
+            }
         }
     }
 }
@@ -246,10 +257,12 @@ async fn short(
     location: Option<Uuid>,
     pieces: i32,
 ) -> Result<Error> {
+    let unit = unit_of(pool)?.to_owned();
     let Some(location) = location else {
         return Ok(Error::custom(ShelfRefused::NotEnough {
             shelf: None,
             pieces,
+            unit,
         }));
     };
     let (scope, warehouse) = stock::scope_of(pool)?;
@@ -259,6 +272,7 @@ async fn short(
             Some(code) => ShelfRefused::NotEnough {
                 shelf: Some(code),
                 pieces,
+                unit,
             },
             None => ShelfRefused::UnknownShelf,
         },
@@ -449,6 +463,7 @@ pub(crate) async fn of_warehouse(
                     .map_err(Error::custom)?
                     .to_owned(),
                 product_revision: item.get_str("productRevision").ok().map(str::to_owned),
+                unit: unit_of(item)?.to_owned(),
                 pieces: spot.physical,
             });
         }
@@ -471,6 +486,8 @@ pub(crate) struct ShelfContents {
 pub(crate) struct ArticlePieces {
     pub sku: String,
     pub product_revision: Option<String>,
+    pub unit: String,
+    /// In steps of the unit.
     pub pieces: i32,
 }
 
@@ -483,9 +500,17 @@ mod tests {
         let detail = ShelfRefused::NotEnough {
             shelf: Some("A-1".into()),
             pieces: 2,
+            unit: "EA".into(),
         }
         .detail();
         assert_eq!(detail, "Only 2 pieces lie on shelf A-1");
+        let detail = ShelfRefused::NotEnough {
+            shelf: None,
+            pieces: 2_350,
+            unit: "M".into(),
+        }
+        .detail();
+        assert_eq!(detail, "Only 2.35 M lie on no shelf");
     }
 
     #[test]

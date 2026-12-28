@@ -17,6 +17,7 @@ nabs-messaging.workspace = true
 nabs-owner-http = { workspace = true, features = ["hyper-transport", "problem"] }
 nabs-record-file.workspace = true
 nabs-service-runtime.workspace = true
+nabs-stock-steps.workspace = true
 nabs-values.workspace = true
 futures-util = "=0.3.32"
 mongodb = "=3.10.2"

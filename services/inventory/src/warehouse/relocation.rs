@@ -1,8 +1,11 @@
 //! Atomic transfers of located stock between two warehouses of one scope.
 //! Holds and ownership stay untouched: only free physical stock moves from one bin to another.
 use super::{Layout, Reject, journal, stock, store};
-use crate::values::count_unit;
-use crate::{item::Item, stock_admission};
+use crate::values::{shown, unit_of};
+use crate::{
+    item::{self, Item},
+    stock_admission,
+};
 use futures_util::FutureExt;
 use mongodb::{
     ClientSession, Database,
@@ -166,9 +169,13 @@ struct PositionChange {
 
 impl PositionChange {
     fn read(moved: stock::Moved) -> Self {
+        let balance = |state: stock::CountState| PositionBalance {
+            stock_revision: state.stock_revision,
+            quantities: stock::Quantities::located(state.physical, state.reserved, &moved.unit),
+        };
         Self {
-            before: moved.before.map(PositionBalance::from),
-            after: moved.after.into(),
+            before: moved.before.map(balance),
+            after: balance(moved.after),
         }
     }
 }
@@ -178,15 +185,6 @@ struct PositionBalance {
     stock_revision: i32,
     #[serde(flatten)]
     quantities: stock::Quantities,
-}
-
-impl From<stock::CountState> for PositionBalance {
-    fn from(state: stock::CountState) -> Self {
-        Self {
-            stock_revision: state.stock_revision,
-            quantities: stock::Quantities::located(state.physical, state.reserved),
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -211,9 +209,8 @@ pub(super) struct Detail {
     movement_id: Uuid,
     source: Endpoint,
     destination: Endpoint,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "item::with_unit")]
     item: Item,
-    unit: &'static str,
     quantity: String,
     business_reference: String,
     reason: Option<String>,
@@ -250,6 +247,7 @@ pub(super) async fn get(
     let journal::Item::Catalog { sku, revision } = journal::Item::read(item_key)? else {
         return Err(Error::custom("Unsupported inter-warehouse stock item"));
     };
+    let unit = unit_of(item_key)?.to_owned();
     Ok(Detail {
         movement_id,
         source: Endpoint::read(
@@ -262,12 +260,12 @@ pub(super) async fn get(
                 .get_i32("destinationWarehouseRevision")
                 .map_err(Error::custom)?,
         )?,
-        item: Item { sku, revision },
-        unit: count_unit(),
-        quantity: intent
-            .get_i32("quantity")
-            .map_err(Error::custom)?
-            .to_string(),
+        quantity: shown(intent.get_i32("quantity").map_err(Error::custom)?, &unit),
+        item: Item {
+            sku,
+            revision,
+            unit,
+        },
         business_reference: journal::string(intent, "businessReference")?,
         reason: journal::optional_string(intent, "reason")?,
         actor: required_id(intent, "actor")?,

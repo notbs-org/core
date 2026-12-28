@@ -1,8 +1,7 @@
 use super::{
-    Inventory, acknowledge, authorize, body, bounded, bounded_with, id, name, page_limit, revision,
-    stock, stock_item, storage_status,
+    Inventory, Refused, acknowledge, authorize, body, bounded, bounded_with, id, item_in, name,
+    page_limit, refused, revision, stock, stock_item,
 };
-use crate::values::count_unit;
 use crate::warehouse::stock_count::{self, ConflictCode, Position};
 use axum::{
     Json, Router,
@@ -31,13 +30,13 @@ pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
 }
 
 enum Failure {
-    Status(StatusCode),
+    Refused(Refused),
     Conflict(ConflictCode),
 }
 
 impl From<StatusCode> for Failure {
     fn from(status: StatusCode) -> Self {
-        Self::Status(status)
+        Self::Refused(status.into())
     }
 }
 
@@ -48,7 +47,7 @@ impl IntoResponse for Failure {
             code: ConflictCode,
         }
         match self {
-            Self::Status(status) => status.into_response(),
+            Self::Refused(refused) => refused.into_response(),
             Self::Conflict(code) => (StatusCode::CONFLICT, Json(Problem { code })).into_response(),
         }
     }
@@ -57,7 +56,7 @@ impl IntoResponse for Failure {
 fn classify(error: mongodb::error::Error) -> Failure {
     match error.get_custom::<ConflictCode>() {
         Some(code) => Failure::Conflict(*code),
-        None => storage_status(error).into(),
+        None => Failure::Refused(refused(error)),
     }
 }
 
@@ -121,18 +120,20 @@ async fn record(
     let request = body(payload)?;
     name(&request.reason)?;
     revision(request.snapshot.warehouse_revision)?;
-    if request.unit != count_unit() || request.snapshot.stock_revision < 0 {
+    if request.snapshot.stock_revision < 0 {
         return Err(StatusCode::BAD_REQUEST.into());
     }
+    let item = item_in(request.sku, request.revision, request.unit)?;
+    let observed = stock_count::quantity(&request.observed_physical, &item.unit)
+        .ok_or(StatusCode::BAD_REQUEST)?;
     let command = stock_count::Record {
         count_id: id(request.count_id)?,
         position: Position {
             location_id: id(request.location_id)?,
-            item: stock_item(request.sku, request.revision)?,
+            item,
         },
         snapshot: request.snapshot,
-        observed: stock_count::quantity(&request.observed_physical)
-            .ok_or(StatusCode::BAD_REQUEST)?,
+        observed,
         reason: request.reason,
     };
     bounded_with(

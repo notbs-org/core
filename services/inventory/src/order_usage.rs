@@ -2,9 +2,10 @@
 //! consumed for it, without what its own assembly orders built. Procurement reads this to say
 //! what the order's material cost. A read only; nothing is written.
 use crate::{
-    assembly, order_receipt,
+    assembly,
     query::{Inventory, authorize},
     shipment,
+    values::amount,
 };
 use axum::{
     Json,
@@ -21,10 +22,12 @@ pub(crate) const PATH: &str = "/v1/inventory/sales-orders/{order_id}/used-materi
 const READ: &str = "inventory.reservation.read";
 const DB_TIME: Duration = Duration::from_secs(5);
 
-/// Pieces of an article taken for the order, or built for it when negative.
+/// What was taken of an article for the order in steps of its unit, or built for it when
+/// negative.
 pub(crate) struct Taken {
     pub sku: String,
-    pub pieces: i64,
+    pub unit: String,
+    pub steps: i64,
     pub at: DateTime,
 }
 
@@ -42,24 +45,24 @@ struct Line {
     last_used_at: String,
 }
 
-/// The pieces per article, by SKU. An article the order built itself counts with its components
+/// The quantity per article, by SKU. An article the order built itself counts with its components
 /// instead, also as long as it is not shipped.
 fn used(taken: &[Taken]) -> Option<Vec<Line>> {
-    let mut articles: BTreeMap<&str, (i64, Option<DateTime>)> = BTreeMap::new();
+    let mut articles: BTreeMap<(&str, &str), (i64, Option<DateTime>)> = BTreeMap::new();
     for entry in taken {
-        let (pieces, last) = articles.entry(&entry.sku).or_default();
-        *pieces = pieces.checked_add(entry.pieces)?;
-        if entry.pieces > 0 {
+        let (steps, last) = articles.entry((&entry.sku, &entry.unit)).or_default();
+        *steps = steps.checked_add(entry.steps)?;
+        if entry.steps > 0 {
             *last = (*last).max(Some(entry.at));
         }
     }
     articles
         .into_iter()
-        .filter(|(_, (pieces, _))| *pieces > 0)
-        .map(|(sku, (pieces, last))| {
+        .filter(|(_, (steps, _))| *steps > 0)
+        .map(|((sku, unit), (steps, last))| {
             Some(Line {
                 sku: sku.to_owned(),
-                quantity: i32::try_from(pieces).ok().and_then(order_receipt::pieces)?,
+                quantity: amount(steps, unit)?,
                 last_used_at: last?.try_to_rfc3339_string().ok()?,
             })
         })
@@ -96,9 +99,10 @@ mod tests {
 
     #[test]
     fn a_built_machine_counts_with_its_components() {
-        let taken = |sku: &str, pieces: i64, second: i64| Taken {
+        let taken = |sku: &str, steps: i64, second: i64| Taken {
             sku: sku.into(),
-            pieces,
+            unit: "EA".into(),
+            steps,
             at: DateTime::from_millis(second * 1000),
         };
         let lines = |taken: &[Taken]| -> Vec<(String, String, String)> {
@@ -123,6 +127,14 @@ mod tests {
                 line("MACHINE", "1", "1970-01-01T00:00:02Z"),
                 line("MOTOR", "7", "1970-01-01T00:00:03Z"),
             ]
+        );
+        order.push(Taken {
+            unit: "M".into(),
+            ..taken("CABLE", 7_050, 4)
+        });
+        assert_eq!(
+            lines(&order)[0],
+            line("CABLE", "7.05", "1970-01-01T00:00:04Z")
         );
         assert!(lines(&[]).is_empty());
     }

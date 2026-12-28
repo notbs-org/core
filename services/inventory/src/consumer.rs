@@ -2,6 +2,7 @@ use crate::order_receipt::{ArticleVersion, MAX_PIECES};
 use crate::preview::{self, Rule, Warehouses};
 use crate::quarantine;
 use crate::sales_order;
+use crate::stock_admission;
 use crate::values::{CountUnit, counted, whole_count};
 use futures_util::StreamExt;
 use nabs_messaging::{
@@ -542,6 +543,8 @@ pub(super) async fn apply(
             Some(Rule::ConflictingLine | Rule::ConflictingMessage) => {
                 Step::Quarantine("conflicting-confirmation")
             }
+            // A sale counts pieces; an article kept in metres stays that way.
+            _ if stock_admission::refusal(&error).is_some() => Step::Quarantine("other-unit"),
             // Repeating it soon cannot help; it is applied once the stock has joined.
             _ => match waits_for_stock(db, warehouse, fact).await {
                 Ok(true) => Step::Quarantine(quarantine::UNJOINED),

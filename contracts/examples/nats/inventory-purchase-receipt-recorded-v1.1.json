@@ -1,0 +1,35 @@
+{
+  "messageType": "v1.business.ddcae139-c1e8-47d2-8b48-349cb6f30ce5.inventory.event.purchase-receipt.recorded.v1",
+  "messageId": "8b4d6f3a-2c5e-4d7f-9a1b-3c4d5e6f7a84",
+  "correlationId": "8b4d6f3a-2c5e-4d7f-9a1b-3c4d5e6f7a84",
+  "protocolVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
+  "serviceVersion": "0.1.0",
+  "timestamp": "2027-01-05T13:20:00Z",
+  "sourceService": "nabs.inventory",
+  "tenantId": "ddcae139-c1e8-47d2-8b48-349cb6f30ce5",
+  "organizationId": "3e793fb5-75a7-45f6-8f66-45a58fcec674",
+  "actor": {
+    "id": "3c9e4f1a-7b25-4d08-8e6a-92f1b0d4c5e7",
+    "kind": "user"
+  },
+  "payload": {
+    "receiptId": "c5e7a9b1-3d4f-4e6a-8b2c-4d5e6f7a8b95",
+    "purchaseOrderId": "9b4d2e6f-1a3c-4e5b-8d7f-6c0a2b4e8f19",
+    "lines": [
+      {
+        "lineId": "2e8a6c4f-0b1d-4f3e-9a5c-7d9b1f3e5a27",
+        "sku": "NM-CABLE",
+        "productRevision": null,
+        "quantity": {
+          "value": "2.35",
+          "unit": "M"
+        },
+        "receivedTotal": {
+          "value": "100",
+          "unit": "M"
+        }
+      }
+    ]
+  }
+}

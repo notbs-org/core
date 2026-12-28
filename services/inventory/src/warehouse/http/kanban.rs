@@ -1,4 +1,7 @@
-use super::{Inventory, acknowledge, authorize, body, bounded, id, page_limit, revision};
+use super::{
+    Inventory, Refused, acknowledge, authorize, body, bounded, bounded_with, id, page_limit,
+    refused, revision,
+};
 use crate::warehouse::kanban;
 use axum::{
     Json, Router,
@@ -68,11 +71,14 @@ async fn setup(
     headers: HeaderMap,
     Path(point): Path<Uuid>,
     payload: Result<Json<kanban::Setup>, JsonRejection>,
-) -> Result<(StatusCode, Json<kanban::Point>), StatusCode> {
+) -> Result<(StatusCode, Json<kanban::Point>), Refused> {
     let scope = authorize(&state.auth, &headers, SETUP)?;
-    bounded(kanban::setup(&state.db, scope, id(point)?, body(payload)?))
-        .await
-        .map(acknowledge)
+    bounded_with(
+        kanban::setup(&state.db, scope, id(point)?, body(payload)?),
+        refused,
+    )
+    .await
+    .map(acknowledge)
 }
 
 #[derive(Deserialize)]
@@ -133,16 +139,19 @@ async fn fulfill(
     headers: HeaderMap,
     Path(request): Path<Uuid>,
     payload: Result<Json<kanban::Fulfill>, JsonRejection>,
-) -> Result<(StatusCode, Json<kanban::Request>), StatusCode> {
+) -> Result<(StatusCode, Json<kanban::Request>), Refused> {
     let scope = authorize(&state.auth, &headers, FULFILL)?;
     let snapshots = body(payload)?;
     for snapshot in [snapshots.source_snapshot, snapshots.destination_snapshot] {
         revision(snapshot.warehouse_revision)?;
         if snapshot.stock_revision < 0 {
-            return Err(StatusCode::BAD_REQUEST);
+            return Err(StatusCode::BAD_REQUEST.into());
         }
     }
-    bounded(kanban::fulfill(&state.db, scope, id(request)?, snapshots))
-        .await
-        .map(acknowledge)
+    bounded_with(
+        kanban::fulfill(&state.db, scope, id(request)?, snapshots),
+        refused,
+    )
+    .await
+    .map(acknowledge)
 }

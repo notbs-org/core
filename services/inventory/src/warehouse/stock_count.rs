@@ -1,8 +1,11 @@
 //! A count freezes physical evidence; only a separate reconciliation can
 //! post its signed variance. Both commands serialize with located writers.
 use super::{Layout, Reject, journal, stock, store};
-use crate::values::count_unit;
-use crate::{item::Item, stock_admission};
+use crate::values::{count_or_zero, is_pieces, read_steps, shown};
+use crate::{
+    item::{self, Item},
+    stock_admission,
+};
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     ClientSession, Collection, Database, IndexModel,
@@ -35,7 +38,7 @@ fn conflict(reason: ConflictCode) -> Error {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Position {
     pub location_id: Uuid,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "item::with_unit")]
     pub item: Item,
 }
 
@@ -68,7 +71,6 @@ struct Observation {
     warehouse_id: Uuid,
     #[serde(flatten)]
     position: Position,
-    unit: String,
     snapshot: stock::CountSnapshot,
     expected_physical: String,
     expected_reserved: String,
@@ -111,7 +113,7 @@ impl Saved {
 
     fn decode(row: Document) -> Result<Self> {
         let saved: Self = bson::from_document(row).map_err(Error::custom)?;
-        if saved.schema_version != SCHEMA || saved.observation.unit != count_unit() {
+        if saved.schema_version != SCHEMA || !saved.observation.position.item.valid() {
             return Err(Error::custom("Unsupported stock count"));
         }
         Ok(saved)
@@ -126,7 +128,6 @@ pub(super) struct Movement {
     warehouse_id: Uuid,
     #[serde(flatten)]
     position: Position,
-    unit: String,
     snapshot: stock::CountSnapshot,
     recorded_at: String,
     actor: Uuid,
@@ -136,8 +137,12 @@ pub(super) struct Movement {
     after: stock::Quantities,
 }
 
-pub(super) fn quantity(text: &str) -> Option<i32> {
-    crate::values::count_or_zero(text, i32::MAX)
+pub(super) fn quantity(text: &str, unit: &str) -> Option<i32> {
+    if is_pieces(unit) {
+        count_or_zero(text, i32::MAX)
+    } else {
+        read_steps(text, unit)
+    }
 }
 
 fn counts(db: &Database) -> Collection<Document> {
@@ -265,6 +270,8 @@ pub(super) async fn record(
     warehouse: Uuid,
     command: Record,
 ) -> Result<(Count, bool)> {
+    let pool = stock::stock_key(scope, warehouse, &command.position.item).balance_id();
+    stock_admission::check_unit(db, &pool).await?;
     stock_admission::transaction(db, (db, scope, warehouse, command), |session, ctx| {
         let (db, scope, warehouse, command) = ctx;
         record_once(db, session, *scope, *warehouse, command).boxed()
@@ -282,7 +289,8 @@ async fn record_once(
     let key = store::key(scope, warehouse);
     let layout = store::load_for_update(db, &key, session).await?;
     let id = count_key(&key, command.count_id);
-    let observed_physical = command.observed.to_string();
+    let text = |steps| shown(steps, &command.position.item.unit);
+    let observed_physical = text(command.observed);
     let collection = counts(db);
     if let Some(row) = collection
         .find_one(doc! {"_id": &id})
@@ -318,12 +326,11 @@ async fn record_once(
         count_id: command.count_id,
         warehouse_id: warehouse,
         position: command.position.clone(),
-        unit: count_unit().to_owned(),
         snapshot: command.snapshot,
-        expected_physical: balance.physical.to_string(),
-        expected_reserved: balance.reserved.to_string(),
+        expected_physical: text(balance.physical),
+        expected_reserved: text(balance.reserved),
         observed_physical,
-        variance: (command.observed - balance.physical).to_string(),
+        variance: text(command.observed - balance.physical),
         reason: command.reason.clone(),
         actor: scope.actor,
         recorded_at: journal::timestamp(DateTime::now())?,
@@ -431,7 +438,8 @@ async fn reconcile_once(
     let balance = stock::count_state(db, session, &position)
         .await?
         .ok_or_else(|| conflict(ConflictCode::StaleSnapshot))?;
-    let observed = quantity(&count.observed_physical)
+    let unit = count.position.item.unit.clone();
+    let observed = quantity(&count.observed_physical, &unit)
         .ok_or_else(|| Error::custom("Invalid stored observation"))?;
     // Give the approver the concrete reservation blocker even when the hold
     // was created after counting. Releasing it still requires a recount.
@@ -439,7 +447,7 @@ async fn reconcile_once(
         return Err(conflict(ConflictCode::ReservationConflict));
     }
     if balance.stock_revision != count.snapshot.stock_revision
-        || count.expected_physical != balance.physical.to_string()
+        || count.expected_physical != shown(balance.physical, &unit)
     {
         return Err(conflict(ConflictCode::StaleSnapshot));
     }
@@ -475,14 +483,13 @@ async fn reconcile_once(
         count_id,
         warehouse_id: warehouse,
         position: count.position,
-        unit: count_unit().to_owned(),
         snapshot: count.snapshot,
         recorded_at: journal::timestamp(now)?,
         actor: scope.actor,
         reason: command.reason.clone(),
-        warehouse_delta: delta.to_string(),
-        before: stock::Quantities::located(balance.physical, balance.reserved),
-        after: stock::Quantities::located(after.physical, after.reserved),
+        warehouse_delta: shown(delta, &unit),
+        before: stock::Quantities::located(balance.physical, balance.reserved, &unit),
+        after: stock::Quantities::located(after.physical, after.reserved, &unit),
     };
     ledger
         .insert_one(doc! {

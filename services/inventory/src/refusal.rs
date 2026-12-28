@@ -58,6 +58,40 @@ fn explained(method: &str, route: Option<&str>, response: Response) -> Response 
     Response::from_parts(parts, body)
 }
 
+/// A command names an article in another unit than its stock is kept in: 409 with the unit to
+/// use.
+pub(crate) fn other_unit(detail: &str) -> Response {
+    Problem::new(CONFLICT)
+        .with_type(
+            format!("{PROBLEMS}inventory-other-unit"),
+            "Kept in another unit",
+        )
+        .with_detail(detail)
+        .into_response()
+}
+
+/// A refusal with a bare status, or one that says why itself; boxed, so results stay small.
+#[derive(Debug)]
+pub(crate) struct Refused(Box<Response>);
+
+impl From<StatusCode> for Refused {
+    fn from(status: StatusCode) -> Self {
+        Self(Box::new(status.into_response()))
+    }
+}
+
+impl From<Response> for Refused {
+    fn from(response: Response) -> Self {
+        Self(Box::new(response))
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
 #[cfg(test)]
 const CONTRACT: &str = include_str!("../../../contracts/openapi/inventory-v1.yaml");
 

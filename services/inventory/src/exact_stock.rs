@@ -64,6 +64,7 @@ mod tests {
             warehouse: Uuid::from_u128(3),
             sku: "NM-OIL",
             revision: None,
+            unit: "EA",
         };
         let stored = |on_hand: &str| {
             doc! {

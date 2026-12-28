@@ -6,6 +6,9 @@ use crate::{
     item,
     preview::Warehouses,
     query::{Inventory, authorize},
+    refusal::{self, Refused},
+    stock_admission, stock_unit,
+    values::pieces_unit,
 };
 use axum::{
     Json, Router,
@@ -101,7 +104,16 @@ pub(super) fn storage_status(error: mongodb::error::Error) -> StatusCode {
         Some(Reject::Missing) => StatusCode::NOT_FOUND,
         Some(Reject::Conflict) => StatusCode::CONFLICT,
         Some(Reject::Invalid) => StatusCode::BAD_REQUEST,
+        None if stock_admission::refusal(&error).is_some() => StatusCode::CONFLICT,
         None => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+/// Like [`storage_status`], and a command in another unit than the stock's says which to use.
+fn refused(error: mongodb::error::Error) -> Refused {
+    match stock_admission::refusal(&error) {
+        Some(detail) => refusal::other_unit(detail).into(),
+        None => storage_status(error).into(),
     }
 }
 
@@ -494,8 +506,30 @@ struct StockQuery {
 }
 
 fn stock_item(sku: String, revision: Option<String>) -> Result<item::Item, StatusCode> {
-    let item = item::Item { sku, revision };
+    let unit = pieces_unit();
+    item_in(sku, revision, unit)
+}
+
+fn item_in(sku: String, revision: Option<String>, unit: String) -> Result<item::Item, StatusCode> {
+    let item = item::Item {
+        sku,
+        revision,
+        unit,
+    };
     item.valid().then_some(item).ok_or(StatusCode::BAD_REQUEST)
+}
+
+/// The item of a request that names no unit: in the one the article is kept in.
+async fn stocked_item(
+    state: &Inventory,
+    scope: nabs_identity::Scope,
+    sku: String,
+    revision: Option<String>,
+) -> Result<item::Item, StatusCode> {
+    let mut item = stock_item(sku, revision)?;
+    let company = (scope.tenant, scope.organization);
+    item.unit = bounded(stock_unit::of(&state.db, company, &item.sku)).await?;
+    Ok(item)
 }
 
 async fn observe_stock(
@@ -505,7 +539,7 @@ async fn observe_stock(
     Query(query): Query<StockQuery>,
 ) -> Result<Json<stock::Observation>, StatusCode> {
     let scope = authorize(&state.auth, &headers, STOCK_READ)?;
-    let item = stock_item(query.sku, query.revision)?;
+    let item = stocked_item(&state, scope, query.sku, query.revision).await?;
     let location = query.location_id.map(id).transpose()?;
     bounded(stock::observe(
         &state.db,
@@ -676,8 +710,8 @@ struct TransferStock {
     destination_expected_revision: Option<i32>,
     sku: String,
     revision: Option<String>,
-    #[serde(rename = "unit", default)]
-    _unit: crate::Unit,
+    /// Absent: the unit the article is kept in.
+    unit: Option<String>,
     quantity: String,
     business_reference: String,
     #[serde(default, deserialize_with = "posting_reason")]
@@ -709,7 +743,7 @@ async fn transfer_stock(
     headers: HeaderMap,
     Path(warehouse): Path<Uuid>,
     payload: Result<Json<TransferStock>, JsonRejection>,
-) -> Result<(StatusCode, Json<stock::Posted>), StatusCode> {
+) -> Result<(StatusCode, Json<stock::Posted>), Refused> {
     let scope = authorize(&state.auth, &headers, TRANSFER_STOCK)?;
     let request = body(payload)?;
     let warehouse = id(warehouse)?;
@@ -718,15 +752,18 @@ async fn transfer_stock(
     name(&request.business_reference)?;
     let movement_id = id(request.movement_id)?;
     let expected_revision = revision(request.expected_revision)?;
-    let item = stock_item(request.sku, request.revision)?;
-    let quantity = item::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?;
+    let item = match request.unit {
+        Some(unit) => item_in(request.sku, request.revision, unit)?,
+        None => stocked_item(&state, scope, request.sku, request.revision).await?,
+    };
+    let quantity = item::positive(&request.quantity, &item.unit).ok_or(StatusCode::BAD_REQUEST)?;
     match (
         request.destination_warehouse_id,
         request.destination_expected_revision,
     ) {
         (None, None) => {
             if source == destination || request.reason.is_some() {
-                return Err(StatusCode::BAD_REQUEST);
+                return Err(StatusCode::BAD_REQUEST.into());
             }
             let command = transfer::Command {
                 movement_id,
@@ -739,9 +776,12 @@ async fn transfer_stock(
                     business_reference: request.business_reference,
                 }),
             };
-            bounded(transfer::post(&state.db, scope, warehouse, command))
-                .await
-                .map(acknowledge)
+            bounded_with(
+                transfer::post(&state.db, scope, warehouse, command),
+                refused,
+            )
+            .await
+            .map(acknowledge)
         }
         (Some(other), Some(other_revision)) if other != warehouse => {
             if let Some(reason) = &request.reason {
@@ -764,11 +804,11 @@ async fn transfer_stock(
                 business_reference: request.business_reference,
                 reason: request.reason,
             };
-            bounded(relocation::post(&state.db, scope, command))
+            bounded_with(relocation::post(&state.db, scope, command), refused)
                 .await
                 .map(acknowledge)
         }
-        _ => Err(StatusCode::BAD_REQUEST),
+        _ => Err(StatusCode::BAD_REQUEST.into()),
     }
 }
 
@@ -823,11 +863,12 @@ async fn reserve_stock(
     let scope = authorize(&state.auth, &headers, RESERVE_STOCK)?;
     let request = body(payload)?;
     name(&request.business_reference)?;
+    let item = stocked_item(&state, scope, request.sku, request.revision).await?;
     let hold = reservation::Hold {
         location_id: id(request.location_id)?,
         expected_revision: revision(request.expected_revision)?,
-        item: stock_item(request.sku, request.revision)?,
-        requested: item::positive(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?,
+        requested: item::positive(&request.quantity, &item.unit).ok_or(StatusCode::BAD_REQUEST)?,
+        item,
         business_reference: request.business_reference,
     };
     bounded(reservation::reserve(

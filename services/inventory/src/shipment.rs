@@ -30,6 +30,7 @@ use crate::{
     order_receipt::{ArticleVersion, MAX_LINES, MAX_PIECES, pieces},
     order_usage::Taken,
     preview, sales_order, stock_admission,
+    values::{count_unit, most, pieces_unit, unit_of},
 };
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
@@ -239,10 +240,13 @@ pub(crate) struct OpenLine {
 impl OpenLine {
     /// The row as a shippable line; `None` if the row is not one Inventory writes.
     pub(crate) fn of(row: &Document) -> Option<Self> {
+        let stock = row.get_document("stock").ok()?;
+        // A component of an assembly may be measured; its counts are steps of its unit.
+        let unit = unit_of(stock).unwrap_or(count_unit());
         let count = |field| {
             row.get_i32(field)
                 .ok()
-                .filter(|n| (0..=MAX_PIECES).contains(n))
+                .filter(|n| (0..=most(unit)).contains(n))
         };
         let (requested, reserved, outstanding) = (
             count("requested")?,
@@ -254,11 +258,10 @@ impl OpenLine {
             Some(_) => count("shipped")?,
         };
         if reserved.checked_add(outstanding)? != requested
-            || requested.checked_add(shipped)? > MAX_PIECES
+            || requested.checked_add(shipped)? > most(unit)
         {
             return None;
         }
-        let stock = row.get_document("stock").ok()?;
         Some(Self {
             reserved_versions: crate::order_receipt::stock::Hold::read(row)
                 .ok()?
@@ -763,7 +766,8 @@ pub(crate) async fn taken(
             let at = shipment.shipped_at;
             shipment.lines.into_iter().map(move |line| Taken {
                 sku: line.sku,
-                pieces: i64::from(line.quantity),
+                unit: pieces_unit(),
+                steps: i64::from(line.quantity),
                 at,
             })
         })

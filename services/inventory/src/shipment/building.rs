@@ -9,8 +9,9 @@ use super::{
 };
 use crate::{
     assembly::{self, Planned},
-    order_receipt::{self, ArticleVersion, pieces},
+    order_receipt::{self, ArticleVersion},
     query::{Inventory, authorize},
+    values::amount,
 };
 use axum::{
     Json, Router,
@@ -473,7 +474,7 @@ async fn part_to_record(
     ) else {
         return Ok(None);
     };
-    let Some(quantity) = pieces(line.per_unit) else {
+    let Some(quantity) = amount(line.per_unit, &line.unit) else {
         return Ok(None);
     };
     let mut recorded = Quantity {
@@ -481,7 +482,11 @@ async fn part_to_record(
         unit: quantity.unit.clone(),
     };
     let id = article_id.to_string();
-    for part in parts.iter().filter(|part| part.article_id == id) {
+    // A part somebody noted in another unit does not count toward this quantity.
+    for part in parts
+        .iter()
+        .filter(|part| part.article_id == id && part.quantity.unit == quantity.unit)
+    {
         recorded = recorded
             .checked_add(&part.quantity)
             .map_err(|_| Error::custom("parts in different units"))?;

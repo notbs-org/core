@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.32.0
-  description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
+  version: 1.33.0
+  description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. An article is kept in one unit (EA for pieces, else such as M or KG); a command that names another one is refused with 409, inventory-other-unit, and a detail that names the unit. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
 paths:
@@ -120,7 +120,7 @@ paths:
         '401': { description: Missing or invalid bearer token. }
         '403': { description: Missing permission in the verified scope. }
         '404': { description: Unknown scoped point or bin. }
-        '409': { description: Stale point revision or inactive warehouse or bin. }
+        '409': { description: 'Stale point revision, inactive warehouse or bin, or another unit than the article''s (inventory-other-unit).' }
         '413': { description: Command exceeds the body limit. }
         '415': { description: Unsupported media type. }
         '503': { description: Write outcome unavailable; read the point before retrying. }
@@ -325,7 +325,7 @@ paths:
       description: >
         Requires inventory.warehouse.read and inventory.warehouse-stock.directory.read.
         Active bins, fullest first by actual ratio, then bins without a capacity. Counts
-        physical pieces including reservations, not unplaced stock or stock in child bins.
+        physical pieces including reservations (articles kept in another unit do not count), not unplaced stock or stock in child bins.
       responses:
         '200':
           description: Layout and bin balances from one snapshot.
@@ -444,7 +444,7 @@ paths:
     get:
       operationId: getWarehouseStock
       description: >
-        Requires inventory.warehouse-stock.read. Returns whole-EA balance evidence for one exact
+        Requires inventory.warehouse-stock.read. Returns balance evidence, in the unit the article is kept in, for one exact
         catalog identity in a majority-committed snapshot. Omitting revision selects the unrevisioned
         identity. Omitting location_id includes the whole warehouse: each location with
         pieces and the rest that lies at no recorded location.
@@ -477,7 +477,7 @@ paths:
     get:
       operationId: listStockDirectory
       description: >
-        Requires inventory.warehouse-stock.directory.read. Lists whole-EA stock buckets across all
+        Requires inventory.warehouse-stock.directory.read. Lists stock buckets, each in the unit of its article, across all
         warehouses of the verified scope in one committed snapshot, one row per warehouse, location
         and catalog identity (SKU and revision). Rows carry the warehouse and location codes, names
         and the root-to-leaf location path, so a page needs no further requests. Pieces at no recorded
@@ -586,7 +586,7 @@ paths:
     get:
       operationId: listWarehouseStockMovements
       description: >
-        Requires inventory.warehouse-stock.journal.read. Lists recorded whole-EA movements, newest
+        Requires inventory.warehouse-stock.journal.read. Lists recorded movements, each in the unit of its article, newest
         recorded time first, with stable tie-breaking. Includes historic opening, purchase receipt,
         production and dispatch rows, plus goods receipts, shipments, assemblies, stock
         corrections, location placements, transfers and compensations.
@@ -657,7 +657,7 @@ paths:
     post:
       operationId: recordWarehouseStockCount
       description: >
-        Requires inventory.warehouse-stock.count.record. Save a whole-EA physical observation of
+        Requires inventory.warehouse-stock.count.record. Save a physical observation of
         one existing active bin position against the exact count_snapshot from the stock read
         taken before counting. Variance is observed minus expected physical. No stock is posted.
         Retry with identical intent, count UUID, verified actor and scope. On a stale snapshot,
@@ -670,7 +670,7 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/WarehouseStockCountResult' }
         '201': { $ref: '#/components/responses/WarehouseStockCountResult' }
-        '400': { description: 'Invalid scope or command, including an unsupported unit' }
+        '400': { description: 'Invalid scope or command, including an invalid unit' }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing scoped grant }
         '404': { description: 'No such warehouse, location or balance in scope' }
@@ -726,7 +726,7 @@ paths:
     post:
       operationId: transferWarehouseStock
       description: >
-        Requires inventory.warehouse-stock.transfer. Moves free physical whole-EA catalog stock
+        Requires inventory.warehouse-stock.transfer. Moves free physical catalog stock
         directly between two distinct active locations. Without destination_warehouse_id both
         locations belong to the path warehouse. With destination_warehouse_id and
         destination_expected_revision the destination location belongs to that other warehouse of
@@ -747,11 +747,11 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/StockMovementAcknowledgment' }
         '201': { $ref: '#/components/responses/StockMovementAcknowledgment' }
-        '400': { description: 'Invalid scope or command, including identical source and destination, unsupported unit, or only one destination warehouse field' }
+        '400': { description: 'Invalid scope or command, including identical source and destination, invalid unit, or only one destination warehouse field' }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing scoped grant }
         '404': { description: No such layout or location in this scope and warehouse or a destination warehouse outside the scope }
-        '409': { description: 'Changed replay, reused movement UUID, stale revision, inactive layout or location, insufficient free stock, or destination capacity exceeded' }
+        '409': { description: 'Changed replay, reused movement UUID, stale revision, inactive layout or location, insufficient free stock, another unit than the article''s (inventory-other-unit), or destination capacity exceeded' }
         '413': { description: Body exceeds 1024 bytes }
         '415': { description: JSON content type required }
         '503': { description: Storage unavailable or inconsistent balance; retry the identical intent }
@@ -819,7 +819,7 @@ paths:
     post:
       operationId: reserveLocatedWarehouseStock
       description: >
-        Requires inventory.warehouse-stock.reserve. Holds up to the requested whole EA of
+        Requires inventory.warehouse-stock.reserve. Holds up to the requested quantity, in the unit the article is kept in, of
         one exact catalog item in one explicitly selected active location, at the reviewed
         layout revision. An empty or insufficient bin records the exact shortage with no
         fallback to other locations or expected receipts. Held pieces are not available to orders
@@ -909,12 +909,13 @@ paths:
       x-contract-status: proposed
       description: >
         Requires inventory.stock-threshold.read in the verified tenant and organization, and the
-        exact Inventory-configured warehouse in that scope. Only whole pieces (EA) are supported.
+        exact Inventory-configured warehouse in that scope. Reads the articles kept in
+        the named unit.
         Returns persisted catalog SKU/revision balances with available strictly below the threshold,
-        ordered numerically by available pieces, then bytewise by SKU, then revision (null first).
+        ordered numerically by available quantity, then bytewise by SKU, then revision (null first).
         A zero balance is evidence; absent catalog balances are outside the answer and never count
         as zero. A successful empty list means no matching rows among the persisted balances.
-        Fixture article IDs and other warehouses or units are outside this read. No Master Data
+        Fixture article IDs and other warehouses and units are outside this read. No Master Data
         lookup, expected receipts, warehouse aggregation, or writes are performed.
         The complete candidate set is capped at 256 balances; no partial answer is returned.
         Evidence comes from a primary, majority-committed snapshot at most 30 seconds old.
@@ -922,11 +923,11 @@ paths:
         - $ref: '#/components/parameters/ReceiptTenant'
         - $ref: '#/components/parameters/ReceiptOrganization'
         - { in: path, name: warehouse_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
-        - { in: query, name: unit, required: true, schema: { type: string, const: EA } }
+        - { in: query, name: unit, required: true, schema: { $ref: '#/components/schemas/StockUnit' } }
         - in: query
           name: threshold
           required: true
-          description: Exclusive threshold from 1 through 1,000,000 pieces as a canonical integer string.
+          description: Exclusive threshold in the unit, above 0 up to 1,000,000, as a canonical decimal string; whole for EA.
           schema: { $ref: '#/components/schemas/ExecutionPieces' }
       responses:
         '200':
@@ -1016,7 +1017,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing grant }
         '404': { description: 'No such confirmed, open Sales order line' }
-        '409': { description: 'The line has fewer pieces left to assemble (pieces_left, an integer, says how many), or the ID is used for other material' }
+        '409': { description: 'The line has fewer pieces left to assemble (pieces_left, an integer, says how many), a component is kept in another unit (inventory-other-unit), or the ID is used for other material' }
         '413': { description: Body too large }
         '415': { description: Expected application/json }
         '422': { description: Invalid quantities or components }
@@ -1046,7 +1047,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing grant }
         '404': { description: No such assembly order in the authorized scope }
-        '409': { description: 'Components missing (missing lists each component as {sku, quantity} with the integer pieces short), more than open (pieces_left, an integer), serial number taken, the Sales order was cancelled, or command used for other facts' }
+        '409': { description: 'Components missing (missing lists each component as {sku, quantity} with what is short: an integer for pieces, {value, unit} for any other unit), more than open (pieces_left, an integer), serial number taken, the Sales order was cancelled, or command used for other facts' }
         '413': { description: Body too large }
         '415': { description: Expected application/json }
         '422': { description: Invalid quantity or serial numbers }
@@ -1234,7 +1235,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing receipt grant or no actor }
         '404': { description: No issued purchase order known in the authorized scope }
-        '409': { description: 'Cancelled order, unverified article version, ambiguous stock, or command_id already used for other lines' }
+        '409': { description: 'Cancelled order, unverified article version, ambiguous stock, a quantity in another unit than the line''s (inventory-other-unit), or command_id already used for other lines' }
         '422': { description: 'More than is still open on a line, or a line not on the order' }
         '503': { description: 'Inventory storage unavailable, busy or stored rows inconsistent' }
   /v1/inventory/shelf-moves:
@@ -1246,7 +1247,7 @@ paths:
       description: >
         Requires inventory.warehouse-stock.place and a person or agent actor. Shelves say where
         the physical stock of an article lies in its warehouse; they are the active locations of
-        the warehouse layout. Moves whole pieces from one shelf (or from those on no shelf) onto
+        the warehouse layout. Moves stock from one shelf (or from those on no shelf) onto
         another (or off the shelves). Physical, reserved and available stock do not change; the
         journal keeps the move. What lies on a shelf is usable everywhere: for orders, production,
         transfers, replenishment and counts.
@@ -1266,7 +1267,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing grant or no actor }
         '404': { description: No stock of this article in the authorized scope }
-        '409': { description: 'Fewer pieces on the source, or command_id used for another move' }
+        '409': { description: 'Less on the source, a quantity in another unit than the article''s (inventory-other-unit), or command_id used for another move' }
         '422': { description: 'Unknown or inactive shelf, or several warehouses keep the article and none is named' }
         '503': { description: Inventory storage unavailable or busy }
   /v1/inventory/warehouses/{warehouse_id}/shelves:
@@ -1296,7 +1297,7 @@ paths:
       operationId: previewStockCorrection
       description: >
         Requires inventory.reservation.read in the verified organization. What counting
-        `counted` pieces of an article in the company's warehouse would book now: the physical
+        `counted` of an article in the company's warehouse, in the unit it is kept in, would book now: the physical
         stock Inventory expects, the difference, free stock afterwards, the waiting order lines
         that would get found pieces (earliest delivery date first) and the order lines that would
         give reserved pieces back (the line served last first) when free stock does not cover
@@ -1308,7 +1309,7 @@ paths:
         - { in: query, name: sku, required: true, schema: { $ref: '#/components/schemas/ReceiptSku' } }
         - { in: query, name: product_revision, schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}$' } }
         - { in: query, name: version_id, description: Select one stocked version. Required for mixed stock., schema: { $ref: '#/components/schemas/CanonicalId' } }
-        - { in: query, name: counted, required: true, schema: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)$' } }
+        - { in: query, name: counted, required: true, description: 'In the unit the article is kept in, else in pieces.', schema: { type: string, pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' } }
       responses:
         '200':
           description: What the count would book.
@@ -1393,7 +1394,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing correction grant or no actor }
         '404': { description: 'The first stock of a number Master Data does not know, without product_revision' }
-        '409': { description: 'The stock is no longer as expected, command_id was used for another correction, or reserved pieces held by warehouse work would have to be taken back' }
+        '409': { description: 'The stock is no longer as expected, command_id was used for another correction, the article is kept in another unit (inventory-other-unit), or reserved pieces held by warehouse work would have to be taken back' }
         '422': { description: The count equals the expected stock }
         '503': { description: 'Inventory storage or Master Data unavailable, busy or stored rows inconsistent' }
   /v1/inventory/stock-imports:
@@ -1408,7 +1409,8 @@ paths:
         or tab separated) or XLSX file (the first sheet with these columns), at most 1 MiB and 2000 rows, and get its
         check. The header row names `sku` and `quantity` (or `counted`) and optionally
         `product_revision` (or `revision`), `location` (or `shelf`) and `reason`, in any order and
-        case; other columns are ignored and listed. A location names the shelf the article lies on, by code or name; one the
+        case; other columns are ignored and listed. An optional column `unit` names the unit of the quantity, such as M;
+        without it a row counts in the unit the article is already kept in, else in pieces. A location names the shelf the article lies on, by code or name; one the
         warehouse does not have is created when the import is applied (`new`). Without
         inventory.warehouse-stock.place and inventory.warehouse.write the column is ignored. A row without a quantity counts nothing and is only counted in
         `uncounted_rows`, so an article list with a stock column can be sent as it is. Every other row is previewed like previewStockCorrection: `new` (the first
@@ -2264,6 +2266,11 @@ components:
               code:
                 type: string
                 enum: [stale_snapshot, reservation_conflict, replay_conflict, inactive_position, no_discrepancy]
+        application/problem+json:
+          schema:
+            description: The article is kept in another unit (inventory-other-unit); detail names it.
+            type: object
+            required: [type, title, status, detail]
     WarehouseDetails:
       description: Scoped warehouse configuration
       headers:
@@ -2316,7 +2323,9 @@ components:
           schema: { $ref: '#/components/schemas/Posting' }
   schemas:
     AssemblyPieces:
+      description: Whole pieces; what is built is counted in EA.
       $ref: '#/components/schemas/CoverageQuantity'
+      properties: { unit: { const: EA } }
     AssemblyQuantity:
       description: Whole pieces, at least one.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
@@ -2346,7 +2355,7 @@ components:
               article_version: { $ref: '#/components/schemas/OrderedArticleVersion', description: The lowest release that fits; a newer minor of the same major fits too. }
               exact_version: { type: boolean, default: false, description: Only that release fits. }
               assembled: { type: boolean, default: false, description: The company builds it itself. }
-              quantity: { $ref: '#/components/schemas/AssemblyQuantity', description: For the whole assembly quantity; a whole multiple of it. }
+              quantity: { $ref: '#/components/schemas/ReceivedQuantity', description: 'For the whole assembly quantity, in the unit the article is kept in; a whole multiple of the assembly quantity, for other units than EA in steps of 0.001.' }
     CompleteAssembly:
       type: object
       additionalProperties: false
@@ -2382,12 +2391,12 @@ components:
               line_id: { $ref: '#/components/schemas/CanonicalId', description: The component's line in the order's stock coverage. }
               sku: { type: string, pattern: '^[A-Z0-9-]{1,32}$' }
               product_revision: { oneOf: [{ type: string }, { type: 'null' }] }
-              per_unit: { $ref: '#/components/schemas/AssemblyPieces' }
-              needed: { $ref: '#/components/schemas/AssemblyPieces', description: Still to consume. }
-              reserved: { $ref: '#/components/schemas/AssemblyPieces' }
-              outstanding: { $ref: '#/components/schemas/AssemblyPieces', description: Not in stock yet; purchasing brings it. }
-              consumed: { $ref: '#/components/schemas/AssemblyPieces' }
-              late: { $ref: '#/components/schemas/AssemblyPieces', description: Of needed, for pieces finished without the part. }
+              per_unit: { $ref: '#/components/schemas/CoverageQuantity' }
+              needed: { $ref: '#/components/schemas/CoverageQuantity', description: Still to consume. }
+              reserved: { $ref: '#/components/schemas/CoverageQuantity' }
+              outstanding: { $ref: '#/components/schemas/CoverageQuantity', description: Not in stock yet; purchasing brings it. }
+              consumed: { $ref: '#/components/schemas/CoverageQuantity' }
+              late: { $ref: '#/components/schemas/CoverageQuantity', description: Of needed, for pieces finished without the part. }
         completions:
           type: array
           items:
@@ -2465,12 +2474,24 @@ components:
               assembly_order_id: { $ref: '#/components/schemas/CanonicalId', description: The assembly order this component line feeds; it is no Sales order line. }
               assembly_line_id: { $ref: '#/components/schemas/CanonicalId', description: The Sales order line that assembly order builds. }
               assembled: { type: boolean, const: true, description: A component the company builds itself; absent otherwise. }
-    ReceiptQuantity:
-      description: Whole pieces in the count unit.
+    ShipmentQuantity:
+      description: Whole pieces in the count unit; only pieces are shipped.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       properties:
         value: { pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
         unit: { const: EA }
+    ReceiptQuantity:
+      description: In the unit the article is kept in; whole pieces for EA, else at most three decimals.
+      $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
+      properties:
+        value: { pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' }
+      if: { properties: { unit: { const: EA } } }
+      then: { properties: { value: { pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' } } }
+    StockImportQuantity:
+      description: Pieces as an integer; any other unit as an exact quantity with its unit.
+      oneOf:
+        - { type: integer, minimum: 0 }
+        - { $ref: '#/components/schemas/ReceiptQuantity' }
     StockImportRow:
       type: object
       additionalProperties: false
@@ -2480,15 +2501,16 @@ components:
         key: { type: string, maxLength: 500, description: The SKU as written; empty when missing. }
         product_revision: { type: string }
         status: { type: string, enum: [new, changed, unchanged, error, booked] }
-        expected: { type: integer, minimum: 0, description: Physical stock at the check, in whole pieces. }
-        counted: { type: integer, minimum: 0, maximum: 1000000 }
+        unit: { $ref: '#/components/schemas/StockUnit', description: Only on rows of an article that is not kept in pieces. }
+        expected:
+          description: Physical stock at the check.
+          $ref: '#/components/schemas/StockImportQuantity'
+        counted: { $ref: '#/components/schemas/StockImportQuantity' }
         article_total:
           description: >
-            The pieces of the article in all its rows, when its first stock lies on several
+            The quantity of the article in all its rows, when its first stock lies on several
             shelves: every such row names another one, and all share one correction ID.
-          type: integer
-          minimum: 0
-          maximum: 1000000
+          $ref: '#/components/schemas/StockImportQuantity'
         withdrawals:
           description: Sales orders that give reserved pieces back.
           type: array
@@ -2498,7 +2520,7 @@ components:
             required: [sales_order_id, quantity]
             properties:
               sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
-              quantity: { type: integer, minimum: 1 }
+              quantity: { $ref: '#/components/schemas/StockImportQuantity' }
         reason: { type: string, maxLength: 200 }
         location:
           description: The shelf a booked row puts its pieces on; those already on a shelf stay there.
@@ -2529,7 +2551,7 @@ components:
           required: [counts, withdrawals, rows]
           properties:
             withdrawals:
-              description: Sales orders that give reserved pieces back when the import is applied, with the pieces each; at most 100.
+              description: Sales orders that give reserved pieces back when the import is applied, with the quantity each and one entry per unit; at most 100.
               type: array
               maxItems: 100
               items: { $ref: '#/components/schemas/StockImportRow/properties/withdrawals/items' }
@@ -2582,11 +2604,10 @@ components:
         expected: { $ref: '#/components/schemas/ReceiptQuantity', description: Physical stock before the count. }
         counted: { $ref: '#/components/schemas/ReceiptQuantity' }
         difference:
-          description: Counted minus expected, in whole pieces; negative when pieces are missing.
+          description: Counted minus expected, in the article's unit; negative when stock is missing.
           $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
           properties:
-            value: { pattern: '^(?:0|-?[1-9][0-9]{0,6})(?![\s\S])' }
-            unit: { const: EA }
+            value: { pattern: '^(?:0|-?(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,6}(?:\.[0-9]{0,2}[1-9])?))(?![\s\S])' }
         available: { $ref: '#/components/schemas/ReceiptQuantity', description: Free stock after the correction. }
         allocations:
           description: Waiting order lines that get found pieces.
@@ -2616,12 +2637,19 @@ components:
         reason: { type: string, minLength: 1, maxLength: 200 }
         recorded_at: { type: string, format: date-time }
         recorded_by: { $ref: '#/components/schemas/CanonicalId' }
-    ReceivedQuantity:
-      description: Whole pieces in the count unit, at least one.
+    ShippedQuantity:
+      description: Whole pieces in the count unit, at least one; only pieces are shipped.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       properties:
         value: { pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
         unit: { const: EA }
+    ReceivedQuantity:
+      description: Above zero in the unit the article is kept in; whole pieces for EA, else at most three decimals.
+      $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
+      properties:
+        value: { pattern: '^(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' }
+      if: { properties: { unit: { const: EA } } }
+      then: { properties: { value: { pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' } } }
     ReceiveOrderPurchaseOrder:
       type: object
       additionalProperties: false
@@ -2745,7 +2773,7 @@ components:
             required: [line_id, quantity]
             properties:
               line_id: { $ref: '#/components/schemas/CanonicalId' }
-              quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+              quantity: { $ref: '#/components/schemas/ShippedQuantity' }
               location_id: { $ref: '#/components/schemas/CanonicalId', description: 'The shelf the pieces are handed over from. Fewer pieces on it is a conflict (409, inventory-shelf-short) that names what lies there. Left out, the pieces come from those on no shelf first, then from the shelves in location code order.' }
               serial_numbers: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/SerialNumber' }, description: One per unit of a serial-numbered article. }
               serials:
@@ -2988,7 +3016,7 @@ components:
               line_id: { $ref: '#/components/schemas/CanonicalId' }
               sku: { $ref: '#/components/schemas/ReceiptSku' }
               product_revision: { $ref: '#/components/schemas/ReceiptRevision' }
-              quantity: { $ref: '#/components/schemas/ReceivedQuantity', description: Shipped now. }
+              quantity: { $ref: '#/components/schemas/ShippedQuantity', description: Shipped now. }
               versions:
                 description: Quantities actually shipped by release, in picking order. Absent where release evidence is unavailable.
                 type: array
@@ -2999,9 +3027,9 @@ components:
                   required: [article_version, quantity]
                   properties:
                     article_version: { $ref: '#/components/schemas/OrderedArticleVersion' }
-                    quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
-              shipped_total: { $ref: '#/components/schemas/ReceivedQuantity', description: Shipped for the line so far. }
-              ordered: { $ref: '#/components/schemas/ReceivedQuantity' }
+                    quantity: { $ref: '#/components/schemas/ShippedQuantity' }
+              shipped_total: { $ref: '#/components/schemas/ShippedQuantity', description: Shipped for the line so far. }
+              ordered: { $ref: '#/components/schemas/ShippedQuantity' }
               serials: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ShippedSerial' }, description: 'Shipped now, one per unit; only for a serial-numbered article.' }
     SalesOrderShipments:
       type: object
@@ -3020,10 +3048,10 @@ components:
               line_id: { $ref: '#/components/schemas/CanonicalId' }
               sku: { $ref: '#/components/schemas/ReceiptSku' }
               product_revision: { $ref: '#/components/schemas/ReceiptRevision' }
-              ordered: { $ref: '#/components/schemas/ReceiptQuantity' }
-              shipped: { $ref: '#/components/schemas/ReceiptQuantity' }
-              ready: { $ref: '#/components/schemas/ReceiptQuantity', description: Reserved for the line; this much can ship now. }
-              outstanding: { $ref: '#/components/schemas/ReceiptQuantity', description: Still waiting for stock. }
+              ordered: { $ref: '#/components/schemas/ShipmentQuantity' }
+              shipped: { $ref: '#/components/schemas/ShipmentQuantity' }
+              ready: { $ref: '#/components/schemas/ShipmentQuantity', description: Reserved for the line; this much can ship now. }
+              outstanding: { $ref: '#/components/schemas/ShipmentQuantity', description: Still waiting for stock. }
               serial_numbered: { type: boolean, enum: [true], description: Ship one serial number per unit. }
               serial_numbers:
                 description: Serial numbers of assembled pieces of the line that have not shipped yet, oldest first; propose them for the shipment.
@@ -3037,7 +3065,7 @@ components:
                   required: [article_version, quantity]
                   properties:
                     article_version: { $ref: '#/components/schemas/OrderedArticleVersion' }
-                    quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+                    quantity: { $ref: '#/components/schemas/ShippedQuantity' }
         shipments: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/Shipment' } }
     ArticleStock:
       type: object
@@ -3166,12 +3194,51 @@ components:
                     sku: { $ref: '#/components/schemas/ReceiptSku' }
                     product_revision: { oneOf: [{ $ref: '#/components/schemas/ReceiptRevision' }, { type: 'null' }] }
                     quantity: { $ref: '#/components/schemas/ReceiptQuantity' }
+    StockUnit:
+      type: string
+      pattern: '^[A-Z][A-Z0-9_-]{0,15}(?![\s\S])'
+      description: >
+        The unit the article is kept in, one per article: EA for whole pieces, else for example M or KG.
+        Quantity texts beside it are in this unit, whole for EA and with at most three decimals otherwise.
+    WholePieces:
+      description: Quantity texts beside the unit EA, also in nested rows, are whole numbers.
+      if: { required: [unit], properties: { unit: { const: EA } } }
+      then: { $ref: '#/components/schemas/WholePieceTexts' }
+    WholePieceTexts:
+      properties:
+        value: &whole { not: { type: string, pattern: '[.]' } }
+        quantity: *whole
+        warehouse_delta: *whole
+        physical: *whole
+        reserved: *whole
+        available: *whole
+        requested: *whole
+        allocated: *whole
+        shortage: *whole
+        outstanding: *whole
+        ordered: *whole
+        shipped: *whole
+        threshold: *whole
+        container_quantity: *whole
+        observed_physical: *whole
+        expected_physical: *whole
+        expected_reserved: *whole
+        variance: *whole
+        total: { $ref: '#/components/schemas/WholePieceTexts' }
+        before: { $ref: '#/components/schemas/WholePieceTexts' }
+        after: { $ref: '#/components/schemas/WholePieceTexts' }
+        reconciliation: { $ref: '#/components/schemas/WholePieceTexts' }
+        source: { $ref: '#/components/schemas/WholePieceTexts' }
+        destination: { $ref: '#/components/schemas/WholePieceTexts' }
+        buckets: { items: { $ref: '#/components/schemas/WholePieceTexts' } }
+        rows: { items: { $ref: '#/components/schemas/WholePieceTexts' } }
     CoverageQuantity:
-      description: Whole pieces in the count unit.
+      description: In the unit the article is kept in; whole pieces for EA, else at most three decimals.
       $ref: '../schemas/business-values-v1.json#/$defs/Quantity'
       properties:
-        value: { pattern: '^(?:0|[1-9][0-9]{0,6})(?![\s\S])' }
-        unit: { const: EA }
+        value: { pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,6}(?:\.[0-9]{0,2}[1-9])?)(?![\s\S])' }
+      if: { properties: { unit: { const: EA } } }
+      then: { properties: { value: { pattern: '^(?:0|[1-9][0-9]{0,6})(?![\s\S])' } } }
     StockRunPosting:
       type: object
       required: [run_id, posting_id, warehouse_id, location_id, posted_by, posted_at, unit, movements]
@@ -3207,6 +3274,7 @@ components:
         location_id: { $ref: '#/components/schemas/CanonicalId' }
     KanbanTerms:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       additionalProperties: false
       required: [source, destination, sku, revision, unit, container_quantity]
       properties:
@@ -3214,10 +3282,10 @@ components:
         destination: { $ref: '#/components/schemas/KanbanBin' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         container_quantity:
           $ref: '#/components/schemas/ExecutionPieces'
-          description: Whole EA per container, from 1 through 1000000.
+          description: Quantity per container in the unit, above 0 up to 1000000.
     KanbanPoint:
       type: object
       required: [point_id, revision, active, terms, configured_by, configured_at]
@@ -3400,7 +3468,7 @@ components:
         active: { type: boolean }
     WarehouseStockQuantity:
       type: string
-      pattern: '^(?:0|[1-9][0-9]{0,11})(?![\s\S])'
+      pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,11}(?:\.[0-9]{0,2}[1-9])?)(?![\s\S])'
     WarehouseStockQuantities:
       type: object
       required: [physical, reserved, available]
@@ -3437,13 +3505,14 @@ components:
               free: { $ref: '#/components/schemas/StockCount' }
     WarehouseStock:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [warehouse_id, location_id, sku, revision, unit, total, buckets]
       properties:
         warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
         location_id: { $ref: '#/components/schemas/NullableLocationId', description: Null selects the whole warehouse. }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         count_snapshot: { $ref: '#/components/schemas/WarehouseStockCountSnapshot' }
         total:
           description: Sum of the returned buckets, or null if none have been observed.
@@ -3475,14 +3544,15 @@ components:
           description: Monotonic revision of this exact located balance; zero is the historical baseline.
     CountQuantity:
       type: string
-      pattern: '^(?:0|[1-9][0-9]{0,9})(?![\s\S])'
-      description: Exact whole EA from 0 through 2147483647 as a canonical integer string.
+      pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,9}(?:\.[0-9]{0,2}[1-9])?)(?![\s\S])'
+      description: Exact quantity in the unit beside it; for EA a whole number up to 2147483647, else at most three decimals and 1000000.
     CountVariance:
       type: string
-      pattern: '^(?:0|-?[1-9][0-9]{0,9})(?![\s\S])'
-      description: Signed whole EA, observed physical quantity minus expected physical quantity.
+      pattern: '^(?:0|-?(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,9}(?:\.[0-9]{0,2}[1-9])?))(?![\s\S])'
+      description: Signed, in the unit beside it, observed physical quantity minus expected physical quantity.
     RecordWarehouseStockCount:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       additionalProperties: false
       required: [count_id, location_id, sku, unit, snapshot, observed_physical, reason]
       properties:
@@ -3490,12 +3560,13 @@ components:
         location_id: { $ref: '#/components/schemas/CanonicalId' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         snapshot: { $ref: '#/components/schemas/WarehouseStockCountSnapshot' }
         observed_physical: { $ref: '#/components/schemas/CountQuantity' }
         reason: { $ref: '#/components/schemas/StockMovementText' }
     WarehouseStockCount:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [count_id, warehouse_id, location_id, sku, revision, unit, snapshot, expected_physical, expected_reserved, observed_physical, variance, reason, actor, recorded_at, status, movement_id]
       properties:
         count_id: { $ref: '#/components/schemas/CanonicalId' }
@@ -3503,7 +3574,7 @@ components:
         location_id: { $ref: '#/components/schemas/CanonicalId' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         snapshot: { $ref: '#/components/schemas/WarehouseStockCountSnapshot' }
         expected_physical: { $ref: '#/components/schemas/CountQuantity' }
         expected_reserved: { $ref: '#/components/schemas/CountQuantity' }
@@ -3535,6 +3606,7 @@ components:
         reason: { $ref: '#/components/schemas/StockMovementText' }
     WarehouseStockCountMovement:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [kind, movement_id, count_id, warehouse_id, location_id, sku, revision, unit, snapshot, recorded_at, actor, reason, warehouse_delta, before, after]
       properties:
         kind: { type: string, const: stock-count-adjustment }
@@ -3544,7 +3616,7 @@ components:
         location_id: { $ref: '#/components/schemas/CanonicalId' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         snapshot: { $ref: '#/components/schemas/WarehouseStockCountSnapshot' }
         recorded_at: { type: string, format: date-time }
         actor: { $ref: '#/components/schemas/CanonicalId' }
@@ -3584,6 +3656,7 @@ components:
             - { $ref: '#/components/schemas/StockMovementCursor' }
     WarehouseStockMovement:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [kind, recorded_at, actor, item, unit, quantity, warehouse_delta, source, destination, references]
       properties:
         kind:
@@ -3604,14 +3677,14 @@ components:
               required: [article_id]
               properties:
                 article_id: { $ref: '#/components/schemas/CanonicalId' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         quantity:
           type: string
-          pattern: '^(?:0|-?[1-9][0-9]{0,9})(?![\s\S])'
-          description: Positive moved pieces for internal moves; recorded signed delta for other movements.
+          pattern: '^(?:0|-?(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,9}(?:\.[0-9]{0,2}[1-9])?))(?![\s\S])'
+          description: Positive moved quantity for internal moves; recorded signed delta for other movements.
         warehouse_delta:
           type: string
-          pattern: '^(?:0|-?[1-9][0-9]{0,9})(?![\s\S])'
+          pattern: '^(?:0|-?(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,9}(?:\.[0-9]{0,2}[1-9])?))(?![\s\S])'
           description: Zero for moves inside the warehouse. A transfer between warehouses records the negative quantity on the issuing warehouse and the positive quantity on the receiving warehouse; other movements record the signed ledger quantity.
         source:
           $ref: '#/components/schemas/StockMovementEndpoint'
@@ -3713,11 +3786,12 @@ components:
               sku: { $ref: '#/components/schemas/ExecutionSku' }
               on_hand: &agePieces
                 type: object
+                $ref: '#/components/schemas/WholePieces'
                 additionalProperties: false
                 required: [value, unit]
                 properties:
                   value: { $ref: '#/components/schemas/StockCount' }
-                  unit: { const: EA }
+                  unit: { $ref: '#/components/schemas/StockUnit' }
               in_stock_since: { type: [string, 'null'], format: date, description: The receipt the oldest piece still on hand came with. }
               days_in_stock: { type: [integer, 'null'], minimum: 0 }
               last_issue: { type: [string, 'null'], format: date }
@@ -3727,6 +3801,7 @@ components:
               at_least: { type: boolean, description: The movements read do not cover all stock on hand; it is at least this old. }
     StockDirectoryRow:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [warehouse_id, warehouse_code, warehouse_name, location_id, location_code, location_name, location_path, sku, revision, unit, physical, reserved, available]
       properties:
         warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
@@ -3741,7 +3816,7 @@ components:
             - { type: array, minItems: 1, items: { type: string }, description: Location codes from the root to this location. }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         physical:
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/StockCount' }]
           description: Null for stock without a recorded physical count.
@@ -3750,9 +3825,10 @@ components:
         available: { $ref: '#/components/schemas/StockCount' }
     StockCount:
       type: string
-      pattern: '^(?:0|[1-9][0-9]{0,9})(?![\s\S])'
+      pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,9}(?:\.[0-9]{0,2}[1-9])?)(?![\s\S])'
     TransferWarehouseStock:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       additionalProperties: false
       required: [movement_id, source_location_id, destination_location_id, expected_revision, sku, quantity, business_reference]
       properties:
@@ -3762,7 +3838,7 @@ components:
         expected_revision: { $ref: '#/components/schemas/LayoutRevision' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA, default: EA, description: Whole pieces; omitted by legacy clients. }
+        unit: { $ref: '#/components/schemas/StockUnit', description: Left out, the unit the article is kept in. }
         quantity: { $ref: '#/components/schemas/ExecutionPieces' }
         business_reference: { $ref: '#/components/schemas/StockMovementText' }
         reason: { $ref: '#/components/schemas/StockMovementText', description: Optional posting reason for a transfer between warehouses. }
@@ -3778,6 +3854,7 @@ components:
         reason: [destination_warehouse_id, destination_expected_revision]
     InterWarehouseStockTransfer:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [movement_id, source, destination, sku, revision, unit, quantity, business_reference, reason, actor, recorded_at, reconciliation]
       properties:
         movement_id: { $ref: '#/components/schemas/CanonicalId' }
@@ -3785,7 +3862,7 @@ components:
         destination: { $ref: '#/components/schemas/InterWarehouseStockEndpoint' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         quantity: { $ref: '#/components/schemas/ExecutionPieces' }
         business_reference: { $ref: '#/components/schemas/StockMovementText' }
         reason:
@@ -3856,13 +3933,14 @@ components:
         business_reference: { $ref: '#/components/schemas/StockMovementText' }
     LocatedAllocation:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [reservation_id, location_id, sku, revision, unit, requested, allocated, shortage, business_reference, actor, recorded_at]
       properties:
         reservation_id: { $ref: '#/components/schemas/CanonicalId' }
         location_id: { $ref: '#/components/schemas/CanonicalId' }
         sku: { $ref: '#/components/schemas/ExecutionSku' }
         revision: { $ref: '#/components/schemas/NullableStockRevision' }
-        unit: { const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         requested: { $ref: '#/components/schemas/ExecutionPieces' }
         allocated:
           $ref: '#/components/schemas/ExecutionBalance'
@@ -3892,16 +3970,17 @@ components:
         quantity: { $ref: '#/components/schemas/ExecutionBalance' }
         physical_delta:
           type: string
-          pattern: '^(?:0|-(?:[1-9][0-9]{0,5}|1000000))(?![\s\S])'
+          pattern: '^(?:0|-(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000))(?![\s\S])'
           description: Zero for release or the negative of quantity for consumption.
         actor: { $ref: '#/components/schemas/CanonicalId' }
         recorded_at: { type: string, format: date-time }
     StockThresholdAnswer:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [warehouse_id, unit, threshold, observed_at, rows]
       properties:
         warehouse_id: { $ref: '#/components/schemas/CanonicalId' }
-        unit: { type: string, const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         threshold: { $ref: '#/components/schemas/ExecutionPieces' }
         observed_at:
           type: string
@@ -3925,18 +4004,18 @@ components:
             - { type: 'null' }
             - { $ref: '#/components/schemas/ExecutionRevision' }
         available:
-          description: Free pieces recorded by Inventory after allocations; expected supply is excluded.
+          description: Free stock recorded by Inventory after allocations; expected supply is excluded.
           $ref: '#/components/schemas/StockBalancePieces'
         physical:
-          description: Recorded physical pieces. Omitted on legacy balances without on-hand evidence.
+          description: Recorded physical stock. Omitted on legacy balances without on-hand evidence.
           $ref: '#/components/schemas/StockBalancePieces'
         held:
-          description: Total physical pieces minus available pieces from the same balance. Omitted without physical evidence.
+          description: Physical minus available stock from the same balance. Omitted without physical evidence.
           $ref: '#/components/schemas/StockBalancePieces'
     StockBalancePieces:
       type: string
-      pattern: '^(?:0|[1-9][0-9]{0,9})(?![\s\S])'
-      description: Exact nonnegative integer pieces, at most 2,147,483,647.
+      pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,9}(?:\.[0-9]{0,2}[1-9])?)(?![\s\S])'
+      description: Exact and not negative, in the unit of the answer; whole for EA.
     ActorName:
       description: >-
         The actor's display name as their access token gave it when they did the step (name,
@@ -3952,11 +4031,12 @@ components:
       not: { const: '00000000-0000-0000-0000-000000000000' }
     ExecutionSku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])' }
     ExecutionRevision: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}(?![\s\S])' }
-    ExecutionPieces: { type: string, pattern: '^(?:[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
-    ExecutionBalance: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
-    Quantity: { type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
+    ExecutionPieces: { type: string, pattern: '^(?:0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])', description: 'In the unit named beside it, or the one the article is kept in; whole for EA.' }
+    ExecutionBalance: { type: string, pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' }
+    Quantity: { type: string, pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])', description: In the unit of the reservation; whole for EA. }
     Reservation:
       type: object
+      $ref: '#/components/schemas/WholePieces'
       required: [order_id, line_id, warehouse_id, sku, product_revision, unit, requested, reserved, outstanding, source_event_id]
       properties:
         order_id: { type: string, format: uuid }
@@ -3966,14 +4046,14 @@ components:
         product_revision:
           description: '`null` for an article kept without a product revision (a Master Data article sold as it is).'
           oneOf: [{ type: string }, { type: 'null' }]
-        unit: { const: EA }
+        unit: { $ref: '#/components/schemas/StockUnit' }
         requested:
           description: 'The remaining need: what is still to ship. Every shipment lowers it, so it is 0 after a full shipment; reserved plus outstanding equals it.'
           allOf: [{ $ref: '#/components/schemas/Quantity' }]
         reserved: { $ref: '#/components/schemas/Quantity' }
         outstanding: { $ref: '#/components/schemas/Quantity' }
-        ordered: { description: 'What the line ordered: requested plus shipped.', type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
-        shipped: { description: 'What has shipped for the line so far.', type: string, pattern: '^(?:0|[1-9][0-9]{0,5}|1000000)(?![\s\S])' }
+        ordered: { description: 'What the line ordered: requested plus shipped.', type: string, pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' }
+        shipped: { description: 'What has shipped for the line so far.', type: string, pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' }
         source_event_id: { type: string, format: uuid }
     Id: { $ref: '#/components/schemas/CanonicalId' }
     KgQuantity: { $ref: './manufacturing-v1.yaml#/components/schemas/KgQuantity' }

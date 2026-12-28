@@ -17,7 +17,9 @@ use crate::{
     shipment::{self, OpenLine, building},
     stock_admission,
     stock_identity::CatalogStock,
-    values::counted,
+    values::{
+        amount, count_unit, counted, is_pieces, most, of_article, pieces_unit, steps, unit_of,
+    },
 };
 use axum::{
     Json, Router,
@@ -71,8 +73,8 @@ const MAX_PER_LINE: i64 = 50;
 pub(crate) enum Rejected {
     NotFound,
     Conflict(String),
-    /// Too few reserved components: each SKU with the pieces still missing.
-    Short(String, Vec<(String, i64)>),
+    /// Too few reserved components: what is still missing of each.
+    Short(String, Vec<(String, Quantity)>),
     /// More pieces than are left: how many are.
     Left(String, i64),
     Invalid(String),
@@ -119,7 +121,10 @@ struct Component {
     /// The version it takes, or a later one that replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     article_version: Option<ArticleVersion>,
+    /// In steps of the unit.
     per_unit: i32,
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    unit: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -195,6 +200,7 @@ impl Record {
                         && a.product_revision == b.product_revision
                         && a.article_version == b.article_version
                         && a.per_unit == b.per_unit
+                        && a.unit == b.unit
                 })
     }
 }
@@ -209,6 +215,7 @@ pub(crate) struct Planned {
     /// The lowest version that fits.
     pub(crate) version: Option<ArticleVersion>,
     pub(crate) per_unit: i32,
+    pub(crate) unit: String,
     row: Document,
 }
 
@@ -234,6 +241,7 @@ pub(crate) async fn planned(db: &Database, scope: Scope, order: &str) -> Result<
             sku: component.sku.clone(),
             version: component.article_version.clone(),
             per_unit: component.per_unit,
+            unit: component.unit.clone(),
             row: preview::reservations(db)
                 .find_one(doc! {"_id": component_row_key(scope, &record, component.line_id)})
                 .await?
@@ -252,6 +260,7 @@ struct Wanted {
     exact_version: bool,
     assembled: bool,
     per_unit: i32,
+    unit: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -344,13 +353,28 @@ impl ReserveBody {
             {
                 return Err("Each component is one valid SKU and revision".into());
             }
-            let total = counted(&component.quantity, MAX_PIECES)
+            let unit = component.quantity.unit.as_str();
+            if !is_pieces(unit) && (component.product_revision.is_some() || component.assembled) {
+                return Err(format!(
+                    "{} is built here and counted in {}, not in {unit}",
+                    component.sku,
+                    count_unit()
+                ));
+            }
+            let total = steps(&component.quantity)
                 .filter(|total| total % quantity == 0)
                 .ok_or_else(|| {
-                    format!(
-                        "{} needs whole pieces per assembled unit in the count unit",
-                        component.sku
-                    )
+                    if is_pieces(unit) {
+                        format!(
+                            "{} needs whole pieces per assembled unit in the count unit",
+                            component.sku
+                        )
+                    } else {
+                        format!(
+                            "{} needs at most three decimals of {unit} per assembled unit",
+                            component.sku
+                        )
+                    }
                 })?;
             components.push(Wanted {
                 sku: component.sku,
@@ -362,6 +386,7 @@ impl ReserveBody {
                 exact_version: component.exact_version,
                 assembled: component.assembled,
                 per_unit: total / quantity,
+                unit: component.quantity.unit.to_string(),
             });
         }
         Ok(Reserve {
@@ -561,6 +586,13 @@ async fn reserve_once(
     if line.row.contains_key("cancellation") {
         return Err(reject(Rejected::NotFound));
     }
+    let unit = unit_of(&line.stock)?;
+    if !is_pieces(unit) {
+        return Err(reject(Rejected::Invalid(format!(
+            "{} is kept in {unit}; only pieces are assembled",
+            line.sku
+        ))));
+    }
     if reserve
         .components
         .iter()
@@ -595,12 +627,13 @@ async fn reserve_once(
             warehouse: line.warehouse,
             sku: &wanted.sku,
             revision: wanted.product_revision.as_deref(),
+            unit: &wanted.unit,
         }
         .balance_id();
         let requested = wanted
             .per_unit
             .checked_mul(reserve.quantity)
-            .filter(|n| *n <= MAX_PIECES)
+            .filter(|n| *n <= most(&wanted.unit))
             .ok_or_else(|| reject(Rejected::Invalid("Too many components".into())))?;
         let mut row = doc! {
             "_id": crate::line_key(&scope_key, reserve.sales_order_id, line_id),
@@ -624,6 +657,7 @@ async fn reserve_once(
             product_revision: wanted.product_revision.clone(),
             article_version: wanted.article_version.clone(),
             per_unit: wanted.per_unit,
+            unit: wanted.unit.clone(),
         });
     }
     let record = Record {
@@ -937,7 +971,7 @@ async fn complete_once(
             .checked_mul(complete.quantity)
             .ok_or_else(inconsistent)?;
         if line.reserved < needed {
-            missing.push((component.sku.clone(), i64::from(needed - line.reserved)));
+            missing.push((component, needed - line.reserved));
         }
         let used = needed.min(line.reserved);
         if used > 0 {
@@ -947,7 +981,7 @@ async fn complete_once(
     if !missing.is_empty() && !complete.parts_later {
         let listed = missing
             .iter()
-            .map(|(sku, pieces)| format!("{pieces} {sku}"))
+            .map(|(part, steps)| of_article(*steps, &part.unit, &part.sku))
             .collect::<Vec<_>>()
             .join(", ");
         return Err(reject(Rejected::Short(
@@ -955,7 +989,11 @@ async fn complete_once(
                 "Not enough components reserved for {} pieces: missing {listed}",
                 complete.quantity
             ),
-            missing,
+            missing
+                .into_iter()
+                .map(|(part, steps)| Some((part.sku.clone(), amount(steps, &part.unit)?)))
+                .collect::<Option<_>>()
+                .ok_or_else(inconsistent)?,
         )));
     }
     for (row, line, used) in &rows {
@@ -1140,7 +1178,7 @@ async fn view(db: &Database, scope: Scope, record: &Record) -> Result<AssemblyVi
             .find_one(doc! {"_id": component_row_key(scope, record, component.line_id)})
             .await?
             .ok_or_else(inconsistent)?;
-        let count = |n: i32| pieces(n).ok_or_else(inconsistent);
+        let count = |n: i32| amount(n, &component.unit).ok_or_else(inconsistent);
         // (needed, reserved, outstanding, consumed); a row released with the cancelled Sales
         // order keeps only what was consumed.
         let (needed, reserved, outstanding, consumed) = if row.contains_key("cancellation") {
@@ -1244,13 +1282,15 @@ pub(crate) async fn taken(db: &Database, scope: Scope, order: Uuid) -> Result<Ve
                 .unwrap_or(0);
             taken.push(Taken {
                 sku: component.sku.clone(),
-                pieces: i64::from(consumed),
+                unit: component.unit.clone(),
+                steps: i64::from(consumed),
                 at,
             });
         }
         taken.push(Taken {
             sku: record.sku.clone(),
-            pieces: -i64::from(record.completed),
+            unit: pieces_unit(),
+            steps: -i64::from(record.completed),
             at,
         });
     }
@@ -1373,7 +1413,14 @@ fn refusal(error: &Error) -> Refusal {
         Some(Rejected::Short(detail, missing)) => {
             let missing = missing
                 .iter()
-                .map(|(sku, pieces)| serde_json::json!({"sku": sku, "quantity": pieces}))
+                .map(|(sku, quantity)| {
+                    // Pieces stay the whole number they were before articles could be measured.
+                    let quantity = match counted(quantity, i32::MAX) {
+                        Some(pieces) => pieces.into(),
+                        None => serde_json::json!(quantity),
+                    };
+                    serde_json::json!({"sku": sku, "quantity": quantity})
+                })
                 .collect::<Vec<_>>();
             return refuse(conflict(detail, "missing", missing.into()));
         }
@@ -1381,7 +1428,12 @@ fn refusal(error: &Error) -> Refusal {
             return refuse(conflict(detail, "pieces_left", (*pieces).into()));
         }
         Some(Rejected::Invalid(detail)) => (StatusCode::UNPROCESSABLE_ENTITY, detail.clone()),
-        _ => return refuse(shipment_status(error)),
+        _ => {
+            return match stock_admission::refusal(error) {
+                Some(detail) => refuse(crate::refusal::other_unit(detail)),
+                None => refuse(shipment_status(error)),
+            };
+        }
     };
     refuse(Problem::new(status).with_detail(&detail))
 }
@@ -1679,7 +1731,7 @@ async fn late_parts(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -1690,6 +1742,47 @@ mod tests {
         }))
         .map_err(|error| error.to_string())?
         .validate()
+    }
+
+    /// Reserves the components for all pieces of an order line and answers as the API does.
+    pub(crate) async fn reserved(
+        db: &Database,
+        (scope, assembly): (Scope, Uuid),
+        (order, line): (Uuid, Uuid),
+        quantity: i32,
+        components: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let wanted = serde_json::from_value::<ReserveBody>(json!({
+            "sales_order_id": order, "line_id": line,
+            "quantity": {"value": quantity.to_string(), "unit": "EA"}, "components": components,
+        }));
+        let wanted = wanted.unwrap().validate().unwrap();
+        let (record, _) =
+            stock_admission::transaction(db, (db, scope, assembly, &wanted), |session, ctx| {
+                reserve_once(session, ctx.0, (ctx.1, ctx.2, ctx.3)).boxed()
+            })
+            .await?;
+        Ok(json!(view(db, scope, &record).await?))
+    }
+
+    /// Completes pieces of a reserved assembly and answers as the API does.
+    pub(crate) async fn completed(
+        db: &Database,
+        (scope, assembly): (Scope, Uuid),
+        quantity: i32,
+    ) -> Result<serde_json::Value> {
+        let complete = Complete {
+            command_id: Uuid::new_v4(),
+            quantity,
+            serial_numbers: Vec::new(),
+            parts_later: false,
+        };
+        let (record, _) =
+            stock_admission::transaction(db, (db, scope, assembly, &complete), |session, ctx| {
+                complete_once(session, ctx.0, (ctx.1, ctx.2, ctx.3, false), None).boxed()
+            })
+            .await?;
+        Ok(json!(view(db, scope, &record).await?))
     }
 
     #[tokio::test]
@@ -1773,7 +1866,8 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             refused.get_custom::<Rejected>(),
-            Some(Rejected::Short(_, missing)) if *missing == [("PRT-1".to_owned(), 1)]
+            Some(Rejected::Short(_, missing))
+                if *missing == [("PRT-1".to_owned(), pieces(1).unwrap())]
         ));
         complete.parts_later = true;
         let (record, _) =
@@ -1888,10 +1982,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("PRT-1", None, 2), ("SUB-1", Some("A"), 1)]
         );
+        let cable = json!([{"sku": "PRT-1", "quantity": {"value": "4.7", "unit": "M"}}]);
+        let cable = reserve(cable).unwrap().components.remove(0);
+        assert_eq!((cable.per_unit, cable.unit.as_str()), (2350, "M"));
         for bad in [
             json!([]),
             json!([{"sku": "PRT-1", "quantity": {"value": "3", "unit": "EA"}}]),
-            json!([{"sku": "PRT-1", "quantity": {"value": "4", "unit": "KG"}}]),
+            json!([{"sku": "PRT-1", "quantity": {"value": "4.001", "unit": "KG"}}]),
+            json!([{"sku": "PRT-1", "assembled": true, "quantity": {"value": "4", "unit": "KG"}}]),
+            json!([{"sku": "PRT-1", "product_revision": "A", "quantity": {"value": "4", "unit": "KG"}}]),
             json!([{"sku": "PRT-1", "quantity": {"value": "0", "unit": "EA"}}]),
             json!([{"sku": "PRT-1", "quantity": {"value": "2", "unit": "EA"}},
                    {"sku": "PRT-1", "quantity": {"value": "2", "unit": "EA"}}]),
@@ -1940,7 +2039,10 @@ mod tests {
         use http_body_util::BodyExt;
         let error = reject(Rejected::Short(
             "Not enough components reserved for 2 pieces: missing 3 SCREW-1".into(),
-            vec![("SCREW-1".into(), 3)],
+            vec![
+                ("SCREW-1".into(), pieces(3).unwrap()),
+                ("CABLE-1".into(), Quantity::parse("2.35", "M").unwrap()),
+            ],
         ));
         let response = refusal(&error).into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -1948,7 +2050,10 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             json["missing"],
-            serde_json::json!([{"sku": "SCREW-1", "quantity": 3}])
+            serde_json::json!([
+                {"sku": "SCREW-1", "quantity": 3},
+                {"sku": "CABLE-1", "quantity": {"value": "2.35", "unit": "M"}},
+            ])
         );
         assert_eq!(json["status"], 409);
         let error = reject(Rejected::Left("Only 1 of 2 pieces are left".into(), 1));

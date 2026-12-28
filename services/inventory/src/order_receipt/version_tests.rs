@@ -73,6 +73,7 @@ async fn ship_the_received_release_against_an_older_offer() {
             product_revision: None,
             article_version: Some(delivered.clone()),
             ordered: 3,
+            unit: "EA".into(),
         }],
     };
     apply(&db, wh, Uuid::new_v4(), &purchase).await.unwrap();
@@ -88,6 +89,7 @@ async fn ship_the_received_release_against_an_older_offer() {
             line_id,
             version_id: None,
             quantity: 3,
+            unit: "EA".into(),
             location_id: None,
             lot: None,
         }],
@@ -199,10 +201,17 @@ async fn ship_the_received_release_against_an_older_offer() {
     cancelled.revision += 1;
     sales_order::apply(&db, wh, &cancelled).await.unwrap();
     use crate::stock_correction::{self as count, Rejected as CountError};
+    let asked = |version_id| count::Request {
+        sku: line.sku.clone(),
+        product_revision: None,
+        unit: "EA".into(),
+        version_id,
+        counted: 0,
+        expected: None,
+        reason: String::new(),
+    };
     for id in [None, Some(Uuid::new_v4())] {
-        let err = count::preview(&db, wh, &line.sku, None, id, 0)
-            .await
-            .unwrap_err();
+        let err = count::preview(&db, wh, &asked(id), 0).await.unwrap_err();
         assert_eq!(
             err.get_custom::<CountError>(),
             Some(&CountError::VersionRequired)
@@ -215,6 +224,7 @@ async fn ship_the_received_release_against_an_older_offer() {
         request: count::Request {
             sku: line.sku.clone(),
             product_revision: None,
+            unit: "EA".into(),
             version_id: Some(offered.version_id),
             counted: 0,
             expected: Some(1),
@@ -226,7 +236,7 @@ async fn ship_the_received_release_against_an_older_offer() {
     assert_eq!(booked.outcome.changes[0].sales_order_id, waiting.order_id);
     assert_eq!(booked.outcome.changes[0].quantity, -1);
     assert!(!count::correct(&db, &correction).await.unwrap().1);
-    let (preview, _) = count::preview(&db, wh, &line.sku, None, Some(delivered.version_id), 2)
+    let (preview, _) = count::preview(&db, wh, &asked(Some(delivered.version_id)), 2)
         .await
         .unwrap();
     assert_eq!(preview.difference(), 0);
@@ -352,6 +362,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
                 product_revision: None,
                 article_version: version.cloned(),
                 ordered,
+                unit: "EA".into(),
             }],
         };
         let receipt = Command {
@@ -366,6 +377,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
                 line_id,
                 version_id: None,
                 quantity: ordered,
+                unit: "EA".into(),
                 location_id: None,
                 lot: None,
             }],

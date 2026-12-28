@@ -6,6 +6,7 @@
 //! is the one reader of that text and [`StockQuantity`] the one bridge between exact
 //! quantities and stored micro-unit pools.
 
+use mongodb::bson::Document;
 use nabs_values::{Decimal, Quantity, UnitCode, ValueError};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::sync::OnceLock;
@@ -80,6 +81,76 @@ pub(crate) fn counted(quantity: &Quantity, max: i32) -> Option<i32> {
     (quantity.unit.as_str() == count_unit())
         .then(|| whole_count(&quantity.value.to_string(), max))
         .flatten()
+}
+
+/// The steps of a quantity in its own unit, zero included. Stock is kept in whole steps and
+/// `nabs-stock-steps` says how large one is.
+pub(crate) fn steps_or_zero(quantity: &Quantity) -> Option<i32> {
+    nabs_stock_steps::from_quantity(quantity, count_unit())
+}
+
+/// The steps of a quantity above zero in its own unit.
+pub(crate) fn steps(quantity: &Quantity) -> Option<i32> {
+    steps_or_zero(quantity).filter(|steps| *steps > 0)
+}
+
+/// The steps of canonical text in `unit`, zero included.
+pub(crate) fn read_steps(text: &str, unit: &str) -> Option<i32> {
+    steps_or_zero(&Quantity::parse(text, unit).ok()?)
+}
+
+/// The most steps one line may name in `unit`.
+pub(crate) fn most(unit: &str) -> i32 {
+    nabs_stock_steps::limit(unit, count_unit())
+}
+
+/// The quantity that a number of steps is.
+pub(crate) fn amount(steps: impl Into<i64>, unit: &str) -> Option<Quantity> {
+    nabs_stock_steps::to_quantity(steps.into(), unit, count_unit())
+}
+
+/// The value of a number of steps as text, for a field that has its unit beside it.
+pub(crate) fn shown(steps: impl Into<i64>, unit: &str) -> String {
+    let steps = steps.into();
+    // Sums of stored i32 counts stay far below the range of a decimal.
+    nabs_stock_steps::value(steps, unit, count_unit())
+        .map_or_else(String::new, |value| value.to_string())
+}
+
+/// `2.35 M PRT-1`, and `3 PRT-1` for pieces.
+pub(crate) fn of_article(steps: impl Into<i64>, unit: &str, sku: &str) -> String {
+    let value = shown(steps, unit);
+    if unit == count_unit() {
+        format!("{value} {sku}")
+    } else {
+        format!("{value} {unit} {sku}")
+    }
+}
+
+/// The unit a stock key is kept in, for a pool and for a place of it.
+pub(crate) fn unit_of(stock: &Document) -> mongodb::error::Result<&str> {
+    stock
+        .get_str("unit")
+        .or_else(|_| {
+            stock
+                .get_document("item")
+                .and_then(|item| item.get_str("unit"))
+        })
+        .map_err(mongodb::error::Error::custom)
+}
+
+pub(crate) fn valid_unit(unit: &str) -> bool {
+    unit.parse::<UnitCode>().is_ok()
+}
+
+/// The unit of a stored line or request that names none: older data is all in pieces.
+pub(crate) fn pieces_unit() -> String {
+    count_unit().to_owned()
+}
+
+/// Whether a stored unit goes without saying, so that data about pieces keeps its shape.
+pub(crate) fn is_pieces(unit: &str) -> bool {
+    unit == count_unit()
 }
 
 /// Pools stay below 10^18 units, the integer range of `nabs-values`.

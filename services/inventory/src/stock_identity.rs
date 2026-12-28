@@ -1,4 +1,4 @@
-use crate::values::count_unit;
+use crate::values::valid_unit;
 use mongodb::bson::{Bson, Document, doc};
 use uuid::Uuid;
 
@@ -9,7 +9,7 @@ pub(crate) fn canonical_id(balance_id: &Document) -> Option<Document> {
         || fields
             .iter()
             .any(|field| balance_id.get_str(*field).is_err())
-        || balance_id.get_str("unit") != Ok(count_unit())
+        || !balance_id.get_str("unit").is_ok_and(valid_unit)
     {
         return None;
     }
@@ -44,6 +44,7 @@ pub(crate) struct CatalogStock<'a> {
     pub(crate) warehouse: Uuid,
     pub(crate) sku: &'a str,
     pub(crate) revision: Option<&'a str>,
+    pub(crate) unit: &'a str,
 }
 
 impl CatalogStock<'_> {
@@ -59,9 +60,8 @@ impl CatalogStock<'_> {
 
     pub(crate) fn balance_id(&self) -> Document {
         let mut key = self.key();
-        // Keep the BSON field order. The configured count unit (`EA` by
-        // default) is the storage discriminator of whole-piece pools.
-        key.insert("unit", count_unit());
+        // Keep the BSON field order. The unit says what a stored step is.
+        key.insert("unit", self.unit);
         key
     }
 
@@ -76,7 +76,7 @@ impl CatalogStock<'_> {
             "item": {
                 "catalogSku": self.sku,
                 "productRevision": self.revision,
-                "unit": count_unit(),
+                "unit": self.unit,
             },
         }
     }

@@ -19,12 +19,13 @@ pub(crate) mod http;
 use crate::warehouse::journal;
 use crate::{
     order_receipt::{
-        ArticleVersion, MAX_PIECES, Waiting, delivery_dates, priority, row_ids, share,
+        ArticleVersion, Waiting, delivery_dates, priority, row_ids, share,
         stock::{Hold, Pool},
         waiting_filter,
     },
     preview::{self, Warehouse},
     sales_order, stock_admission,
+    values::{is_pieces, pieces_unit, unit_of},
 };
 use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
@@ -65,10 +66,19 @@ pub(crate) struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_id: Option<Uuid>,
     pub product_revision: Option<String>,
+    /// Counted and expected are steps of this unit.
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    pub unit: String,
     pub counted: i32,
     /// The physical stock the person saw before counting, if the command names it.
     pub expected: Option<i32>,
     pub reason: String,
+}
+
+impl Request {
+    fn stock(&self, warehouse: Warehouse) -> Document {
+        warehouse.stock_in(&self.sku, self.product_revision.as_deref(), &self.unit)
+    }
 }
 
 /// What a correction does to one Sales order line: positive pieces are reserved for it,
@@ -90,6 +100,9 @@ pub(crate) struct LineChange {
 pub(crate) struct Outcome {
     #[serde(with = "uuid::serde::hyphenated")]
     pub warehouse_id: Uuid,
+    /// All quantities are steps of this unit.
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    pub unit: String,
     pub expected: i32,
     pub counted: i32,
     /// Free stock after the correction.
@@ -256,12 +269,10 @@ impl Stock {
     async fn read(
         db: &Database,
         warehouse: Warehouse,
-        sku: &str,
-        revision: Option<&str>,
+        key: Document,
         version_id: Option<Uuid>,
         mut session: Option<&mut ClientSession>,
     ) -> Result<Self> {
-        let key = warehouse.stock_key(sku, revision);
         let balances = db.collection::<Document>("balances");
         let balance = match session.as_mut() {
             Some(session) => {
@@ -383,6 +394,7 @@ impl Stock {
         Ok((
             Outcome {
                 warehouse_id: self.warehouse_id,
+                unit: unit_of(&self.key)?.to_owned(),
                 expected: physical,
                 counted,
                 available: plan.available,
@@ -393,16 +405,16 @@ impl Stock {
     }
 }
 
-/// What a count of `counted` pieces would book now. Writes nothing.
+/// What a count of `counted` steps would book now. Writes nothing.
 pub(crate) async fn preview(
     db: &Database,
     warehouse: Warehouse,
-    sku: &str,
-    revision: Option<&str>,
-    version_id: Option<Uuid>,
+    request: &Request,
     counted: i32,
 ) -> Result<(Outcome, Option<ArticleVersion>)> {
-    let stock = Stock::read(db, warehouse, sku, revision, version_id, None).await?;
+    let key = request.stock(warehouse);
+    stock_admission::check_unit(db, &key).await?;
+    let stock = Stock::read(db, warehouse, key, request.version_id, None).await?;
     Ok((stock.outcome(counted)?.0, stock.version))
 }
 
@@ -464,14 +476,13 @@ async fn correct_once(
         return Ok((correction, false));
     }
     let request = &command.request;
-    let stock_key = warehouse.stock_key(&request.sku, request.product_revision.as_deref());
+    let stock_key = request.stock(warehouse);
     // Serializes this pool's writers before the read.
     stock_admission::legacy(db, &stock_key, session).await?;
     let mut stock = Stock::read(
         db,
         warehouse,
-        &request.sku,
-        request.product_revision.as_deref(),
+        stock_key.clone(),
         request.version_id,
         Some(&mut *session),
     )
@@ -570,9 +581,6 @@ async fn correct_once(
         .map_err(stock_admission::retry_first_write)?;
     Ok((correction, true))
 }
-
-/// Bound on one counted quantity, as on a receipt line.
-pub(crate) const MAX_COUNTED: i32 = MAX_PIECES;
 
 #[cfg(test)]
 mod tests {

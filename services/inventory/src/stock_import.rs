@@ -1,7 +1,7 @@
 //! Opening stock and stock counts from one spreadsheet.
 //!
 //! Uploading a file (`POST /v1/inventory/stock-imports`, CSV or XLSX with the columns `sku`,
-//! `quantity`, optionally `product_revision`, `location` and `reason`) only checks it: every row is
+//! `quantity`, optionally `product_revision`, `unit`, `location` and `reason`) only checks it: every row is
 //! previewed as a stock correction (see `stock_correction`) and kept with its result, and no
 //! stock changes. A first stock is only accepted for an article Master Data knows. Applying the import books every row that differs as one correction, guarded
 //! by the stock the check saw: a row whose stock moved since the check is reported and not
@@ -9,13 +9,16 @@
 //! so applying again, or after an interruption, books nothing twice.
 //! A named location is the shelf the article lies on: one the warehouse does not have yet is
 //! created, and what a booked row leaves on no shelf goes there.
+//! Without a unit a row counts in the one the article is already kept in, else in pieces.
 use crate::{
     order_receipt::http::valid_revision,
     preview::{Warehouse, Warehouses},
     query::{Inventory, authorize},
     shipment::articles::{self, Known},
-    stock_correction::{self, Command, MAX_COUNTED, Outcome, Rejected, Request},
-    values::count_or_zero,
+    stock_admission,
+    stock_correction::{self, Command, Outcome, Rejected, Request},
+    stock_unit,
+    values::{amount, count_unit, is_pieces, most, pieces_unit, read_steps, valid_unit},
     warehouse::shelf::{self, Place, Planned},
 };
 use axum::{
@@ -54,7 +57,14 @@ const MAX_REASON_CHARS: usize = 200;
 const MAX_ERROR_ROWS: usize = 100;
 /// Checking or booking every row of a large file takes longer than one command.
 const DB_TIME: Duration = Duration::from_secs(50);
-const COLUMNS: [&str; 5] = ["sku", "product_revision", "quantity", "location", "reason"];
+const COLUMNS: [&str; 6] = [
+    "sku",
+    "product_revision",
+    "quantity",
+    "unit",
+    "location",
+    "reason",
+];
 
 pub(crate) fn routes(router: Router<Inventory>, warehouses: Warehouses) -> Router<Inventory> {
     let imports = Router::new()
@@ -94,11 +104,14 @@ struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     product_revision: Option<String>,
     status: Status,
+    /// All quantities of the row are steps of this unit.
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    unit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     counted: Option<i32>,
-    /// The pieces of the article in all its rows, when it is counted on several shelves. Its
+    /// The quantity of the article in all its rows, when it is counted on several shelves. Its
     /// rows share one correction ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     article_total: Option<i32>,
@@ -121,6 +134,26 @@ struct Withdrawal {
     #[serde(with = "uuid::serde::hyphenated")]
     sales_order_id: Uuid,
     quantity: i32,
+    #[serde(default = "pieces_unit", skip_serializing_if = "is_pieces")]
+    unit: String,
+}
+
+/// Pieces as a whole number, a measured quantity with its unit.
+fn quantity_view(steps: i32, unit: &str) -> serde_json::Value {
+    if is_pieces(unit) {
+        steps.into()
+    } else {
+        serde_json::json!(amount(steps, unit))
+    }
+}
+
+impl Withdrawal {
+    fn view(&self) -> serde_json::Value {
+        serde_json::json!({
+            "sales_order_id": self.sales_order_id,
+            "quantity": quantity_view(self.quantity, &self.unit),
+        })
+    }
 }
 
 mod optional_id {
@@ -148,6 +181,7 @@ impl Report {
             key: key.to_owned(),
             product_revision: None,
             status: Status::Error,
+            unit: pieces_unit(),
             expected: None,
             counted: None,
             article_total: None,
@@ -157,6 +191,23 @@ impl Report {
             correction_id: None,
             errors,
         }
+    }
+
+    fn view(&self) -> serde_json::Value {
+        let mut view = serde_json::json!(self);
+        for (name, steps) in [
+            ("expected", self.expected),
+            ("counted", self.counted),
+            ("article_total", self.article_total),
+        ] {
+            if let Some(steps) = steps {
+                view[name] = quantity_view(steps, &self.unit);
+            }
+        }
+        if !self.withdrawals.is_empty() {
+            view["withdrawals"] = self.withdrawals.iter().map(Withdrawal::view).collect();
+        }
+        view
     }
 }
 
@@ -168,6 +219,7 @@ fn withdrawals(outcome: &Outcome) -> Vec<Withdrawal> {
         .map(|change| Withdrawal {
             sales_order_id: change.sales_order_id,
             quantity: -change.quantity,
+            unit: outcome.unit.clone(),
         })
         .collect()
 }
@@ -240,14 +292,14 @@ fn counts_view(reports: &[Report], statuses: &[Status]) -> serde_json::Value {
         .into()
 }
 
-/// The Sales orders that would give reserved pieces back, with the pieces each, in the order
-/// the rows name them; at most 100.
+/// The Sales orders that would give reserved stock back, with how much each per unit, in the
+/// order the rows name them; at most 100.
 fn withdrawn(reports: &[Report]) -> Vec<Withdrawal> {
     let mut orders: Vec<Withdrawal> = Vec::new();
     for withdrawal in reports.iter().flat_map(|report| &report.withdrawals) {
-        let known = orders
-            .iter()
-            .position(|order| order.sales_order_id == withdrawal.sales_order_id);
+        let known = orders.iter().position(|order| {
+            order.sales_order_id == withdrawal.sales_order_id && order.unit == withdrawal.unit
+        });
         match known {
             Some(index) => orders[index].quantity += withdrawal.quantity,
             None if orders.len() < MAX_ERROR_ROWS => orders.push(withdrawal.clone()),
@@ -267,15 +319,15 @@ const BOOKED: [Status; 3] = [Status::Booked, Status::Unchanged, Status::Error];
 
 impl Import {
     fn view(&self, only_errors: bool) -> serde_json::Value {
-        let rows = |rows: &[Report]| -> Vec<Report> {
+        let rows = |rows: &[Report]| -> Vec<serde_json::Value> {
             if only_errors {
                 rows.iter()
                     .filter(|row| row.status == Status::Error)
                     .take(MAX_ERROR_ROWS)
-                    .cloned()
+                    .map(Report::view)
                     .collect()
             } else {
-                rows.to_vec()
+                rows.iter().map(Report::view).collect()
             }
         };
         let time = |at: DateTime| at.try_to_rfc3339_string().unwrap_or_default();
@@ -292,7 +344,7 @@ impl Import {
             "uncounted_rows": self.uncounted_rows,
             "check": {
                 "counts": counts_view(&self.check, &CHECKED),
-                "withdrawals": withdrawn(&self.check),
+                "withdrawals": withdrawn(&self.check).iter().map(Withdrawal::view).collect::<Vec<_>>(),
                 "rows": rows(&self.check),
             },
             "result": self.applied.as_ref().map(|applied| serde_json::json!({
@@ -333,6 +385,7 @@ fn column(heading: &str) -> Option<&'static str> {
         "counted" | "menge" | "bestand" | "anzahl" | "stock" => "quantity",
         "revision" | "materialrevision" => "product_revision",
         "grund" => "reason",
+        "einheit" | "mengeneinheit" => "unit",
         "lagerplatz" | "platz" | "regal" | "shelf" | "bin" => "location",
         _ if vague(&heading).is_some() => return vague(&heading),
         other => other,
@@ -419,6 +472,33 @@ fn rows_of(table: table::Table, shelves: bool) -> Result<Counted, &'static str> 
     })
 }
 
+/// The code of a unit as people write it: `m` is `M`, `Stk.` the pieces.
+fn unit_code(written: &str) -> String {
+    let unit = written.trim().trim_end_matches('.').to_uppercase();
+    match unit.as_str() {
+        "STK" | "STÜCK" | "STCK" | "ST" | "PCS" | "PC" | "PIECE" | "PIECES" => pieces_unit(),
+        _ => unit,
+    }
+}
+
+/// Gives every row without a unit the one its article is kept in, if that is not pieces.
+async fn name_units(
+    db: &Database,
+    warehouse: Warehouse,
+    rows: &mut [Row],
+) -> mongodb::error::Result<()> {
+    let company = (warehouse.tenant, warehouse.organization);
+    let without = rows.iter().filter(|row| !row.cells.contains_key("unit"));
+    let skus = without.filter_map(|row| row.cells.get("sku").map(String::as_str));
+    let units = stock_unit::of_all(db, company, skus.collect()).await?;
+    for row in rows {
+        if let Some(unit) = row.cells.get("sku").and_then(|sku| units.get(sku)) {
+            row.cells.entry("unit").or_insert_with(|| unit.clone());
+        }
+    }
+    Ok(())
+}
+
 /// The correction a valid row asks for, or what is wrong with it.
 fn request(row: &Row) -> Result<(Request, bool), Vec<String>> {
     let cell = |column| row.cells.get(column).map(String::as_str);
@@ -433,17 +513,30 @@ fn request(row: &Row) -> Result<(Request, bool), Vec<String>> {
     if revision.is_some_and(|revision| !valid_revision(revision)) {
         errors.push("The product revision is not valid".to_owned());
     }
+    let unit = cell("unit").map_or_else(pieces_unit, unit_code);
+    let known_unit = valid_unit(&unit);
+    if !known_unit {
+        errors.push(format!(
+            "{} is not a unit such as {}, KG or M",
+            cell("unit").unwrap_or_default(),
+            count_unit()
+        ));
+    }
     let counted = match cell("quantity") {
         None => {
             errors.push("The quantity is missing".to_owned());
             None
         }
         Some(text) => {
-            let counted = count_or_zero(text, MAX_COUNTED);
-            if counted.is_none() {
-                errors.push(format!(
-                    "The quantity {text} is not a whole number of pieces from 0 to 1000000"
-                ));
+            let counted = read_steps(text, &unit);
+            if counted.is_none() && known_unit {
+                errors.push(if is_pieces(&unit) {
+                    format!("The quantity {text} is not a whole number of pieces from 0 to 1000000")
+                } else {
+                    format!(
+                        "The quantity {text} is not a number of {unit} from 0 to 1000000 with at most three decimals"
+                    )
+                });
             }
             counted
         }
@@ -458,6 +551,7 @@ fn request(row: &Row) -> Result<(Request, bool), Vec<String>> {
                 sku: sku.to_owned(),
                 version_id: None,
                 product_revision: revision.map(str::to_owned),
+                unit,
                 counted,
                 expected: None,
                 reason: reason.unwrap_or_default().to_owned(),
@@ -478,14 +572,19 @@ fn article(row: &Row) -> (Option<&String>, Option<&String>) {
 fn on_shelves(rows: &[&Row]) -> Option<i32> {
     let mut shelves = BTreeSet::new();
     let mut total = 0i32;
+    let mut unit = None;
     for row in rows {
         let shelf = row.cells.get("location")?.trim().to_lowercase();
         if !shelves.insert(shelf) {
             return None;
         }
-        total = total.checked_add(request(row).ok()?.0.counted)?;
+        let request = request(row).ok()?.0;
+        if *unit.get_or_insert_with(|| request.unit.clone()) != request.unit {
+            return None;
+        }
+        total = total.checked_add(request.counted)?;
     }
-    (total <= MAX_COUNTED).then_some(total)
+    (total <= most(&unit?)).then_some(total)
 }
 
 /// Previews every row as a correction.
@@ -525,9 +624,7 @@ async fn check_rows(
         let outcome = match stock_correction::preview(
             db,
             warehouse,
-            &request.sku,
-            request.product_revision.as_deref(),
-            None,
+            &request,
             article_total.unwrap_or(request.counted),
         )
         .await
@@ -552,7 +649,13 @@ async fn check_rows(
                 ));
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => match stock_admission::refusal(&error) {
+                Some(reason) => {
+                    reports.push(Report::error(row.row, &key, vec![reason.to_owned()]));
+                    continue;
+                }
+                None => return Err(error),
+            },
         };
         let status = match outcome.difference() {
             0 => Status::Unchanged,
@@ -584,6 +687,7 @@ async fn check_rows(
             key,
             product_revision: request.product_revision,
             status,
+            unit: request.unit,
             expected: Some(outcome.expected),
             counted: Some(request.counted),
             article_total,
@@ -661,7 +765,11 @@ async fn shelve(
     correction_id: Uuid,
     to: Uuid,
 ) -> mongodb::error::Result<()> {
-    let pool = warehouse.stock_key(&report.key, report.product_revision.as_deref());
+    let pool = warehouse.stock_in(
+        &report.key,
+        report.product_revision.as_deref(),
+        &report.unit,
+    );
     if let (Some(_), Some(pieces @ 1..)) = (report.article_total, report.counted) {
         let command = shelf::Move {
             command_id: Uuid::new_v5(&correction_id, format!("shelf {}", report.row).as_bytes()),
@@ -722,6 +830,7 @@ async fn book_rows(
                 sku: report.key.clone(),
                 version_id: None,
                 product_revision: report.product_revision.clone(),
+                unit: report.unit.clone(),
                 counted: report.article_total.unwrap_or(counted),
                 expected: Some(expected),
                 reason,
@@ -746,7 +855,13 @@ async fn book_rows(
                     row.errors =
                         vec!["The stock changed since the check; check the file again".to_owned()];
                 }
-                _ => return Err(error),
+                _ => match stock_admission::refusal(&error) {
+                    Some(reason) => {
+                        row.status = Status::Error;
+                        row.errors = vec![reason.to_owned()];
+                    }
+                    None => return Err(error),
+                },
             },
         }
         rows.push(row);
@@ -805,12 +920,13 @@ async fn check(
     let Counted {
         ignored_columns,
         uncounted_rows,
-        rows,
+        mut rows,
     } = match rows_of(table, shelves) {
         Ok(counted) => counted,
         Err(detail) => return Ok(problem(StatusCode::UNPROCESSABLE_ENTITY, detail)),
     };
     let warehouse = warehouse(&state, warehouses, scope).await?;
+    bounded(name_units(&state.db, warehouse, &mut rows)).await?;
     let mut check = bounded(check_rows(&state.db, warehouse, &rows)).await?;
     let new = check.iter().filter(|report| opens(report));
     let known = articles::known(&headers, scope, new.map(|row| row.key.clone()).collect()).await?;
@@ -933,6 +1049,7 @@ mod tests {
                     sku: "NM-1000".into(),
                     version_id: None,
                     product_revision: Some("A".into()),
+                    unit: "EA".into(),
                     counted: 3,
                     expected: None,
                     reason: String::new(),
@@ -994,6 +1111,48 @@ mod tests {
             ]
         );
         assert_eq!(request(&rows[1]).unwrap_err(), ["The SKU is missing"]);
+    }
+
+    #[test]
+    fn a_unit_column_counts_measured_stock() {
+        let (_, rows) = parse(
+            "sku;quantity;Einheit\nCAB-1;2.35;m\nCAB-1;2.3505;M\nNM-1;3;Stk.\nNM-1;1.5;Stück\nNM-1;1;??\n",
+        )
+        .unwrap();
+        let cable = request(&rows[0]).unwrap().0;
+        assert_eq!((cable.unit.as_str(), cable.counted), ("M", 2350));
+        assert_eq!(
+            request(&rows[1]).unwrap_err(),
+            [
+                "The quantity 2.3505 is not a number of M from 0 to 1000000 with at most three decimals"
+            ]
+        );
+        assert_eq!(request(&rows[2]).unwrap().0.unit, "EA");
+        assert!(request(&rows[3]).is_err());
+        assert_eq!(
+            request(&rows[4]).unwrap_err(),
+            ["?? is not a unit such as EA, KG or M"]
+        );
+        let order = Uuid::from_u128(1);
+        let report = Report {
+            unit: "M".into(),
+            counted: Some(2350),
+            withdrawals: vec![Withdrawal {
+                sales_order_id: order,
+                quantity: 500,
+                unit: "M".into(),
+            }],
+            ..Report::error(2, "CAB-1", Vec::new())
+        };
+        let view = report.view();
+        assert_eq!(
+            view["counted"],
+            serde_json::json!({"value": "2.35", "unit": "M"})
+        );
+        assert_eq!(
+            view["withdrawals"],
+            serde_json::json!([{"sales_order_id": order, "quantity": {"value": "0.5", "unit": "M"}}])
+        );
     }
 
     #[test]

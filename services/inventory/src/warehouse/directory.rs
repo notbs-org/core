@@ -11,6 +11,7 @@ use mongodb::{
 };
 use nabs_identity::Scope;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 const CURSOR_KIND: &str = "stock-directory";
@@ -64,13 +65,19 @@ impl Sort {
         }
     }
 
-    // Stock without a recorded physical count sorts below every counted bucket.
+    // Stock without a recorded physical count sorts below every counted bucket. A unit weighs
+    // the same whatever its steps are, so three pieces sort below four metres.
     fn number(self) -> Option<Bson> {
-        match self {
-            Self::Article => None,
-            Self::Physical => Some(doc! {"$ifNull": ["$onHand", -1]}.into()),
-            Self::Available => Some("$available".into()),
-        }
+        let steps: Bson = match self {
+            Self::Article => return None,
+            Self::Physical => doc! {"$ifNull": ["$onHand", -1]}.into(),
+            Self::Available => "$available".into(),
+        };
+        let whole = count_unit();
+        let weight =
+            nabs_stock_steps::per_unit("", whole) / nabs_stock_steps::per_unit(whole, whole);
+        let weight = doc! {"$cond": [{"$eq": ["$_unit", whole]}, weight, 1]};
+        Some(doc! {"$multiply": [steps, weight]}.into())
     }
 }
 
@@ -108,15 +115,41 @@ struct Row {
     location_path: Option<Vec<String>>,
     sku: String,
     revision: Option<String>,
-    unit: &'static str,
+    unit: String,
     #[serde(flatten)]
     quantities: stock::Quantities,
+}
+
+/// What there is of one article, in steps of its unit.
+pub(super) struct Held {
+    pub unit: String,
+    pub physical: i64,
+    pub available: i64,
+}
+
+impl Page {
+    /// Adds the rows to the totals per SKU and returns how many there were.
+    pub(super) fn sum(&self, totals: &mut BTreeMap<String, Held>) -> usize {
+        for row in &self.rows {
+            let held = totals.entry(row.sku.clone()).or_insert_with(|| Held {
+                unit: row.unit.clone(),
+                physical: 0,
+                available: 0,
+            });
+            // An article has one unit; steps of two never add up.
+            if held.unit == row.unit {
+                held.physical += row.quantities.steps.0.unwrap_or(0);
+                held.available += row.quantities.steps.1;
+            }
+        }
+        self.rows.len()
+    }
 }
 
 #[derive(Serialize)]
 pub(super) struct Page {
     rows: Vec<Row>,
-    next_after: Option<String>,
+    pub next_after: Option<String>,
 }
 
 struct Hit {
@@ -156,6 +189,7 @@ fn pipeline(
         "_sku": {"$ifNull": ["$_id.item.catalogSku", "$_id.catalogSku"]},
         "_rev": {"$ifNull": ["$_id.item.productRevision", "$_id.productRevision", Bson::Null]},
         "_loc": {"$ifNull": ["$_id.locationId", Bson::Null]},
+        "_unit": {"$ifNull": ["$_id.item.unit", "$_id.unit"]},
     };
     // $addFields reads the input document, so the key needs a second stage.
     let mut keys = doc! {
@@ -234,7 +268,7 @@ fn pipeline(
         doc! {"$sort": sort},
         doc! {"$limit": (limit + 1) as i64},
         doc! {"$project": {
-            "_id.warehouseId": 1, "_sku": 1, "_rev": 1, "_loc": 1, "_n": 1, "_k": 1,
+            "_id.warehouseId": 1, "_sku": 1, "_rev": 1, "_loc": 1, "_unit": 1, "_n": 1, "_k": 1,
             "onHand": 1, "available": 1, "held": 1, "stockRevision": 1, "schemaVersion": 1,
             "_id.locationId": 1,
         }},
@@ -325,6 +359,7 @@ fn read(row: &Document) -> Result<Hit> {
         Some(Bson::Int64(n)) => Some(*n),
         _ => None,
     };
+    let unit = row.get_str("_unit").map_err(Error::custom)?;
     Ok(Hit {
         number,
         key: row.get_str("_k").map_err(Error::custom)?.to_owned(),
@@ -338,8 +373,8 @@ fn read(row: &Document) -> Result<Hit> {
             location_path: None,
             sku: row.get_str("_sku").map_err(Error::custom)?.to_owned(),
             revision: text(row.get("_rev"))?,
-            unit: count_unit(),
-            quantities: stock::Quantities::from_row(row)?,
+            unit: unit.to_owned(),
+            quantities: stock::Quantities::from_row(row, unit)?,
         },
     })
 }

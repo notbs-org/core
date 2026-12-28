@@ -1,15 +1,17 @@
 //! Goods receipt for purchase orders and stock per article. Reads never write; a receipt is an
 //! explicit, idempotent command.
 use super::{
-    Allocation, Command, ExpectedOrder, MAX_PARTS, MAX_PIECES, OrderState, Receipt,
-    ReceivedQuantity, Rejected, delivery_dates, order_key, orders, pieces, priority, receipts,
+    Allocation, Command, ExpectedOrder, MAX_PARTS, OrderState, OtherUnit, Receipt,
+    ReceivedQuantity, Rejected, delivery_dates, order_key, orders, priority, receipts,
     waiting_filter,
 };
 use crate::{
-    preview,
+    exact_stock, preview,
     query::{Inventory, authorize, authorize_named},
+    refusal,
     shipment::articles,
-    values::{count_unit, counted, past_day},
+    stock_admission,
+    values::{amount, past_day, steps, unit_of, valid_unit},
 };
 use axum::{
     Json, Router,
@@ -64,8 +66,8 @@ pub(super) fn id(value: &str) -> Result<Uuid, StatusCode> {
         .ok_or(StatusCode::BAD_REQUEST)
 }
 
-fn count(value: i32) -> Result<Quantity, StatusCode> {
-    pieces(value).ok_or(StatusCode::SERVICE_UNAVAILABLE)
+fn count(steps: i32, unit: &str) -> Result<Quantity, StatusCode> {
+    amount(steps, unit).ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
 fn status(error: &mongodb::error::Error) -> StatusCode {
@@ -168,9 +170,9 @@ impl ReceiptView {
                         line_id: line.line_id,
                         sku: line.sku.clone(),
                         product_revision: line.product_revision.clone(),
-                        quantity: pieces(line.quantity)?,
-                        received_total: pieces(line.received_total)?,
-                        ordered: pieces(line.ordered)?,
+                        quantity: amount(line.quantity, &line.unit)?,
+                        received_total: amount(line.received_total, &line.unit)?,
+                        ordered: amount(line.ordered, &line.unit)?,
                         lot: line.lot.clone(),
                     })
                 })
@@ -190,7 +192,7 @@ fn allocation(allocation: &Allocation) -> Option<AllocationView> {
         line_id: allocation.line_id,
         sku: allocation.sku.clone(),
         product_revision: allocation.product_revision.clone(),
-        quantity: pieces(allocation.quantity)?,
+        quantity: amount(allocation.quantity, &allocation.unit)?,
         delivery_date: allocation.delivery_date.clone(),
     })
 }
@@ -227,7 +229,8 @@ impl Receive {
             let part = ReceivedQuantity {
                 line_id: id(&line.line_id)?,
                 version_id: line.version_id.as_deref().map(id).transpose()?,
-                quantity: counted(&line.quantity, MAX_PIECES).ok_or(StatusCode::BAD_REQUEST)?,
+                quantity: steps(&line.quantity).ok_or(StatusCode::BAD_REQUEST)?,
+                unit: line.quantity.unit.to_string(),
                 location_id: line.location_id.as_deref().map(id).transpose()?,
                 lot: line
                     .lot
@@ -261,9 +264,11 @@ async fn receive(
     receive_checked(state, headers, purchase_order_id, payload).await
 }
 
-/// A refused receipt: a status, or a shelf that does not take the goods.
+/// A refused receipt: a status, a unit the article is not kept in, or a shelf that does not take
+/// the goods.
 enum Refused {
     Status(StatusCode),
+    Unit(String),
     Shelf(crate::warehouse::shelf::ShelfRefused),
 }
 
@@ -271,6 +276,7 @@ impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         match self {
             Self::Status(status) => status.into_response(),
+            Self::Unit(detail) => refusal::other_unit(&detail),
             Self::Shelf(rule) => rule.problem(),
         }
     }
@@ -324,12 +330,16 @@ async fn receive_checked(
         match tokio::time::timeout(DB_TIME, super::receive(&state.db, &command)).await {
             Err(_) => return Err(refuse(StatusCode::SERVICE_UNAVAILABLE)),
             Ok(Err(error)) => {
-                return Err(
-                    match error.get_custom::<crate::warehouse::shelf::ShelfRefused>() {
-                        Some(rule) => Refused::Shelf(rule.clone()),
-                        None => refuse(status(&error)),
-                    },
-                );
+                let unit = error
+                    .get_custom::<OtherUnit>()
+                    .map(ToString::to_string)
+                    .or_else(|| stock_admission::refusal(&error).map(str::to_owned));
+                let shelf = error.get_custom::<crate::warehouse::shelf::ShelfRefused>();
+                return Err(match (unit, shelf) {
+                    (Some(detail), _) => Refused::Unit(detail),
+                    (None, Some(rule)) => Refused::Shelf(rule.clone()),
+                    (None, None) => refuse(status(&error)),
+                });
             }
             Ok(Ok(booked)) => booked,
         };
@@ -373,6 +383,7 @@ fn expected_lines(order: &ExpectedOrder) -> Result<Vec<ExpectedLineView>, Status
         .lines
         .iter()
         .map(|line| {
+            let unit = unit_of(&line.stock).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             let open = if order.state == OrderState::Cancelled {
                 0
             } else {
@@ -383,9 +394,9 @@ fn expected_lines(order: &ExpectedOrder) -> Result<Vec<ExpectedLineView>, Status
                 line_id: line.line_id,
                 sku: line.sku.clone(),
                 product_revision: line.product_revision.clone(),
-                ordered: count(line.ordered)?,
-                received: count(line.received)?,
-                open: count(open)?,
+                ordered: count(line.ordered, unit)?,
+                received: count(line.received, unit)?,
+                open: count(open, unit)?,
                 lot_tracked: false,
             })
         })
@@ -592,7 +603,8 @@ async fn stock_of(
     warehouses_of(db, scope, &balances).await
 }
 
-/// Balances of one article in the scope's count unit; `None` reads every product revision.
+/// Balances of one article; `None` reads every product revision. Pools of measured runs are
+/// read elsewhere.
 async fn balances_of(
     db: &Database,
     scope: nabs_identity::Scope,
@@ -603,7 +615,7 @@ async fn balances_of(
         "_id.tenantId": scope.tenant.to_string(),
         "_id.organizationId": scope.organization.to_string(),
         "_id.catalogSku": sku,
-        "_id.unit": count_unit(),
+        "$nor": [exact_stock::pool_shape()],
     };
     let limit = match &revision {
         Some(revision) => {
@@ -640,7 +652,7 @@ async fn unstocked(
         stock.get_str("tenantId") == Ok(scope.tenant.to_string().as_str())
             && stock.get_str("organizationId") == Ok(scope.organization.to_string().as_str())
             && stock.get_str("catalogSku") == Ok(sku)
-            && stock.get_str("unit") == Ok(count_unit())
+            && stock.get_str("unit").is_ok_and(valid_unit)
             && revision.as_ref().is_none_or(|revision| {
                 stock.get("productRevision").unwrap_or(&Bson::Null) == revision
             })
@@ -769,6 +781,7 @@ async fn warehouse_stock(
     let Ok(stock) = balance.get_document("_id") else {
         return Ok(Err(BROKEN));
     };
+    let unit = unit_of(stock)?;
     let Some(warehouse_id) = stock
         .get_str("warehouseId")
         .ok()
@@ -779,7 +792,7 @@ async fn warehouse_stock(
     let pool = super::stock::Pool::read(balance)?;
     let (in_stock, available) = pool.totals();
     let (shelves, unshelved) = crate::warehouse::shelf::of_pool(db, stock).await?;
-    let Some(shelves) = crate::warehouse::shelf_http::views(shelves) else {
+    let Some(shelves) = crate::warehouse::shelf_http::views(shelves, unit) else {
         return Ok(Err(BROKEN));
     };
     let rows: Vec<Document> = preview::reservations(db)
@@ -800,7 +813,7 @@ async fn warehouse_stock(
     )
     .await?;
     let mut orders_view = Vec::with_capacity(rows.len());
-    let (mut reserved, mut outstanding) = (0_i32, 0_i32);
+    let (mut reserved, mut outstanding) = (0_i64, 0_i64);
     let mut waiting = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
         let (Some((order_id, line_id)), Ok(needed), Ok(held), Ok(short)) = (
@@ -811,8 +824,8 @@ async fn warehouse_stock(
         ) else {
             return Ok(Err(BROKEN));
         };
-        reserved = reserved.saturating_add(held);
-        outstanding = outstanding.saturating_add(short);
+        reserved = reserved.saturating_add(held.into());
+        outstanding = outstanding.saturating_add(short.into());
         waiting.push((
             super::Waiting {
                 row: index,
@@ -834,9 +847,11 @@ async fn warehouse_stock(
     priority(&mut ordered);
     for line in ordered {
         let (_, needed, held) = waiting[line.row].clone();
-        let (Some(needed), Some(held), Some(short)) =
-            (pieces(needed), pieces(held), pieces(line.outstanding))
-        else {
+        let (Some(needed), Some(held), Some(short)) = (
+            amount(needed, unit),
+            amount(held, unit),
+            amount(line.outstanding, unit),
+        ) else {
             return Ok(Err(BROKEN));
         };
         orders_view.push(WaitingOrder {
@@ -858,15 +873,17 @@ async fn warehouse_stock(
         .await?
         .try_collect()
         .await?;
-    let mut on_order = 0_i32;
+    let mut on_order = 0_i64;
     let mut purchase_orders = Vec::new();
     for order in &expected {
         for line in order.lines.iter().filter(|line| &line.stock == stock) {
             let open = line.ordered - line.received;
-            on_order = on_order.saturating_add(open);
-            let (Some(ordered), Some(received), Some(open)) =
-                (pieces(line.ordered), pieces(line.received), pieces(open))
-            else {
+            on_order = on_order.saturating_add(open.into());
+            let (Some(ordered), Some(received), Some(open)) = (
+                amount(line.ordered, unit),
+                amount(line.received, unit),
+                amount(open, unit),
+            ) else {
                 return Ok(Err(BROKEN));
             };
             purchase_orders.push(ExpectedReceipt {
@@ -883,7 +900,7 @@ async fn warehouse_stock(
     purchase_orders.sort_by(|a, b| {
         (&a.expected_date, a.purchase_order_id).cmp(&(&b.expected_date, b.purchase_order_id))
     });
-    let quantity = |value: i32| pieces(value).ok_or(BROKEN);
+    let quantity = |steps: i64| amount(steps, unit).ok_or(BROKEN);
     let view = (|| {
         Ok(WarehouseStock {
             warehouse_id,
@@ -895,21 +912,21 @@ async fn warehouse_stock(
                     layer.version.as_ref().map(|version| {
                         Ok(VersionBalance {
                             article_version: version.into(),
-                            in_stock: layer.on_hand.map(quantity).transpose()?,
-                            available: quantity(layer.available)?,
+                            in_stock: layer.on_hand.map(i64::from).map(quantity).transpose()?,
+                            available: quantity(layer.available.into())?,
                         })
                     })
                 })
                 .collect::<Result<_, StatusCode>>()?,
-            in_stock: in_stock.map(quantity).transpose()?,
-            available: quantity(available)?,
+            in_stock: in_stock.map(i64::from).map(quantity).transpose()?,
+            available: quantity(available.into())?,
             reserved: quantity(reserved)?,
             outstanding: quantity(outstanding)?,
             on_order: quantity(on_order)?,
             orders: orders_view,
             purchase_orders,
             shelves,
-            unshelved: quantity(unshelved)?,
+            unshelved: quantity(unshelved.into())?,
         })
     })();
     Ok(view)
@@ -934,6 +951,7 @@ mod tests {
                 line_id: Uuid::from_u128(6),
                 version_id: None,
                 quantity: 2,
+                unit: "EA".into(),
                 location_id: None,
                 lot: None,
             }]
@@ -945,7 +963,13 @@ mod tests {
         };
         let split = parse(command(serde_json::json!([onto(7), onto(8), line("1")]))).unwrap();
         assert_eq!(split.len(), 3);
+        let mut metres = line("2.35");
+        metres["quantity"]["unit"] = "M".into();
+        let measured = parse(command(serde_json::json!([metres.clone()]))).unwrap();
+        assert_eq!((measured[0].quantity, &*measured[0].unit), (2350, "M"));
+        metres["quantity"]["value"] = "2.3505".into();
         for bad in [
+            command(serde_json::json!([metres])),
             command(serde_json::json!([])),
             command(serde_json::json!([onto(7), onto(7)])),
             command(serde_json::json!([line("0")])),

@@ -1,5 +1,5 @@
 use super::{Reject, stock, stock_run, store};
-use crate::values::count_unit;
+use crate::values::{shown, unit_of, valid_unit};
 use mongodb::{
     ClientSession, Database, IndexModel,
     bson::{self, Bson, DateTime, Document, doc},
@@ -343,6 +343,7 @@ pub(super) async fn list(
 pub(super) struct Flow {
     pub sku: String,
     pub at: DateTime,
+    /// In steps of the article's unit.
     pub delta: i64,
 }
 
@@ -371,10 +372,13 @@ pub(super) async fn flows(
             let Item::Catalog { sku, .. } = row.item else {
                 continue;
             };
-            let delta = row.warehouse_delta.parse::<i64>().map_err(Error::custom)?;
-            if delta != 0 {
+            if row.delta != 0 {
                 let at = DateTime::parse_rfc3339_str(&row.recorded_at).map_err(Error::custom)?;
-                flows.push(Flow { sku, at, delta });
+                flows.push(Flow {
+                    sku,
+                    at,
+                    delta: row.delta,
+                });
             }
         }
         match page.next_after {
@@ -391,9 +395,12 @@ struct Movement {
     recorded_at: String,
     actor: String,
     item: Item,
-    unit: &'static str,
+    unit: String,
     quantity: String,
     warehouse_delta: String,
+    /// The warehouse delta in steps, for sums.
+    #[serde(skip)]
+    delta: i64,
     source: Option<Endpoint>,
     destination: Option<Endpoint>,
     references: References,
@@ -469,6 +476,7 @@ impl Movement {
         } else {
             source_key
         };
+        let unit = unit_of(item_key)?;
         let quantity = intent.get_i32("quantity").map_err(Error::custom)?;
         if quantity <= 0 {
             return Err(Error::custom("Invalid recorded movement quantity"));
@@ -488,9 +496,10 @@ impl Movement {
             recorded_at: timestamp(at)?,
             actor: string(intent, "actor")?,
             item: Item::read(item_key)?,
-            unit: count_unit(),
-            quantity: quantity.to_string(),
-            warehouse_delta: warehouse_delta.to_string(),
+            unit: unit.to_owned(),
+            quantity: shown(quantity, unit),
+            warehouse_delta: shown(warehouse_delta, unit),
+            delta: i64::from(warehouse_delta),
             source: Some(source),
             destination: Some(destination),
             references: References {
@@ -505,6 +514,8 @@ impl Movement {
 
     fn physical(document: &Document, key: &Document, kind: String, at: DateTime) -> Result<Self> {
         let quantity = document.get_i32("quantity").map_err(Error::custom)?;
+        let stock = key.get_document("stock").map_err(Error::custom)?;
+        let unit = unit_of(stock)?;
         let location_id = uuid(document, "locationId")?;
         if kind == stock_run::MOVEMENT_KIND {
             let invalid = || Error::custom("Invalid standalone production movement");
@@ -522,10 +533,11 @@ impl Movement {
                 kind: "production-posting".into(),
                 recorded_at: timestamp(at)?,
                 actor: string(document, "actor")?,
-                item: Item::read(key.get_document("stock").map_err(Error::custom)?)?,
-                unit: count_unit(),
-                quantity: quantity.to_string(),
-                warehouse_delta: quantity.to_string(),
+                item: Item::read(stock)?,
+                unit: unit.to_owned(),
+                quantity: shown(quantity, unit),
+                warehouse_delta: shown(quantity, unit),
+                delta: i64::from(quantity),
                 source: (quantity < 0).then(bin),
                 destination: (quantity > 0).then(bin),
                 references: References {
@@ -544,10 +556,11 @@ impl Movement {
                 kind,
                 recorded_at: timestamp(at)?,
                 actor: string(document, "actor")?,
-                item: Item::read(key.get_document("stock").map_err(Error::custom)?)?,
-                unit: count_unit(),
-                quantity: quantity.to_string(),
-                warehouse_delta: quantity.to_string(),
+                item: Item::read(stock)?,
+                unit: unit.to_owned(),
+                quantity: shown(quantity, unit),
+                warehouse_delta: shown(quantity, unit),
+                delta: i64::from(quantity),
                 source: (quantity < 0).then(side),
                 destination: (quantity > 0).then(side),
                 references: References {
@@ -590,10 +603,11 @@ impl Movement {
             kind,
             recorded_at: timestamp(at)?,
             actor: string(document, "actor")?,
-            item: Item::read(key.get_document("stock").map_err(Error::custom)?)?,
-            unit: count_unit(),
-            quantity: quantity.to_string(),
-            warehouse_delta: quantity.to_string(),
+            item: Item::read(stock)?,
+            unit: unit.to_owned(),
+            quantity: shown(quantity, unit),
+            warehouse_delta: shown(quantity, unit),
+            delta: i64::from(quantity),
             source: (quantity < 0).then_some(Endpoint {
                 location_id: source_location_id,
                 warehouse_id: None,
@@ -631,7 +645,7 @@ impl Endpoint {
 
 impl Item {
     pub(super) fn read(key: &Document) -> Result<Self> {
-        if key.get_str("unit") != Ok(count_unit()) {
+        if !valid_unit(unit_of(key)?) {
             return Err(Error::custom("Unsupported recorded movement unit"));
         }
         if let Some(article_id) = uuid(key, "articleId")? {

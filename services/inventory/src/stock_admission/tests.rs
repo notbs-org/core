@@ -12,6 +12,7 @@ async fn exact(db: &Database, warehouse: Warehouse, sku: &str) -> Result<()> {
         warehouse: warehouse.id,
         sku,
         revision: None,
+        unit: "EA",
     };
     transaction(db, (db, stock), |session, (db, stock)| {
         async move {
@@ -107,6 +108,7 @@ fn canonical_catalog_address_preserves_order_and_legacy_discriminator() {
             warehouse,
             sku: "SCOPED",
             revision,
+            unit: "EA",
         };
         let expected = doc! {
             "tenantId": tenant.to_string(), "organizationId": organization.to_string(),
@@ -120,9 +122,12 @@ fn canonical_catalog_address_preserves_order_and_legacy_discriminator() {
                 .iter()
                 .eq(stock.key().iter())
         );
-        let mut shadow = expected;
-        shadow.insert("unit", "KG");
-        assert!(canonical_id(&shadow).is_none());
+        // The unit is no second destination: both share one guard, and a wrong code none.
+        let mut measured = expected;
+        measured.insert("unit", "KG");
+        assert_eq!(canonical_id(&measured), Some(stock.key()));
+        measured.insert("unit", "kg");
+        assert!(canonical_id(&measured).is_none());
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Goods were received against an issued purchase order. receivedTotal is the line's running total, so a repeated or late delivery changes nothing.",
+  "description": "Goods were received against an issued purchase order. receivedTotal is the line's running total, so a repeated or late delivery changes nothing. Schema version 1.1.0 is sent when a line is not counted in EA; 1.0.0 has pieces only.",
   "$ref": "nats-envelope-v1.json",
   "required": [
     "tenantId",
@@ -15,7 +15,10 @@
       "const": "1.0.0"
     },
     "schemaVersion": {
-      "const": "1.0.0"
+      "enum": [
+        "1.0.0",
+        "1.1.0"
+      ]
     },
     "sourceService": {
       "const": "nabs.inventory"
@@ -72,10 +75,10 @@
                 "$ref": "#/$defs/revision"
               },
               "quantity": {
-                "$ref": "#/$defs/pieces"
+                "$ref": "#/$defs/quantity"
               },
               "receivedTotal": {
-                "$ref": "#/$defs/pieces"
+                "$ref": "#/$defs/quantity"
               }
             }
           }
@@ -107,15 +110,60 @@
         }
       ]
     },
-    "pieces": {
+    "quantity": {
       "$ref": "business-values-v1.json#/$defs/Quantity",
-      "description": "Whole pieces of the count unit, 1 to 1000000.",
+      "description": "Above zero, at most 1000000, in the unit the article is kept in: whole for EA, else at most three decimals.",
       "properties": {
         "value": {
-          "pattern": "^(?:[1-9][0-9]{0,5}|1000000)(?![\\s\\S])"
-        },
+          "pattern": "^(?:0\\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\\.[0-9]{0,2}[1-9])?|1000000)(?![\\s\\S])"
+        }
+      },
+      "if": {
+        "properties": {
+          "unit": {
+            "const": "EA"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "pattern": "^(?:[1-9][0-9]{0,5}|1000000)(?![\\s\\S])"
+          }
+        }
+      }
+    },
+    "pieces": {
+      "properties": {
         "unit": {
           "const": "EA"
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "schemaVersion": {
+        "const": "1.0.0"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "payload": {
+        "properties": {
+          "lines": {
+            "items": {
+              "properties": {
+                "quantity": {
+                  "$ref": "#/$defs/pieces"
+                },
+                "receivedTotal": {
+                  "$ref": "#/$defs/pieces"
+                }
+              }
+            }
+          }
         }
       }
     }

@@ -1,12 +1,14 @@
 //! Stock corrections over HTTP. The preview and the list never write; a correction is an
 //! explicit, idempotent command.
-use super::{Command, Correction, LineChange, MAX_COUNTED, Outcome, Rejected, Request};
+use super::{Command, Correction, LineChange, Outcome, Rejected, Request};
 use crate::{
-    order_receipt::{http::valid_revision, pieces},
+    order_receipt::http::valid_revision,
     preview::{Warehouse, Warehouses},
     query::{Inventory, authorize},
+    refusal::{self, Refused},
     shipment::articles,
-    values::{count_or_zero, count_unit},
+    stock_admission, stock_unit,
+    values::{amount, read_steps, steps_or_zero},
 };
 use axum::{
     Extension, Json, Router,
@@ -16,7 +18,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use nabs_values::{Decimal, Quantity};
+use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use uuid::Uuid;
@@ -52,19 +54,14 @@ fn status(error: &mongodb::error::Error) -> StatusCode {
 
 async fn bounded<T>(
     operation: impl Future<Output = mongodb::error::Result<T>>,
-) -> Result<T, StatusCode> {
+) -> Result<T, Refused> {
     tokio::time::timeout(DB_TIME, operation)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map_err(|error| status(&error))
-}
-
-/// The count of a quantity in the configured unit, `0..=MAX_COUNTED`.
-fn count(quantity: &Quantity) -> Result<i32, StatusCode> {
-    (quantity.unit.as_str() == count_unit())
-        .then(|| count_or_zero(&quantity.value.to_string(), MAX_COUNTED))
-        .flatten()
-        .ok_or(StatusCode::BAD_REQUEST)
+        .map_err(|error| match stock_admission::refusal(&error) {
+            Some(detail) => refusal::other_unit(detail).into(),
+            None => status(&error).into(),
+        })
 }
 
 fn article(sku: &str, revision: Option<&str>) -> Result<(), StatusCode> {
@@ -80,10 +77,10 @@ async fn warehouse(
     state: &Inventory,
     warehouses: Warehouses,
     scope: nabs_identity::Scope,
-) -> Result<Warehouse, StatusCode> {
+) -> Result<Warehouse, Refused> {
     bounded(warehouses.of(&state.db, scope.tenant, scope.organization))
         .await?
-        .ok_or(StatusCode::CONFLICT)
+        .ok_or_else(|| StatusCode::CONFLICT.into())
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -121,14 +118,7 @@ pub(crate) struct CorrectionView {
     recorded_by: Uuid,
 }
 
-fn signed(value: i32) -> Option<Quantity> {
-    Some(Quantity::new(
-        Decimal::new(i128::from(value), 0).ok()?,
-        count_unit().parse().ok()?,
-    ))
-}
-
-fn lines(changes: &[LineChange], positive: bool) -> Option<Vec<LineView>> {
+fn lines(changes: &[LineChange], unit: &str, positive: bool) -> Option<Vec<LineView>> {
     changes
         .iter()
         .filter(|change| (change.quantity > 0) == positive)
@@ -137,7 +127,7 @@ fn lines(changes: &[LineChange], positive: bool) -> Option<Vec<LineView>> {
                 sales_order_id: change.sales_order_id,
                 line_id: change.line_id,
                 delivery_date: change.delivery_date.clone(),
-                quantity: pieces(change.quantity.abs())?,
+                quantity: amount(change.quantity.abs(), unit)?,
             })
         })
         .collect()
@@ -149,17 +139,18 @@ pub(crate) fn outcome_view(
     version: Option<&super::ArticleVersion>,
     outcome: &Outcome,
 ) -> Option<OutcomeView> {
+    let unit = &outcome.unit;
     Some(OutcomeView {
         sku: sku.to_owned(),
         article_version: version.map(Into::into),
         product_revision: revision.map(str::to_owned),
         warehouse_id: outcome.warehouse_id,
-        expected: signed(outcome.expected)?,
-        counted: signed(outcome.counted)?,
-        difference: signed(outcome.difference())?,
-        available: signed(outcome.available)?,
-        allocations: lines(&outcome.changes, true)?,
-        withdrawals: lines(&outcome.changes, false)?,
+        expected: amount(outcome.expected, unit)?,
+        counted: amount(outcome.counted, unit)?,
+        difference: amount(outcome.difference(), unit)?,
+        available: amount(outcome.available, unit)?,
+        allocations: lines(&outcome.changes, unit, true)?,
+        withdrawals: lines(&outcome.changes, unit, false)?,
     })
 }
 
@@ -192,24 +183,32 @@ async fn preview(
     Extension(warehouses): Extension<Warehouses>,
     headers: HeaderMap,
     query: Result<Query<PreviewQuery>, QueryRejection>,
-) -> Result<Json<OutcomeView>, StatusCode> {
+) -> Result<Json<OutcomeView>, Refused> {
     let scope = authorize(&state.auth, &headers, READ)?;
     let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
     article(&query.sku, query.product_revision.as_deref())?;
-    let counted = count_or_zero(&query.counted, MAX_COUNTED).ok_or(StatusCode::BAD_REQUEST)?;
+    let company = (scope.tenant, scope.organization);
+    let unit = bounded(stock_unit::of(&state.db, company, &query.sku)).await?;
+    let counted = read_steps(&query.counted, &unit).ok_or(StatusCode::BAD_REQUEST)?;
     let warehouse = warehouse(&state, warehouses, scope).await?;
+    let request = Request {
+        version_id: query.version_id.as_deref().map(command_id).transpose()?,
+        sku: query.sku.clone(),
+        product_revision: query.product_revision.clone(),
+        unit,
+        counted,
+        expected: None,
+        reason: String::new(),
+    };
     let revision = query.product_revision.as_deref();
-    let version_id = query.version_id.as_deref().map(command_id).transpose()?;
-    let (outcome, version) = bounded(super::preview(
-        &state.db, warehouse, &query.sku, revision, version_id, counted,
-    ))
-    .await?;
+    let (outcome, version) =
+        bounded(super::preview(&state.db, warehouse, &request, counted)).await?;
     if outcome.expected == 0 && counted > 0 {
         articles::stockable(&headers, scope, &query.sku, revision).await?;
     }
     outcome_view(&query.sku, revision, version.as_ref(), &outcome)
         .map(Json)
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+        .ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into())
 }
 
 #[derive(Deserialize)]
@@ -240,7 +239,14 @@ impl Correct {
         if reason.is_empty() || reason.chars().count() > MAX_REASON_CHARS {
             return Err(StatusCode::BAD_REQUEST);
         }
+        let unit = &self.counted.unit;
+        let count = |quantity: &Quantity| {
+            steps_or_zero(quantity)
+                .filter(|_| quantity.unit == *unit)
+                .ok_or(StatusCode::BAD_REQUEST)
+        };
         Ok(Request {
+            unit: unit.to_string(),
             sku: self.sku.clone(),
             version_id: self.version_id.as_deref().map(command_id).transpose()?,
             product_revision: self.product_revision.clone(),
@@ -256,10 +262,10 @@ async fn correct(
     Extension(warehouses): Extension<Warehouses>,
     headers: HeaderMap,
     payload: Result<Json<Correct>, JsonRejection>,
-) -> Result<(StatusCode, Json<CorrectionView>), StatusCode> {
+) -> Result<(StatusCode, Json<CorrectionView>), Refused> {
     let scope = authorize(&state.auth, &headers, CORRECT)?;
     if scope.actor.is_nil() {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
     let Json(body) = payload.map_err(|_| StatusCode::BAD_REQUEST)?;
     let request = body.request()?;
@@ -299,7 +305,7 @@ async fn list(
     State(state): State<Inventory>,
     headers: HeaderMap,
     query: Result<Query<ListQuery>, QueryRejection>,
-) -> Result<Json<Corrections>, StatusCode> {
+) -> Result<Json<Corrections>, Refused> {
     let scope = authorize(&state.auth, &headers, READ)?;
     let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
     article(&query.sku, None)?;
@@ -336,6 +342,7 @@ mod tests {
                 sku: "NM-1000".into(),
                 version_id: None,
                 product_revision: Some("A".into()),
+                unit: "EA".into(),
                 counted: 0,
                 expected: None,
                 reason: "Broken in transport".into(),
@@ -344,10 +351,21 @@ mod tests {
         let mut expected = body(each("3"), "Count");
         expected["expected"] = each("5");
         assert_eq!(parse(expected).unwrap().expected, Some(5));
+        let metres = |value: &str| serde_json::json!({"value": value, "unit": "M"});
+        let mut measured = body(metres("2.35"), "Count");
+        measured["expected"] = metres("100");
+        let measured = parse(measured).unwrap();
+        assert_eq!(
+            (measured.unit.as_str(), measured.counted, measured.expected),
+            ("M", 2350, Some(100_000))
+        );
+        let mut mixed = body(metres("2.35"), "Count");
+        mixed["expected"] = each("5");
         for bad in [
+            mixed,
+            body(metres("2.3505"), "Count"),
             body(each("1.5"), "Count"),
             body(each("-1"), "Count"),
-            body(serde_json::json!({"value": "3", "unit": "KG"}), "Count"),
             body(each("3"), " "),
             body(each("3"), &"x".repeat(201)),
             serde_json::json!({"command_id": Uuid::from_u128(1), "sku": "bad sku", "counted": each("1"), "reason": "x"}),

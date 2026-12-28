@@ -448,7 +448,9 @@ def check_warehouse_stock_api(inventory):
     transfer.validate(crossing)
     transfer.validate({**crossing, "unit": "EA", "reason": "Replenish assembly stock"})
     assert not transfer.is_valid({**move, "reason": "Warehouse reason requires a destination"})
-    for fields in ({"destination_expected_revision": 0}, {"unit": "KG"}, {"unit": None}, {"reason": ""}):
+    transfer.validate({**crossing, "unit": "KG", "quantity": "2.35"})
+    for fields in ({"destination_expected_revision": 0}, {"unit": "kg"}, {"unit": None}, {"reason": ""},
+                   {"unit": "EA", "quantity": "2.35"}, {"unit": "KG", "quantity": "2.3511"}):
         assert not transfer.is_valid({**crossing, **fields})
 
     directory = api_validator(inventory, "StockDirectoryPage")
@@ -530,7 +532,8 @@ def check_warehouse_stock_count_api(inventory):
                "observed_physical": "0", "reason": "Physical shelf check"}
     record = api_validator(inventory, "RecordWarehouseStockCount")
     record.validate(command)
-    for fields in ({"unit": "KG"}, {"observed_physical": 0}, {"observed_physical": "-1"},
+    record.validate({**command, "unit": "KG", "observed_physical": "2.35"})
+    for fields in ({"unit": "kg"}, {"observed_physical": 0}, {"observed_physical": "-1"},
                    {"observed_physical": "0.5"}, {"observed_physical": "00"},
                    {"snapshot": {**snapshot, "stock_revision": -1}}, {"tenant_id": str(uuid4())}):
         assert not record.is_valid({**command, **fields})
@@ -566,7 +569,7 @@ def check_managed_kanban_api(inventory):
     setup_schema.validate(setup)
     assert not setup_schema.is_valid(setup | {"active": False})
     for fields in ({"container_quantity": "0"}, {"container_quantity": "10.0"},
-                   {"container_quantity": "1000001"}, {"revision": ""}, {"unit": "KG"}):
+                   {"container_quantity": "1000001"}, {"revision": ""}, {"unit": "kg"}):
         assert not setup_schema.is_valid(setup | {"terms": setup["terms"] | fields})
     signal_schema = api_validator(inventory, "KanbanSignal")
     signal_schema.validate(signal)
@@ -1029,6 +1032,10 @@ def check_goods_receipt(inventory):
     cancelled_wire.validate(cancelled)
     recorded_wire.validate(recorded)
 
+    measured = load(ROOT / "examples/nats/inventory-purchase-receipt-recorded-v1.1.json")
+    recorded_wire.validate(measured)
+    assert not recorded_wire.is_valid({**measured, "schemaVersion": "1.0.0"})
+
     # One purchase order across both owners: what was issued is what is expected and received.
     assert receipt_line_ids(example["receipt"]) == [line["lineId"] for line in issued["payload"]["lines"]]
     assert example["receipts"]["receipts"] == [example["receipt"]]
@@ -1048,7 +1055,7 @@ def check_goods_receipt(inventory):
     # Values keep their exact shapes; unknown fields and client scope are rejected.
     line = example["receive"]["lines"][0]
     for bad in ({"quantity": {"value": "0", "unit": "EA"}}, {"quantity": {"value": "1.5", "unit": "EA"}},
-                {"quantity": {"value": "1", "unit": "KG"}}, {"quantity": "1"}, {"extra": 1}):
+                {"quantity": {"value": "2.3511", "unit": "M"}}, {"quantity": "1"}, {"extra": 1}):
         assert not receive.is_valid({**example["receive"], "lines": [{**line, **bad}]}), bad
     for bad in ({"lines": []}, {"tenant_id": str(uuid4())}, {"command_id": "x"}):
         assert not receive.is_valid({**example["receive"], **bad}), bad

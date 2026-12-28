@@ -1,26 +1,25 @@
 //! Shelf moves and what lies on each shelf of a warehouse.
-use super::{Inventory, STOCK_READ, authorize, body, bounded, id, stock_item};
+use super::{Inventory, Refused, STOCK_READ, authorize, body, bounded, id, item_in};
 use crate::{
+    item::Item,
     stock_identity::CatalogStock,
-    values::{count_unit, counted},
+    values::{amount, steps},
     warehouse::shelf::{self, OnShelf, ShelfContents, ShelfRefused},
 };
 use axum::{
     Json, Router,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use futures_util::TryStreamExt;
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Document, doc};
 use nabs_values::Quantity;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Moving goods between shelves is putting them away.
 const MOVE: &str = "inventory.warehouse-stock.place";
-const MAX_PIECES: i32 = 1_000_000;
 
 pub(super) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     router
@@ -65,47 +64,23 @@ pub(crate) struct ShelfView {
     quantity: Quantity,
 }
 
-pub(crate) fn pieces(value: i32) -> Option<Quantity> {
-    crate::order_receipt::pieces(value)
-}
-
-pub(crate) fn views(rows: Vec<OnShelf>) -> Option<Vec<ShelfView>> {
+pub(crate) fn views(rows: Vec<OnShelf>, unit: &str) -> Option<Vec<ShelfView>> {
     rows.into_iter()
         .map(|row| {
             Some(ShelfView {
                 location_id: row.location_id,
                 code: row.code,
                 name: row.name,
-                quantity: pieces(row.pieces)?,
+                quantity: amount(row.pieces, unit)?,
             })
         })
         .collect()
 }
 
-enum Failure {
-    Status(StatusCode),
-    Refused(ShelfRefused),
-}
-
-impl From<StatusCode> for Failure {
-    fn from(status: StatusCode) -> Self {
-        Self::Status(status)
-    }
-}
-
-impl IntoResponse for Failure {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Status(status) => status.into_response(),
-            Self::Refused(rule) => rule.problem(),
-        }
-    }
-}
-
-fn classify(error: mongodb::error::Error) -> Failure {
-    match error.get_custom::<ShelfRefused>() {
-        Some(rule) => Failure::Refused(rule.clone()),
-        None => Failure::Status(super::storage_status(error)),
+fn classify(error: mongodb::error::Error) -> Refused {
+    match ShelfRefused::of(&error) {
+        Some(problem) => problem.into(),
+        None => super::refused(error),
     }
 }
 
@@ -113,8 +88,7 @@ fn classify(error: mongodb::error::Error) -> Failure {
 async fn pool(
     state: &Inventory,
     scope: nabs_identity::Scope,
-    sku: &str,
-    revision: Option<&str>,
+    item: &Item,
     warehouse: Option<Uuid>,
 ) -> Result<Document, StatusCode> {
     if let Some(warehouse) = warehouse {
@@ -122,17 +96,17 @@ async fn pool(
             tenant: scope.tenant,
             organization: scope.organization,
             warehouse,
-            sku,
-            revision,
+            sku: &item.sku,
+            revision: item.revision.as_deref(),
+            unit: &item.unit,
         }
         .balance_id());
     }
     let filter = doc! {
         "_id.tenantId": scope.tenant.to_string(),
         "_id.organizationId": scope.organization.to_string(),
-        "_id.catalogSku": sku,
-        "_id.productRevision": revision.map_or(Bson::Null, |value| Bson::String(value.into())),
-        "_id.unit": count_unit(),
+        "_id.catalogSku": &item.sku,
+        "_id.productRevision": &item.revision,
     };
     let rows: Vec<Document> = bounded(async {
         state
@@ -147,10 +121,15 @@ async fn pool(
     })
     .await?;
     match rows.as_slice() {
-        [row] => row
-            .get_document("_id")
-            .cloned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
+        [row] => {
+            let mut pool = row
+                .get_document("_id")
+                .cloned()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            // As the command names it; the stock refuses another unit than its own.
+            pool.insert("unit", &item.unit);
+            Ok(pool)
+        }
         [] => Err(StatusCode::NOT_FOUND),
         _ => Err(StatusCode::UNPROCESSABLE_ENTITY),
     }
@@ -160,25 +139,17 @@ async fn relocate(
     State(state): State<Inventory>,
     headers: HeaderMap,
     payload: Result<Json<MoveRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<ArticleShelves>), Failure> {
+) -> Result<(StatusCode, Json<ArticleShelves>), Refused> {
     let scope = authorize(&state.auth, &headers, MOVE)?;
     if scope.actor.is_nil() {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let request = body(payload)?;
-    let item = stock_item(request.sku, request.product_revision)?;
-    let quantity = counted(&request.quantity, MAX_PIECES)
-        .filter(|pieces| *pieces > 0)
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    let unit = request.quantity.unit.to_string();
+    let item = item_in(request.sku, request.product_revision, unit)?;
+    let quantity = steps(&request.quantity).ok_or(StatusCode::BAD_REQUEST)?;
     let warehouse = request.warehouse_id.map(id).transpose()?;
-    let pool = pool(
-        &state,
-        scope,
-        &item.sku,
-        item.revision.as_deref(),
-        warehouse,
-    )
-    .await?;
+    let pool = pool(&state, scope, &item, warehouse).await?;
     let command = shelf::Move {
         command_id: id(request.command_id)?,
         pool: pool.clone(),
@@ -194,11 +165,11 @@ async fn relocate(
         .and_then(|id| Uuid::parse_str(id).ok())
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let view = ArticleShelves {
+        warehouse_id,
+        shelves: views(rows, &item.unit).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
+        unshelved: amount(unshelved, &item.unit).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
         sku: item.sku,
         product_revision: item.revision,
-        warehouse_id,
-        shelves: views(rows).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
-        unshelved: pieces(unshelved).ok_or(StatusCode::SERVICE_UNAVAILABLE)?,
     };
     let status = if created {
         StatusCode::CREATED
@@ -241,7 +212,7 @@ fn contents_view(shelf: ShelfContents) -> Option<ShelfContentsView> {
                 Some(ArticleOnShelf {
                     sku: article.sku,
                     product_revision: article.product_revision,
-                    quantity: pieces(article.pieces)?,
+                    quantity: amount(article.pieces, &article.unit)?,
                 })
             })
             .collect::<Option<_>>()?,

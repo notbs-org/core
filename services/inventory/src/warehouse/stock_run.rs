@@ -7,9 +7,11 @@ use crate::{
     order_receipt::{ArticleVersion, releases, stock::INITIAL},
     owner_http, preview,
     query::Inventory,
-    stock_admission,
 };
-use crate::{order_receipt::stocked_under, values::count_unit};
+use crate::{
+    order_receipt::stocked_under,
+    values::{count_unit, pieces_unit},
+};
 use axum::{
     Extension, Json, Router,
     body::to_bytes,
@@ -137,8 +139,9 @@ impl Completion {
         let output = item::Item {
             sku: self.sku,
             revision: stocked_under(Some(self.revision)),
+            unit: pieces_unit(),
         };
-        let good = item::positive(&self.good_output).ok_or(UNAVAILABLE)?;
+        let good = item::positive(&self.good_output, count_unit()).ok_or(UNAVAILABLE)?;
         if !output.valid() || self.inputs.windows(2).any(|xs| xs[0].sku >= xs[1].sku) {
             return Err(UNAVAILABLE);
         }
@@ -147,13 +150,14 @@ impl Completion {
             let item = item::Item {
                 sku: input.sku,
                 revision: stocked_under(input.revision),
+                unit: pieces_unit(),
             };
             if !item.valid() || item.sku == output.sku {
                 return Err(UNAVAILABLE);
             }
             deltas.push(Delta {
                 item,
-                quantity: -item::positive(&input.quantity).ok_or(UNAVAILABLE)?,
+                quantity: -item::positive(&input.quantity, count_unit()).ok_or(UNAVAILABLE)?,
             });
         }
         deltas.push(Delta {
@@ -298,13 +302,7 @@ pub(super) fn run_id(id: Uuid) -> std::result::Result<Uuid, StatusCode> {
 }
 
 pub(super) fn status(error: Error) -> StatusCode {
-    if error.get_custom::<stock_admission::Denied>()
-        == Some(&stock_admission::Denied::IncompatibleRepresentation)
-    {
-        StatusCode::CONFLICT
-    } else {
-        super::http::storage_status(error)
-    }
+    super::http::storage_status(error)
 }
 
 async fn read_posting(

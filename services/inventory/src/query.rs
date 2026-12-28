@@ -1,5 +1,5 @@
-use crate::values::count_unit;
-use crate::{line_key, order_receipt::MAX_PIECES, preview, stock_threshold};
+use crate::values::{most, shown, unit_of};
+use crate::{line_key, preview, stock_threshold};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
@@ -71,7 +71,7 @@ struct Reservation {
     sku: String,
     /// `None` for an article kept without a product revision.
     product_revision: Option<String>,
-    unit: &'static str,
+    unit: String,
     /// What is still to ship: it is lowered with every shipment, so reserved plus outstanding
     /// stays equal to it.
     requested: String,
@@ -85,15 +85,13 @@ struct Reservation {
 
 fn view(order_id: Uuid, line_id: Uuid, row: &Document) -> Option<Reservation> {
     let stock = row.get_document("stock").ok()?;
-    if stock.get_str("unit") != Ok(count_unit()) {
-        return None;
-    }
+    let unit = unit_of(stock).ok()?;
     let count = |name| {
         row.get_i32(name)
             .ok()
-            .filter(|n| (0..=MAX_PIECES).contains(n))
+            .filter(|n| (0..=most(unit)).contains(n))
     };
-    let quantity = |name| count(name).map(|n| n.to_string());
+    let quantity = |name| count(name).map(|n| shown(n, unit));
     let shipped = match row.get("shipped") {
         None => 0,
         Some(_) => count("shipped")?,
@@ -109,12 +107,12 @@ fn view(order_id: Uuid, line_id: Uuid, row: &Document) -> Option<Reservation> {
             mongodb::bson::Bson::Null => None,
             _ => return None,
         },
-        unit: count_unit(),
+        unit: unit.to_owned(),
         requested: quantity("requested")?,
         reserved: quantity("reserved")?,
         outstanding: quantity("outstanding")?,
-        ordered: ordered.to_string(),
-        shipped: shipped.to_string(),
+        ordered: shown(ordered, unit),
+        shipped: shown(shipped, unit),
         source_event_id: Uuid::parse_str(row.get_str("sourceEventId").ok()?).ok()?,
     })
 }

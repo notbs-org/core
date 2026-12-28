@@ -1,10 +1,10 @@
 //! How long the stock on hand has been there and what no longer moves, from the stock
 //! directory, the journal and the booked receipts, shipments and assemblies. The API and the assistant read the same figures.
 use super::{
-    directory::{self, Filter as Stock, Order},
+    directory::{self, Filter as Stock, Held, Order},
     journal, store,
 };
-use crate::{assembly, order_receipt, shipment, stock_correction, values::count_unit};
+use crate::{assembly, order_receipt, shipment, stock_correction, values::shown};
 use futures_util::TryStreamExt;
 use mongodb::{
     Database,
@@ -45,16 +45,16 @@ pub(super) struct Filter {
 }
 
 #[derive(Serialize)]
-pub(super) struct Pieces {
+pub(super) struct Amount {
     pub value: String,
-    unit: &'static str,
+    pub unit: String,
 }
 
-impl Pieces {
-    fn new(value: i64) -> Self {
+impl Amount {
+    fn new(steps: i64, unit: &str) -> Self {
         Self {
-            value: value.to_string(),
-            unit: count_unit(),
+            value: shown(steps, unit),
+            unit: unit.to_owned(),
         }
     }
 }
@@ -62,12 +62,12 @@ impl Pieces {
 #[derive(Serialize)]
 pub(super) struct Row {
     pub sku: String,
-    pub on_hand: Pieces,
+    pub on_hand: Amount,
     pub in_stock_since: Option<String>,
     pub days_in_stock: Option<i64>,
     pub last_issue: Option<String>,
     pub days_without_issue: Option<i64>,
-    pub issued_last_year: Pieces,
+    pub issued_last_year: Amount,
     /// The first booking of the article; unknown when not all bookings were read.
     pub recorded_since: Option<String>,
     pub at_least: bool,
@@ -80,14 +80,14 @@ pub(super) struct Page {
 }
 
 pub(super) async fn read(db: &Database, scope: Scope, filter: Filter) -> Result<Page> {
-    let mut on_hand: BTreeMap<String, i64> = stocked(db, scope)
-        .await?
-        .into_iter()
-        .map(|(sku, (on_hand, _))| (sku, on_hand))
-        .collect();
+    let mut stock = stocked(db, scope).await?;
     if let Some(skus) = &filter.skus {
-        on_hand.retain(|sku, _| skus.contains(sku));
+        stock.retain(|sku, _| skus.contains(sku));
     }
+    let on_hand = stock
+        .iter()
+        .map(|(sku, held)| (sku.clone(), held.physical))
+        .collect();
     let (mut flows, mut complete) = booked(db, scope).await?;
     for warehouse in store::list(db, scope, "", "", MAX_WAREHOUSES).await? {
         let (more, whole) = journal::flows(db, scope, warehouse.id, MAX_MOVEMENTS).await?;
@@ -96,7 +96,8 @@ pub(super) async fn read(db: &Database, scope: Scope, filter: Filter) -> Result<
     }
     flows.sort_by_key(|flow| Reverse(flow.at));
     let now = DateTime::now().timestamp_millis();
-    Ok(page(ages(&on_hand, &flows, complete, now), &filter, now))
+    let ages = ages(&on_hand, &flows, complete, now);
+    Ok(page(ages, &stock, &filter, now))
 }
 
 /// What goods receipts, corrections, shipments and assemblies changed. They keep their own records
@@ -179,7 +180,7 @@ async fn booked(db: &Database, scope: Scope) -> Result<(Vec<journal::Flow>, bool
     Ok((flows, complete))
 }
 
-fn page(ages: Vec<Age>, filter: &Filter, now: i64) -> Page {
+fn page(ages: Vec<Age>, stock: &BTreeMap<String, Held>, filter: &Filter, now: i64) -> Page {
     let days = |at: Option<i64>| at.map(|at| (now - at).max(0) / DAY_MILLIS);
     let mut rows: Vec<(Option<i64>, Row)> = ages
         .into_iter()
@@ -191,14 +192,15 @@ fn page(ages: Vec<Age>, filter: &Filter, now: i64) -> Page {
                 Sort::Oldest => in_stock,
                 Sort::Slowest => idle,
             };
+            let unit = stock.get(&age.sku).map_or("", |held| held.unit.as_str());
             let row = Row {
                 sku: age.sku,
-                on_hand: Pieces::new(age.on_hand),
+                on_hand: Amount::new(age.on_hand, unit),
                 in_stock_since: age.since.and_then(date),
                 days_in_stock: in_stock,
                 last_issue: age.last_issue.and_then(date),
                 days_without_issue: idle,
-                issued_last_year: Pieces::new(age.issued_last_year),
+                issued_last_year: Amount::new(age.issued_last_year, unit),
                 recorded_since: age.recorded_since.and_then(date),
                 at_least: age.at_least,
             };
@@ -217,7 +219,7 @@ fn page(ages: Vec<Age>, filter: &Filter, now: i64) -> Page {
 }
 
 /// Physical and available stock per SKU on hand over all warehouses.
-pub(super) async fn stocked(db: &Database, scope: Scope) -> Result<BTreeMap<String, (i64, i64)>> {
+pub(super) async fn stocked(db: &Database, scope: Scope) -> Result<BTreeMap<String, Held>> {
     let mut stock = BTreeMap::new();
     let mut after = None;
     let mut read = 0;
@@ -233,23 +235,13 @@ pub(super) async fn stocked(db: &Database, scope: Scope) -> Result<BTreeMap<Stri
             order: Order::Asc,
         };
         let page = directory::list(db, scope, filter, after, DIRECTORY_PAGE).await?;
-        let page = serde_json::to_value(&page).unwrap_or_default();
-        for row in page["rows"].as_array().into_iter().flatten() {
-            read += 1;
-            let count = |key: &str| row[key].as_str().and_then(|q| q.parse::<i64>().ok());
-            let Some(sku) = row["sku"].as_str() else {
-                continue;
-            };
-            let sum = stock.entry(sku.to_owned()).or_insert((0, 0));
-            sum.0 += count("physical").unwrap_or(0);
-            sum.1 += count("available").unwrap_or(0);
-        }
-        match page["next_after"].as_str() {
-            Some(next) => after = Some(journal::decode_cursor(next)?),
+        read += page.sum(&mut stock);
+        match page.next_after {
+            Some(next) => after = Some(journal::decode_cursor(&next)?),
             None => break,
         }
     }
-    stock.retain(|_, (on_hand, _)| *on_hand > 0);
+    stock.retain(|_, held| held.physical > 0);
     Ok(stock)
 }
 

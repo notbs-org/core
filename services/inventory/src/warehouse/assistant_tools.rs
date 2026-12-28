@@ -2,13 +2,14 @@
 //! available across all warehouses, and how long the stock on hand has been there. They run
 //! the stock directory and journal reads with the caller's own credentials.
 use super::{
-    directory::{self, Filter, Order, Sku, Sort},
+    directory::{self, Filter, Held, Order, Sku, Sort},
     http, kanban, stock_age, store, usage,
 };
 use crate::{
     query::Inventory,
     shipment::{cases, components, instances},
-    values::count_unit,
+    stock_unit,
+    values::{count_unit, shown},
 };
 use axum::{
     Json, Router,
@@ -22,7 +23,7 @@ use nabs_assistant_tools::{
 };
 use nabs_identity::{Denial, Scope};
 use serde_json::{Map, Value, json};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 const DIRECTORY_READ: &str = "inventory.warehouse-stock.directory.read";
 const KANBAN: &str = "kanban_points";
@@ -245,7 +246,7 @@ async fn run(
                     "sku": own.sku,
                     "destination": own.destination,
                     "source": own.source,
-                    "container": quantity(&own.container, count_unit()),
+                    "container": quantity(&own.container, &own.unit),
                     "waiting": own.waiting,
                     "status": if own.active { "active" } else { "paused" },
                 }))
@@ -348,25 +349,21 @@ async fn article_stock(
                 order: Order::Asc,
             };
             let page = directory::list(&state.db, scope, filter, None, ROWS_PER_ARTICLE).await?;
-            let page = serde_json::to_value(&page).unwrap_or_default();
-            let sum = |key: &str| -> i64 {
-                page["rows"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|row| row[key].as_str()?.parse::<i64>().ok())
-                    .sum()
+            let mut found = BTreeMap::new();
+            page.sum(&mut found);
+            let held = match found.remove(&sku) {
+                Some(held) => held,
+                None => Held {
+                    unit: stock_unit::of(&state.db, (scope.tenant, scope.organization), &sku)
+                        .await?,
+                    physical: 0,
+                    available: 0,
+                },
             };
-            let (on_hand, available) = (sum("physical"), sum("available"));
-            if in_stock && on_hand <= 0 && available <= 0 {
+            if in_stock && held.physical <= 0 && held.available <= 0 {
                 continue;
             }
-            let unit = count_unit();
-            rows.push(row(json!({
-                "sku": sku,
-                "on_hand": quantity(&on_hand.to_string(), unit),
-                "available": quantity(&available.to_string(), unit),
-            })));
+            rows.push(stock_row(&sku, &held));
         }
         Ok::<_, mongodb::error::Error>(rows)
     };
@@ -376,6 +373,14 @@ async fn article_stock(
         .map_err(super::http::storage_status)?;
     let total = rows.len() as u64;
     Ok(Json(Table::new(spec, arguments, rows, total)))
+}
+
+fn stock_row(sku: &str, held: &Held) -> Map<String, Value> {
+    row(json!({
+        "sku": sku,
+        "on_hand": quantity(&shown(held.physical, &held.unit), &held.unit),
+        "available": quantity(&shown(held.available, &held.unit), &held.unit),
+    }))
 }
 
 /// Every article with stock over all warehouses, by SKU.
@@ -391,17 +396,10 @@ async fn everything_in_stock(
         .map_err(super::http::storage_status)?;
     let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
     let total = stock.len() as u64;
-    let unit = count_unit();
     let rows = stock
-        .into_iter()
+        .iter()
         .take(limit)
-        .map(|(sku, (on_hand, available))| {
-            row(json!({
-                "sku": sku,
-                "on_hand": quantity(&on_hand.to_string(), unit),
-                "available": quantity(&available.to_string(), unit),
-            }))
-        })
+        .map(|(sku, held)| stock_row(sku, held))
         .collect();
     Ok(Json(Table::new(spec, arguments, rows, total)))
 }
@@ -434,12 +432,12 @@ async fn stock_age(
         .map(|age| {
             let mut cells = row(json!({
                 "sku": age.sku,
-                "on_hand": quantity(&age.on_hand.value, count_unit()),
+                "on_hand": quantity(&age.on_hand.value, &age.on_hand.unit),
                 "in_stock_since": age.in_stock_since,
                 "days_in_stock": age.days_in_stock,
                 "last_issue": age.last_issue,
                 "days_without_issue": age.days_without_issue,
-                "issued_last_year": quantity(&age.issued_last_year.value, count_unit()),
+                "issued_last_year": quantity(&age.issued_last_year.value, &age.issued_last_year.unit),
                 "recorded_since": age.recorded_since,
                 "age_basis": if age.at_least { "at_least" } else { "receipts" },
             }));

@@ -96,6 +96,7 @@ fn item_with_revision<'de, D: serde::Deserializer<'de>>(
     Ok(Item {
         sku: item.sku,
         revision: item.revision,
+        unit: crate::values::pieces_unit(),
     })
 }
 
@@ -489,6 +490,7 @@ async fn observe(
     let item = Item {
         sku: query.sku,
         revision: query.revision,
+        unit: crate::values::pieces_unit(),
     };
     if warehouse.is_nil() || !valid_item(&item) {
         return Err(StatusCode::BAD_REQUEST);
