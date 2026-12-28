@@ -96,7 +96,8 @@ def main():
     assert command(bare_location, "update-details", revision=2, **details)[0] == 204
     profiled = request(bare_location)[2]
     assert profiled == {**bare, "revision": 3, "addresses": addresses, "updated_by": ACTOR,
-                        "profile": {**terms, "address": billing, "delivery_address": delivery}}
+                        "profile": {**terms, "address": billing, "delivery_address": delivery},
+                        "contacts": [{"name": "Purchasing desk"}]}
     later = {**terms, "payment_days": 30}
     assert command(bare_location, "update-details", revision=3, name=bare["name"], profile_details=later)[0] == 204
     assert request(bare_location)[2]["profile"]["payment_days"] == 30
@@ -105,6 +106,24 @@ def main():
     defaulted = request(bare_location)[2]["profile"]
     assert "contact" not in defaulted and (defaulted["payment_days"], defaulted["currency"]) == (30, "EUR")
     assert defaulted["language"] == ("de" if billing["country"] == "DE" else "en")
+
+    # Several people to talk to; the first is the one documents name.
+    erika = {"name": "Erika Muster", "role": "Purchasing", "email": "erika@example.com", "phone": "+49 711 1234"}
+    desk = {"name": "Service desk", "email": f"desk-{uuid4().hex[:12]}@example.com"}
+    assert command(bare_location, "set-contacts", revision=5, contacts=[erika], bearer=reader)[0] == 403
+    assert command(bare_location, "set-contacts", revision=5, contacts=[{**erika, "email": "erika"}])[0] == 422
+    assert command(bare_location, "set-contacts", revision=4, contacts=[erika])[0] == 409
+    assert command(bare_location, "set-contacts", revision=5, contacts=[erika, desk])[0] == 204
+    several = request(bare_location)[2]
+    assert several["contacts"] == [erika, desk]
+    assert several["profile"]["contact"] == "Erika Muster <erika@example.com>"
+    found = request("/v1/partners:search", json.dumps({"query": desk["email"], "limit": 5}).encode())[2]
+    assert [match["id"] for match in found["matches"]] == [bare["id"]]
+    # Another program that only knows the one contact changes it: the others stay.
+    assert command(bare_location, "update-details", revision=6, name=bare["name"],
+                   profile_details={"contact": "Anna Neu"})[0] == 204
+    assert [one["name"] for one in request(bare_location)[2]["contacts"]] == \
+        ["Anna Neu", "Erika Muster", "Service desk"]
 
     foreign_steward = token(subject="synthetic-foreign-master-data-steward")
     missing_location = f"/v1/partners/{uuid4()}"
@@ -144,6 +163,9 @@ def check_merge(register, reader):
     stem = uuid4().hex[:12].upper()
     kept = register({"code": f"MK-{stem}", "name": "Merge Keep", "roles": ["customer"]})[2]
     duplicate = register({"code": f"MD-{stem}", "name": "Merge Keep", "roles": ["customer", "supplier"]})[2]
+    contacts = [{"name": "Max Beispiel", "phone": "+49 711 99"}]
+    body = json.dumps({"expected_revision": 1, "contacts": contacts}).encode()
+    assert request(f"/v1/partners/{duplicate['id']}/set-contacts", body)[0] == 204
     pair = {"duplicate_id": duplicate["id"], "kept_id": kept["id"]}
     assert merge(pair, bearer=reader)[0] == 403
     assert merge({**pair, "kept_id": duplicate["id"]})[0] == 422
@@ -155,7 +177,8 @@ def check_merge(register, reader):
     assert request(f"/v1/partners/{duplicate['id']}")[2]["merged_into"]["code"] == kept["code"]
     saved = request(f"/v1/partners/{kept['id']}")[2]
     assert saved["merged"] == [{"id": duplicate["id"], "code": duplicate["code"], "name": duplicate["name"]}]
-    # The kept partner stays findable as what the duplicate was.
+    # The kept partner stays findable as what the duplicate was, with the people known there.
+    assert saved["contacts"] == contacts
     assert (saved["roles"], saved["revision"]) == (["customer", "supplier"], 2)
     page = request(f"/v1/partners?role=customer&after=MD-{stem[:-1]}&limit=50")[2]
     assert all(item["id"] != duplicate["id"] for item in page["items"])

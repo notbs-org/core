@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Registry
-  version: 1.5.0
+  version: 1.6.0
   description: 'Registry''s API: the Workspace assistant''s goals and proposals, attention today and partner files,
     tasks, the inbox, personal list columns, model administration, users, roles and API accesses, and the reviewed
     Article observer. One contract for one service; each area is a tag.'
@@ -36,6 +36,8 @@ tags:
 - name: Working time
   description: What people work on and for how long, to know what an order cost. One thing runs at a time; starting the
     next one ends it. Everybody records and corrects their own.
+- name: Notes
+  description: What was said or agreed with a customer or supplier, and when to come back to it.
 - name: Functions
   description: Optional functions a company switches on. What is off does not appear in the Workspace.
 - name: AI programs (MCP)
@@ -617,6 +619,7 @@ paths:
                           - goods_receipts
                           - supplier_invoices
                           - service_cases
+                          - notes
                           - mail
                         reason:
                           enum:
@@ -649,7 +652,7 @@ paths:
         goods expected within two days), supplier invoices to check or pay, overdue customer invoices, and the caller''s
         pending assistant proposals, issued quotations the customer has not decided on, orders ready to ship and due
         within two days, mail with a supplier confirmation to apply, articles below their minimum stock (reorder
-        proposal), open assembly orders and service cases. An item is in the caller''s area when they hold its default role or an own
+        proposal), open assembly orders and service cases, and the caller''s own notes on customers and suppliers whose reminder is due. An item is in the caller''s area when they hold its default role or an own
         role with the step''s permission; administrators stand in only where nobody else is present. Sorted by severity,
         then due date. A list that could not be read, or whose owner could not read every fact behind it (the order
         board without Procurement), is named in incomplete: items may be missing there. Reads never write.
@@ -910,6 +913,159 @@ paths:
           description: Take-overs unavailable
       tags:
       - Tasks
+  /v1/workspace/partners/{id}/notes:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listPartnerNotes
+      description: >-
+        The latest 200 notes on a customer or supplier, the newest first. Requires master-data.partner.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerNotes'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Notes
+    post:
+      operationId: addPartnerNote
+      description: >-
+        Note something on a customer or supplier. Requires master-data.partner.read. With remind_on the note comes back among the author's tasks on that day (kind note-reminder) and shows in the partner file until it is done. Sent again with the same id it is one note; 409 when that note has other words.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerNoteAddition'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerNote'
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerNote'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Notes
+  /v1/workspace/notes/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    put:
+      operationId: changePartnerNote
+      description: >-
+        Change one's own note. Without remind_on it reminds nobody any more. 404 for a note of somebody else.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerNoteChange'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerNote'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Notes
+    delete:
+      operationId: removePartnerNote
+      description: >-
+        Remove a note for good. One's own, or with master-data.partner.details.write any.
+      responses:
+        '204':
+          description: Removed
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Notes
+  /v1/workspace/notes/{id}/done:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - $ref: '#/components/parameters/Organization'
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: finishPartnerNote
+      description: >-
+        The reminder is dealt with; the note stays. A colleague may say so too. Requires master-data.partner.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerNote'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      tags:
+      - Notes
   /v1/workspace/working-time:
     parameters:
     - $ref: '#/components/parameters/Tenant'
@@ -3609,6 +3765,73 @@ components:
           oneOf:
           - $ref: '#/components/schemas/WorkingTimeEntry'
           - type: 'null'
+    PartnerNote:
+      type: object
+      additionalProperties: false
+      required: [id, text, at, remind_on, person]
+      properties:
+        id:
+          type: string
+          format: uuid
+        text:
+          type: string
+        at:
+          type: string
+          format: date-time
+        remind_on:
+          description: The day to come back to it; null without one or once it is done.
+          type: [string, 'null']
+          format: date
+        person:
+          description: Who wrote it.
+          type: object
+          additionalProperties: false
+          required: [id, name]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: [string, 'null']
+    PartnerNotes:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/PartnerNote'
+    PartnerNoteChange:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        remind_on:
+          description: Today or later.
+          type: [string, 'null']
+          format: date
+    PartnerNoteAddition:
+      type: object
+      additionalProperties: false
+      required: [id, text]
+      properties:
+        id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        remind_on:
+          description: Today or later.
+          type: [string, 'null']
+          format: date
     WorkingTimeStart:
       type: object
       additionalProperties: false

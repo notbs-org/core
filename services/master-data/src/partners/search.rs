@@ -210,11 +210,22 @@ async fn lookup(
         }
     }
     // A number without its prefix, "10001", finds "K-10001": the code's part after its last
-    // hyphen. A mail address finds the partner whose contact names it. Partner lists per
+    // hyphen. A mail address finds the partner one of whose contacts has it. Partner lists per
     // company are small; the scope's code index bounds the scan.
     if let Some((field, pattern)) = scanned(request.query.trim()) {
         filter.remove(KEY_FIELD);
-        filter.insert(field, doc! { "$regex": pattern, "$options": "i" });
+        filter.insert(field, doc! { "$regex": &pattern, "$options": "i" });
+        if field == "profile.contact" {
+            let named = filter.remove(field);
+            filter.insert(
+                "$or",
+                [
+                    doc! { field: named },
+                    doc! { "contacts.email": { "$regex": &pattern, "$options": "i" } },
+                ]
+                .to_vec(),
+            );
+        }
         let mut cursor = partners
             .find(filter)
             .projection(doc! { "_id": 1, "code": 1, "name": 1, "roles": 1 })

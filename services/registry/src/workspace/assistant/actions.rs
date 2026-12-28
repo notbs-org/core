@@ -10,7 +10,7 @@ use super::{
     company::{self, Address},
     confirmation, delivery, mail, offer,
     papers::{self, Paper},
-    parts_list,
+    partner_note, parts_list,
     process::{Language, Run, chosen, de_date, minus, part, quantity, text},
     register::{self, ArticleFacts, Attached, Like, Role},
     service_case::{self, Reported},
@@ -81,6 +81,8 @@ pub(in crate::workspace) enum Kind {
     ServiceCase,
     /// Start, stop, add or correct the person's own working time.
     WorkingTime,
+    /// Note something on a customer or supplier, with a day to be reminded on.
+    PartnerNote,
     /// Issue a draft quotation.
     QuotationIssue,
     /// Record that the customer accepted or declined a quotation.
@@ -126,6 +128,7 @@ impl Kind {
             Self::CompanyProfile => Catalog::CompanyProfile,
             Self::ServiceCase => Catalog::ServiceCase,
             Self::WorkingTime => Catalog::WorkingTime,
+            Self::PartnerNote => Catalog::Partner,
             Self::QuotationIssue => Catalog::QuotationIssue,
             Self::QuotationDecision => Catalog::QuotationDecision,
             Self::PurchaseOrderIssue => Catalog::PurchaseOrderIssue,
@@ -158,7 +161,9 @@ impl Kind {
             | Self::RecordTagging
             | Self::CompanyProfile => Owner::MasterData,
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
-            Self::AddUser | Self::SetUserRoles | Self::WorkingTime => Owner::Registry,
+            Self::AddUser | Self::SetUserRoles | Self::WorkingTime | Self::PartnerNote => {
+                Owner::Registry
+            }
             Self::AssemblyOrder | Self::AssemblyCompletion | Self::BillOfMaterials => {
                 Owner::Manufacturing
             }
@@ -198,6 +203,7 @@ impl Kind {
             Self::PurchaseOrderMail => &[Owner::Procurement, Owner::MasterData, Owner::Documents],
             Self::AddUser | Self::SetUserRoles => &[],
             Self::WorkingTime => return owners.time().is_some(),
+            Self::PartnerNote => return owners.notes().is_some(),
             Self::SupplierConfirmation => &[Owner::Procurement],
             Self::AssemblyOrder => &[Owner::Sales, Owner::Inventory, Owner::Manufacturing],
             Self::AssemblyCompletion => &[Owner::Inventory, Owner::Manufacturing],
@@ -251,6 +257,10 @@ impl Kind {
             Self::RecordTagging => ("tag records", "Datensätze taggen"),
             Self::ServiceCase => ("open service cases", "Servicefälle anlegen"),
             Self::WorkingTime => ("record working time", "Arbeitszeiten erfassen"),
+            Self::PartnerNote => (
+                "note something on a customer or supplier",
+                "Notizen zu Kunden oder Lieferanten festhalten",
+            ),
             Self::QuotationIssue => ("issue quotations", "Angebote ausgeben"),
             Self::QuotationDecision => (
                 "record what customers decide",
@@ -450,6 +460,7 @@ pub(super) enum Command {
     /// "Servicefall PK-2026-0007: Förderband bleibt stehen".
     ServiceCase(Reported),
     WorkingTime(working_time::Said),
+    PartnerNote(partner_note::Said),
     /// "Use this logo", with the picture the person attached.
     CompanyLogo(Option<Attached>),
 }
@@ -485,6 +496,7 @@ impl Command {
             Self::Tagging { .. } => Kind::RecordTagging,
             Self::ServiceCase(_) => Kind::ServiceCase,
             Self::WorkingTime(_) => Kind::WorkingTime,
+            Self::PartnerNote(_) => Kind::PartnerNote,
             Self::CompanyAddress(_) | Self::CompanyLogo(_) => Kind::CompanyProfile,
         }
     }
@@ -1253,6 +1265,7 @@ pub(super) fn validate(
         }
         Kind::ServiceCase => Command::ServiceCase(service_case::validate(arguments)?),
         Kind::WorkingTime => Command::WorkingTime(working_time::validate(arguments)?),
+        Kind::PartnerNote => Command::PartnerNote(partner_note::validate(arguments)?),
         Kind::SalesQuotation
         | Kind::AddUser
         | Kind::SetUserRoles
@@ -1380,6 +1393,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::CompanyAddress(address) => company::prepare(run, address).await,
         Command::ServiceCase(reported) => service_case::prepare(run, reported).await,
         Command::WorkingTime(said) => working_time::prepare(run, said).await,
+        Command::PartnerNote(said) => partner_note::prepare(run, said).await,
         Command::CompanyLogo(attached) => company::prepare_logo(run, attached).await,
     }
 }
@@ -1404,7 +1418,7 @@ fn count(value: u32) -> Value {
 }
 
 /// The one record `wanted` names among `matches`: an exact code or name, or the only match.
-fn pick<'a>(matches: &'a [Value], wanted: &str, code: &str) -> Option<&'a Value> {
+pub(super) fn pick<'a>(matches: &'a [Value], wanted: &str, code: &str) -> Option<&'a Value> {
     let exact = |key: &str| {
         let mut found = matches.iter().filter(|row| {
             text(&row[key]).is_some_and(|value| value.to_lowercase() == wanted.to_lowercase())
@@ -1418,7 +1432,12 @@ fn pick<'a>(matches: &'a [Value], wanted: &str, code: &str) -> Option<&'a Value>
 }
 
 /// Explain that `wanted` matched nothing or several records; the several become candidates.
-fn unresolved(run: &mut Run<'_>, matches: &[Value], wanted: &str, resource: &'static str) {
+pub(super) fn unresolved(
+    run: &mut Run<'_>,
+    matches: &[Value],
+    wanted: &str,
+    resource: &'static str,
+) {
     let (code, id, english, german) = match resource {
         "partner" => ("code", "id", "customer", "Kunde"),
         _ => ("sku", "article_id", "article", "Artikel"),

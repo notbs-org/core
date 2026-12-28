@@ -11,6 +11,7 @@ use crate::{
     article_images, article_management, article_substitution,
     domain::Scope,
     http::{authorize, problem, unavailable},
+    partners::contacts,
     store::Store,
 };
 use axum::{
@@ -23,7 +24,7 @@ use axum::{
 };
 use mongodb::{
     ClientSession,
-    bson::{Bson, Document, doc},
+    bson::{self, Bson, Document, doc},
 };
 use nabs_identity::Auth;
 use nabs_record_tags::{RecordTags, TagChange};
@@ -307,9 +308,10 @@ async fn partners(
         for id in [command.duplicate_id, command.kept_id] {
             let row = collection
                 .find_one(Store::scoped_id(scope, id))
-                .projection(
-                    doc! { "code": 1, "name": 1, "roles": 1, "revision": 1, "merged_into": 1 },
-                )
+                .projection(doc! {
+                    "code": 1, "name": 1, "roles": 1, "revision": 1, "merged_into": 1,
+                    "contacts": 1, "profile.contact": 1,
+                })
                 .await
                 .map_err(|error| unavailable("merge_partners", error))?;
             let Some(row) = row else {
@@ -358,7 +360,16 @@ async fn partners(
             .await
             .map_err(|response| *response)?;
         let roles = missing_roles(&rows[0], &rows[1]);
-        if !roles.is_empty() {
+        // Who one talks to at the duplicate is who one talks to at the partner kept.
+        let contacts = contacts::joined(contacts::stored(&rows[1]), contacts::stored(&rows[0]));
+        if !roles.is_empty() || contacts.is_some() {
+            let mut fields = doc! { "updated_by": scope.actor.to_string() };
+            if let Some(contacts) = contacts {
+                let contacts = bson::to_bson(&contacts).map_err(|error| {
+                    unavailable("merge_partners", mongodb::error::Error::custom(error))
+                })?;
+                fields.insert("contacts", contacts);
+            }
             let mut filter = Store::scoped_id(scope, kept.id);
             filter.insert("merged_into", doc! { "$exists": false });
             let updated = collection
@@ -366,7 +377,7 @@ async fn partners(
                     filter,
                     doc! {
                         "$addToSet": { "roles": { "$each": roles } },
-                        "$set": { "updated_by": scope.actor.to_string() },
+                        "$set": fields,
                         "$inc": { "revision": 1 },
                     },
                 )

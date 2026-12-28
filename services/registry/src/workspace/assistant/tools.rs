@@ -252,7 +252,7 @@ impl Tool {
                 r#"partner_search {"role": "customer"|"supplier"}: list customers (Kunden) or suppliers. Optional "query": non-empty code or name to search."#
             }
             Self::PartnerGet => {
-                r#"partner_get {"partner_id": uuid}: one business partner by an id returned by an earlier tool result, with its addresses, contact and payment days when set."#
+                r#"partner_get {"partner_id": uuid}: one business partner by an id returned by an earlier tool result, with its addresses, contacts (name, role, email, phone; the first is the main one) and payment days when set."#
             }
             Self::StockBelow => {
                 r#"stock_below {"threshold": whole number}: items in the selected warehouse with available stock strictly below the threshold in pieces."#

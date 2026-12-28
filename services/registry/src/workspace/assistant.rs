@@ -39,6 +39,7 @@ mod offer;
 mod packages;
 mod papers;
 mod partner;
+mod partner_note;
 mod parts_list;
 mod process;
 mod program;

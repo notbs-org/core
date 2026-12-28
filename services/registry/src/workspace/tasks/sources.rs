@@ -2,7 +2,10 @@
 //! answers with records the caller may read. Each kind names the permission that does its step;
 //! once the step is done in the system the record leaves the list and the item is gone.
 use super::arrange::Open;
-use crate::workspace::owner::{Owner, Owners};
+use crate::workspace::{
+    owner::{Owner, Owners},
+    partner_notes::Note,
+};
 use axum::http::{HeaderValue, StatusCode};
 use nabs_identity::Scope;
 use nabs_record_file::{RecordRef, Severity, Title, task::WorkItem};
@@ -175,6 +178,14 @@ pub(super) const ASSISTANT_REQUEST: Kind = Kind {
     text: "Your mail to the assistant: {subject}",
 };
 
+/// A note of one's own whose day to come back to it has come.
+pub(super) const NOTE_REMINDER: Kind = Kind {
+    id: "note-reminder",
+    area: super::arrange::PERSONAL,
+    act: "",
+    text: "{partner}: {note}",
+};
+
 pub(super) const KINDS: &[&Kind] = &[
     &MAIL,
     &MAILBOX_FAILING,
@@ -194,6 +205,7 @@ pub(super) const KINDS: &[&Kind] = &[
     &ARTICLE_DUPLICATE,
     &PARTNER_DUPLICATE,
     &ASSISTANT_REQUEST,
+    &NOTE_REMINDER,
     &QUOTATION_FOLLOW_UP,
     &ORDER_SHIP,
     &CONFIRMATION_MAIL,
@@ -1136,6 +1148,37 @@ pub(super) fn assistant_requests(page: &Value, now: &Now) -> Vec<Open> {
                     due: None,
                     severity: Severity::Info,
                     since: text(request, "/received_at"),
+                }
+                .open(now),
+            )
+        })
+        .collect()
+}
+
+/// What the caller wanted to be reminded of by today.
+pub(super) fn reminders(notes: Vec<Note>, now: &Now) -> Vec<Open> {
+    notes
+        .into_iter()
+        .filter_map(|note| {
+            let partner = note.partner.parse().ok()?;
+            // One line is enough to know what it is about.
+            let line = note.text.lines().next().unwrap_or_default();
+            let short: String = line.chars().take(120).collect();
+            let more = if short == note.text { "" } else { " …" };
+            Some(
+                Draft {
+                    kind: &NOTE_REMINDER,
+                    record: RecordRef::new("partner-note", note.id.parse().ok()?, None),
+                    area: None,
+                    params: vec![
+                        ("partner", note.partner_name),
+                        ("note", format!("{short}{more}")),
+                    ],
+                    detail: None,
+                    refs: vec![RecordRef::new("partner", partner, None)],
+                    due: note.remind_on,
+                    severity: Severity::Info,
+                    since: Some(note.at),
                 }
                 .open(now),
             )

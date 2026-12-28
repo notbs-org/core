@@ -377,6 +377,47 @@ def verify_partner_file(port, seen):
         "fällig – beim Lieferanten nachfragen."), answer
 
 
+def verify_partner_notes(port, writes):
+    """What was said on the phone, and coming back to it on the day."""
+    before = len(writes)
+    notes = f"/v1/workspace/partners/{SUPPLIER_ID}/notes"
+    today = str(datetime.now(timezone.utc).date())
+    note = {"id": str(uuid.uuid4()), "text": "Asked for the new price list", "remind_on": today}
+    proposal_call(port, "POST", notes, (201,), body=note)
+    assert proposal_call(port, "POST", notes, (200,), body=note)["text"] == note["text"]
+    proposal_call(port, "POST", notes, (409,), body={**note, "text": "Something else"})
+    proposal_call(port, "POST", notes, (422,), body={**note, "text": " "})
+    proposal_call(port, "POST", notes, (422,), body={**note, "remind_on": "2020-01-01"})
+    unknown = f"/v1/workspace/partners/{uuid.uuid4()}/notes"
+    proposal_call(port, "POST", unknown, (404,), body={**note, "id": str(uuid.uuid4())})
+    [kept] = proposal_call(port, "GET", notes, (200,), subject="synthetic-reader")["items"]
+    assert kept["person"]["id"] == identity.ACTOR and kept["remind_on"] == today, kept
+
+    # Everybody sees the due reminder in the file, only its author among their own work.
+    path = f"/v1/workspace/partners/{SUPPLIER_ID}/file"
+    file = proposal_call(port, "GET", path, (200,), subject="synthetic-reader")
+    assert [item["title"]["key"] for item in file["exceptions"]] == ["partner-file.reminder"], file
+    assert [entry["title"]["params"]["text"] for entry in file["entries"]] == [note["text"]], file
+    mine = proposal_call(port, "GET", "/v1/workspace/tasks", (200,))["mine"]
+    [task] = [item for item in mine if item["kind"] == "note-reminder"]
+    assert task["title"]["params"] == {"partner": SUPPLIER["name"], "note": note["text"]}, task
+    others = proposal_call(port, "GET", "/v1/workspace/tasks", (200,), subject="synthetic-reader")["mine"]
+    assert not [item for item in others if item["kind"] == "note-reminder"], others
+
+    # Only one's own words can be changed; a colleague may say that it is dealt with.
+    one = f"/v1/workspace/notes/{note['id']}"
+    changed = {"text": "Price list promised", "remind_on": today}
+    proposal_call(port, "PUT", one, (404,), body=changed, subject="synthetic-reader")
+    assert proposal_call(port, "PUT", one, (200,), body=changed)["text"] == changed["text"]
+    assert proposal_call(port, "POST", f"{one}/done", (200,), subject="synthetic-reader")["remind_on"] is None
+    mine = proposal_call(port, "GET", "/v1/workspace/tasks", (200,))["mine"]
+    assert not [item for item in mine if item["kind"] == "note-reminder"], mine
+    proposal_call(port, "DELETE", one, (404,), subject="synthetic-reader")
+    proposal_call(port, "DELETE", one, (204,))
+    assert proposal_call(port, "GET", notes, (200,))["items"] == []
+    assert len(writes) == before
+
+
 def proposal_call(port, method, path, status, **options):
     return call(port, status, path, method=method, problem=True, **options)[1]
 
@@ -594,6 +635,7 @@ def exercise(mongo_uri, directory):
             verify_exact(port, seen)
             verify_permissions(port, seen)
             verify_actions(port, writes)
+            verify_partner_notes(port, writes)
             verify_working_time(port, writes)
             verify_demo_hours(port)
             verify_partner_file(port, seen)

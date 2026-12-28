@@ -10,6 +10,7 @@ mod mcp;
 mod model;
 mod owner;
 mod partner_file;
+mod partner_notes;
 mod proposal;
 mod quote;
 mod retrieval;
@@ -1191,11 +1192,14 @@ impl Notices {
         self.0.proposals.restore().await
     }
 
-    pub(crate) async fn index_working_time(&self) -> mongodb::error::Result<()> {
-        match self.0.owners.time() {
-            Some(time) => time.indexes().await,
-            None => Ok(()),
+    pub(crate) async fn index(&self) -> mongodb::error::Result<()> {
+        if let Some(time) = self.0.owners.time() {
+            time.indexes().await?;
         }
+        if let Some(notes) = self.0.owners.notes() {
+            notes.indexes().await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn derive(
@@ -1242,6 +1246,11 @@ fn router(
         runtime
             .as_ref()
             .map(|(_, database)| working_time::Store::new(database)),
+    )
+    .with_notes(
+        runtime
+            .as_ref()
+            .map(|(_, database)| partner_notes::Store::new(database)),
     );
     let model = config
         .model
@@ -1317,6 +1326,7 @@ fn goal_routes(state: Arc<Workspace>) -> Router {
         .route("/v1/admin/workspace-model-health", get(health))
         .merge(working_time::routes())
         .layer(DefaultBodyLimit::max(2048))
+        .merge(partner_notes::routes())
         .merge(
             Router::new()
                 .route(

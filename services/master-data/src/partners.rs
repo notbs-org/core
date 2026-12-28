@@ -22,6 +22,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+pub(crate) mod contacts;
 pub(crate) mod import;
 mod search;
 pub(crate) use search::search;
@@ -211,6 +212,8 @@ struct Partner {
     /// Set when a person merged this duplicate into another partner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     merged_into: Option<MergedInto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    contacts: Vec<contacts::Contact>,
     #[serde(flatten)]
     details: RegisterPartner,
 }
@@ -253,6 +256,8 @@ struct PartnerView {
     /// On a single partner's read: the duplicates merged into it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     merged: Vec<MergedPartner>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    contacts: Vec<contacts::Contact>,
     #[serde(flatten)]
     details: RegisterPartner,
 }
@@ -293,6 +298,7 @@ impl Partner {
             updated_by: None,
             search_keys_v1: Some(search::index_keys(&details.code, &details.name)),
             merged_into: None,
+            contacts: Vec::new(),
             details,
         })
     }
@@ -307,6 +313,11 @@ impl Partner {
                 delivery: profile.delivery_address.clone(),
             })
             .or(self.addresses);
+        let printed = self.details.profile.as_ref();
+        let contacts = contacts::listed(
+            &self.contacts,
+            printed.and_then(|profile| profile.contact.as_deref()),
+        );
         PartnerView {
             id: self.id,
             tenant_id: self.tenant_id,
@@ -319,6 +330,7 @@ impl Partner {
             tags: None,
             merged_into: self.merged_into,
             merged: Vec::new(),
+            contacts,
             details: self.details,
         }
     }
@@ -724,6 +736,8 @@ enum Change {
     Addresses(Addresses),
     Role(Role),
     Details(UpdateDetails),
+    /// Everyone to talk to there, the main contact first.
+    Contacts(Vec<contacts::Contact>),
 }
 
 pub(crate) async fn update_details(
@@ -826,6 +840,19 @@ impl Change {
             Self::Role(role) => {
                 update.insert("$addToSet", doc! { "roles": role.as_str() });
             }
+            Self::Contacts(contacts) => {
+                if current.details.profile.is_some() {
+                    match contacts.first() {
+                        Some(main) => {
+                            fields.insert("profile.contact", main.line());
+                        }
+                        None => {
+                            update.insert("$unset", doc! { "profile.contact": "" });
+                        }
+                    }
+                }
+                fields.insert("contacts", bson::to_bson(&contacts)?);
+            }
             Self::Details(details) => {
                 fields.insert(
                     search::KEY_FIELD,
@@ -876,7 +903,8 @@ impl Change {
                     // The first contact and payment terms turn the addresses into a profile.
                     (Some(profile), Some(addresses)) => {
                         let profile = Profile {
-                            contact: profile.contact,
+                            contact: (profile.contact)
+                                .or_else(|| Some(current.contacts.first()?.line())),
                             address: addresses.billing.clone(),
                             delivery_address: addresses.delivery.clone(),
                             payment_days: profile.payment_days,

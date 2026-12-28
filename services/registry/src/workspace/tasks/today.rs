@@ -49,7 +49,13 @@ impl View {
     /// Whether an item belongs to this viewpoint. The person's own proposals show everywhere.
     fn shows(self, item: &WorkItem) -> bool {
         let kind = item.kind.as_str();
-        if kind == sources::PROPOSAL.id || kind == sources::ASSISTANT_REQUEST.id {
+        if [
+            sources::PROPOSAL.id,
+            sources::ASSISTANT_REQUEST.id,
+            sources::NOTE_REMINDER.id,
+        ]
+        .contains(&kind)
+        {
             return true;
         }
         match self {
@@ -128,6 +134,8 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         "supplier-confirmation-mail" => 480,
         "purchase-order-unconfirmed" => 450,
         "assembly-order-complete" => 420,
+        // Somebody promised to come back to it.
+        "note-reminder" => 410,
         "quotation-follow-up" => 400,
         "reorder" => 380,
         "supplier-invoice-check" => 350,
@@ -339,6 +347,7 @@ fn line(item: &WorkItem, german: bool) -> String {
         "article-duplicate" => "Mögliche Artikel-Dublette: {left} und {right}",
         "partner-duplicate" => "Mögliche Partner-Dublette: {left} und {right}",
         "assistant-request" => "Deine Mail an den Assistenten: {subject}",
+        "note-reminder" => "Wiedervorlage {partner}: {note}",
         "quotation-issue" => "Angebot für {customer} fertigstellen und senden",
         "quotation-customer" => "Kunden für Angebot „{subject}“ wählen",
         "quotation-convert" => "Angebot {quotation} wurde angenommen: Auftrag anlegen",

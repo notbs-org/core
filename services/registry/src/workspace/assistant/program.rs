@@ -13,7 +13,7 @@ use super::{
     tagging,
     tools::InvalidArguments,
 };
-use crate::workspace::{intent::Catalog, owner::Owners};
+use crate::workspace::{intent::Catalog, owner::Owners, partner_notes};
 use axum::http::{HeaderValue, StatusCode};
 use nabs_identity::Scope;
 use nabs_mcp::{Effect, Refusal, Tool as Description};
@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 /// One command a program may prepare for this person.
 pub(in crate::workspace) struct Proposable(Kind);
 
-const KINDS: [Kind; 26] = [
+const KINDS: [Kind; 27] = [
     Kind::SalesQuotation,
     Kind::SalesOrderFromQuotation,
     Kind::PurchaseOrderDrafts,
@@ -49,6 +49,7 @@ const KINDS: [Kind; 26] = [
     Kind::AssemblyCompletion,
     Kind::StockCorrection,
     Kind::WorkingTime,
+    Kind::PartnerNote,
     Kind::RecordTagging,
 ];
 
@@ -415,6 +416,17 @@ impl Proposable {
                     "day": {"type": "string", "format": "date"},
                 }),
                 &["action"],
+            ),
+            Kind::PartnerNote => (
+                "propose_partner_note",
+                "A note on a customer or supplier: what was said or agreed. With remind_on it \
+                 comes back to the person on that day: use it for \"remind me to ask them\".",
+                json!({
+                    "partner": text("Code or name of the customer or supplier", 120),
+                    "text": text("The note in the person's words", partner_notes::MAX_TEXT),
+                    "remind_on": {"type": "string", "format": "date"},
+                }),
+                &["partner", "text"],
             ),
             Kind::RecordTagging => (
                 "propose_tag",
@@ -888,6 +900,7 @@ mod tests {
                 let value = match key.as_str() {
                     "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
                     "articles" => json!([{"sku": "NM-1", "name": "Teil", "sales_price": "12.50"}]),
+                    "remind_on" => json!(time::OffsetDateTime::now_utc().date().to_string()),
                     "due_on" | "valid_until" | "delivery_date" => json!("2026-12-24"),
                     "quotation" | "purchase_order" => json!("12"),
                     "sales_price" => json!("12.50"),

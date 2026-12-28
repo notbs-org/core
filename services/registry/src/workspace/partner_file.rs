@@ -1,11 +1,12 @@
 //! The partner file (Kundenakte, Lieferantenakte): what is going on with one customer or
-//! supplier right now and what to do. Registry stores nothing for it; every part is read from
+//! supplier right now and what to do. Registry stores only the notes; every other part is read from
 //! its owner's published list with the caller's own token, so each part needs the caller's read
 //! permission there. A part the caller may not read is left out and named in `omitted`, never
 //! read some other way. Reading books nothing.
 use super::{
     Workspace,
     owner::{Owner, Owners},
+    partner_notes::Note,
 };
 use axum::{
     Json,
@@ -14,7 +15,7 @@ use axum::{
 };
 use futures_util::future::join_all;
 use nabs_identity::Scope;
-use nabs_record_file::{Entry, RecordRef, Severity, Source, Title};
+use nabs_record_file::{Actor, Entry, RecordRef, Severity, Source, Title};
 use nabs_values::Money;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -143,6 +144,7 @@ impl Parts {
             "goods_receipts" => "goods receipts",
             "supplier_invoices" => "supplier invoices",
             "service_cases" => "service cases",
+            "notes" => "notes",
             _ => "mail",
         };
         let text = match reason {
@@ -1210,6 +1212,51 @@ pub(super) fn mail(timeline: &Value, parts: &mut Parts) {
     }
 }
 
+/// What people noted; a reminder whose day has come says so for everybody, because its author
+/// may be away.
+pub(super) fn notes(notes: &[Note], today: Date, parts: &mut Parts) {
+    let today = today.to_string();
+    for note in notes {
+        let Ok(id) = note.id.parse() else { continue };
+        let record = RecordRef::new("partner-note", id, None);
+        let name = note.person_name.clone().unwrap_or_default();
+        let mut item = Entry::new(
+            &record,
+            "noted",
+            &note.at,
+            Source::User,
+            "partner-file.note",
+            note.text.clone(),
+        )
+        .param("text", &note.text);
+        item.actor = Some(Actor {
+            id: Some(note.person.clone()),
+            name: note.person_name.clone(),
+        });
+        if let Some(day) = &note.remind_on {
+            item = item.param("remind_on", day);
+            if *day <= today {
+                parts.exceptions.push(Exception {
+                    severity: Severity::Warning,
+                    record: record.clone(),
+                    title: title(
+                        "partner-file.reminder",
+                        format!("Reminder: {}", note.text),
+                        &[("text", &note.text)],
+                    ),
+                    next: Some(title(
+                        "partner-file.next.reminder",
+                        format!("{name} wanted to come back to it."),
+                        &[("name", &name)],
+                    )),
+                    due: Some(day.clone()),
+                });
+            }
+        }
+        parts.entries.push(item);
+    }
+}
+
 // --- Assembling and paging --------------------------------------------------------------------
 
 fn instant(at: &str) -> Option<OffsetDateTime> {
@@ -1369,6 +1416,12 @@ pub(super) async fn collect(
         owners.serves(Owner::Procurement) && partner.roles.iter().any(|role| role == "supplier");
     let (o, s, b) = (owners, scope, bearer);
     let mut parts = Parts::default();
+    if let Some(store) = owners.notes() {
+        match store.of(scope, partner_id).await {
+            Ok(found) => notes(&found, today, &mut parts),
+            Err(_) => parts.omit("notes", Reason::Unavailable),
+        }
+    }
     if customer {
         let (orders, board, quotations, invoices, cases) = tokio::join!(
             pages(

@@ -63,6 +63,7 @@ pub(super) struct Owners {
     documents: Option<SocketAddr>,
     /// Registry's own records that commands are prepared from.
     time: Option<super::working_time::Store>,
+    notes: Option<super::partner_notes::Store>,
 }
 
 /// An owner's answer to a command, passed through to the person who confirmed it.
@@ -113,6 +114,7 @@ impl Owners {
                 manufacturing,
                 documents,
                 time: None,
+                notes: None,
             })
     }
 
@@ -123,6 +125,15 @@ impl Owners {
 
     pub(super) fn time(&self) -> Option<&super::working_time::Store> {
         self.time.as_ref()
+    }
+
+    pub(super) fn with_notes(mut self, notes: Option<super::partner_notes::Store>) -> Self {
+        self.notes = notes;
+        self
+    }
+
+    pub(super) fn notes(&self) -> Option<&super::partner_notes::Store> {
+        self.notes.as_ref()
     }
 
     fn address(&self, owner: Owner) -> Option<SocketAddr> {

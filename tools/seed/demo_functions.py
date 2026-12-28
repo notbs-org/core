@@ -50,6 +50,10 @@ TEXTS = {
         },
         "drafted": "Etikettierstation ES 20",
         "built_in": "Vormontiert",
+        "contacts": (("Miriam Beispiel", "Technische Leitung", "technik@example.com", "+49 711 000000-12"),
+                     ("Jonas Muster", "Buchhaltung", "buchhaltung@example.com", None)),
+        "talks": ("Am Telefon: Die neue Halle wird im Frühjahr fertig, dann soll eine zweite Anlage dazukommen.",
+                  "Budget für die zweite Anlage wird gerade geprüft. Nachfragen, ob es freigegeben ist."),
         "worked": ("Vormontage", "Verdrahtung", "Inbetriebnahme im Haus"),
         "material": "Material für {package}",
         "calculations": {
@@ -100,6 +104,10 @@ TEXTS = {
         },
         "drafted": "Labelling station LS 20",
         "built_in": "Built beforehand",
+        "contacts": (("Miriam Sample", "Engineering", "engineering@example.com", "+49 711 000000-12"),
+                     ("Jonas Sample", "Accounts", "accounts@example.com", None)),
+        "talks": ("On the phone: the new hall is ready in spring, then they want a second machine.",
+                  "The budget for the second machine is under review. Ask whether it is approved."),
         "worked": ("Pre-assembly", "Wiring", "Start-up in the workshop"),
         "material": "Material for {package}",
         "calculations": {
@@ -128,6 +136,9 @@ TEXTS = {
                   ("Verlagsvorschau Frühjahr", "verlagsvorschau.pdf",
                    ["Neuerscheinungen im Frühjahr", "Synthetisches Demo-Dokument"])),
         "places": (("VR-PACKTISCH", "Verkaufsraum · Packtisch"),),
+        "contacts": (("Miriam Beispiel", "Schulbibliothek", "bibliothek@example.com", "+49 761 000000-12"),),
+        "talks": ("Möchte im Frühjahr wieder einen Büchertisch, diesmal mit mehr Bilderbüchern.",
+                  "Wegen der Klassensätze nachfragen."),
         "kanban": (("SW-2101", "Papiertragetasche, mittel", "0.18", "0.4"),
                    ("SW-2102", "Geschenkband, Rolle 10 m", "0.95", "2.2")),
         "opening": "Anfangsbestand",
@@ -281,6 +292,25 @@ class Functions:
         self.count("look_alikes", 2)
 
     # -- warehouse -------------------------------------------------------------------------------
+    def talks(self):
+        """A customer with more than one contact person, and what was said on the phone."""
+        customer = self.customers[1]
+        path = f"/v1/partners/{customer}"
+        partner = self.master.call("GET", path)[1]
+        known = partner.get("contacts", [])
+        people = [{key: value for key, value in zip(("name", "role", "email", "phone"), person) if value}
+                  for person in self.text["contacts"]]
+        self.master.call("POST", f"{path}/set-contacts", {
+            "expected_revision": partner["revision"], "contacts": known + people}, expect=(204,))
+        self.count("contacts", len(people))
+        if self.history.registry is None:
+            return
+        for index, text in enumerate(self.text["talks"]):
+            remind = {"remind_on": self.history.day(index * 7)} if index else {}
+            self.history.registry.call("POST", f"/v1/workspace/partners/{customer}/notes", {
+                "id": self.uuid("note", str(index)), "text": text, **remind}, expect=(200, 201))
+            self.count("notes")
+
     def stock(self, rows):
         """(SKU, quantity, material revision or "", unit if not pieces) as opening stock."""
         lines = ["sku,quantity,product_revision,unit,reason",
@@ -605,7 +635,7 @@ class Functions:
         if self.sales.call("GET", offer, expect=(200, 404))[0] == 200:
             return
         steps = [self.flat_rate, self.sales_texts, self.quotations, self.direct_order, self.calculations,
-                 self.cartons, self.look_alikes, self.kanban]
+                 self.cartons, self.look_alikes, self.talks, self.kanban]
         if self.history.documents is not None:
             steps.append(self.inbox)
         if self.history.manufacturing is not None and not self.shop:

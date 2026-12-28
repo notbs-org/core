@@ -831,8 +831,13 @@ pub(super) async fn confirm(
         Step::Send(command, scope) => (command, scope),
     };
     let registry = matches!(command.kind.owner(), super::owner::Owner::Registry);
-    let sent = if command.kind == super::assistant::Kind::WorkingTime {
-        let router = super::working_time::routes().with_state(workspace.clone());
+    let own = match command.kind {
+        super::assistant::Kind::WorkingTime => Some(super::working_time::routes()),
+        super::assistant::Kind::PartnerNote => Some(super::partner_notes::routes()),
+        _ => None,
+    };
+    let sent = if let Some(routes) = own {
+        let router = routes.with_state(workspace.clone());
         super::assistant::users::ask(router, scope, &bearer, &command.path, Some(&command)).await
     } else if registry {
         super::assistant::users::request(&workspace, scope, &bearer, &command.path, Some(&command))

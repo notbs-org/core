@@ -135,6 +135,7 @@ a mailbox (IMAP), so the seed has none.
   offered, accepted, declined, expired; the history has an issued one), each with its own margin (a calculation is
   net, so the bookstore enters its prices incl. VAT on the quotation itself), the one in
   work without a customer and, at the machine builders, priced from a bill of materials.
+- **Contacts and notes:** a customer with several contact persons and two notes, one with a reminder.
 - **Possible duplicates:** an article and a customer entered twice.
 - **Kanban:** a container refilled and one reported empty; at the machine builders also one reported empty at a
   point that is switched off, and a full one.

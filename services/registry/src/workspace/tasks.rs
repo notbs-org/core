@@ -188,6 +188,12 @@ async fn gather(
             Err(Failed::Unavailable) => incomplete.push(source.name),
         }
     }
+    if let Some(notes) = workspace.owners.notes() {
+        match notes.due(scope, &now.today).await {
+            Ok(due) => open.extend(sources::reminders(due, &now)),
+            Err(_) => incomplete.push("reminders"),
+        }
+    }
     for (id, summary) in workspace.proposals.pending(scope) {
         open.push(sources::proposal(id, &summary, &now));
     }

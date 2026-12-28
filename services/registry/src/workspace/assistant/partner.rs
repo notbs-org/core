@@ -9,11 +9,13 @@ use crate::workspace::{
 use axum::http::{HeaderValue, StatusCode};
 use nabs_assistant_tools::{Column, ColumnType, Param, ParamType, Spec, Table};
 use nabs_identity::Scope;
-use nabs_record_file::Severity;
+use nabs_record_file::{Entry, Severity};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 pub(super) const TOOL: &str = "partner_file";
+/// The latest notes an answer is made from.
+const NOTES: usize = 10;
 
 pub(super) fn spec() -> Spec {
     Spec {
@@ -21,7 +23,8 @@ pub(super) fn spec() -> Spec {
         description: "What is going on with one customer or supplier right now and what to do: \
                       revenue, open orders and quotations, what the customer still owes (open_items: \
                       count, amount and overdue), open and overdue purchase \
-                      orders, delivery reliability, and the exceptions with their next step."
+                      orders, delivery reliability, the exceptions with their next step, and the latest \
+                      notes (what was said, when and by whom)."
             .into(),
         permission: partner_file::READ.into(),
         kind: TOOL.into(),
@@ -46,6 +49,7 @@ pub(super) fn spec() -> Spec {
             Column::new("overdue", "Overdue", ColumnType::Number),
             Column::new("record", "Number", ColumnType::Text),
             Column::new("due", "Due", ColumnType::Date),
+            Column::new("at", "Date", ColumnType::Date),
             Column::new("next", "Next step", ColumnType::Text),
             Column::new("key", "Key", ColumnType::Text),
         ],
@@ -137,6 +141,19 @@ fn rows_of(parts: &Parts) -> Vec<Map<String, Value>> {
             "key": exception.title.key,
             // The facts of the exception, for the answer in German.
             "params": exception.title.params,
+        })));
+    }
+    let mut notes: Vec<&Entry> = (parts.entries.iter())
+        .filter(|entry| entry.record.kind == "partner-note")
+        .collect();
+    notes.sort_by(|a, b| b.at.cmp(&a.at));
+    for note in notes.into_iter().take(NOTES) {
+        rows.push(row(json!({
+            "fact": "note",
+            "label": note.title.params.get("text"),
+            "at": note.at.get(..10),
+            "due": note.title.params.get("remind_on"),
+            "record": note.actor.as_ref().and_then(|actor| actor.name.clone()),
         })));
     }
     for omitted in &parts.omitted {
@@ -466,6 +483,8 @@ fn section_name(section: &str, english: bool) -> &'static str {
         ("goods_receipts", false) => "Wareneingänge",
         ("supplier_invoices", true) => "supplier invoices",
         ("supplier_invoices", false) => "Lieferantenrechnungen",
+        ("notes", true) => "notes",
+        ("notes", false) => "Notizen",
         ("service_cases", true) => "service cases",
         ("service_cases", false) => "Servicefälle",
         (_, true) => "mail",
@@ -517,6 +536,7 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
             param("serial_number"),
             param("problem")
         ),
+        "partner-file.reminder" => format!("Wiedervorlage {due}: {}", param("text")),
         "partner-file.mail-unanswered" => format!("Mail „{record}“ ist noch nicht beantwortet"),
         "partner-file.purchase-delays-order" => format!(
             "Bestellung {record} kommt erst am {} statt am {}, nach dem Liefertermin {} von Auftrag {} – früher liefern lassen oder neuen Termin mit dem Kunden abstimmen",

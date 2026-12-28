@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.23.0
+  version: 0.24.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
@@ -2585,6 +2585,31 @@ paths:
             schema: { $ref: ../schemas/set-partner-addresses-v1.json }
       responses:
         '204': { description: Addresses replaced. Read the updated partner using getPartner. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '415': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '500': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners/{id}/set-contacts:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+      - $ref: '#/components/parameters/PartnerId'
+    post:
+      operationId: setPartnerContacts
+      description: Replace the people to talk to at this partner, the main contact first, at the expected partner revision. Requires master-data.partner.details.write. An existing profile takes the main contact as its contact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: ../schemas/set-partner-contacts-v1.json }
+      responses:
+        '204': { description: Contacts replaced. Read the updated partner using getPartner. }
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }

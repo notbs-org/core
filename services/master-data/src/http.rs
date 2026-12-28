@@ -268,6 +268,15 @@ pub(crate) fn router(
             )),
         )
         .route(
+            "/v1/partners/{id}/set-contacts",
+            post(partners::contacts::set)
+                .layer(DefaultBodyLimit::max(16 * 1024))
+                .layer(middleware::from_fn_with_state(
+                    (auth.clone(), "master-data.partner.details.write"),
+                    authorize,
+                )),
+        )
+        .route(
             "/v1/partners/{id}/assign-role",
             post(partners::assign_role).layer(middleware::from_fn_with_state(
                 (auth.clone(), "master-data.partner.roles.assign"),

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Set partner contacts command v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["expected_revision", "contacts"],
+  "properties": {
+    "expected_revision": { "type": "integer", "minimum": 1, "maximum": 4294967294 },
+    "contacts": { "$ref": "#/$defs/Contacts" }
+  },
+  "$defs": {
+    "Contacts": {
+      "description": "Everyone to talk to at this customer or supplier. The first is the main contact: documents and mails go there, and it is also profile.contact.",
+      "type": "array",
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/Contact" }
+    },
+    "Contact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "With the e-mail address at most 117 characters, because both stand on one line of a document." },
+        "role": { "type": "string", "minLength": 1, "maxLength": 120, "description": "What they do there, e.g. Purchasing." },
+        "email": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 40 }
+      }
+    }
+  }
+}

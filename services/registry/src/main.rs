@@ -333,9 +333,9 @@ async fn main() -> io::Result<()> {
         tracing::warn!(%error, "Waiting assistant proposals could not be read back");
     }
     if let Some(notices) = &notices
-        && let Err(error) = notices.index_working_time().await
+        && let Err(error) = notices.index().await
     {
-        tracing::warn!(%error, "Working time is not indexed");
+        tracing::warn!(%error, "Working time and notes are not indexed");
     }
     let preferences = preferences::routes(registry.auth.clone(), &database);
     let functions = functions::routes(registry.auth.clone(), &database);

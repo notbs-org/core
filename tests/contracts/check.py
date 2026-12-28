@@ -1550,6 +1550,9 @@ assign_role = validator("assign-partner-role-v1.json")
 update_details = validator("update-partner-details-v1.json")
 set_addresses.validate({"expected_revision": 1, "addresses": addresses})
 assign_role.validate({"expected_revision": 1, "role": "supplier"})
+set_contacts = validator("set-partner-contacts-v1.json")
+set_contacts.validate({"expected_revision": 1, "contacts": [{"name": "Erika Muster", "phone": "+49 711 1234"}]})
+assert not set_contacts.is_valid({"expected_revision": 1, "contacts": [{"email": "erika@example.com"}]})
 partner_edit = {"expected_revision": 1, "name": "Example Trading & Service"}
 profile_details = {"contact": "Dispatch", "payment_days": 30, "currency": "EUR", "language": "de"}
 update_details.validate(partner_edit)
