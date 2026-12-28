@@ -869,7 +869,7 @@ paths:
       operationId: completeAssemblyOrder
       description: >
         Requires manufacturing.assembly-order.read and manufacturing.assembly-order.complete; Inventory independently
-        requires inventory.reservation.read. Reports finished pieces, also part of the order. In one transaction
+        requires inventory.reservation.read and master-data.article.read. Reports finished pieces, also part of the order. In one transaction
         Inventory books the components out, books the finished article in and reserves it for the Sales order line,
         ready to ship. A serial-numbered article gets one serial number per piece: the given ones, otherwise the next
         numbers Inventory proposes. Not enough reserved components is 409 inventory_refused with missing, each

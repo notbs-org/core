@@ -1025,7 +1025,7 @@ paths:
     post:
       operationId: completeAssembly
       description: >
-        Requires inventory.reservation.read and manufacturing.assembly-order.complete. In one transaction: books the
+        Requires inventory.reservation.read, manufacturing.assembly-order.complete and master-data.article.read. In one transaction: books the
         components for the finished pieces out, books the finished article in and reserves it for the Sales order line,
         ready to ship; pieces of a line removed from its order go to stock. A serial-numbered article (Master Data) gets one serial number per piece: the given ones, or the
         units whose product file was started and then the next free {SKU}-NNNNNN numbers. Too few reserved components is 409 with what is missing; nothing is booked then.
@@ -1055,7 +1055,7 @@ paths:
     post:
       operationId: startAssemblyUnit
       description: >
-        Requires inventory.reservation.read and manufacturing.assembly-order.complete. Starts the product file of one unit
+        Requires inventory.reservation.read, manufacturing.assembly-order.complete and master-data.article.read. Starts the product file of one unit
         while it is being built, so its parts can be recorded with recordInstanceChange (kind assembly). Only for a
         serial-numbered article (Master Data), at most one file per piece still open. Without a serial number the unit gets
         the next free one. A completion that names no serial numbers finishes the started units first, oldest first.
