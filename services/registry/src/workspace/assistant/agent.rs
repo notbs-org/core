@@ -386,7 +386,11 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                 let chances = if wrong.is_empty() { 1 } else { 2 };
                 if checked < chances
                     && !last
-                    && let Some(objection) = objection(&answer, &wrong, steps.is_empty())
+                    && let Some(objection) = if made_up(&wrong, turns) {
+                        Some(NAMED_NOTHING.to_owned())
+                    } else {
+                        objection(&answer, &wrong, steps.is_empty())
+                    }
                 {
                     checked += 1;
                     said.push(Said::new(ChatRole::Assistant, answer));
@@ -454,7 +458,7 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                     ));
                     continue;
                 };
-                if unnamed(&arguments, &said) {
+                if unnamed(&arguments, &said, question) {
                     // The number is not repeated: from here on it would be one that a result holds.
                     results.push(problem(
                         "You made this number up: it is neither in the conversation nor in a result. \
@@ -546,7 +550,8 @@ impl<P: ModelProvider + Sync> Assistant<P> {
 }
 
 /// A record number a call gives that nobody said and no result holds: the model made it up.
-fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> bool {
+/// What the model wrote since the message at `question` proves nothing, nor what it was told of it.
+fn unnamed(arguments: &Map<String, Value>, said: &[Said], question: usize) -> bool {
     // "SO-00000042", "SO-42" and "42" are the same number, "PS-2026-0042" is another record's.
     let numbered = |text: &str| -> Vec<(String, String)> {
         text.split(|c: char| !c.is_alphanumeric() && c != '-')
@@ -594,8 +599,10 @@ fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> bool {
         let Some((kind, own)) = numbered(&number).pop() else {
             continue;
         };
-        let known = said.iter().skip(1).any(|said| {
-            std::iter::once(&said.text)
+        let known = said.iter().enumerate().skip(1).any(|(at, said)| {
+            (at <= question)
+                .then_some(&said.text)
+                .into_iter()
                 .chain(&said.written)
                 .flat_map(|text| numbered(text))
                 .any(|(said, digits)| digits == own && same(&said, &kind))
@@ -606,6 +613,11 @@ fn unnamed(arguments: &Map<String, Value>, said: &[Said]) -> bool {
     }
     false
 }
+
+const NAMED_NOTHING: &str = "Your answer names a record by a number that is neither in the \
+    conversation nor in a result: you made it up. Look the record up by what the person said. If \
+    they named nothing, ask which one they mean, without any number, and do not say that a number \
+    was not found: they gave none. Do not mention this.";
 
 /// Whether an answer rests on the number of a record that the conversation does not know.
 fn made_up(wrong: &[String], turns: &[Turn]) -> bool {
@@ -771,19 +783,23 @@ mod tests {
             ]
         };
         let asked = said("Wem haben wir PS-2026-0002 geschickt?");
-        assert!(unnamed(&call("SO-00000002"), &asked));
+        assert!(unnamed(&call("SO-00000002"), &asked, 1));
+        // What the model itself wrote before does not make the number known.
+        let mut later = Vec::from(said("Was fehlt noch?"));
+        later.push(Said::new(ChatRole::Assistant, "SO-1234 fehlt.".into()));
+        assert!(unnamed(&call("SO-1234"), &later, 1));
         // Wherever the number stands, and only a record's own number counts there.
         let words = |name: &str, value: Value| Map::from_iter([(name.to_owned(), value)]);
-        assert!(unnamed(&words("search", json!("PO-000123")), &asked));
-        assert!(unnamed(&words("orders", json!(["SO-1234"])), &asked));
-        assert!(!unnamed(&words("search", json!("DIN-912 M6")), &asked));
+        assert!(unnamed(&words("search", json!("PO-000123")), &asked, 1));
+        assert!(unnamed(&words("orders", json!(["SO-1234"])), &asked, 1));
+        assert!(!unnamed(&words("search", json!("DIN-912 M6")), &asked, 1));
         for text in [
             "Was ist mit SO-2?",
             "Auftrag 2?",
             "S0-00000002",
             "so-00000002",
         ] {
-            assert!(!unnamed(&call("SO-00000002"), &said(text)), "{text}");
+            assert!(!unnamed(&call("SO-00000002"), &said(text), 1), "{text}");
         }
     }
 

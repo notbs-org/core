@@ -1397,11 +1397,13 @@ async fn a_number_the_model_made_up_is_refused_however_often_it_tries() {
 #[tokio::test]
 async fn an_answer_about_a_made_up_number_becomes_the_question_which_one() {
     let answer = || done("There is no order SO-1234 here.");
-    let ((_, body), _, _) = run(
+    let ((_, body), model, _) = run(
         Setup::new(),
         vec![
-            tool("article_search", &json!({"query": "motor"})),
+            // Said first, then looked up: still nobody's number.
             answer(),
+            tool("sales_order_by_number", &json!({"order_number": "SO-1234"})),
+            tool("article_search", &json!({"query": "motor"})),
             answer(),
             answer(),
         ],
@@ -1411,6 +1413,8 @@ async fn an_answer_about_a_made_up_number_becomes_the_question_which_one() {
     let said = body["answer"].as_str().unwrap();
     assert!(said.starts_with("Which record do you mean?"), "{body}");
     assert!(!said.contains("1234"), "{body}");
+    let last = &model.requests()[3].body;
+    assert!(last.contains("You made this number up"), "{last}");
 }
 
 #[tokio::test]
