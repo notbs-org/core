@@ -68,6 +68,11 @@ impl Known {
                 self.figures.contains(figure)
                     || (number % SCALE == 0
                         && usize::try_from(number / SCALE).is_ok_and(|n| n <= self.longest))
+                    // "Dezember 2026" is the year of a date that was read.
+                    || self.figures.iter().any(|known| {
+                        matches!(known, Figure::Date(date)
+                            if i128::from(date.year()) * SCALE == *number)
+                    })
             }
             Figure::Day(month, day) => self.figures.iter().any(|known| {
                 matches!(known, Figure::Date(date)
@@ -685,6 +690,14 @@ mod tests {
             missing("Sie kommt am 3. Januar.", "Wann?", json!({})).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_read_date_backs_its_year() {
+        let read = json!({"date": "2026-12-28"});
+        let check = |answer: &str| missing(answer, "Was war diesen Monat?", read.clone());
+        assert!(check("Im Dezember 2026 gab es eine Rechnung.").is_empty());
+        assert_eq!(check("Im Dezember 2025 gab es eine Rechnung."), ["2025"]);
     }
 
     #[test]
