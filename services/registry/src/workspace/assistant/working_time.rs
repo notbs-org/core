@@ -715,7 +715,7 @@ struct Mine {
 
 impl Mine {
     async fn entries(&self, run: &Run<'_>, days: i64) -> Result<Vec<Entry>, StatusCode> {
-        let today = self.now.date();
+        let today = nabs_company_day::day(self.now);
         let from = today - Duration::days(days);
         let to = today.next_day().ok_or(UNAVAILABLE)?;
         self.store
@@ -769,7 +769,7 @@ pub(super) async fn prepare(run: &mut Run<'_>, said: Said) -> Result<(), StatusC
         now: OffsetDateTime::now_utc(),
         store,
     };
-    let today = mine.now.date();
+    let today = nabs_company_day::day(mine.now);
     let day = match said.day.map(|day| day.date(today)) {
         None => None,
         Some(Some(day)) if day <= today => Some(day),
@@ -993,7 +993,7 @@ async fn correct(
         );
         return Ok(());
     };
-    let today = mine.now.date();
+    let today = nabs_company_day::day(mine.now);
     let name = called(subject);
     let was = |language| {
         let when = on_day(on, today, language);
@@ -1073,7 +1073,7 @@ async fn show(run: &mut Run<'_>, mine: &Mine, action: Action) -> Result<(), Stat
         ),
         None => {}
     }
-    let today = mine.now.date();
+    let today = nabs_company_day::day(mine.now);
     let (days, english, german) = if action == Action::Week {
         let days = i64::from(today.weekday().number_days_from_monday());
         (days, "This week", "Diese Woche")

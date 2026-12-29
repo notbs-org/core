@@ -10,6 +10,7 @@ publish = false
 nabs-article-code.workspace = true
 nabs-assistant-tools.workspace = true
 nabs-booking-batch.workspace = true
+nabs-company-day.workspace = true
 axum = "=0.8.9"
 base64 = "=0.22.1"
 nabs-identity.workspace = true

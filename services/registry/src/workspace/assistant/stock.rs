@@ -224,10 +224,13 @@ fn pieces(value: &Value) -> String {
     }
 }
 
-fn reason(reason: &str) -> (&'static str, &'static str) {
+pub(super) fn reason(reason: &str) -> (&'static str, &'static str) {
     match reason {
         "unknown_article" => ("no such article", "kein solcher Artikel"),
-        "no_preferred_supplier" => ("no preferred supplier", "kein bevorzugter Lieferant"),
+        "no_preferred_supplier" => (
+            "no supplier is set, the person has to name one",
+            "kein Lieferant festgelegt, den muss ein Mensch nennen",
+        ),
         "supplier_unavailable" => (
             "the preferred supplier is no longer a supplier",
             "der bevorzugte Lieferant ist kein Lieferant mehr",

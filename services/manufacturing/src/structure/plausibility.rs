@@ -18,7 +18,10 @@ use axum::{
 use nabs_identity::Scope;
 use nabs_values::{Decimal, Money, Quantity, UnitPrice};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+};
 
 /// A quantity counts as far off from 1.5 times the reference, or from two thirds of it, on.
 const RATIO_UP: (i128, i128) = (3, 2);
@@ -365,7 +368,14 @@ fn shared(a: &[Part], b: &[Part]) -> usize {
 }
 
 fn sorted(mut findings: Vec<Finding>) -> Vec<Finding> {
-    findings.sort_by(|a, b| (a.severity, a.code, &a.sku).cmp(&(b.severity, b.code, &b.sku)));
+    // What is missing counts by its worth: the dearest first.
+    let worth = |finding: &Finding| {
+        let cost = finding.evidence.reference_cost.as_ref();
+        Reverse(cost.map(|cost| cost.minor_units()))
+    };
+    findings.sort_by(|a, b| {
+        (a.severity, a.code, worth(a), &a.sku).cmp(&(b.severity, b.code, worth(b), &b.sku))
+    });
     findings
 }
 

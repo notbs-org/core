@@ -118,9 +118,12 @@ impl From<Failure> for StatusCode {
     }
 }
 
-/// Business dates of purchase orders are UTC calendar days.
+/// Business dates of purchase orders are days on the company's clocks.
 pub(super) fn today() -> Date {
-    Timestamp::now().to_zoned_datetime(TimeZone::UTC).date()
+    nabs_company_day::zone(Some("DE")).map_or_else(
+        || Timestamp::now().to_zoned_datetime(TimeZone::UTC).date(),
+        |zone| Timestamp::now().to_zoned_datetime(zone).date(),
+    )
 }
 
 pub(super) fn id(value: &str) -> Result<Uuid, StatusCode> {

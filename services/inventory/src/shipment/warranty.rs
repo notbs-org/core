@@ -62,7 +62,7 @@ impl Stage {
 }
 
 pub(super) fn today() -> String {
-    let day = time::OffsetDateTime::now_utc().date();
+    let day = nabs_company_day::today();
     format!(
         "{:04}-{:02}-{:02}",
         day.year(),

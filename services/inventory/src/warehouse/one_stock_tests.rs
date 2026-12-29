@@ -1708,6 +1708,9 @@ async fn a_taken_back_machine_keeps_its_number_and_a_cancelled_order_stays_as_it
     let (_, mut body) = take_back(three, 1);
     let error = sent(db, id, true, body.clone()).await.unwrap_err();
     assert_eq!(refused(&error), "serial_numbers_needed");
+    body["serial_numbers"] = serde_json::json!(["NOT-ONE-OF-THEM"]);
+    let error = sent(db, id, true, body.clone()).await.unwrap_err();
+    assert_eq!(refused(&error), "serial_number_unknown");
     body["serial_numbers"] = serde_json::json!([numbers[1]]);
     let (seen, _) = sent(db, id, true, body).await.unwrap();
     assert_eq!(seen["take_backs"][0]["serial_numbers"][0], numbers[1]);

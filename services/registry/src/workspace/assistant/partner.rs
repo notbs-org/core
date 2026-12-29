@@ -11,7 +11,6 @@ use nabs_assistant_tools::{Column, ColumnType, Param, ParamType, Spec, Table};
 use nabs_identity::Scope;
 use nabs_record_file::{Entry, Severity};
 use serde_json::{Map, Value, json};
-use time::OffsetDateTime;
 
 pub(super) const TOOL: &str = "partner_file";
 /// The latest notes an answer is made from.
@@ -100,7 +99,7 @@ pub(super) async fn run(
     let Some(partner_id) = found else {
         return Ok(Table::new(spec, arguments, Vec::new(), 0));
     };
-    let today = OffsetDateTime::now_utc().date();
+    let today = nabs_company_day::today();
     let (partner, parts) = partner_file::collect(owners, scope, bearer, partner_id, today).await?;
     let mut rows = vec![row(json!({
         "fact": "partner",

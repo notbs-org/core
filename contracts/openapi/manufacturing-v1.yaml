@@ -2231,7 +2231,7 @@ components:
           description: >
             inventory_refused for anything else, as a stable code that a program can say in its own language:
             order_cancelled, command_reused, more_pieces, pieces_finished, unknown_completion, already_shipped, already_installed, not_in_stock,
-            serial_numbers_needed, serial_number_used, serial_number_count, no_serial_numbers, product_file_started,
+            serial_numbers_needed, serial_number_unknown, serial_number_used, serial_number_count, no_serial_numbers, product_file_started,
             not_kept_in_pieces, own_component, too_many_components. More may follow.
           type: string
           pattern: '^[a-z_]{1,40}$'

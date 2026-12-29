@@ -14,7 +14,7 @@ use crate::workspace::intent;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use time::{Date, Month, OffsetDateTime, Weekday};
+use time::{Date, Month, Weekday};
 use uuid::Uuid;
 
 const MAX_QUANTITY: u32 = 1_000_000;
@@ -488,6 +488,15 @@ async fn order_proposal(
     order: &Value,
     id: Uuid,
 ) -> Result<Option<Value>, StatusCode> {
+    if text(&order["fulfillment"]["status"]) == Some("shipped") {
+        run.say(
+            format!("Order {number} has already been delivered completely; no date is open."),
+            format!(
+                "Auftrag {number} ist schon vollständig geliefert; ein Termin ist nicht mehr offen."
+            ),
+        );
+        return Ok(None);
+    }
     let status = text(&order["status"]).unwrap_or("?");
     match status {
         "confirmed" => {
@@ -764,7 +773,7 @@ pub(super) async fn order_on_day(
     if !run.granted.contains(&Tool::OrderDeliveryDate.catalog()) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let today = OffsetDateTime::now_utc().date();
+    let today = nabs_company_day::today();
     let asked = day.on(today).ok_or(StatusCode::BAD_REQUEST)?;
     let Some(order) = order_entry(run, number).await? else {
         return Ok(());

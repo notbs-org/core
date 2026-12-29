@@ -681,7 +681,7 @@ async fn record(
         return Err(StatusCode::FORBIDDEN.into());
     }
     let Json(command) = body.map_err(|e| e.status())?;
-    if !command.valid(&id, time::OffsetDateTime::now_utc().date()) {
+    if !command.valid(&id, nabs_company_day::today()) {
         return Err(INVALID.into());
     }
     let db = &state.db;

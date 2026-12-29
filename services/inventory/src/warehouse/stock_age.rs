@@ -185,7 +185,10 @@ async fn booked(db: &Database, scope: Scope) -> Result<(Vec<journal::Flow>, bool
 }
 
 fn page(ages: Vec<Age>, stock: &BTreeMap<String, Held>, filter: &Filter, now: i64) -> Page {
-    let days = |at: Option<i64>| at.map(|at| (now - at).max(0) / DAY_MILLIS);
+    // Calendar days, as the dates beside them say.
+    let days = |at: Option<i64>| {
+        at.map(|at| (now.div_euclid(DAY_MILLIS) - at.div_euclid(DAY_MILLIS)).max(0))
+    };
     let mut rows: Vec<(Option<i64>, Row)> = ages
         .into_iter()
         .map(|age| {

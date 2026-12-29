@@ -42,7 +42,7 @@ pub(super) struct Tasks {
 
 fn now() -> Result<Now, StatusCode> {
     let at = OffsetDateTime::now_utc();
-    let today = at.date();
+    let today = nabs_company_day::day(at);
     Ok(Now {
         today: today.to_string(),
         soon: (today + time::Duration::days(2)).to_string(),

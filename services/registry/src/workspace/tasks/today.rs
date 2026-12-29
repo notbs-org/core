@@ -120,6 +120,8 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         // Nobody hears of a customer or supplier who writes until this works again.
         "mailbox-failing" => 950,
         "sales-order-blocked" => 900,
+        // The person asked for it themselves, for this day.
+        "note-reminder" => 850,
         "sales-invoice-overdue" => 800,
         "purchase-order-overdue" => 750,
         "sales-order-at-risk" => 700,
@@ -134,8 +136,6 @@ pub(super) fn impact(item: &WorkItem, today: &str) -> u32 {
         "supplier-confirmation-mail" => 480,
         "purchase-order-unconfirmed" => 450,
         "assembly-order-complete" => 420,
-        // Somebody promised to come back to it.
-        "note-reminder" => 410,
         "quotation-follow-up" => 400,
         "reorder" => 380,
         "supplier-invoice-check" => 350,

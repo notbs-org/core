@@ -195,18 +195,18 @@ impl StockQuantity for Quantity {
     }
 }
 
-/// The day something happened that is booked later: a canonical date, today (UTC) at the latest.
+/// The day something happened that is booked later: a canonical date, today at the latest.
 pub(crate) fn past_day(value: &str) -> Result<time::Date, axum::http::StatusCode> {
     time::Date::parse(value, &time::format_description::well_known::Iso8601::DATE)
         .ok()
-        .filter(|day| day.to_string() == value && *day <= time::OffsetDateTime::now_utc().date())
+        .filter(|day| day.to_string() == value && *day <= nabs_company_day::today())
         .ok_or(axum::http::StatusCode::BAD_REQUEST)
 }
 
 /// The time a movement is kept with: now, or noon (UTC) of the earlier day it happened.
 pub(crate) fn happened_at(day: Option<time::Date>) -> mongodb::bson::DateTime {
     match day {
-        Some(day) if day < time::OffsetDateTime::now_utc().date() => {
+        Some(day) if day < nabs_company_day::today() => {
             let noon = day.midnight().assume_utc() + time::Duration::hours(12);
             mongodb::bson::DateTime::from_millis(noon.unix_timestamp() * 1000)
         }

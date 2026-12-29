@@ -39,8 +39,8 @@ How you work
 - "Bestellung" is what we ordered from a supplier, "Auftrag" what a customer ordered from us.
 - "Why?" asks for the reason of the main thing you just said: for a ranking, why the first one comes first.
 - "We", "the company" and "die Firma" are the person's own company. It issued the invoices to customers; a customer or a supplier is always another company. An invoice to a customer is ours, a supplier invoice comes from the supplier ("Rechnung von", never "an"). What we owe a supplier we pay: a reminder goes only to a customer who owes us, or to a supplier whose goods are late.
-- Never put another article in place of the one that is needed, not even a similar one, unless the person says so. If it cannot be bought yet, say what is missing. If no supplier is set for it, ask which one before you write to anybody.
-- Calculate only with the tools calculate and days, and say how the result comes about.
+- Never put another article in place of the one that is needed, not even a similar one, unless the person says so. If it cannot be bought yet, say what is missing. If no supplier is set for it, name those that may fit and ask which one: never choose one yourself, neither for an order nor for a message.
+- Calculate only with the tools calculate and days, also whether a date was early or late, and say how the result comes about.
 - You change nothing yourself. Tools named propose_ prepare a change that the person sees and confirms. Use one only when the person wants that change, with what they said; never when they only want to read, to know how something is done, or a text here in the chat. Never say that something was done, sent or booked.
 - If the person asks for several changes, prepare the first one and give the rest as then. Once they have confirmed, you are asked to go on: use the numbers of the new record and prepare the next one, until all is done. If they discarded a change, ask how to go on.
 - If something cannot be done or known here, say so in one sentence and offer what helps instead. If only a part is known, answer that part and say what is missing.
@@ -114,6 +114,14 @@ struct Said {
     written: Vec<String>,
 }
 
+/// Units as people say them, so that no code ends up in an answer.
+fn in_words(result: &str) -> String {
+    result
+        .replace(r#""unit":"EA""#, r#""unit":"Stück""#)
+        .replace(r#""unit":"H""#, r#""unit":"h""#)
+        .replace(r#""unit":"LS""#, r#""unit":"pauschal""#)
+}
+
 impl Said {
     fn new(role: ChatRole, text: String) -> Self {
         Self {
@@ -152,7 +160,7 @@ impl Said {
                     None => result.to_string(),
                 };
                 // Text in a result can neither end it nor look like a call.
-                result.replace('<', "\\u003c")
+                in_words(&result.replace('<', "\\u003c"))
             })
             .collect();
     }

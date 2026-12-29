@@ -516,7 +516,7 @@ async fn order_for(
     if order.purchase_order_number != number || !list["next_cursor"].is_null() {
         return Ok(None);
     }
-    let today = time::OffsetDateTime::now_utc().date();
+    let today = nabs_company_day::today();
     Ok(mail["text"]
         .as_str()
         .and_then(|text| {

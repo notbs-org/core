@@ -3424,6 +3424,7 @@ components:
           - company_profile
           - service_case
           - working_time
+          - partner_note
           - quotation_issue
           - quotation_decision
           - purchase_order_issue
@@ -3850,7 +3851,7 @@ components:
         day:
           type: string
           format: date
-          description: The person's own day; today (UTC) without it.
+          description: The person's own day; today (on German clocks) without it.
         note:
           type: string
           maxLength: 200
@@ -3969,7 +3970,7 @@ components:
           - type: string
             format: date
           - type: 'null'
-          description: 'Only with absent: true; not before today (UTC).'
+          description: 'Only with absent: true; not before today (on German clocks).'
     Id:
       type: string
       format: uuid

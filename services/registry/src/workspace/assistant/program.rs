@@ -890,7 +890,11 @@ mod tests {
 
     #[test]
     fn every_command_is_described_and_accepts_what_it_describes() {
+        // The UI shows only the commands of the contract.
+        let contract = include_str!("../../../../../contracts/openapi/registry-v1.yaml");
         for kind in KINDS.into_iter().chain(ASSISTANT_ONLY) {
+            let name = json!(kind);
+            assert!(contract.contains(&format!("\n          - {}\n", name.as_str().unwrap())));
             let tool = Proposable(kind);
             let described = tool.describe();
             assert_eq!(described.effect, Effect::Propose);
@@ -900,7 +904,7 @@ mod tests {
                 let value = match key.as_str() {
                     "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
                     "articles" => json!([{"sku": "NM-1", "name": "Teil", "sales_price": "12.50"}]),
-                    "remind_on" => json!(time::OffsetDateTime::now_utc().date().to_string()),
+                    "remind_on" => json!(nabs_company_day::today().to_string()),
                     "due_on" | "valid_until" | "delivery_date" => json!("2026-12-24"),
                     "quotation" | "purchase_order" => json!("12"),
                     "sales_price" => json!("12.50"),

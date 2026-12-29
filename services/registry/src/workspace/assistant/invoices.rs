@@ -7,7 +7,7 @@ use axum::http::{HeaderValue, StatusCode};
 use nabs_assistant_tools::{Column, ColumnType, Param, ParamType, Spec, Table, canonical};
 use nabs_identity::Scope;
 use serde_json::{Map, Value};
-use time::{Date, Duration, Month, OffsetDateTime};
+use time::{Date, Duration, Month};
 
 pub(super) const OVERDUE: &str = "overdue_items";
 pub(super) const EXPORT: &str = "invoice_export";
@@ -57,8 +57,8 @@ impl Sides {
 pub(super) fn overdue_spec(sides: Sides) -> Spec {
     Spec {
         name: OVERDUE.into(),
-        description: "What is overdue (was ist überfällig, offene Posten): customer invoices \
-                      past their due date, and approved supplier invoices overdue or due within \
+        description: "What is overdue (was ist überfällig, offene Posten): what customers owe us \
+                      past its due date, and what we owe suppliers, overdue or due within \
                       7 days. Earliest due first, up to 50 of each."
             .into(),
         permission: sides.permission(false).into(),
@@ -109,7 +109,7 @@ pub(super) fn export_spec(sides: Sides) -> Spec {
 }
 
 pub(super) fn today() -> Date {
-    OffsetDateTime::now_utc().date()
+    nabs_company_day::today()
 }
 
 /// Overdue customer invoices, then supplier invoices overdue or due soon.
@@ -171,11 +171,11 @@ fn open_item(item: &Value, kind: &str) -> Option<Map<String, Value>> {
         ("status".into(), item["status"].as_str()?.into()),
         // Only approved supplier invoices are open items.
         (
-            "what_is_open".into(),
+            "who_owes".into(),
             if kind == "supplier_invoice" {
-                "approved already; our payment to the supplier is open"
+                "we owe it: the supplier billed us, we approved it and have not paid yet"
             } else {
-                "the customer's payment is open"
+                "the customer owes it to us and has not paid yet"
             }
             .into(),
         ),

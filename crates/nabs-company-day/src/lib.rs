@@ -1,6 +1,6 @@
 //! Which day it is for a company: papers and reminders go by its clocks, not by UTC.
 use jiff::{Timestamp, tz::TimeZone};
-use time::{OffsetDateTime, UtcOffset};
+use time::{Date, OffsetDateTime, UtcOffset};
 
 /// Where a day ends last on earth.
 const ANYWHERE: &str = "Etc/GMT+12";
@@ -36,6 +36,18 @@ pub fn local(now: OffsetDateTime, country: Option<&str>) -> OffsetDateTime {
     offset().map_or(now, |offset| now.to_offset(offset))
 }
 
+/// The day it is at this moment where the company's country is not at hand: by German clocks.
+#[must_use]
+pub fn day(now: OffsetDateTime) -> Date {
+    local(now, Some("DE")).date()
+}
+
+/// [`day`] of right now.
+#[must_use]
+pub fn today() -> Date {
+    day(OffsetDateTime::now_utc())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,5 +64,6 @@ mod tests {
         ] {
             assert_eq!(local(now, country).format(&Rfc3339).unwrap(), seen);
         }
+        assert_eq!(day(now).to_string(), "2027-01-01");
     }
 }

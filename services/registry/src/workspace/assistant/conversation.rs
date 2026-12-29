@@ -1289,7 +1289,12 @@ pub(super) async fn shipped(run: &mut Run<'_>, number: &str) -> Result<(), Statu
                 .as_array()?
                 .iter()
                 .find(|line| line["id"] == service["line_id"])?;
-            Some(format!("{} {}", quantity(&service["ordered"])?, part(line)))
+            let ordered = quantity(&service["ordered"])?;
+            let unit = match ordered.unit.as_str() {
+                "H" => "h",
+                unit => unit,
+            };
+            Some(format!("{} {unit} {}", ordered.value, part(line)))
         })
         .collect();
     if !done.is_empty() {

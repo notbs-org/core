@@ -2011,7 +2011,10 @@ async fn prepare_purchase_drafts(run: &mut Run<'_>, number: &str) -> Result<(), 
                 "{} {} ({})",
                 part(row),
                 quantity(&row["missing"])?,
-                text(&row["reason"])?.replace('_', " ")
+                match super::stock::reason(text(&row["reason"])?) {
+                    (english, _) if run.language == Language::English => english,
+                    (_, german) => german,
+                }
             ))
         })
         .collect();

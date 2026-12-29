@@ -546,7 +546,7 @@ pub(super) fn date(day: &str) -> Option<Date> {
 /// The day of the person's work. Somebody east of us may already live in tomorrow.
 fn worked_on(day: Option<String>, now: OffsetDateTime) -> Reply<String> {
     let Some(day) = day else {
-        return Ok(now.date().to_string());
+        return Ok(nabs_company_day::day(now).to_string());
     };
     let tomorrow = now.date().next_day().ok_or(UNAVAILABLE)?;
     match date(&day) {
@@ -737,7 +737,7 @@ async fn list(
     headers: HeaderMap,
 ) -> Reply {
     let caller = caller(&workspace, &headers).await?;
-    let today = caller.now.date();
+    let today = nabs_company_day::day(caller.now);
     let to = match range.to {
         Some(day) => date(&day).ok_or(INVALID)?,
         None => today.next_day().ok_or(UNAVAILABLE)?,

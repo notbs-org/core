@@ -77,7 +77,7 @@ pub(crate) async fn price(
         if parse_date(date).is_none() {
             return Err(StatusCode::BAD_REQUEST.into());
         }
-        if !valid_delivery_date(date, OffsetDateTime::now_utc().date()) {
+        if !valid_delivery_date(date, nabs_company_day::today()) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
         }
     }

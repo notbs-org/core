@@ -119,6 +119,7 @@ fn plausibility_spec() -> Spec {
                 ColumnType::Quantity,
             ),
             Column::new("change", "Change in percent", ColumnType::Text),
+            Column::new("reference_cost", "Cost in the reference", ColumnType::Money),
             Column::new("reference", "Reference", ColumnType::Text),
             Column::new("suggestion", "Suggestion", ColumnType::Text),
         ],
@@ -530,6 +531,7 @@ fn findings(report: &Value) -> Vec<Map<String, Value>> {
             "quantity": amount("quantity", "unit", finding),
             "reference_quantity": amount("reference_quantity", "reference_unit", finding),
             "change": finding["evidence"]["percent"],
+            "reference_cost": finding["evidence"]["reference_cost"],
             "reference": reference,
             "suggestion": finding["suggestion"],
         })));
@@ -571,6 +573,8 @@ fn findings_note(report: &Value, rows: &[Map<String, Value>]) -> String {
         "Prices were NOT checked: no permission."
     } else if report["reference"].is_null() {
         "Missing prices were checked; no reference to compare with."
+    } else if report["cost"].is_null() || report["reference_cost"].is_null() {
+        "Prices were checked, NOT the material cost: a price is missing."
     } else {
         "Prices and material cost were checked."
     };

@@ -149,11 +149,17 @@ fn numbers(record: &Record, done: &Completion, command: &Command) -> Result<Vec<
     if left.is_empty() || (command.serial_numbers.is_empty() && wanted == left.len()) {
         return Ok(left);
     }
+    if let Some(unknown) = (command.serial_numbers.iter()).find(|number| !left.contains(number)) {
+        return Err(reject(Rejected::Invalid(
+            "serial_number_unknown",
+            format!(
+                "{unknown} is none of the pieces left to take back: {}",
+                left.join(", ")
+            ),
+        )));
+    }
     let named: BTreeSet<_> = command.serial_numbers.iter().collect();
-    if named.len() != wanted
-        || command.serial_numbers.len() != wanted
-        || !named.iter().all(|number| left.contains(number))
-    {
+    if named.len() != wanted || command.serial_numbers.len() != wanted {
         return Err(reject(Rejected::Invalid(
             "serial_numbers_needed",
             format!("Name the pieces to take back: {}", left.join(", ")),

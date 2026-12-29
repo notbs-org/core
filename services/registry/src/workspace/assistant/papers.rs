@@ -8,7 +8,7 @@ use crate::workspace::owner::Owner;
 use axum::http::StatusCode;
 use nabs_values::Money;
 use serde_json::{Value, json};
-use time::{Date, Month, OffsetDateTime};
+use time::{Date, Month};
 use uuid::Uuid;
 
 /// A quotation or purchase order as a person or an earlier result names it.
@@ -215,7 +215,7 @@ pub(super) async fn issue_quotation(
     paper: &Paper,
     valid_until: Date,
 ) -> Result<(), StatusCode> {
-    if valid_until < OffsetDateTime::now_utc().date() {
+    if valid_until < nabs_company_day::today() {
         run.say(
             format!("{valid_until} is over; the quotation must be valid today at least."),
             format!(

@@ -1636,7 +1636,7 @@ pub(super) async fn file(
         return Err(StatusCode::BAD_REQUEST);
     }
     let bearer = bearer(&headers)?;
-    let today = OffsetDateTime::now_utc().date();
+    let today = nabs_company_day::today();
     let (partner, parts) = collect(&workspace.owners, scope, &bearer, partner_id, today).await?;
     let (entries, next_before) = page(parts.entries, limit, query.before.as_deref())?;
     Ok(Json(File {
