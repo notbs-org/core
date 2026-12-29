@@ -58,7 +58,7 @@ pub(super) fn properties() -> Value {
     }})
 }
 
-fn list<'a>(from: &'a Value, most: usize) -> Result<&'a Vec<Value>, InvalidArguments> {
+fn list(from: &Value, most: usize) -> Result<&Vec<Value>, InvalidArguments> {
     from.as_array()
         .filter(|items| (1..=most).contains(&items.len()))
         .ok_or(InvalidArguments)
