@@ -86,7 +86,8 @@ pub(crate) fn router() -> Router<Sales> {
 /// What Procurement knows about the supply of one order.
 #[derive(Default)]
 pub(crate) struct Supply {
-    /// Parts whose need is reserved in full, of all parts; `None` without availability.
+    /// Parts whose need is reserved in full, of all parts; for an order with one part its
+    /// pieces. `None` without availability.
     parts: Option<(u32, u32)>,
     /// Everything the order's own lines still need is reserved: only parts to be fitted later
     /// may be missing.
@@ -730,6 +731,13 @@ impl Pieces {
     }
 }
 
+/// What is ready of an order with one article: its pieces, so "2 of 5" shows that a part
+/// delivery is possible where "0 of 1" hides it.
+fn pieces(ready: i64, needed: i64) -> (u32, u32) {
+    let count = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
+    (count(ready.min(needed)), count(needed))
+}
+
 #[derive(Deserialize)]
 struct PartAvailability {
     sku: String,
@@ -1005,6 +1013,9 @@ async fn supply(
             parts.0 += 1;
         } else if lines.contains(&part.sku) {
             shippable = false;
+        }
+        if availability.parts.len() == 1 {
+            parts = pieces(reserved, needed);
         }
         if short > 0 {
             missing += 1;
@@ -1604,6 +1615,12 @@ mod tests {
         assert_eq!(next(&late).0, "sales-order.next.ship-late");
         let unknown = derive(&confirmed("2027-01-05"), &[], None, today()).unwrap();
         assert_eq!(unknown.next_step, None);
+    }
+
+    #[test]
+    fn an_order_with_one_article_counts_its_pieces() {
+        assert_eq!(pieces(2, 5), (2, 5));
+        assert_eq!(pieces(7, 5), (5, 5));
     }
 
     #[test]
