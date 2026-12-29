@@ -46,6 +46,10 @@ pub(crate) fn routes() -> Router<App> {
             get(directory::list).post(drafts::create),
         )
         .route("/v1/manufacturing/bom-articles", get(directory::articles))
+        .route(
+            "/v1/manufacturing/assembly-skus",
+            get(directory::assembly_skus),
+        )
         .route("/v1/manufacturing/boms:tag", post(tags::tag))
         .route(
             "/v1/manufacturing/boms:import",

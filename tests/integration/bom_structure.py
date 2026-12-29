@@ -670,6 +670,10 @@ def directory_checks(call):
     seen = expect(call, 200, "GET", marked, subject=READER)["items"]
     assert all(r["status"] == "released" for row in seen for r in row["revisions"])
     expect(call, 400, "GET", "/v1/manufacturing/bom-articles?skus=not%20valid")
+    # All of them, to filter the article list; one with only a draft is named to who may draft.
+    every = expect(call, 200, "GET", "/v1/manufacturing/assembly-skus", subject=READER)
+    assert every["skus"] == sorted(every["skus"]) and not every["truncated"], every
+    assert {"DRIVE", "MACHINE-A", "MACHINE-B"} <= set(every["skus"]) and "SCREW-M8" not in every["skus"], every
     drafts = expect(call, 200, "GET", f"{BOMS}?status=draft", subject=AUTHOR)
     assert [i["identifier"] for i in drafts["items"]] == ["KIT/draft"]
     assert {i["status"] for i in expect(call, 200, "GET", f"{BOMS}?status=all&limit=100", subject=AUTHOR)["items"]} == {"draft", "released"}

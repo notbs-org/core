@@ -217,6 +217,33 @@ paths:
         '400': { $ref: '#/components/responses/StructureProblem' }
         '401': { description: Missing or invalid access token }
         '403': { description: Missing required grant or scope membership }
+  /v1/manufacturing/assembly-skus:
+    get:
+      operationId: listAssemblySkus
+      description: >
+        Requires manufacturing.plan.read. The SKUs of all articles with a bill of materials, in order, to filter the
+        article catalog by assemblies. Those with only a draft are named to a caller with
+        manufacturing.bom-revision.draft.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+      responses:
+        '200':
+          description: The articles with a bill of materials
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [skus, truncated]
+                properties:
+                  skus:
+                    type: array
+                    maxItems: 5000
+                    items: { $ref: '#/components/schemas/ArticleSku' }
+                  truncated: { type: boolean, description: There are more than 5000. }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing required grant or scope membership }
   /v1/manufacturing/boms:import:
     post:
       operationId: importBom

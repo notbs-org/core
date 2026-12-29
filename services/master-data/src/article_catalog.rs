@@ -38,6 +38,8 @@ const READ: &str = "master-data.article.read";
 const CLASSIFICATION_READ: &str = "master-data.classification.read";
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_VALUES: usize = 5;
+/// Every assembly of a company, as Manufacturing names them.
+const MAX_SKUS: usize = 5000;
 
 pub(crate) async fn ensure_indexes(
     articles: &Collection<crate::domain::Article>,
@@ -73,7 +75,7 @@ pub(crate) fn routes(auth: &Auth) -> Router<Store> {
         .route(
             "/v1/articles:catalog",
             post(catalog)
-                .layer(DefaultBodyLimit::max(8192))
+                .layer(DefaultBodyLimit::max(MAX_SKUS * 40))
                 .layer(middleware::from_fn_with_state(
                     (auth.clone(), READ),
                     authorize,
@@ -93,6 +95,10 @@ struct Filters {
     has_replacement: Option<bool>,
     /// Only Articles carrying this tag (any case).
     tag: Option<String>,
+    /// Only these Articles, such as the assemblies Manufacturing knows.
+    skus: Option<Vec<String>>,
+    /// Every Article but these.
+    without_skus: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +192,14 @@ fn filter_document(filters: &Filters) -> Result<Document, &'static str> {
     }
     if let Some(wanted) = filters.has_replacement {
         filter.insert("management.replacement_count", count_condition(wanted));
+    }
+    for (skus, matching) in [(&filters.skus, "$and"), (&filters.without_skus, "$nor")] {
+        let Some(skus) = skus else { continue };
+        if skus.len() > MAX_SKUS || skus.iter().any(|sku| validate_sku(sku).is_err()) {
+            return Err("skus and without_skus list up to 5000 Article SKUs each");
+        }
+        // Paging has its own condition on the SKU.
+        filter.insert(matching, vec![doc! { "sku": { "$in": skus } }]);
     }
     Ok(filter)
 }

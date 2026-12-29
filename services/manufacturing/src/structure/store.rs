@@ -457,6 +457,26 @@ pub(crate) async fn revisions(
     Ok(found)
 }
 
+/// Every SKU with a BOM revision, in order.
+pub(crate) async fn assembly_skus(
+    boms: &Collection<BomDoc>,
+    scope: Scope,
+    drafts: bool,
+) -> Result<Vec<String>> {
+    let mut filter = base(scope);
+    if !drafts {
+        filter.insert("status", Status::Released.name());
+    }
+    let mut skus: Vec<String> = boms
+        .distinct("sku", filter)
+        .await?
+        .iter()
+        .filter_map(|sku| sku.as_str().map(str::to_owned))
+        .collect();
+    skus.sort_unstable();
+    Ok(skus)
+}
+
 /// SKUs among `skus` that have at least one released BOM revision of their own.
 pub(crate) async fn skus_with_boms(
     boms: &Collection<BomDoc>,

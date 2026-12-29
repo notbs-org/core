@@ -1517,7 +1517,7 @@ paths:
         and one optional classification class with attribute criteria. Articles without recorded facts count as
         active, regular, not preferred, without image and without replacement. Without text, results are ordered by
         binary name then SKU, or by SKU (relevance behaves as SKU), with keyset paging. Pages are live reads. Responses are not
-        cacheable. Request bodies are limited to 8192 bytes.
+        cacheable. Request bodies are limited to 200000 bytes.
       requestBody:
         required: true
         content:
@@ -4531,6 +4531,16 @@ components:
             has_image: { type: boolean }
             has_replacement: { type: boolean, description: At least one approved replacement exists. }
             tag: { $ref: '../schemas/record-tags-v1.json#/$defs/TagFilter' }
+            skus:
+              type: array
+              maxItems: 5000
+              items: { type: string }
+              description: Only these Articles, for example the assemblies of GET /v1/manufacturing/assembly-skus. An empty list finds nothing.
+            without_skus:
+              type: array
+              maxItems: 5000
+              items: { type: string }
+              description: Every Article but these.
         classification:
           type: object
           additionalProperties: false

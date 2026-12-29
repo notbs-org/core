@@ -28,6 +28,8 @@ pub(super) struct ArticlesQuery {
 
 /// At most the rows of one page of the article list.
 const MAX_ARTICLES: usize = 100;
+/// As many as Master Data takes in one catalog filter.
+const MAX_ASSEMBLIES: usize = 5000;
 
 /// Which of these articles have a bill of materials and in which revisions, so an article list
 /// marks its assemblies and an article page opens its tree with one request.
@@ -78,6 +80,25 @@ pub(super) async fn articles(
             })
             .collect();
         Ok(Json(serde_json::json!({ "items": items })))
+    })
+    .await
+}
+
+/// Every article with a bill of materials the caller may read, so the article list can be filtered
+/// by assemblies.
+pub(super) async fn assembly_skus(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Reply<Json<serde_json::Value>> {
+    let scope = require(&app, &headers, PLAN_READ)?;
+    let drafts = may_draft(&app, &headers);
+    within(async {
+        let mut skus = store::assembly_skus(&app.boms, scope, drafts).await?;
+        let truncated = skus.len() > MAX_ASSEMBLIES;
+        skus.truncate(MAX_ASSEMBLIES);
+        Ok(Json(
+            serde_json::json!({ "skus": skus, "truncated": truncated }),
+        ))
     })
     .await
 }

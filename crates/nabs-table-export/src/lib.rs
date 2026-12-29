@@ -27,7 +27,8 @@ use tower::ServiceExt;
 /// More rows are refused with a plain message, so one export never blocks the service.
 pub const MAX_ROWS: usize = 10_000;
 const MAX_PAGE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_FILTER_BYTES: usize = 16 * 1024;
+/// Room for the longest list of articles the Article catalog is filtered by.
+const MAX_FILTER_BYTES: usize = 256 * 1024;
 
 /// What a cell shows of an item. Text parameters are JSON pointers into it.
 #[derive(Clone, Copy)]

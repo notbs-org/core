@@ -841,6 +841,17 @@ def company_policy_checks(call):
         found = catalog_all(call, query="screw m8", filters={"preferred": True}, scope=scope)
         assert [item["sku"] for item in found] == [preferred], (scope, found)
         assert {item["sku"] for item in catalog_all(call, query="screw m8", scope=scope)} == {a_sku, b_sku}
+    # Assemblies or single parts, as Manufacturing names them, together with paging.
+    first, second = catalog(call, sort="sku", limit=2)["items"]
+    named = [first["sku"], second["sku"]]
+    page = catalog(call, filters={"skus": named}, sort="sku", limit=1)
+    assert [item["sku"] for item in page["items"]] == named[:1], page
+    page = catalog(call, filters={"skus": named}, sort="sku", limit=1, after=page["next_after"])
+    assert [item["sku"] for item in page["items"]] == named[1:] and not page["next_after"], page
+    assert catalog(call, filters={"skus": []})["items"] == []
+    others = catalog(call, filters={"without_skus": named[:1]}, sort="sku", limit=50)["items"]
+    assert others and not {item["sku"] for item in others} & set(named[:1]), others
+    call.ok(422, "POST", "/v1/articles:catalog", {"filters": {"skus": ["not valid"]}})
     assert call("POST", "/v1/articles:catalog", {"filters": {"preferred": True}},
                 scope=(OTHER_TENANT, COMPANY_A))[0] == 403
 
