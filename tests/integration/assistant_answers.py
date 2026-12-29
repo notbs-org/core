@@ -19,6 +19,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import identity_fixture as identity
 from fixture_mongo import fixture_replica_databases
@@ -541,13 +542,15 @@ def verify_working_time(port, writes):
     proposal_call(port, "POST", TIME, (201,), body=by_number)
     proposal_call(port, "POST", TIME, (409,), body={**by_number, "minutes": 17})
     proposal_call(port, "POST", f"{TIME}/{by_number['id']}/correct", (200,), body={"minutes": 0})
-    # What somebody east of here did "tomorrow" is not of today.
+    # What somebody east of here did "tomorrow" is not of today. Around midnight in Berlin
+    # it is that day here too, and nobody lives in a later one yet.
     tomorrow = str(datetime.now(timezone.utc).date() + timedelta(days=1))
-    today = ask(port, "Meine Stunden heute")["answer"]
-    later = {**by_number, "id": str(uuid.uuid4()), "minutes": 67, "day": tomorrow}
-    proposal_call(port, "POST", TIME, (201,), body=later)
-    assert ask(port, "Meine Stunden heute")["answer"] == today
-    proposal_call(port, "POST", f"{TIME}/{later['id']}/correct", (200,), body={"minutes": 0})
+    if tomorrow != str(datetime.now(ZoneInfo("Europe/Berlin")).date()):
+        today = ask(port, "Meine Stunden heute")["answer"]
+        later = {**by_number, "id": str(uuid.uuid4()), "minutes": 67, "day": tomorrow}
+        proposal_call(port, "POST", TIME, (201,), body=later)
+        assert ask(port, "Meine Stunden heute")["answer"] == today
+        proposal_call(port, "POST", f"{TIME}/{later['id']}/correct", (200,), body={"minutes": 0})
     # An old "break" does not end what was begun since.
     said("Ich arbeite jetzt an SF-7")
     old = ask(port, "Pause")["proposal"]
