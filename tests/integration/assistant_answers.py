@@ -382,7 +382,7 @@ def verify_partner_notes(port, writes):
     """What was said on the phone, and coming back to it on the day."""
     before = len(writes)
     notes = f"/v1/workspace/partners/{SUPPLIER_ID}/notes"
-    today = str(datetime.now(timezone.utc).date())
+    today = str(datetime.now(ZoneInfo("Europe/Berlin")).date())
     note = {"id": str(uuid.uuid4()), "text": "Asked for the new price list", "remind_on": today}
     proposal_call(port, "POST", notes, (201,), body=note)
     assert proposal_call(port, "POST", notes, (200,), body=note)["text"] == note["text"]
@@ -587,7 +587,7 @@ def verify_demo_hours(port):
         client = Client(f"http://127.0.0.1:{port}", identity.DEMO_TENANT, organization, bearer)
         history = object.__new__(demo_history.History)
         history.profile, history.counts, history.registry = f"machine-builder-{company}", {}, client
-        history.today = datetime.now(timezone.utc).date()
+        history.today = datetime.now(ZoneInfo("Europe/Berlin")).date()
         seed = object.__new__(demo_functions.Functions)
         seed.history, seed.text, seed.shop = history, demo_functions.TEXTS[company], False
         seed.company_functions()
