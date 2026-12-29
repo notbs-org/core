@@ -206,7 +206,8 @@ def verify_article_search_owner(port):
         return [row["sku"] for row in result["matches"]]
 
     assert skus(search("Motro 48V")) == ["ZZ-MOTOR"]
-    assert skus(search("Holz Eiche")) == ["ZZ-TIMBER"]
+    # The whole word comes first, then the word it is a part of: Massivholz.
+    assert skus(search("Holz Eiche")) == ["ZZ-TIMBER", "ZZ-OAK"]
     assert skus(search("Geha\u0308use Holz")) == ["ZZ-TIMBER"]
     assert skus(search("Schnider")) == ["ZZ-EDITION"]
     assert skus(search("zz-mot")) == ["ZZ-MOTOR"]
