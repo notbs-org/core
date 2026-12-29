@@ -258,6 +258,12 @@ pub(crate) struct Report {
     /// Each attribute the row sets, before and after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) attributes: Vec<Change>,
+    /// How an Article that is already there is bought, before and after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) purchase: Option<articles::Purchase>,
+    /// The tags the Article gets in addition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tags: Vec<articles::AddedTag>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) errors: Vec<String>,
 }
@@ -270,6 +276,8 @@ impl Report {
             status: Status::Error,
             changes: Vec::new(),
             attributes: Vec::new(),
+            purchase: None,
+            tags: Vec::new(),
             errors,
         }
     }
@@ -359,7 +367,17 @@ fn counts(reports: &[Report]) -> Counts {
 }
 
 impl Import {
-    fn view(&self) -> serde_json::Value {
+    /// As the reader may see it: purchase prices only with their own right.
+    fn view(&self, SeesPurchasePrices(sees): SeesPurchasePrices) -> serde_json::Value {
+        let shown = |rows: &[Report]| {
+            let mut rows = rows.to_vec();
+            for purchase in rows.iter_mut().filter_map(|row| row.purchase.as_mut()) {
+                if !sees {
+                    purchase.price = None;
+                }
+            }
+            rows
+        };
         let status = match self.phase {
             Phase::Checked => "checked",
             Phase::Applying => "applying",
@@ -372,12 +390,12 @@ impl Import {
             "created_at": self.created_at,
             "created_by": self.created_by,
             "ignored_columns": self.ignored_columns,
-            "check": {"counts": counts(&self.check), "rows": self.check},
+            "check": {"counts": counts(&self.check), "rows": shown(&self.check)},
             "result": self.applied.as_ref().map(|applied| serde_json::json!({
                 "applied_at": applied.applied_at,
                 "applied_by": applied.applied_by,
                 "counts": counts(&applied.rows),
-                "rows": applied.rows,
+                "rows": shown(&applied.rows),
             })),
         })
     }
@@ -468,6 +486,7 @@ async fn check(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
     Extension(rights): Extension<Rights>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -513,7 +532,7 @@ async fn check(
         Ok(_) => (
             StatusCode::CREATED,
             [(header::LOCATION, format!("/v1/imports/{}", import.id))],
-            Json(import.view()),
+            Json(import.view(sees)),
         )
             .into_response(),
         Err(error) => unavailable("store_import", error),
@@ -544,6 +563,7 @@ const MAX_ERROR_ROWS: usize = 100;
 async fn find(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     Path(id): Path<String>,
     query: Result<Query<FindQuery>, QueryRejection>,
 ) -> Response {
@@ -558,7 +578,7 @@ async fn find(
         .await
     {
         Ok(Some(mut import)) => {
-            let view = import.view();
+            let view = import.view(sees);
             if let Some(Only::Errors) = query.only {
                 let errors = |rows: &mut Vec<Report>| {
                     rows.retain(|row| row.status == Status::Error);
@@ -568,7 +588,7 @@ async fn find(
                 if let Some(applied) = import.applied.as_mut() {
                     errors(&mut applied.rows);
                 }
-                let mut short = import.view();
+                let mut short = import.view(sees);
                 // The counts stay those of the whole file.
                 short["check"]["counts"] = view["check"]["counts"].clone();
                 if !view["result"].is_null() {
@@ -587,6 +607,7 @@ async fn apply(
     State(store): State<Store>,
     Extension(scope): Extension<Scope>,
     Extension(rights): Extension<Rights>,
+    Extension(sees): Extension<SeesPurchasePrices>,
     Path(id): Path<String>,
 ) -> Response {
     let Some(id) = import_id(&id) else {
@@ -615,7 +636,7 @@ async fn apply(
         Ok(None) => {
             return match imports.find_one(Store::scoped_id(scope, id)).await {
                 Ok(Some(import)) if import.phase == Phase::Applied => {
-                    Json(import.view()).into_response()
+                    Json(import.view(sees)).into_response()
                 }
                 Ok(Some(_)) => problem(StatusCode::CONFLICT, "This import is being applied now"),
                 Ok(None) => problem(StatusCode::NOT_FOUND, "Import not found"),
@@ -655,7 +676,7 @@ async fn apply(
         .return_document(ReturnDocument::After)
         .await;
     match done {
-        Ok(Some(import)) => Json(import.view()).into_response(),
+        Ok(Some(import)) => Json(import.view(sees)).into_response(),
         Ok(None) => problem(StatusCode::NOT_FOUND, "Import not found"),
         Err(error) => unavailable("apply_import", error),
     }

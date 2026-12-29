@@ -14,7 +14,8 @@ use crate::{
 };
 use axum::http::StatusCode;
 use mongodb::bson::doc;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const COLUMNS: &[&str] = &[
     "code",
@@ -389,6 +390,36 @@ pub(crate) async fn suppliers(
     Ok(found)
 }
 
+/// A supplier as a check names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Named {
+    pub(crate) code: String,
+    pub(crate) name: String,
+}
+
+/// The partners with these IDs, by ID.
+pub(crate) async fn named(
+    store: &Store,
+    scope: Scope,
+    ids: &BTreeSet<uuid::Uuid>,
+) -> mongodb::error::Result<BTreeMap<uuid::Uuid, Named>> {
+    let mut found = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(found);
+    }
+    let mut filter = Store::scope_selector(scope);
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    filter.insert("_id", doc! {"$in": ids});
+    let mut cursor = collection(store.database()).find(filter).await?;
+    while cursor.advance().await? {
+        let partner = cursor.deserialize_current()?;
+        let details = partner.details;
+        let (code, name) = (details.code, details.name);
+        found.insert(partner.id, Named { code, name });
+    }
+    Ok(found)
+}
+
 /// Check (and with `write`, apply) every row against the partners of the scope.
 pub(crate) async fn run(
     store: &Store,
@@ -451,6 +482,8 @@ pub(crate) async fn run(
                 status,
                 changes,
                 attributes: Vec::new(),
+                purchase: None,
+                tags: Vec::new(),
                 errors: Vec::new(),
             },
             Err(error) => Report::error(number, &code, vec![error]),

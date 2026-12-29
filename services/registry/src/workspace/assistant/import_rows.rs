@@ -74,8 +74,9 @@ pub(super) fn german(error: &str) -> String {
     if error == "class: the Article already has another class, and that stays" {
         return "der Artikel hat schon eine andere Klasse, und die bleibt".to_owned();
     }
-    if error == "class: there are no classes yet; create one first" {
-        return "es gibt noch keine Klassen; leg zuerst eine an".to_owned();
+    if error.starts_with("class: there are no classes yet") {
+        return "es gibt noch keine Klassen; leg in den Stammdaten unter Artikelklassen eine an (Recht „Klassifizierungen definieren“)"
+            .to_owned();
     }
     if error == "class: you may not assign classes and attributes; leave these columns out" {
         return "Klasse und Merkmale darfst du nicht zuordnen; lass sie weg".to_owned();

@@ -1712,8 +1712,15 @@ async fn a_taken_back_machine_keeps_its_number_and_a_cancelled_order_stays_as_it
     let error = sent(db, id, true, body.clone()).await.unwrap_err();
     assert_eq!(refused(&error), "serial_number_unknown");
     body["serial_numbers"] = serde_json::json!([numbers[1]]);
-    let (seen, _) = sent(db, id, true, body).await.unwrap();
+    let (seen, _) = sent(db, id, true, body.clone()).await.unwrap();
     assert_eq!(seen["take_backs"][0]["serial_numbers"][0], numbers[1]);
+    // The same number again is none that is left, also when more are asked for than there are.
+    for more in [1, 3] {
+        body["command_id"] = serde_json::json!(Uuid::new_v4());
+        body["quantity"] = serde_json::json!({"value": more.to_string(), "unit": "EA"});
+        let error = sent(db, id, true, body.clone()).await.unwrap_err();
+        assert_eq!(refused(&error), "serial_number_unknown");
+    }
     let building: Vec<_> = (seen["units"].as_array().unwrap().iter())
         .filter(|unit| unit["finished"] == false)
         .map(|unit| unit["serial_number"].as_str().unwrap())

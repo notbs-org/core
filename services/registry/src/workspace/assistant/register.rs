@@ -705,14 +705,22 @@ pub(in crate::workspace) struct ArticleFacts {
 }
 
 impl ArticleFacts {
-    /// Whether it says more than the commercial data.
     /// The unit it is measured in, when it is not counted in pieces.
     pub(super) fn measured(&self) -> Option<&'static str> {
         self.unit.filter(|unit| matches!(*unit, "M" | "KG"))
     }
 
+    /// Whether it says more than the commercial data.
     pub(super) fn describes(&self) -> bool {
         self.class.is_some() || !self.attributes.is_empty() || !self.tags.is_empty()
+    }
+
+    /// Whether it says how the article is bought.
+    pub(super) fn buys(&self) -> bool {
+        self.price.is_some()
+            || self.supplier.is_some()
+            || self.lead_time_days.is_some()
+            || self.number.is_some()
     }
 }
 

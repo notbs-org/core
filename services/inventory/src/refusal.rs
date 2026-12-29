@@ -70,6 +70,19 @@ pub(crate) fn other_unit(detail: &str) -> Response {
         .into_response()
 }
 
+/// A count names a version neither the stock nor a waiting order has.
+pub(crate) fn unknown_version() -> Response {
+    Problem::new(CONFLICT)
+        .with_type(
+            format!("{PROBLEMS}inventory-unknown-version"),
+            "No such version in stock",
+        )
+        .with_detail(
+            "Neither the stock nor a waiting order has this version; count without version_id",
+        )
+        .into_response()
+}
+
 /// A refusal with a bare status, or one that says why itself; boxed, so results stay small.
 #[derive(Debug)]
 pub(crate) struct Refused(Box<Response>);

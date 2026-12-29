@@ -247,8 +247,8 @@ pub(super) async fn prepare(
     );
     if vocabulary.is_some() && known.is_none() {
         run.say(
-            format!("\"{tag}\" is a new tag; it is not in the company's list yet."),
-            format!("„{tag}“ ist ein neuer Tag; in der Liste der Firma steht er noch nicht."),
+            format!("\"{tag}\" is not in the company's list of tags."),
+            format!("„{tag}“ steht nicht in der Tag-Liste der Firma."),
         );
     }
     if truncated {

@@ -302,7 +302,7 @@ async fn records_found_by_words_are_tagged_only_after_confirmation() {
         body["answer"]
             .as_str()
             .unwrap()
-            .contains("„Servo“ ist ein neuer Tag"),
+            .contains("„Servo“ steht nicht in der Tag-Liste"),
         "{body}"
     );
 }

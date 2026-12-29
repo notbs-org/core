@@ -1,6 +1,7 @@
 //! Several new Articles as one proposal: the list goes through the same check as a spreadsheet the
 //! person uploads, and one confirmation applies it. An Article that exists only gets the class,
-//! attributes and tags the list names; everything else stays as it is.
+//! attributes and tags the list names, and how it is bought: supplier, purchase price and lead
+//! time. Everything else stays as it is.
 use super::{
     Kind, Prepared,
     process::{Run, text},
@@ -54,14 +55,52 @@ fn table(rows: &[BTreeMap<&str, String>]) -> String {
     csv
 }
 
-/// The name of the Article with this number, if there is one.
-async fn existing(run: &Run<'_>, sku: &str) -> Result<Option<String>, StatusCode> {
+/// The Article with this number, if there is one.
+async fn existing(run: &Run<'_>, sku: &str) -> Result<Option<Value>, StatusCode> {
     let path = format!("/v1/articles:find-by-sku?sku={sku}");
-    let found = run
-        .owners
+    run.owners
         .get(Owner::MasterData, &path, run.scope, run.bearer)
-        .await?;
-    Ok(found.map(|article| text(&article["name"]).unwrap_or_default().to_owned()))
+        .await
+}
+
+/// What the person should know about new conditions of an Article that has some already: the
+/// steps of its old price stay, and so does a price of the supplier before.
+#[derive(Default)]
+struct Stays {
+    breaks: Vec<String>,
+    price: Vec<String>,
+}
+
+impl Stays {
+    fn note(&mut self, sku: &str, stored: &Value, purchase: &Value) {
+        let (price, supplier) = (
+            !purchase["price"].is_null(),
+            !purchase["supplier"].is_null(),
+        );
+        if (price || supplier) && stored["purchase_price_breaks"].is_array() {
+            self.breaks.push(sku.to_owned());
+        }
+        if supplier && !price && stored["purchase_price"].is_object() {
+            self.price.push(sku.to_owned());
+        }
+    }
+
+    fn say(&self, run: &mut Run<'_>) {
+        if !self.price.is_empty() {
+            let list = self.price.join(", ");
+            run.say(
+                format!("Another supplier, but the purchase price stays: {list}."),
+                format!("Anderer Lieferant, aber der Einkaufspreis bleibt: {list}."),
+            );
+        }
+        if !self.breaks.is_empty() {
+            let list = self.breaks.join(", ");
+            run.say(
+                format!("The quantity prices stay as they are, check them on the article: {list}."),
+                format!("Die Staffelpreise bleiben stehen, prüf sie am Artikel: {list}."),
+            );
+        }
+    }
 }
 
 /// `source` is the file the Articles were read from. What it says about a supplier nobody knows is
@@ -76,17 +115,25 @@ pub(super) async fn prepare(
     let mut nameless = Vec::new();
     let mut fresh = Vec::new();
     let mut described = Vec::new();
+    // The commercial data of the ones that exist.
+    let mut stored: BTreeMap<String, Value> = BTreeMap::new();
     for article in articles {
         let Some(sku) = sku_of(&article.sku) else {
             wrong.push(article.sku);
             continue;
         };
         match existing(run, &sku).await? {
-            Some(name) if article.facts.describes() => described.push(Listed {
-                sku,
-                name,
-                facts: article.facts,
-            }),
+            // A paper is read for new Articles; what it says about others is not a change.
+            Some(found)
+                if article.facts.describes() || source.is_none() && article.facts.buys() =>
+            {
+                stored.insert(sku.clone(), found["commercial"].clone());
+                described.push(Listed {
+                    sku,
+                    name: text(&found["name"]).unwrap_or_default().to_owned(),
+                    facts: article.facts,
+                });
+            }
             Some(_) => known.push(sku),
             None if article.name.is_empty() => nameless.push(sku),
             None => fresh.push(Listed { sku, ..article }),
@@ -123,6 +170,7 @@ pub(super) async fn prepare(
     let mut suppliers: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
     for named in fresh
         .iter()
+        .chain(described.iter().filter(|_| source.is_none()))
         .filter_map(|article| article.facts.supplier.as_ref())
     {
         if !suppliers.contains_key(named) {
@@ -154,7 +202,7 @@ pub(super) async fn prepare(
     } else {
         None
     };
-    let mut new_tags: Vec<String> = Vec::new();
+    let mut priced_for_sale = Vec::new();
     let created = fresh.len();
     let mut rows = Vec::new();
     let mut shown = Vec::new();
@@ -179,17 +227,45 @@ pub(super) async fn prepare(
         }
         if !facts.tags.is_empty() {
             for tag in &mut facts.tags {
-                match vocabulary.as_ref().map(|known| tagging::known(known, tag)) {
-                    Some(Some(known)) => tag.clone_from(known),
-                    Some(None) if !new_tags.contains(tag) => new_tags.push(tag.clone()),
-                    _ => {}
+                if let Some(known) = vocabulary
+                    .as_ref()
+                    .and_then(|known| tagging::known(known, tag))
+                {
+                    tag.clone_from(known);
                 }
             }
             row.insert("tags", facts.tags.join(","));
-            seen.insert("tags".into(), json!(facts.tags));
         }
         if index >= created {
             seen.insert("existing".into(), json!(true));
+            if facts.sales_price.is_some() {
+                priced_for_sale.push(sku.clone());
+            }
+            if source.is_none() && facts.buys() {
+                if no_purchase_price && facts.price.take().is_some() {
+                    left_out = true;
+                }
+                if let Some(price) = facts.price {
+                    row.insert("purchase_price", price);
+                    row.insert("currency", "EUR".into());
+                    // Without one, the unit the Article is counted in.
+                    row.insert("unit", facts.unit.unwrap_or_default().into());
+                }
+                let supplier = facts.supplier.as_ref();
+                if let Some((code, _)) = supplier.and_then(|named| suppliers.get(named)?.clone()) {
+                    row.insert("supplier_code", code);
+                }
+                if let Some(days) = facts.lead_time_days {
+                    row.insert("lead_time_days", days.to_string());
+                }
+                if let Some(number) = facts.number {
+                    row.insert("supplier_article_number", number);
+                }
+                if text(&stored[&sku]["kind"]).is_none() {
+                    row.insert("kind", "bought_in_part".into());
+                    seen.insert("kind".into(), json!("bought_in_part"));
+                }
+            }
             rows.push(row);
             shown.push(Value::Object(seen));
             continue;
@@ -279,8 +355,11 @@ pub(super) async fn prepare(
         .filter_map(|row| Some((text(&row["key"])?, row)))
         .collect();
     let mut as_it_is = Vec::new();
+    let mut new_tags: Vec<String> = Vec::new();
+    let mut stays = Stays::default();
     shown.retain_mut(|article| {
-        let sku = text(&article["sku"]).unwrap_or_default();
+        let sku = text(&article["sku"]).unwrap_or_default().to_owned();
+        let sku = sku.as_str();
         let Some(row) = checked.get(sku) else {
             return true;
         };
@@ -290,6 +369,32 @@ pub(super) async fn prepare(
         }
         if row["attributes"].is_array() {
             article["attributes"] = row["attributes"].clone();
+        }
+        // Only the tags it does not have yet.
+        let tags = || row["tags"].as_array().into_iter().flatten();
+        let names: Vec<&str> = tags().filter_map(|tag| text(&tag["name"])).collect();
+        if !names.is_empty() {
+            article["tags"] = json!(names);
+        }
+        for name in tags()
+            .filter(|tag| tag["new"] == true)
+            .filter_map(|tag| text(&tag["name"]))
+        {
+            if !new_tags.iter().any(|known| known == name) {
+                new_tags.push(name.to_owned());
+            }
+        }
+        if let Some(stored) = stored.get(sku) {
+            if row["purchase"].is_object() {
+                stays.note(sku, stored, &row["purchase"]);
+                article["purchase"] = row["purchase"].clone();
+            }
+            let classed = row["changes"]
+                .as_array()
+                .is_some_and(|changes| changes.iter().any(|change| change == "class"));
+            if let Some(article) = article.as_object_mut().filter(|_| !classed) {
+                article.remove("class");
+            }
         }
         true
     });
@@ -320,10 +425,18 @@ pub(super) async fn prepare(
     if !new_tags.is_empty() {
         let list = new_tags.join(", ");
         run.say(
-            format!("New tags that are not in the company's list yet: {list}."),
-            format!("Neue Tags, die noch nicht in der Liste der Firma stehen: {list}."),
+            format!("New tags nobody has used yet: {list}."),
+            format!("Neue Tags, die noch niemand benutzt: {list}."),
         );
     }
+    if !priced_for_sale.is_empty() {
+        let list = priced_for_sale.join(", ");
+        run.say(
+            format!("I do not change the sales prices of existing articles: {list}."),
+            format!("Verkaufspreise vorhandener Artikel ändere ich nicht: {list}."),
+        );
+    }
+    stays.say(run);
     let changed = shown.iter().filter(|a| a["existing"] == true).count();
     let new = shown.len() - changed;
     if new > 0 {
@@ -334,8 +447,8 @@ pub(super) async fn prepare(
     }
     if changed > 0 {
         run.say(
-            format!("Set class, attributes or tags of {changed} existing articles."),
-            format!("Klasse, Merkmale oder Tags an {changed} vorhandenen Artikeln setzen."),
+            format!("Change {changed} existing articles with one confirmation."),
+            format!("{changed} vorhandene Artikel mit einer Bestätigung ändern."),
         );
     }
     let mut details = json!({

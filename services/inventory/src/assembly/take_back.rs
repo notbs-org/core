@@ -136,6 +136,23 @@ fn gone(gone: &building::Gone, what: &str) -> Error {
     }
 }
 
+/// Refuses a number that is none of the ones left.
+fn known(left: &[String], command: &Command) -> Result<()> {
+    let Some(unknown) = (command.serial_numbers.iter()).find(|number| !left.contains(number))
+    else {
+        return Ok(());
+    };
+    let left = if left.is_empty() {
+        "none".to_owned()
+    } else {
+        left.join(", ")
+    };
+    Err(reject(Rejected::Invalid(
+        "serial_number_unknown",
+        format!("{unknown} is none of the pieces left to take back: {left}"),
+    )))
+}
+
 /// The numbers to take back: all that are left, or the ones named.
 fn numbers(record: &Record, done: &Completion, command: &Command) -> Result<Vec<String>> {
     let left: Vec<String> = record.still_built(done).cloned().collect();
@@ -149,15 +166,7 @@ fn numbers(record: &Record, done: &Completion, command: &Command) -> Result<Vec<
     if left.is_empty() || (command.serial_numbers.is_empty() && wanted == left.len()) {
         return Ok(left);
     }
-    if let Some(unknown) = (command.serial_numbers.iter()).find(|number| !left.contains(number)) {
-        return Err(reject(Rejected::Invalid(
-            "serial_number_unknown",
-            format!(
-                "{unknown} is none of the pieces left to take back: {}",
-                left.join(", ")
-            ),
-        )));
-    }
+    known(&left, command)?;
     let named: BTreeSet<_> = command.serial_numbers.iter().collect();
     if named.len() != wanted || command.serial_numbers.len() != wanted {
         return Err(reject(Rejected::Invalid(
@@ -339,6 +348,13 @@ pub(super) async fn take_back_once(
         .position(|done| done.command_id == command.completion_id)
         .ok_or_else(|| conflict("unknown_completion", "No such completion of this order"))?;
     let left = record.completions[done].quantity - record.completions[done].taken_back;
+    // A number that is back already is the same mistake, however many pieces are left.
+    if !record.completions[done].serial_numbers.is_empty() {
+        let numbers: Vec<String> = (record.still_built(&record.completions[done]))
+            .cloned()
+            .collect();
+        known(&numbers, command)?;
+    }
     if command.quantity > left {
         return Err(reject(Rejected::Left(
             format!("Only {left} pieces of this completion are left to take back"),

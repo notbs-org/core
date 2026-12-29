@@ -1397,7 +1397,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing reservation read grant }
         '404': { description: 'The first stock of a number Master Data does not know, without product_revision' }
-        '409': { description: 'No warehouse, unknown or ambiguous stock version, or reserved pieces held by warehouse work would have to be taken back' }
+        '409': { description: 'No warehouse, unknown or ambiguous stock version (inventory-unknown-version), or reserved pieces held by warehouse work would have to be taken back' }
         '503': { description: 'Inventory storage or Master Data unavailable, or stored rows inconsistent' }
   /v1/inventory/stock-corrections:
     parameters:
@@ -1471,7 +1471,7 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing correction grant or no actor }
         '404': { description: 'The first stock of a number Master Data does not know, without product_revision' }
-        '409': { description: 'The stock is no longer as expected, command_id was used for another correction, the article is kept in another unit (inventory-other-unit), or reserved pieces held by warehouse work would have to be taken back' }
+        '409': { description: 'The stock is no longer as expected, command_id was used for another correction, the article is kept in another unit (inventory-other-unit), neither the stock nor a waiting order has the version_id (inventory-unknown-version), or reserved pieces held by warehouse work would have to be taken back' }
         '422': { description: The count equals the expected stock }
         '503': { description: 'Inventory storage or Master Data unavailable, busy or stored rows inconsistent' }
   /v1/inventory/stock-imports:

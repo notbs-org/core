@@ -426,11 +426,33 @@ async fn owners(refuse: Arc<AtomicBool>) -> Mock {
                                        "created": 0, "updated": 0},
                             "rows": [
                                 {"row": 2, "key": "NEU-1", "status": "new",
+                                 "tags": [{"name": "Neu", "new": true}],
                                  "attributes": [{"name": "Nennleistung", "after": "2 KW"}]},
                                 {"row": 3, "key": "NM-1000", "status": "changed",
                                  "changes": ["attributes"],
                                  "attributes": [{"name": "Nennleistung", "before": "1.5 KW",
                                                  "after": "2 KW"}]}]}}),
+                );
+            }
+            if seen.body.contains("SUP-WORKS\",\"9") {
+                let price = |amount: &str| {
+                    json!({"amount": amount, "currency": "EUR",
+                                                  "per": {"value": "1", "unit": "EA"}})
+                };
+                return Reply::json(
+                    201,
+                    &json!({"id": IMPORT_ID, "kind": "articles", "status": "checked",
+                        "ignored_columns": [], "result": null, "check": {
+                            "counts": {"new": 0, "changed": 1, "unchanged": 0, "error": 0,
+                                       "created": 0, "updated": 0},
+                            "rows": [{"row": 2, "key": "NM-1000", "status": "changed",
+                                "changes": ["purchase_price", "preferred_supplier", "tags"],
+                                "tags": [{"name": "Dreh", "new": false}],
+                                "purchase": {
+                                    "price": {"before": price("7.5"), "after": price("8.2")},
+                                    "supplier": {"after": {"code": "SUP-WORKS",
+                                                           "name": "Synthetic Supply"}},
+                                    "lead_time_days": {"before": 5, "after": 9}}}]}}),
                 );
             }
             let bad = seen.body.contains("Doppelt");
@@ -1739,4 +1761,23 @@ async fn class_attributes_and_tags_come_with_the_article() {
     let nameless = json!({"articles": [{"sku": "NEU-1", "class": "Motor"}]});
     let body = prepared("propose_articles", &nameless).await;
     assert!(body["proposal"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn an_existing_article_gets_its_supplier_price_and_lead_time() {
+    let list = json!({"articles": [
+        {"sku": "NM-1000", "purchase_price": "8.20", "supplier": "SUP-WORKS",
+         "lead_time_days": 9, "sales_price": "20", "tags": ["Dreh", "Alt"]}]});
+    let body = prepared("propose_articles", &list).await;
+    let proposal = &body["proposal"];
+    let shown = &proposal["details"]["articles"][0];
+    assert_eq!(shown["existing"], true, "{body}");
+    assert_eq!(shown["purchase"]["price"]["before"]["amount"], "7.5");
+    assert_eq!(shown["purchase"]["price"]["after"]["amount"], "8.2");
+    assert_eq!(shown["purchase"]["lead_time_days"]["after"], 9);
+    // Only what is added, and a tag somebody uses already is not new.
+    assert_eq!(shown["tags"], json!(["Dreh"]));
+    let summary = proposal["summary"].as_str().unwrap();
+    assert!(!summary.contains("noch niemand"), "{summary}");
+    assert!(summary.contains("Verkaufspreise vorhandener"), "{summary}");
 }

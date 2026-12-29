@@ -3,7 +3,8 @@
 //! and minimum stock are changed like `set-commercial`. An empty cell or a missing column keeps the stored value,
 //! so re-importing an export with gaps loses nothing; only the marker `-` in a price or
 //! `supplier_code` cell clears that value. `supplier_article_number` belongs to the preferred
-//! supplier: an empty cell keeps the stored number while the supplier stays the same. Where the
+//! supplier: an empty cell keeps the stored number while the supplier stays the same, and
+//! `lead_time_days` alone is that supplier's. Where the
 //! purchase price is quoted in another way than the sales price, `purchase_currency`,
 //! `purchase_price_per` and `purchase_unit` say so.
 //! `stock_unit` says what a new article is counted in, pieces when it is missing; `minimum_stock`
@@ -18,12 +19,14 @@ use crate::{
     domain::{Article, RegisterArticle, Scope, validate_article_name, validate_sku},
     export::KINDS,
     http::SeesPurchasePrices,
+    partners::import::Named,
     store::{InsertError, Store},
 };
 use axum::http::StatusCode;
 use mongodb::bson::doc;
 use nabs_values::{Currency, Decimal, Quantity, STANDARD_UNITS, UnitPrice};
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub(crate) const COLUMNS: &[&str] = &[
@@ -63,6 +66,75 @@ const TAGS_REFUSED: &str = "tags: you may not tag articles; leave this column ou
 
 /// The marker that clears a price or the preferred supplier.
 pub(crate) const CLEAR: &str = "-";
+
+/// A value before and after the row; `None` where there is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Shift<T> {
+    #[serde(default = "nothing", skip_serializing_if = "Option::is_none")]
+    before: Option<T>,
+    #[serde(default = "nothing", skip_serializing_if = "Option::is_none")]
+    after: Option<T>,
+}
+
+const fn nothing<T>() -> Option<T> {
+    None
+}
+
+impl<T: PartialEq> Shift<T> {
+    fn between(before: Option<T>, after: Option<T>) -> Option<Self> {
+        (before != after).then_some(Self { before, after })
+    }
+}
+
+/// How an Article is bought, as far as a row changes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Purchase {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) price: Option<Shift<UnitPrice>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supplier: Option<Shift<Named>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lead_time_days: Option<Shift<u16>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supplier_article_number: Option<Shift<String>>,
+}
+
+impl Purchase {
+    fn between(
+        before: Option<&Facts>,
+        after: Option<&Facts>,
+        partners: &BTreeMap<Uuid, Named>,
+    ) -> Option<Self> {
+        let price = |facts: Option<&Facts>| facts?.purchase_price.clone();
+        let supplier = |facts: Option<&Facts>| facts?.preferred_supplier.clone();
+        let (old, new) = (supplier(before), supplier(after));
+        let named = |supplier: &Option<PreferredSupplier>| {
+            partners.get(&supplier.as_ref()?.partner_id).cloned()
+        };
+        let days = |supplier: &Option<PreferredSupplier>| Some(supplier.as_ref()?.lead_time_days);
+        let number = |supplier: &Option<PreferredSupplier>| {
+            supplier.as_ref()?.supplier_article_number.clone()
+        };
+        let purchase = Self {
+            price: Shift::between(price(before), price(after)),
+            supplier: Shift::between(named(&old), named(&new)),
+            lead_time_days: Shift::between(days(&old), days(&new)),
+            supplier_article_number: Shift::between(number(&old), number(&new)),
+        };
+        (purchase.price.is_some()
+            || purchase.supplier.is_some()
+            || purchase.lead_time_days.is_some()
+            || purchase.supplier_article_number.is_some())
+        .then_some(purchase)
+    }
+}
+
+/// A tag a row adds; `new` when no Article has it and the company's list does not name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AddedTag {
+    name: String,
+    new: bool,
+}
 
 /// One commercial value as a row asks for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -370,9 +442,33 @@ fn wanted(
     };
     let sales_price = price("sales_price", &sales);
     let purchase_price = price("purchase_price", &purchase);
+    let stored_supplier = current
+        .and_then(|current| current.commercial.as_ref())
+        .and_then(|commercial| commercial.facts.preferred_supplier.as_ref());
     let preferred_supplier = match (row.get("supplier_code"), row.get("lead_time_days")) {
         (None, None) => Cell::Keep,
         (Some(CLEAR), None | Some(CLEAR)) => Cell::Clear,
+        // The supplier stays and only delivers faster or slower.
+        (None, Some(days)) if stored_supplier.is_some() && days != CLEAR => {
+            match (stored_supplier, whole(days, 0..=365)) {
+                (Some(stored), Some(lead_time_days)) => Cell::Set(PreferredSupplier {
+                    lead_time_days,
+                    ..stored.clone()
+                }),
+                _ => {
+                    errors.push("lead_time_days: whole days 0-365".to_owned());
+                    Cell::Keep
+                }
+            }
+        }
+        // The supplier it has: the lead time stays as well.
+        (Some(code), None)
+            if stored_supplier.is_some_and(|stored| {
+                suppliers.get(&code.to_uppercase()) == Some(&stored.partner_id)
+            }) =>
+        {
+            Cell::Keep
+        }
         (Some(code), Some(days)) if code != CLEAR => {
             let partner_id = suppliers.get(&code.to_uppercase()).copied();
             if partner_id.is_none() {
@@ -743,6 +839,18 @@ pub(crate) async fn run(
         .map(str::to_uppercase)
         .collect();
     let suppliers = crate::partners::import::suppliers(store, scope, &codes).await?;
+    // Who supplies the Articles and who is to: the check names both.
+    let stored = existing.values().filter_map(|article: &Article| {
+        let supplier = article
+            .commercial
+            .as_ref()?
+            .facts
+            .preferred_supplier
+            .as_ref();
+        Some(supplier?.partner_id)
+    });
+    let partners: BTreeSet<Uuid> = stored.chain(suppliers.values().copied()).collect();
+    let partners = crate::partners::import::named(store, scope, &partners).await?;
     let units = store.registered_unit_codes(scope, 500).await?;
     let says = |columns: &[&str]| {
         rows.iter()
@@ -763,6 +871,8 @@ pub(crate) async fn run(
         BTreeMap::new()
     };
     let mut first: BTreeMap<String, &Row> = BTreeMap::new();
+    // Per tag, whether nobody has used it so far.
+    let mut unheard: BTreeMap<String, bool> = BTreeMap::new();
     let mut reports = Vec::with_capacity(rows.len());
     for (row, (number, sku)) in rows.iter().zip(keys) {
         // The same Article again, only its quantity or shelf differ: that is for Inventory.
@@ -775,6 +885,8 @@ pub(crate) async fn run(
                     status: Status::Unchanged,
                     changes: Vec::new(),
                     attributes: Vec::new(),
+                    purchase: None,
+                    tags: Vec::new(),
                     errors: Vec::new(),
                 });
                 continue;
@@ -818,7 +930,8 @@ pub(crate) async fn run(
         let carried = current.and_then(|current| tagged.get(&current.id.to_string()));
         let carried = carried.map_or(&[][..], Vec::as_slice);
         let added = std::mem::take(&mut wanted.tags);
-        let new_tags = nabs_record_tags::changed(carried, &added, &[]).len();
+        let carries = nabs_record_tags::changed(carried, &added, &[]);
+        let new_tags = carries.len();
         if new_tags > carried.len() && !rights.tag {
             reports.push(Report::error(number, &sku, vec![TAGS_REFUSED.to_owned()]));
             continue;
@@ -827,6 +940,19 @@ pub(crate) async fn run(
             let rule = "tags: a record carries at most 20 tags".to_owned();
             reports.push(Report::error(number, &sku, vec![rule]));
             continue;
+        }
+        let mut tags = Vec::new();
+        for tag in carries.into_iter().skip(carried.len()) {
+            let key = nabs_record_tags::key(&tag);
+            let new = match unheard.get(&key) {
+                Some(new) => *new,
+                None => {
+                    let new = !crate::tags::known(store, scope, &tag).await?;
+                    unheard.insert(key, new);
+                    new
+                }
+            };
+            tags.push(AddedTag { name: tag, new });
         }
         let described = [
             ("class", planned.as_ref().is_some_and(|p| p.class.is_some())),
@@ -855,6 +981,7 @@ pub(crate) async fn run(
                 continue;
             }
         };
+        let purchase = current.and_then(|_| Purchase::between(stored, facts.as_ref(), &partners));
         let (status, changes, outcome) = match current {
             None if write => (
                 Status::Created,
@@ -891,6 +1018,8 @@ pub(crate) async fn run(
                 status,
                 changes,
                 attributes,
+                purchase,
+                tags,
                 errors: Vec::new(),
             },
             Err(error) => Report::error(number, &sku, vec![error]),
@@ -1058,6 +1187,70 @@ mod tests {
                 .unwrap_err()
                 .contains("counted in KG")
         );
+    }
+
+    #[test]
+    fn a_supplier_keeps_what_a_row_does_not_say() {
+        let scope = Scope {
+            tenant: Uuid::from_u128(1),
+            organization: Uuid::from_u128(2),
+            actor: Uuid::from_u128(3),
+        };
+        let command = RegisterArticle {
+            sku: "PRT-1".to_owned(),
+            name: "Guide".to_owned(),
+        };
+        let mut article = Article::register(scope, command).unwrap();
+        let bought = [
+            ("sku", "PRT-1"),
+            ("name", "Guide"),
+            ("kind", "bought_in_part"),
+            ("purchase_price", "7.50"),
+            ("supplier_code", "L-20001"),
+            ("lead_time_days", "5"),
+        ];
+        let stored = facts_of(&bought, None).unwrap().unwrap();
+        article.commercial = Some(Commercial {
+            facts: stored.clone(),
+            updated_at: String::new(),
+            updated_by: scope.actor,
+        });
+        let after = |cells: &[(&str, &str)]| {
+            let rights = Rights {
+                purchase_prices: true,
+                classify: true,
+                tag: true,
+                units: true,
+            };
+            let row = row(&[&[("sku", "PRT-1")][..], cells].concat());
+            wanted(&row, Some(&article), Some("EA"), &suppliers(), &[], rights)
+                .map(|wanted| wanted.commercial.over(Some(&stored)).unwrap().unwrap())
+        };
+        let partners = BTreeMap::from([(
+            Uuid::from_u128(9),
+            Named {
+                code: "L-20001".to_owned(),
+                name: "Example Drives".to_owned(),
+            },
+        )]);
+        let shown = |cells: &[(&str, &str)]| {
+            let facts = after(cells).unwrap();
+            serde_json::to_value(Purchase::between(Some(&stored), Some(&facts), &partners)).unwrap()
+        };
+        // The lead time alone is that supplier's, the supplier alone changes nothing.
+        assert_eq!(
+            shown(&[("lead_time_days", "9")]),
+            serde_json::json!({"lead_time_days": {"before": 5, "after": 9}})
+        );
+        assert!(shown(&[("supplier_code", "l-20001")]).is_null());
+        let price = shown(&[("purchase_price", "8,20")]);
+        assert_eq!(price["price"]["before"]["amount"], "7.5");
+        assert_eq!(price["price"]["after"]["amount"], "8.2");
+        let cleared = shown(&[("supplier_code", "-")]);
+        assert_eq!(cleared["supplier"]["before"]["name"], "Example Drives");
+        assert!(cleared["supplier"].get("after").is_none());
+        assert!(after(&[("lead_time_days", "soon")]).is_err());
+        assert!(after(&[("supplier_code", "L-9")]).is_err());
     }
 
     #[test]

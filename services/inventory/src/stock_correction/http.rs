@@ -60,6 +60,9 @@ async fn bounded<T>(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|error| match stock_admission::refusal(&error) {
             Some(detail) => refusal::other_unit(detail).into(),
+            None if error.get_custom() == Some(&Rejected::VersionRequired) => {
+                refusal::unknown_version().into()
+            }
             None => status(&error).into(),
         })
 }

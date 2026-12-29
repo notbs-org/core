@@ -293,10 +293,10 @@ impl Proposable {
             ),
             Kind::MasterDataImport => (
                 "propose_articles",
-                "Several new articles, confirmed as one: use it instead of propose_article for \
-                 more than one, and to set class, attributes or tags of existing ones; nothing \
-                 else changes there. Give only what the person or a paper says; prices are net \
-                 in EUR; a supplier needs its lead time.",
+                "Several new articles, confirmed as one, or changes to existing ones: supplier, \
+                 purchase price, lead time, class, attributes and tags; nothing else changes \
+                 there. Give only what the person or a paper says; prices are net in EUR; a new \
+                 supplier needs its lead time.",
                 json!({"articles": {
                     "type": "array", "minItems": 1, "maxItems": article_list::MAX_ARTICLES,
                     "items": {

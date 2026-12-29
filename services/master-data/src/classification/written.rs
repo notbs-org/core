@@ -182,7 +182,7 @@ impl Classes {
         match (fitting.next(), fitting.next()) {
             (Some(class), None) => Ok(class),
             (None, _) if self.classes.is_empty() => {
-                Err("class: there are no classes yet; create one first".to_owned())
+                Err("class: there are no classes yet; create one in the master data under article classes (permission Define classifications)".to_owned())
             }
             (None, _) => Err(format!(
                 "class: {said} is not a class; there are: {}",

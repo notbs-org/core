@@ -396,8 +396,13 @@ impl Proposals {
     pub(super) fn lines(&self, id: Uuid, scope: Scope) -> Option<Value> {
         let entries = self.entries.lock().ok()?;
         let entry = entries.get(&id).filter(|entry| same(entry.scope, scope))?;
-        let lines = &entry.prepared.details["lines"];
-        lines.is_array().then(|| lines.clone())
+        let details = &entry.prepared.details;
+        // What a list of articles changes on each of them, before and after.
+        ["lines", "articles"]
+            .into_iter()
+            .map(|key| &details[key])
+            .find(|lines| lines.is_array())
+            .cloned()
     }
 
     /// The caller's proposals still waiting for confirmation: id and summary.

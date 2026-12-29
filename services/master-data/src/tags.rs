@@ -118,6 +118,22 @@ fn scoped(scope: Scope) -> Document {
     Store::scope_selector(scope)
 }
 
+/// Whether an Article carries the tag or the company's list names it.
+pub(crate) async fn known(store: &Store, scope: Scope, tag: &str) -> mongodb::error::Result<bool> {
+    let mut entry = scoped(scope);
+    entry.insert("key", nabs_record_tags::key(tag));
+    if collection(store.database())
+        .find_one(entry)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let tags = store.article_tags();
+    let carrying = tags.tagged(scope.tenant, scope.organization, tag).await?;
+    Ok(!carrying.is_empty())
+}
+
 async fn list(State(store): State<Store>, Extension(scope): Extension<Scope>) -> Response {
     let read = async {
         let mut cursor = collection(store.database())

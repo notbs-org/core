@@ -2823,7 +2823,7 @@ paths:
         Articles: `sku`, `name` and the commercial facts: `kind` (goods, machine, spare_part,
         bought_in_part, service with `unit` H), `sales_price` and `purchase_price` with `currency`, `price_per` (default 1)
         and `unit` (default the stock unit; a standard or registered unit, a standard one also by its German or English name), where the purchase price is quoted in another way also `purchase_currency`,
-        `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together, optionally
+        `purchase_price_per` and `purchase_unit`, `supplier_code` with `lead_time_days` together (`lead_time_days` alone is for the supplier the Article has, and that supplier alone keeps its lead time), optionally
         `supplier_article_number` (kept while the supplier stays the same), `stock_unit` (what a new Article is counted in, such as m or kg; pieces when missing; needs master-data.article-unit-roles.write; an Article that is already there keeps its unit, another one is an error row), `minimum_stock` in the stock unit and `vat_percent` (19, 7 or 0; also headed `USt.`, `MwSt.` or `VAT`; none means 19), and for deliveries abroad `tariff_number`, `origin_country` and `net_weight_kg`. A missing
         column or an empty cell keeps the stored value, so re-importing an export with gaps
         changes nothing; `-` in a price cell, in `supplier_code`, `supplier_article_number`, `minimum_stock`, `vat_percent` or a customs column clears that value, and the dry
@@ -3504,9 +3504,58 @@ components:
               name: { type: string }
               before: { type: string }
               after: { type: string }
+        purchase:
+          type: object
+          additionalProperties: false
+          description: >-
+            How an Article that is already there is bought, as far as the row changes it: each value before
+            and after. A new value has no `before`, one that is taken away no `after`. `price` only for
+            callers with master-data.purchase-price.read.
+          properties:
+            price:
+              type: object
+              additionalProperties: false
+              properties:
+                before: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
+                after: { $ref: '../schemas/business-values-v1.json#/$defs/UnitPrice' }
+            supplier:
+              type: object
+              additionalProperties: false
+              properties:
+                before: { $ref: '#/components/schemas/ImportSupplier' }
+                after: { $ref: '#/components/schemas/ImportSupplier' }
+            lead_time_days:
+              type: object
+              additionalProperties: false
+              properties:
+                before: { type: integer, minimum: 0, maximum: 365 }
+                after: { type: integer, minimum: 0, maximum: 365 }
+            supplier_article_number:
+              type: object
+              additionalProperties: false
+              properties:
+                before: { type: string }
+                after: { type: string }
+        tags:
+          type: array
+          description: The tags the Article gets in addition to the ones it has.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, new]
+            properties:
+              name: { type: string }
+              new: { type: boolean, description: No Article has it and the company's list does not name it. }
         errors:
           type: array
           items: { type: string }
+    ImportSupplier:
+      type: object
+      additionalProperties: false
+      required: [code, name]
+      properties:
+        code: { type: string }
+        name: { type: string }
     ImportCounts:
       type: object
       additionalProperties: false
