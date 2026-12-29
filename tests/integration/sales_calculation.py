@@ -311,6 +311,32 @@ def without_customer(source, customer, sales, quoter):
     copied = str(uuid4())
     status, _, copy = sales(f"{QUOTES}/{source}/calculation/copy", {"quotation_id": copied, "subject": "Second cell"})
     assert status == 201 and copy["offer"]["subject"] == "Second cell" and "customer" not in copy["offer"], copy
+    # A template is a copy people start from. It has a list of its own and is never offered.
+    template, started = str(uuid4()), str(uuid4())
+    status, _, saved = sales(f"{QUOTES}/{source}/calculation/copy", {
+        "quotation_id": template, "subject": "Template cell", "template": True})
+    assert status == 201, saved
+    held = sales(f"{QUOTES}/{template}/calculation")[2]
+    assert held["template"] and not listed("text=template+cell"), held
+    assert [item["quotation_id"] for item in listed("templates=true&text=template+cell")] == [template]
+    # Sold as three pieces of an article, the offer names the price of one.
+    package = {"id": str(uuid4()), "title": "Three machines", "pieces": 3,
+               "sku": register_article("Synthetic machine")["sku"], "costs": [
+                   {"id": str(uuid4()), "kind": "other", "title": "All of it", "amount": eur("1000.00")}]}
+    settings = {"material_markup_percent": "0", "reserve_percent": "0", "rounding_step": eur("0.00")}
+    status, _, held = sales(f"{QUOTES}/{template}/calculation", {
+        "expected_revision": 1, "calculation": {"settings": settings, "packages": [package]}}, method="PUT")
+    assert status == 200 and held["template"] and held["figures"]["price"] == eur("999.99"), held
+    revisions = {"expected_revision": 2, "expected_quotation_revision": 1}
+    assert sales(f"{QUOTES}/{template}/calculation/offer", revisions)[0] == 409
+    assert sales(f"{QUOTES}/{template}/calculation/copy", {"quotation_id": started, "subject": "From it"})[0] == 201
+    revisions = {"expected_revision": 1, "expected_quotation_revision": 1}
+    status, _, offered = sales(f"{QUOTES}/{started}/calculation/offer", revisions)
+    assert status == 200 and offered["offer"]["lines"][0]["quantity"]["value"] == "3", offered
+    assert offered["offer"]["lines"][0]["unit_price"]["amount"] == "333.33", offered
+    status, _, begun = sales(f"{QUOTES}/{started}/calculation")
+    assert "template" not in begun and begun["offer"]["matches"], begun
+
     # Nobody has seen it yet: it can go again, at the revisions that were read.
     discard = f"{CALCULATIONS}/{copied}/discard"
     revisions = {"expected_revision": 1, "expected_quotation_revision": 1}

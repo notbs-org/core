@@ -146,12 +146,11 @@ pub(crate) fn print(heading: &Heading, calculation: &Calculation) -> Vec<u8> {
     head(&mut pages, language);
     for package in &calculation.packages {
         let figures = &package.figures;
-        title(
-            &mut pages,
-            language,
-            &package.title,
-            &amount(&figures.price),
-        );
+        let name = match package.pieces {
+            1 => package.title.clone(),
+            pieces => format!("{pieces} × {}", package.title),
+        };
+        title(&mut pages, language, &name, &amount(&figures.price));
         for cost in &package.costs {
             cost_line(&mut pages, language, cost);
         }

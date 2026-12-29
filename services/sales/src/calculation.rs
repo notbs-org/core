@@ -105,6 +105,9 @@ struct CreateCalculation {
     subject: Option<String>,
     #[serde(default)]
     delivery_date: Option<String>,
+    /// New calculations start from it; it is never offered itself.
+    #[serde(default)]
+    template: bool,
     calculation: CalculationInput,
 }
 
@@ -119,6 +122,9 @@ struct ListQuery {
     status: Option<Stage>,
     #[serde(default)]
     without_customer: bool,
+    /// The templates instead of the calculations.
+    #[serde(default)]
+    templates: bool,
     #[serde(default)]
     sort: Sort,
     descending: Option<bool>,
@@ -157,6 +163,9 @@ struct CopyCalculation {
     subject: Option<String>,
     #[serde(default)]
     version: Option<u32>,
+    /// The copy is a template.
+    #[serde(default)]
+    template: bool,
 }
 
 /// Whether the offer says what the calculation comes to.
@@ -183,6 +192,8 @@ pub(crate) struct CalculationView {
     updated_by_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     frozen_at: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    template: bool,
     /// The offer of the same version; absent for a version that was replaced.
     #[serde(skip_serializing_if = "Option::is_none")]
     offer: Option<OfferState>,
@@ -212,6 +223,7 @@ fn matches(offer: &QuotedOffer, calculation: &Calculation) -> bool {
                 line.name() == package.title
                     && line.net() == &package.figures.price
                     && line.article() == package.sku.as_deref()
+                    && line.quantity().value.to_string() == package.pieces.to_string()
             })
 }
 
@@ -235,6 +247,7 @@ fn view(quotation: &SavedQuotation, saved: SavedCalculation) -> CalculationView 
         updated_by: saved.updated_by,
         updated_by_name: saved.updated_by_name,
         frozen_at: saved.frozen_at,
+        template: saved.template,
         offer,
         calculation: saved.state,
     }
@@ -303,6 +316,7 @@ async fn list(
         text: text.filter(|text| !text.is_empty()),
         status: query.status,
         without_customer: query.without_customer,
+        templates: query.templates,
         sort: query.sort,
         descending: query.descending.unwrap_or(largest),
         offset: query.offset,
@@ -341,6 +355,7 @@ async fn create(
         delivery_date: command.delivery_date,
         subject: command.subject,
     };
+    let state = (state, command.template);
     begin(&app, &headers, &by, (command.quotation_id, offer), state).await
 }
 
@@ -350,7 +365,7 @@ async fn begin(
     headers: &HeaderMap,
     by: &NamedScope,
     (id, input): (Uuid, OfferInput),
-    state: Calculation,
+    state: (Calculation, bool),
 ) -> Result<(StatusCode, Json<Quotation>), Refusal> {
     let offer = quotation::price(&input, headers, by.scope, None).await?;
     let created = app
@@ -438,6 +453,7 @@ async fn save(
     if old.as_ref().map_or(0, |old| old.revision) != command.expected_revision {
         return Err(StatusCode::CONFLICT.into());
     }
+    let template = old.as_ref().is_some_and(|old| old.template);
     let known: HashMap<Uuid, (&CostInput, Option<&Source>)> = old
         .iter()
         .flat_map(|old| old.state.costs())
@@ -461,7 +477,7 @@ async fn save(
             (scope, actor_name.as_deref()),
             (id, version),
             command.expected_revision,
-            state,
+            (state, template),
         )
         .await
         .map_err(storage)?
@@ -589,7 +605,7 @@ async fn recalculate(
             (scope, actor_name.as_deref()),
             (id, version),
             input.expected_revision,
-            state,
+            (state, saved.template),
         )
         .await
         .map_err(storage)?
@@ -602,11 +618,14 @@ fn cents(amount: &Money) -> Option<Decimal> {
     Decimal::new(amount.minor_units(), 2).ok()
 }
 
-/// The offer line of a package: one piece of its article, else a flat rate, at the calculated
+/// The offer line of a package: the pieces of its article, else a flat rate, at the calculated
 /// price. The text the customer already reads stays where the package has none of its own.
 fn line(package: &Package, offer: &QuotedOffer, unit: &str) -> Option<LineInput> {
     let one = Quantity::parse("1", unit).ok()?;
-    let price = package.figures.price;
+    let total = package.figures.price;
+    // A package is rounded per piece, so this divides exactly.
+    let each = total.minor_units() / i128::from(package.pieces);
+    let price = Money::from_minor(each, total.currency()).ok()?;
     let text = package.text.clone().or_else(|| {
         let mut lines = offer.lines().iter();
         lines
@@ -617,7 +636,7 @@ fn line(package: &Package, offer: &QuotedOffer, unit: &str) -> Option<LineInput>
         sku: package.sku.clone().unwrap_or_default(),
         title: Some(package.title.clone()),
         product_revision: None,
-        quantity: one.clone(),
+        quantity: Quantity::parse(&package.pieces.to_string(), unit).ok()?,
         unit_price: Some(UnitPrice::new(cents(&price)?, price.currency(), one).ok()?),
         discount_percent: None,
         text,
@@ -646,7 +665,7 @@ async fn write_offer(
         return Err(Refusal::calculation_gross());
     }
     let saved = load(&app, selected, &quotation, version).await?;
-    if saved.revision != input.expected_revision {
+    if saved.revision != input.expected_revision || saved.template {
         return Err(StatusCode::CONFLICT.into());
     }
     if !saved.state.offerable() {
@@ -709,10 +728,17 @@ async fn copy(
         delivery_date: None,
         subject: command.subject.or(known),
     };
-    let state = saved
-        .state
+    // A template is older than what it starts: today's prices count, where they can be read.
+    let state = if saved.template {
+        refreshed(&headers, selected, &saved.state).await
+    } else {
+        Ok(saved.state.clone())
+    };
+    let state = state
+        .unwrap_or(saved.state)
         .renewed()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let state = (state, command.template);
     let new = (command.quotation_id, offer_input);
     begin(&app, &headers, &by, new, state).await
 }

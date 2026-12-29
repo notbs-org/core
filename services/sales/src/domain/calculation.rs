@@ -12,7 +12,8 @@
 //!    value. Without any hours the value decides, without any value every package gets the same.
 //! 4. The reserve is a percentage of the subtotal, split by the subtotals.
 //! 5. Each package is rounded to the nearest multiple of the rounding step (half-up; a package
-//!    worth something never becomes free). A step of 0 leaves the cents as they are.
+//!    worth something never becomes free). A step of 0 leaves the cents as they are. A package of
+//!    several pieces of an article is rounded per piece, so the price of one piece is exact.
 use super::{
     EACH, FLAT_RATE, HOURS, offer::valid_price, valid_product_revision, valid_sku, valid_title,
     version::ChangeKind,
@@ -29,6 +30,8 @@ const MAX_PACKAGES: usize = super::MAX_LINES;
 const MAX_COSTS: usize = 50;
 /// All cost lines together, so a calculation stays a document a person can read.
 const MAX_ALL_COSTS: usize = 400;
+/// Several pieces of one article in a package; the costs are those of all of them.
+const MAX_PIECES: u32 = 10_000;
 /// One cost line is worth at most EUR 1,000,000,000, far below where the sums could overflow.
 const MAX_LINE_CENTS: i128 = 100_000_000_000;
 /// A cost line counts at most 1,000,000 of its unit.
@@ -115,8 +118,20 @@ pub(crate) struct PackageInput {
     /// The article the package is sold as; without one it is a flat rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
+    /// How many of the article; its costs are those of all of them.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub pieces: u32,
     #[serde(default)]
     pub costs: Vec<CostInput>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde asks for a reference
+fn is_one(pieces: &u32) -> bool {
+    *pieces == 1
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -271,6 +286,8 @@ impl CalculationInput {
                     && ids.insert(package.id)
                     && valid_title(&package.title)
                     && package.sku.as_deref().is_none_or(valid_sku)
+                    && (1..=MAX_PIECES).contains(&package.pieces)
+                    && (package.pieces == 1 || package.sku.is_some())
                     && package.costs.len() <= MAX_COSTS
             })
             && self.costs().all(|cost| ids.insert(cost.id) && cost.valid())
@@ -348,6 +365,8 @@ pub(crate) struct Package {
     pub text: Option<FormattedText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub pieces: u32,
     pub costs: Vec<Cost>,
     pub figures: Figures,
 }
@@ -603,6 +622,10 @@ impl Calculation {
                     .map(|(cost, shared)| cost + shared[index]),
                 ..own[index]
             };
+            let step = match i128::from(package.pieces) {
+                1 => step,
+                pieces => step.max(1) * pieces,
+            };
             let rounded = rounded(subtotals[index] + reserves[index], step);
             price += rounded;
             done.push(Package {
@@ -610,6 +633,7 @@ impl Calculation {
                 title: package.title.clone(),
                 text: package.text.clone(),
                 sku: package.sku.clone(),
+                pieces: package.pieces,
                 costs,
                 figures: figures(own, markups[index], shares[index], reserves[index], rounded)?,
             });
@@ -683,6 +707,7 @@ impl Calculation {
                     title: package.title.clone(),
                     text: package.text.clone(),
                     sku: package.sku.clone(),
+                    pieces: package.pieces,
                     costs: costs(&package.costs),
                 })
                 .collect(),
@@ -1010,6 +1035,23 @@ pub(crate) mod tests {
         assert_eq!(prices(&single), ["71791.13"]);
         assert_eq!(single.figures.before_rounding.amount(), "71791.13");
         assert_eq!(single.packages[0].figures.shared.amount(), "19975.00");
+    }
+
+    #[test]
+    fn several_pieces_have_an_exact_price_each() {
+        let three = |step: &str| {
+            let mut three = package(1, vec![other(2, "1000.00")]);
+            three["sku"] = json!("MCH-1001");
+            three["pieces"] = json!(3);
+            let input = input(settings("0", "0", step, "hours"), vec![three], vec![]);
+            prices(&calculate(&input)).remove(0)
+        };
+        // 333.33 each; at steps of 100 it is 300 each.
+        assert_eq!(three("0.00"), "999.99");
+        assert_eq!(three("100.00"), "900.00");
+        let mut flat = reference();
+        flat.packages[0].pieces = 2;
+        assert!(!flat.valid());
     }
 
     #[test]

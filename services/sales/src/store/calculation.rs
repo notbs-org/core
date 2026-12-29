@@ -36,6 +36,9 @@ pub(crate) struct SavedCalculation {
     /// When its version of the quotation was issued: nothing changes it after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_at: Option<String>,
+    /// People start new calculations from it; it is never offered itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub template: bool,
 }
 
 /// Where a calculation stands, by its quotation.
@@ -69,6 +72,8 @@ pub(crate) struct Wanted {
     pub text: Option<String>,
     pub status: Option<Stage>,
     pub without_customer: bool,
+    /// Only the templates, else only the others.
+    pub templates: bool,
     pub sort: Sort,
     pub descending: bool,
     pub offset: u32,
@@ -166,13 +171,13 @@ impl Store {
     }
 
     /// Saves the calculation of a version that is still written. `revision` is the state it was
-    /// made from, 0 for the first; `None` when somebody else saved meanwhile or it is frozen.
+    /// made from, 0 for the first, which also says whether it is a template; `None` when somebody else saved meanwhile or it is frozen.
     pub(crate) async fn save_calculation(
         &self,
         (scope, actor_name): (Scope, Option<&str>),
         (quotation, version): (Uuid, u32),
         revision: u32,
-        state: Calculation,
+        (state, template): (Calculation, bool),
     ) -> Result<Option<SavedCalculation>, Error> {
         let now = timestamp(OffsetDateTime::now_utc())?;
         if revision == 0 {
@@ -187,6 +192,7 @@ impl Store {
                 updated_by: scope.actor.to_string(),
                 updated_by_name: actor_name.map(str::to_owned),
                 frozen_at: None,
+                template,
             };
             return match collection(&self.db).insert_one(&saved).await {
                 Ok(_) => Ok(Some(saved)),
@@ -318,8 +324,17 @@ impl Store {
         let direction = if wanted.descending { -1 } else { 1 };
         let mut quotation = scoped(scope);
         quotation.insert("$expr", doc! { "$eq": ["$id", "$$id"] });
+        let mut matching = scoped(scope);
+        matching.insert(
+            "template",
+            if wanted.templates {
+                doc! { "$eq": true }
+            } else {
+                doc! { "$ne": true }
+            },
+        );
         let pipeline = vec![
-            doc! { "$match": scoped(scope) },
+            doc! { "$match": matching },
             // The lines stay behind: a list needs what they come to.
             doc! { "$project": {
                 "quotation_id": 1, "version": 1, "revision": 1, "updated_at": 1, "updated_by": 1,
@@ -405,8 +420,10 @@ impl Store {
         scope: Scope,
         limit: i64,
     ) -> Result<Vec<Earlier>, Error> {
+        let mut filter = scoped(scope);
+        filter.insert("template", doc! { "$ne": true });
         let saved: Vec<SavedCalculation> = collection(&self.db)
-            .find(scoped(scope))
+            .find(filter)
             .sort(doc! { "updated_at": -1 })
             .limit(limit)
             .await?

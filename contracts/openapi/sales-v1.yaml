@@ -1273,6 +1273,7 @@ paths:
         - { in: query, name: text, description: 'Part of the subject, the name or code of the customer, or the quotation number; case ignored.', schema: { type: string, maxLength: 80 } }
         - { in: query, name: status, schema: { $ref: '#/components/schemas/CalculationStatus' } }
         - { in: query, name: without_customer, description: Only those whose customer is still open., schema: { type: boolean, default: false } }
+        - { in: query, name: templates, description: The templates instead of the calculations., schema: { type: boolean, default: false } }
         - { in: query, name: sort, schema: { type: string, enum: [updated, subject, customer, price, margin, status], default: updated } }
         - { in: query, name: descending, description: 'Default true for updated, price and margin, else false.', schema: { type: boolean } }
       responses:
@@ -1464,8 +1465,8 @@ paths:
       operationId: writeSalesOfferFromCalculation
       description: >-
         Requires sales.calculation.read and sales.quotation.draft.write. Replaces the lines of the version that is written
-        now with one line per package: its title, text and price, one EA of its article or a flat
-        rate. A package without a text keeps the text its line already has. Document discount,
+        now with one line per package: its title, text and price, the pieces of its article or a flat
+        rate. A template is refused (409). A package without a text keeps the text its line already has. Document discount,
         delivery date and subject stay. No article price changes.
       requestBody:
         required: true
@@ -1485,12 +1486,12 @@ paths:
       - $ref: '#/components/parameters/QuotationId'
     post:
       operationId: copySalesCalculation
-      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Starts a quotation for any customer, or for none yet, with a copy of this calculation, at the prices it was made with. Its offer is empty until it is written from the calculation. An exact retry returns 200.
+      description: Requires sales.calculation.read, sales.calculation.write and sales.quotation.draft.write. Starts a quotation for any customer, or for none yet, with a copy of this calculation, at the prices it was made with; a copy of a template takes the prices of today where they can be read. Its offer is empty until it is written from the calculation. An exact retry returns 200.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, additionalProperties: false, required: [quotation_id], properties: { quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new quotation }, customer_id: { $ref: '#/components/schemas/DirectoryUuid', description: Left out while the customer is open }, subject: { $ref: '#/components/schemas/QuotationOfferInput/properties/subject', description: 'Replaces the subject of the copied quotation; needed when neither has a customer or subject' }, version: { type: integer, minimum: 1 } } }
+            schema: { type: object, additionalProperties: false, required: [quotation_id], properties: { quotation_id: { $ref: '#/components/schemas/DirectoryUuid', description: The ID of the new quotation }, customer_id: { $ref: '#/components/schemas/DirectoryUuid', description: Left out while the customer is open }, subject: { $ref: '#/components/schemas/QuotationOfferInput/properties/subject', description: 'Replaces the subject of the copied quotation; needed when neither has a customer or subject' }, version: { type: integer, minimum: 1 }, template: { type: boolean, default: false, description: The copy is a template } } }
       responses:
         '201': { $ref: '#/components/responses/Quotation' }
         '200': { $ref: '#/components/responses/Quotation' }
@@ -3732,6 +3733,7 @@ components:
               title: { $ref: '#/components/schemas/LineTitle', description: What the customer reads as the name of the line. }
               text: { $ref: '#/components/schemas/FormattedText' }
               sku: { type: string, pattern: '^[A-Z0-9-]{1,32}(?![\s\S])', description: The article the package is sold as; without one it is a flat rate. }
+              pieces: { type: integer, minimum: 1, maximum: 10000, default: 1, description: How many of the article. Costs and price are those of all of them and the price is rounded per piece. Only with an article. }
               costs: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/CalculationCostInput' } }
         shared:
           description: Costs of the whole project, split over the packages.
@@ -3801,6 +3803,7 @@ components:
         updated_by: { $ref: '#/components/schemas/DirectoryUuid' }
         updated_by_name: { $ref: '#/components/schemas/ActorName' }
         frozen_at: { type: string, format: date-time, description: When its version was issued; nothing changes it after that. }
+        template: { type: boolean, description: New calculations start from it and no offer is written from it. Absent means false. }
         offer:
           description: The offer of the same version; absent for a replaced version.
           type: object
@@ -3820,6 +3823,7 @@ components:
               title: { type: string }
               text: { $ref: '#/components/schemas/FormattedText' }
               sku: { type: string }
+              pieces: { type: integer, minimum: 1, description: How many of the article; absent for one. }
               costs: { type: array, items: { $ref: '#/components/schemas/CalculationCost' } }
               figures: { $ref: '#/components/schemas/CalculationFigures' }
         shared: { type: array, items: { $ref: '#/components/schemas/CalculationCost' } }
@@ -3907,6 +3911,7 @@ components:
         customer_id: { $ref: '#/components/schemas/DirectoryUuid', description: Left out while the customer is open. }
         subject: { $ref: '#/components/schemas/QuotationOfferInput/properties/subject' }
         delivery_date: { $ref: '#/components/schemas/DeliveryDate' }
+        template: { type: boolean, default: false, description: New calculations start from it; it is never offered itself. }
         calculation: { $ref: '#/components/schemas/CalculationInput' }
     CalculationSuggestion:
       description: One line of an earlier calculation, exactly as it is there.
