@@ -167,6 +167,14 @@ def described_by_file(call):
     after = stored_article(call, "IMP-M1")
     assert after["name"] == "Drive motor" and after["tags"] == ["drive", "new", "spare"], after
 
+    # Only the tags it gets are named, and one is new until an Article carries it.
+    tags = "sku,tags\nIMP-M1,\"drive, from-a-file\"\n"
+    row = imported(call, tags, apply=False)["IMP-M1"]
+    assert row["tags"] == [{"name": "from-a-file", "new": True}], row
+    imported(call, tags)
+    row = imported(call, "sku,tags\nIMP-M2,from-a-file\n", apply=False)["IMP-M2"]
+    assert row["tags"] == [{"name": "from-a-file", "new": False}], row
+
     # What does not fit is said with what there is, and nothing is written.
     for cells, reason in (
         ("IMP-X,Part,Pumps,,", "Pumps is not a class; there are: Motors, Screws, Timber"),

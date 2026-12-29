@@ -184,17 +184,16 @@ def main():
     assert pipe["commercial"]["preferred_supplier"]["supplier_article_number"] == "0012", pipe
     assert hour["commercial"]["sales_price"]["per"] == {"value": "1", "unit": "H"}, hour
     # What a list changes on an Article that is there: before and after, and only what it says.
-    tagged = f"Synthetic{run}"
-    offer = f'sku,purchase_price,lead_time_days,tags\n{listed[0]},"8,20",9,{tagged}\n{listed[2]},,,{tagged}'
+    offer = f'sku,purchase_price,lead_time_days\n{listed[0]},"8,20",9\n'
     status, check = upload(offer.encode(), CSV)
-    changed = check["check"]["rows"][0]
+    [changed] = check["check"]["rows"]
+    assert changed["status"] == "changed", changed
     per = {"value": "1", "unit": "EA"}
     assert changed["purchase"] == {
         "price": {"before": {"amount": "7.5", "currency": "EUR", "per": per},
                   "after": {"amount": "8.2", "currency": "EUR", "per": per}},
         "lead_time_days": {"before": 14, "after": 9}}, changed
-    assert changed["tags"] == [{"name": tagged, "new": True}], changed
-    assert statuses(apply(check["id"])[2]["result"]) == {2: "updated", 3: "updated"}
+    assert statuses(apply(check["id"])[2]["result"]) == {2: "updated"}
     pipe = request(f"/v1/articles:find-by-sku?sku={listed[0]}")[2]["commercial"]
     assert pipe["purchase_price"]["amount"] == "8.2" and pipe["sales_price"]["amount"] == "12", pipe
     bought = pipe["preferred_supplier"]
@@ -202,10 +201,9 @@ def main():
     # Who may not see purchase prices does not see them in the check either.
     seen = request(f"/v1/imports/{check['id']}", bearer=token(subject="synthetic-article-clerk"))[2]
     assert set(seen["check"]["rows"][0]["purchase"]) == {"lead_time_days"}, seen
-    # Another Article carries the tag now, so it is not new, also without a place in the list.
-    status, check = upload(f"sku,supplier_code,tags\n{listed[0]},{supplier},\n{listed[1]},,{tagged}\n".encode(), CSV)
-    assert statuses(check["check"]) == {2: "unchanged", 3: "changed"}, check
-    assert check["check"]["rows"][1]["tags"] == [{"name": tagged, "new": False}], check
+    # The supplier it has keeps its lead time.
+    status, check = upload(f"sku,supplier_code\n{listed[0]},{supplier}\n".encode(), CSV)
+    assert statuses(check["check"]) == {2: "unchanged"}, check
     # The same Article on two shelves is one Article; another value for it stays an error.
     shelf = f"IMPS-{run}"
     status, check = upload(f"SKU;Name;Sales price;Quantity;Shelf\n{shelf};Synthetic clamp;5;6;R1\n"
