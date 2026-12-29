@@ -331,9 +331,9 @@ def without_customer(source, customer, sales, quoter):
     assert sales(f"{QUOTES}/{template}/calculation/offer", revisions)[0] == 409
     assert sales(f"{QUOTES}/{template}/calculation/copy", {"quotation_id": started, "subject": "From it"})[0] == 201
     revisions = {"expected_revision": 1, "expected_quotation_revision": 1}
-    status, _, offered = sales(f"{QUOTES}/{started}/calculation/offer", revisions)
-    assert status == 200 and offered["offer"]["lines"][0]["quantity"]["value"] == "3", offered
-    assert offered["offer"]["lines"][0]["unit_price"]["amount"] == "333.33", offered
+    status, _, sold = sales(f"{QUOTES}/{started}/calculation/offer", revisions)
+    assert status == 200 and sold["offer"]["lines"][0]["quantity"]["value"] == "3", sold
+    assert sold["offer"]["lines"][0]["unit_price"]["amount"] == "333.33", sold
     status, _, begun = sales(f"{QUOTES}/{started}/calculation")
     assert "template" not in begun and begun["offer"]["matches"], begun
 
