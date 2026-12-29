@@ -3,8 +3,9 @@
 //! margin, so the shop floor may read it without seeing a calculation.
 use crate::{
     Sales, calculation,
-    domain::{Prospect, calculation::HoursLine},
+    domain::{Prospect, ServiceStatus, calculation::HoursLine, fulfillment},
     letterhead, scope, storage,
+    store::SavedOrder,
 };
 use axum::{
     Json, Router,
@@ -12,16 +13,20 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use nabs_values::Decimal;
+use nabs_values::{Decimal, Quantity};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Manufacturing asks with the credentials of the person who looks at the workload.
 const READ: &str = "manufacturing.workload.read";
+/// It asks for the dates with the credentials of the person who looks at the assembly orders.
+const ASSEMBLY_READ: &str = "manufacturing.assembly-order.read";
 
 pub(crate) fn router() -> Router<Sales> {
-    Router::new().route("/v1/sales/workload", get(workload))
+    Router::new()
+        .route("/v1/sales/workload", get(workload))
+        .route("/v1/sales/orders:delivery-dates", get(delivery_dates))
 }
 
 #[derive(Deserialize)]
@@ -54,6 +59,21 @@ struct Job {
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery_date: Option<String>,
     work: Vec<Work>,
+    /// The goods of an order that are counted in pieces.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    goods: Vec<Goods>,
+    /// The articles of the services of an order that are not done.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    services: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Goods {
+    #[serde(with = "uuid::serde::hyphenated")]
+    line_id: Uuid,
+    sku: String,
+    ordered: u32,
+    shipped: u32,
 }
 
 /// Hours of the calculation, in its order.
@@ -70,6 +90,38 @@ struct Work {
     hours: Decimal,
 }
 
+/// What an order has to deliver, and its services nobody marked as done.
+fn open_lines(order: &SavedOrder) -> Option<(Vec<Goods>, Vec<String>)> {
+    let current = order.current();
+    let state = fulfillment(&current, &order.shipments, &order.services_done)?;
+    let sku = |id: Uuid| {
+        (current.offer().lines().iter())
+            .find(|line| line.id == id)
+            .and_then(|line| line.article())
+            .map(str::to_owned)
+    };
+    let pieces = |quantity: &Quantity| {
+        (quantity.unit.as_str() == "EA")
+            .then(|| quantity.value.to_string().parse().ok())
+            .flatten()
+    };
+    let goods = (state.lines.iter())
+        .filter_map(|line| {
+            Some(Goods {
+                line_id: line.line_id,
+                sku: sku(line.line_id)?,
+                ordered: pieces(&line.ordered)?,
+                shipped: pieces(&line.shipped)?,
+            })
+        })
+        .collect();
+    let services = (state.services.iter())
+        .filter(|service| service.status == ServiceStatus::Open)
+        .filter_map(|service| sku(service.line_id))
+        .collect();
+    Some((goods, services))
+}
+
 fn work(lines: &[HoursLine]) -> Option<Vec<Work>> {
     lines
         .iter()
@@ -83,6 +135,34 @@ fn work(lines: &[HoursLine]) -> Option<Vec<Work>> {
             })
         })
         .collect()
+}
+
+#[derive(Serialize)]
+struct Due {
+    #[serde(with = "uuid::serde::hyphenated")]
+    order_id: Uuid,
+    delivery_date: String,
+}
+
+/// The delivery dates of the open orders, so the shop floor sees what is urgent.
+async fn delivery_dates(
+    State(app): State<Sales>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let verified = scope(&app.auth, &headers, ASSEMBLY_READ)?;
+    let (orders, truncated) = app.orders.open_orders(verified).await.map_err(storage)?;
+    let items: Vec<Due> = (orders.iter())
+        .filter_map(|order| {
+            let current = order.current();
+            Some(Due {
+                order_id: current.id,
+                delivery_date: current.delivery_date()?.to_owned(),
+            })
+        })
+        .collect();
+    Ok(Json(
+        serde_json::json!({"items": items, "truncated": truncated}),
+    ))
 }
 
 async fn workload(
@@ -128,6 +208,7 @@ async fn workload(
             let current = order.current();
             let source = current.source_quotation().map(|source| source.id);
             let lines = source.and_then(|id| hours.get(&id)).unwrap_or(&none);
+            let (goods, services) = open_lines(order)?;
             Some(Job {
                 id: current.id,
                 number: order.document_number(),
@@ -135,6 +216,8 @@ async fn workload(
                 subject: current.offer().subject().map(str::to_owned),
                 delivery_date: current.delivery_date().map(str::to_owned),
                 work: work(lines)?,
+                goods,
+                services,
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -153,6 +236,8 @@ async fn workload(
                 subject: offer.subject().map(str::to_owned),
                 delivery_date: offer.delivery_date().map(str::to_owned),
                 work: work(lines)?,
+                goods: Vec::new(),
+                services: Vec::new(),
             })
         })
         .collect::<Option<Vec<_>>>()

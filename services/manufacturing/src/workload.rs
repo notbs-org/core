@@ -2,16 +2,20 @@
 //! quotations a customer may still accept, week by week.
 //!
 //! The steps of an order are the hours its calculation has, so nobody keeps work plans. They
-//! are saved here only once a person changes them or reports one as done. The dates are worked
-//! out on every read; delivery dates stay with Sales.
+//! are saved here only once a person changes them or reports one as done. What the assembly
+//! orders finished needs no report: its hours are not open any more. The dates are worked out on
+//! every read; delivery dates stay with Sales.
+mod assembled;
 mod schedule;
 
 use crate::{
     App,
-    assembly::duplicate,
+    assembly::{self, Built, duplicate},
     bom::article::owner_scope,
-    structure::{self, Api, Reply},
+    settings,
+    structure::{self, Api, Reply, explosion},
 };
+use assembled::Progress;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
@@ -32,7 +36,7 @@ use nabs_values::Decimal;
 use schedule::{Capacity, Placed, Step as Planned, Work, monday, place};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::Duration,
 };
 use time::{Date, format_description::well_known::Iso8601};
@@ -421,6 +425,16 @@ struct StepInput {
     /// A person set the day it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<String>,
+    /// It is finished with this assembly order; else with all that the order has.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "uuid::serde::hyphenated::option"
+    )]
+    assembly_order_id: Option<Uuid>,
+    /// No assembly order finishes it, a person reports it: putting into service, say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_hand: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -490,11 +504,31 @@ impl StepInput {
         if !work {
             return Some("A step has more than 0 hours, or 1 to 250 working days outside");
         }
+        if self.by_hand && self.assembly_order_id.is_some() {
+            return Some("A step is reported by a person or follows an assembly order, not both");
+        }
         (self.start.as_deref().is_some_and(|day| date(day).is_none()))
             .then_some("The day a step starts must be a date")
     }
 
-    fn planned(&self, done: bool, groups: &BTreeMap<Uuid, Capacity>) -> Planned {
+    /// How far the assembly is that finishes this step.
+    fn progress(&self, whole: Option<Progress>, built: &[Built]) -> Option<Progress> {
+        match self.assembly_order_id {
+            _ if self.by_hand => None,
+            None => whole,
+            Some(id) => (built.iter().find(|own| own.id == id)).map(|own| Progress {
+                finished: own.completed,
+                total: own.quantity,
+            }),
+        }
+    }
+
+    fn planned(
+        &self,
+        done: bool,
+        built: Option<Progress>,
+        groups: &BTreeMap<Uuid, Capacity>,
+    ) -> Planned {
         let hours = self.hours.as_ref();
         let work = match (self.external_days, self.group_id) {
             (Some(days), _) => Work::External {
@@ -502,13 +536,14 @@ impl StepInput {
             },
             (None, Some(group)) if groups.contains_key(&group) => hours
                 .and_then(|hours| hundredths(hours, MAX_HOURS))
+                .map(|hours| built.map_or(hours, |built| built.left(hours)))
                 .map_or(Work::Open, |hours| Work::Machine { group, hours }),
             (None, _) => Work::Open,
         };
         Planned {
             work,
             start: self.start.as_deref().and_then(date),
-            done,
+            done: done || built.is_some_and(Progress::complete),
         }
     }
 }
@@ -523,6 +558,21 @@ struct Job {
     subject: Option<String>,
     delivery_date: Option<String>,
     work: Vec<Hours>,
+    #[serde(default)]
+    goods: Vec<Goods>,
+    /// The services of the order that are not done yet.
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+/// A line of the order in whole pieces.
+#[derive(Deserialize)]
+struct Goods {
+    #[serde(with = "uuid::serde::hyphenated")]
+    line_id: Uuid,
+    sku: String,
+    ordered: u32,
+    shipped: u32,
 }
 
 #[derive(Deserialize)]
@@ -545,7 +595,8 @@ struct Sold {
 
 impl Job {
     /// The steps as the calculation has them. A line belongs to the group that takes its
-    /// service, else to the one it is named after. The lines of one group are one step.
+    /// service, else to the one it is named after. The lines of one group are one step. A service
+    /// the customer ordered as such is not finished with the assembly.
     fn calculated(&self, plant: &Plant) -> Vec<Step> {
         let group = |hours: &Hours| {
             let serves = |group: &&Group| {
@@ -560,8 +611,12 @@ impl Job {
         let mut steps: Vec<Step> = Vec::new();
         for hours in &self.work {
             let own = group(hours);
-            let known = (steps.iter_mut())
-                .find(|step| own.is_some() && step.input.group_id == own.map(|own| own.id));
+            let by_hand = (hours.sku.as_ref()).is_some_and(|sku| self.services.contains(sku));
+            let known = (steps.iter_mut()).find(|step| {
+                own.is_some()
+                    && step.input.group_id == own.map(|own| own.id)
+                    && step.input.by_hand == by_hand
+            });
             // The packages of a project are worked on side by side, not one after the other.
             if let (Some(step), Some(own)) = (known, own) {
                 let sum = (step.input.hours.as_ref())
@@ -585,6 +640,8 @@ impl Job {
                     hours: Some(hours.hours),
                     external_days: None,
                     start: None,
+                    assembly_order_id: None,
+                    by_hand,
                 },
                 done: None,
             });
@@ -667,6 +724,15 @@ async fn save_steps(
         }
         if known.is_none() {
             open_order(&headers, by.scope, order).await?;
+        }
+        let named: HashSet<Uuid> = (put.steps.iter())
+            .filter_map(|step| step.assembly_order_id)
+            .collect();
+        if !named.is_empty() {
+            let built = assembly::built(&app, by.scope, &[order.to_string()]).await?;
+            if !named.iter().all(|id| built.iter().any(|own| own.id == *id)) {
+                return Err(invalid("The order has no such assembly order"));
+            }
         }
         // A step stays done when its text or hours change.
         let mut done: HashMap<Uuid, Done> = (known.into_iter())
@@ -776,8 +842,10 @@ pub(crate) enum Kind {
 pub(crate) enum Origin {
     Calculation,
     Person,
-    /// There are none yet.
+    /// There are none yet, but there is something to assemble.
     Missing,
+    /// There are none, and nothing says that any are needed.
+    None,
 }
 
 #[derive(Serialize)]
@@ -841,10 +909,37 @@ pub(crate) struct JobView {
     pub(crate) ready: Option<String>,
     /// It is ready on the delivery date or later.
     pub(crate) late: bool,
+    /// Some of its work falls in a week over 100 percent, so `ready` is the earliest day.
+    pub(crate) full_week: bool,
     pub(crate) steps_from: Origin,
     /// Of the saved steps; 0 while they come from the calculation.
     pub(crate) revision: u32,
     pub(crate) steps: Vec<StepView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    assembly_orders: Vec<AssemblyView>,
+}
+
+/// An assembly order that a step can follow.
+#[derive(Serialize)]
+struct AssemblyView {
+    #[serde(with = "uuid::serde::hyphenated")]
+    id: Uuid,
+    number: String,
+    article: String,
+    quantity: u32,
+    completed: u32,
+}
+
+impl From<Built> for AssemblyView {
+    fn from(built: Built) -> Self {
+        Self {
+            id: built.id,
+            number: built.number,
+            article: built.article_name,
+            quantity: built.quantity,
+            completed: built.completed,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -861,6 +956,12 @@ pub(crate) struct StepView {
     /// The machine group has no hours for it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) impossible: bool,
+    /// The pieces that say how much of it is finished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    built: Option<Progress>,
+    /// The hours the open pieces need, once some are finished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_hours: Option<Decimal>,
 }
 
 impl StepView {
@@ -873,7 +974,7 @@ impl StepView {
     }
 
     pub(crate) fn hours(&self) -> Option<&Decimal> {
-        self.step.input.hours.as_ref()
+        (self.open_hours.as_ref()).or(self.step.input.hours.as_ref())
     }
 
     pub(crate) fn external_days(&self) -> Option<u32> {
@@ -881,7 +982,7 @@ impl StepView {
     }
 
     pub(crate) fn done(&self) -> bool {
-        self.step.done.is_some()
+        self.step.done.is_some() || self.built.is_some_and(Progress::complete)
     }
 }
 
@@ -916,17 +1017,46 @@ pub(crate) async fn read(
             .workload
             .steps
             .find(doc! {"_id.tenant_id": company.tenant_id, "_id.organization_id": company.organization_id,
-                "_id.order_id": {"$in": ids}})
+                "_id.order_id": {"$in": &ids}})
             .await?
             .try_collect()
             .await?;
         let saved = (saved.into_iter())
             .map(|own| (own.key.order_id.clone(), own))
             .collect();
-        weigh(&plant, sold, saved, weeks)
+        let mut facts = Facts::default();
+        for own in assembly::built(app, scope, &ids).await? {
+            facts
+                .built
+                .entry(own.sales_order_id.clone())
+                .or_default()
+                .push(own);
+        }
+        let skus: BTreeSet<&String> = (sold.orders.iter().flat_map(|job| &job.goods))
+            .map(|goods| &goods.sku)
+            .collect();
+        if !skus.is_empty() && settings::assembly(app, scope).await? {
+            let skus: Vec<String> = skus.into_iter().cloned().collect();
+            facts.buildable = explosion::assemblable(app, scope, &skus, &sold.today)
+                .await?
+                .into_iter()
+                .filter(|(_, revisions)| !revisions.is_empty())
+                .map(|(sku, _)| sku)
+                .collect();
+        }
+        weigh(&plant, sold, saved, facts, weeks)
             .ok_or_else(|| Api::from(StatusCode::SERVICE_UNAVAILABLE))
     })
     .await
+}
+
+/// What Manufacturing knows about the assembly of the open orders.
+#[derive(Default)]
+struct Facts {
+    /// By Sales order.
+    built: HashMap<String, Vec<Built>>,
+    /// The articles with a released bill of materials.
+    buildable: HashSet<String>,
 }
 
 /// Places every job and adds its hours to the weeks.
@@ -934,6 +1064,7 @@ fn weigh(
     plant: &Plant,
     sold: Sold,
     mut saved: HashMap<String, SavedSteps>,
+    mut facts: Facts,
     weeks: u32,
 ) -> Option<Workload> {
     let today = date(&sold.today)?;
@@ -945,6 +1076,8 @@ fn weigh(
         .collect::<Option<BTreeMap<_, _>>>()?;
     let mut loads: HashMap<(Kind, Uuid, Date), i64> = HashMap::new();
     let mut jobs = Vec::new();
+    // The hours of each job by machine group and week.
+    let mut taken = Vec::new();
     let sold_jobs = (sold.orders.into_iter().map(|job| (Kind::Order, job))).chain(
         sold.quotations
             .into_iter()
@@ -958,21 +1091,31 @@ fn weigh(
             Some(own) => (own.revision, Origin::Person, own.steps),
             None => (0, Origin::Calculation, job.calculated(plant)),
         };
-        let planned: Vec<Planned> = (steps.iter())
-            .map(|step| step.input.planned(step.done.is_some(), &groups))
+        let built = facts.built.remove(&job.id.to_string()).unwrap_or_default();
+        let lines = assembled::lines(&job, &built, &facts.buildable);
+        let whole = assembled::whole(&lines);
+        let progress: Vec<Option<Progress>> = (steps.iter())
+            .map(|step| step.input.progress(whole, &built))
+            .collect();
+        let planned: Vec<Planned> = (steps.iter().zip(&progress))
+            .map(|(step, built)| step.input.planned(step.done.is_some(), *built, &groups))
             .collect();
         let due = job.delivery_date.as_deref().and_then(date);
         let placement = place(&groups, &planned, due, today, i64::from(plant.gap_days));
         let mut views = Vec::with_capacity(steps.len());
-        for ((step, planned), placed) in steps.into_iter().zip(planned).zip(placement.steps) {
+        let mut own = HashMap::new();
+        let steps = steps.into_iter().zip(progress);
+        for (((step, built), planned), placed) in steps.zip(planned).zip(placement.steps) {
             if let (Work::Machine { group, .. }, Some(placed)) = (&planned.work, &placed) {
                 for (week, hours) in &placed.hours {
                     *loads.entry((kind, *group, *week)).or_insert(0) += hours;
+                    *own.entry((*group, *week)).or_insert(0) += hours;
                 }
             }
             let impossible = placed.is_none() && !planned.done && planned.work != Work::Open;
-            views.push(step_view(step, placed, impossible)?);
+            views.push(step_view(step, built, placed, impossible)?);
         }
+        taken.push(own);
         jobs.push(JobView {
             kind,
             id: job.id,
@@ -982,13 +1125,42 @@ fn weigh(
             delivery_date: job.delivery_date,
             ready: placement.ready.map(|day| day.to_string()),
             late: placement.late,
-            steps_from: if views.is_empty() {
-                Origin::Missing
-            } else {
+            full_week: false,
+            steps_from: if !views.is_empty() {
                 origin
+            } else if kind == Kind::Order && lines.iter().all(|line| line.complete()) {
+                Origin::None
+            } else {
+                Origin::Missing
             },
             revision,
             steps: views,
+            assembly_orders: built.into_iter().map(AssemblyView::from).collect(),
+        });
+    }
+    let capacity = |group: &Uuid, week: Date| {
+        (groups.get(group)).map(|own| own.between(week.max(today), week + time::Duration::days(6)))
+    };
+    let hours = |kind, group, week| loads.get(&(kind, group, week)).copied().unwrap_or(0);
+    let load = |group: &Group, week: Date| {
+        let capacity = capacity(&group.id, week)?;
+        let orders = hours(Kind::Order, group.id, week);
+        let quotations = hours(Kind::Quotation, group.id, week);
+        Some(Load {
+            capacity: decimal(capacity).ok()?,
+            orders: decimal(orders).ok()?,
+            quotations: decimal(quotations).ok()?,
+            percent: percent(orders, capacity),
+            percent_with_quotations: percent(orders + quotations, capacity),
+        })
+    };
+    for (job, own) in jobs.iter_mut().zip(taken) {
+        // A quotation counts by itself on top of the orders; the others may never come.
+        job.full_week = own.into_iter().any(|((group, week), own)| {
+            let more = if job.kind == Kind::Order { 0 } else { own };
+            capacity(&group, week)
+                .and_then(|most| percent(hours(Kind::Order, group, week) + more, most))
+                .is_some_and(|percent| percent > 100)
         });
     }
     // What is due first comes first; without a delivery date last.
@@ -996,21 +1168,6 @@ fn weigh(
         let key = |job: &JobView| (job.delivery_date.is_none(), job.delivery_date.clone());
         key(a).cmp(&key(b)).then_with(|| a.number.cmp(&b.number))
     });
-    let load = |group: &Group, week: Date| {
-        let capacity = groups
-            .get(&group.id)?
-            .between(week.max(today), week + time::Duration::days(6));
-        let hours = |kind| loads.get(&(kind, group.id, week)).copied().unwrap_or(0);
-        let (orders, quotations) = (hours(Kind::Order), hours(Kind::Quotation));
-        let percent = |hours: i64| (capacity > 0).then(|| (hours * 100 + capacity / 2) / capacity);
-        Some(Load {
-            capacity: decimal(capacity).ok()?,
-            orders: decimal(orders).ok()?,
-            quotations: decimal(quotations).ok()?,
-            percent: percent(orders),
-            percent_with_quotations: percent(orders + quotations),
-        })
-    };
     let groups = (plant.groups.iter())
         .map(|group| {
             Some(GroupLoad {
@@ -1037,13 +1194,29 @@ fn weigh(
     })
 }
 
-fn step_view(step: Step, placed: Option<Placed>, impossible: bool) -> Option<StepView> {
+/// Rounded; absent without capacity.
+fn percent(hours: i64, capacity: i64) -> Option<i64> {
+    (capacity > 0).then(|| (hours * 100 + capacity / 2) / capacity)
+}
+
+fn step_view(
+    step: Step,
+    built: Option<Progress>,
+    placed: Option<Placed>,
+    impossible: bool,
+) -> Option<StepView> {
+    let open_hours = built
+        .filter(|built| built.finished > 0 && !built.complete())
+        .zip((step.input.hours.as_ref()).and_then(|hours| hundredths(hours, MAX_HOURS)))
+        .and_then(|(built, hours)| decimal(built.left(hours)).ok());
     let mut view = StepView {
         step,
         from: None,
         to: None,
         weeks: BTreeMap::new(),
         impossible,
+        built,
+        open_hours,
     };
     if let Some(placed) = placed {
         view.from = Some(placed.from.to_string());
@@ -1093,7 +1266,7 @@ mod tests {
 
     #[test]
     fn hours_of_the_calculation_fill_the_weeks_of_their_group() {
-        let load = weigh(&plant(), sold(), HashMap::new(), 4).unwrap();
+        let load = weigh(&plant(), sold(), HashMap::new(), Facts::default(), 4).unwrap();
         assert_eq!((load.weeks[0].number, load.weeks.len()), (1, 4));
         let [milling, turning] = &load.groups[..] else {
             panic!("two groups")
@@ -1112,7 +1285,7 @@ mod tests {
         );
         assert_eq!(order.steps[0].group(), None);
         assert_eq!(order.steps[1].from.as_deref(), Some("2027-01-27"));
-        assert_eq!(load.jobs[1].steps_from, Origin::Missing);
+        assert_eq!(load.jobs[1].steps_from, Origin::None);
         assert_eq!(load.jobs[2].steps_from, Origin::Calculation);
         assert_eq!(load.jobs[2].steps[0].title(), "Service A · Housing");
     }
@@ -1166,6 +1339,7 @@ mod tests {
             &plant(),
             sold(),
             HashMap::from([(ORDER.to_string(), saved)]),
+            Facts::default(),
             4,
         )
         .unwrap();
@@ -1175,6 +1349,101 @@ mod tests {
         assert!(order.steps[0].done() && order.steps[0].from.is_none());
         assert_eq!(order.steps[1].from.as_deref(), Some("2027-01-22"));
         assert_eq!(order.steps[1].to.as_deref(), Some("2027-01-28"));
+    }
+
+    /// The order of 60 turning hours for four machines, and what is known about them.
+    fn assembling(completed: u32, second: Option<u32>) -> Workload {
+        let line = |id: u128, ordered: u32| {
+            json!({"line_id": Uuid::from_u128(id), "sku": format!("M-{id}"),
+                   "ordered": ordered, "shipped": 0})
+        };
+        let turn = json!({"id": Uuid::from_u128(22), "name": "Turning", "package": null,
+                          "sku": null, "hours": "60"});
+        let start = json!({"id": Uuid::from_u128(23), "name": "Milling", "package": null,
+                           "sku": "SRV-MILL", "hours": "8"});
+        let mut order = job(ORDER, Some("2027-01-11"), json!([turn, start]));
+        let mut goods = vec![line(40, 4)];
+        goods.extend(second.map(|_| line(41, 1)));
+        order["goods"] = json!(goods);
+        order["services"] = json!(["SRV-MILL"]);
+        let mut waiting = job(Uuid::from_u128(11), None, json!([]));
+        waiting["goods"] = json!([line(42, 1)]);
+        let other = json!({"id": Uuid::from_u128(24), "name": "Turning", "package": null,
+                           "sku": null, "hours": "20"});
+        let other = job(Uuid::from_u128(12), None, json!([other]));
+        let sold = json!({"today": "2027-01-04", "truncated": false, "quotations": [],
+                          "orders": [order, waiting, other]});
+        let own = |line: u128, quantity, completed| Built {
+            id: Uuid::from_u128(line + 100),
+            number: format!("AO-{line}"),
+            sales_order_id: ORDER.to_string(),
+            line_id: Uuid::from_u128(line),
+            article_name: "Machine".into(),
+            quantity,
+            completed,
+        };
+        let mut built = vec![own(40, 4, completed)];
+        built.extend(second.map(|completed| own(41, 1, completed)));
+        let facts = Facts {
+            built: HashMap::from([(ORDER.to_string(), built)]),
+            buildable: HashSet::from(["M-42".into()]),
+        };
+        let sold = serde_json::from_value(sold).unwrap();
+        weigh(&plant(), sold, HashMap::new(), facts, 4).unwrap()
+    }
+
+    #[test]
+    fn the_open_hours_follow_the_finished_pieces() {
+        let load = assembling(0, None);
+        // Two weeks of 30 hours do not fit before the delivery.
+        assert!(load.jobs[0].late);
+        let load = assembling(3, None);
+        let order = &load.jobs[0];
+        let turning = &order.steps[0];
+        assert_eq!(turning.hours().unwrap().to_string(), "15");
+        assert!(!order.late && !turning.done());
+        // With the 20 hours of the other order the week is over 100 percent, for both.
+        assert_eq!(load.groups[1].weeks[0].percent, Some(117));
+        assert!(order.full_week && load.jobs[2].full_week && !load.jobs[1].full_week);
+        // All pieces are finished; only the service the customer ordered is left.
+        let load = assembling(4, None);
+        let order = &load.jobs[0];
+        assert!(order.steps[0].done() && order.steps[0].from.is_none());
+        assert!(!order.steps[1].done() && order.steps[1].step.input.by_hand);
+        assert_eq!(load.groups[1].weeks[0].percent, Some(67));
+        assert!(!load.jobs[2].full_week);
+        // Two articles: the hours stay open until both are finished.
+        let open = |second| assembling(4, Some(second)).jobs[0].steps[0].done();
+        assert!(!open(0) && open(1));
+        // Something with a bill of materials waits for its hours.
+        assert_eq!(load.jobs[1].steps_from, Origin::Missing);
+    }
+
+    #[test]
+    fn a_step_names_its_assembly_order() {
+        let step = |fields: serde_json::Value| {
+            let mut step = json!({"id": Uuid::from_u128(1), "title": "Turning", "hours": "10"});
+            step.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::from_value::<StepInput>(step).unwrap()
+        };
+        let built = [Built {
+            id: Uuid::from_u128(140),
+            number: "AO-1".into(),
+            sales_order_id: ORDER.to_string(),
+            line_id: Uuid::from_u128(40),
+            article_name: "Machine".into(),
+            quantity: 3,
+            completed: 1,
+        }];
+        let own = step(json!({"assembly_order_id": Uuid::from_u128(140)}));
+        let progress = own.progress(None, &built).unwrap();
+        assert_eq!(progress.left(1000), 667);
+        let by_hand = step(json!({"by_hand": true}));
+        assert_eq!(by_hand.progress(Some(progress), &built), None);
+        let both = json!({"by_hand": true, "assembly_order_id": Uuid::from_u128(140)});
+        assert!(step(both).problem().is_some());
     }
 
     #[test]

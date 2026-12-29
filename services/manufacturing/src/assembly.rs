@@ -28,12 +28,17 @@ use mongodb::{
 use nabs_identity::Scope;
 use nabs_owner_http::{
     Method, Request as OwnerRequest, ResponseWithMetadata, Scope as OwnerScope,
-    hyper_transport::Peer,
+    hyper_transport::{Peer, check_no_store_json_response},
 };
 use nabs_record_file::{Entry, Link, RecordRef, Source, Timeline};
 use nabs_values::Quantity;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{env, sync::OnceLock, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    sync::OnceLock,
+    time::Duration,
+};
 use uuid::Uuid;
 
 const READ: &str = "manufacturing.assembly-order.read";
@@ -573,21 +578,25 @@ async fn sales_order_number(bearer: &HeaderValue, scope: Scope, order: Uuid) -> 
     }
 }
 
-/// The IDs among `orders` whose Sales order was cancelled: Inventory released their components
-/// and keeps them cancelled. Completed orders are not asked about.
-async fn cancelled(
+/// What Inventory says about an open assembly order.
+#[derive(Deserialize)]
+struct StockState {
+    assembly_order_id: String,
+    state: String,
+    /// The open pieces that the reserved components suffice for.
+    #[serde(default)]
+    buildable: Option<u32>,
+}
+
+/// The state of the open ones among up to 50 `orders`, by ID.
+async fn states(
     bearer: &HeaderValue,
     scope: Scope,
     orders: &[Saved],
-) -> Reply<std::collections::BTreeSet<String>> {
-    #[derive(Deserialize)]
-    struct State {
-        assembly_order_id: String,
-        state: String,
-    }
+) -> Reply<HashMap<String, StockState>> {
     #[derive(Deserialize)]
     struct States {
-        items: Vec<State>,
+        items: Vec<StockState>,
     }
     let open: Vec<&str> = orders
         .iter()
@@ -595,7 +604,7 @@ async fn cancelled(
         .map(|saved| saved.key.assembly_order_id.as_str())
         .collect();
     if open.is_empty() {
-        return Ok(std::collections::BTreeSet::new());
+        return Ok(HashMap::new());
     }
     let states: States = ask_inventory(
         bearer,
@@ -605,11 +614,58 @@ async fn cancelled(
         None,
     )
     .await?;
-    Ok(states
-        .items
-        .into_iter()
+    Ok((states.items.into_iter())
+        .map(|item| (item.assembly_order_id.clone(), item))
+        .collect())
+}
+
+/// The IDs among `orders` whose Sales order was cancelled: Inventory released their components
+/// and keeps them cancelled. Completed orders are not asked about.
+async fn cancelled(
+    bearer: &HeaderValue,
+    scope: Scope,
+    orders: &[Saved],
+) -> Reply<BTreeSet<String>> {
+    Ok((states(bearer, scope, orders).await?.into_values())
         .filter(|item| item.state == "cancelled")
         .map(|item| item.assembly_order_id)
+        .collect())
+}
+
+/// The delivery dates of the open Sales orders, by order.
+async fn delivery_dates(bearer: &HeaderValue, scope: Scope) -> Reply<HashMap<String, String>> {
+    #[derive(Deserialize)]
+    struct Due {
+        order_id: String,
+        delivery_date: String,
+    }
+    #[derive(Deserialize)]
+    struct Dates {
+        items: Vec<Due>,
+    }
+    let request = OwnerRequest {
+        method: Method::Get,
+        path: "/v1/sales/orders:delivery-dates".into(),
+        query: None,
+        body: None,
+    };
+    let reply = sales()
+        .ok_or_else(unavailable)?
+        .send(
+            bearer,
+            bom::article::owner_scope(scope),
+            request,
+            INVENTORY_LIMIT,
+            &[200],
+        )
+        .await;
+    let dates: Dates =
+        check_no_store_json_response(reply, INVENTORY_LIMIT, &[200]).map_err(|error| {
+            tracing::warn!(?error, "Manufacturing could not read the delivery dates");
+            unavailable()
+        })?;
+    Ok((dates.items.into_iter())
+        .map(|due| (due.order_id, due.delivery_date))
         .collect())
 }
 
@@ -1133,6 +1189,46 @@ async fn assemblable(
     .await
 }
 
+/// How far an assembly order is, for the workload.
+pub(crate) struct Built {
+    pub id: Uuid,
+    pub number: String,
+    pub sales_order_id: String,
+    pub line_id: Uuid,
+    pub article_name: String,
+    pub quantity: u32,
+    pub completed: u32,
+}
+
+/// The assembly orders of these Sales orders, without the ones that were dropped.
+pub(crate) async fn built(app: &App, scope: Scope, orders: &[String]) -> Reply<Vec<Built>> {
+    let filter = doc! {
+        "_id.tenant_id": scope.tenant.to_string(),
+        "_id.organization_id": scope.organization.to_string(),
+        "sales_order_id": {"$in": orders},
+    };
+    let mut cursor = (app.assembly.orders.find(filter))
+        .sort(doc! {"number": 1})
+        .await?;
+    let mut found = Vec::new();
+    while cursor.advance().await? {
+        let saved = cursor.deserialize_current()?;
+        if saved.lowered.last().is_some_and(|lowered| lowered.to == 0) {
+            continue;
+        }
+        found.push(Built {
+            id: canonical_id(&saved.key.assembly_order_id).ok_or_else(unavailable)?,
+            number: number_text(saved.number),
+            line_id: canonical_id(&saved.line_id).ok_or_else(unavailable)?,
+            sales_order_id: saved.sales_order_id,
+            article_name: saved.article_name,
+            quantity: saved.quantity,
+            completed: saved.completed,
+        });
+    }
+    Ok(found)
+}
+
 fn json(saved: &Saved) -> Reply<serde_json::Value> {
     view_json(saved, false)
 }
@@ -1181,6 +1277,85 @@ struct ListQuery {
     state: Option<String>,
     #[serde(default)]
     after: Option<i64>,
+    /// Part of the article's name or number, or of the Sales order's number.
+    #[serde(default)]
+    q: Option<String>,
+    /// `delivery_date`: every open order at once, what is due first comes first.
+    #[serde(default)]
+    sort: Option<String>,
+}
+
+/// The most open orders listed by delivery date at once.
+const MAX_DUE: usize = 500;
+
+/// Every character stands for itself.
+fn regex_escape(text: &str) -> String {
+    (text.chars())
+        .flat_map(|letter| {
+            let special = !letter.is_alphanumeric() && letter.is_ascii();
+            special.then_some('\\').into_iter().chain([letter])
+        })
+        .collect()
+}
+
+/// The view with what the list adds to it.
+fn listed(
+    saved: &Saved,
+    state: Option<&StockState>,
+    due: Option<&String>,
+) -> Reply<serde_json::Value> {
+    let cancelled = state.is_some_and(|state| state.state == "cancelled");
+    let mut view = view_json(saved, cancelled)?;
+    if let Some(pieces) = state
+        .filter(|_| !cancelled)
+        .and_then(|state| state.buildable)
+    {
+        view["buildable"] = pieces.into();
+    }
+    if let Some(due) = due {
+        view["delivery_date"] = due.as_str().into();
+    }
+    Ok(view)
+}
+
+async fn due_first(
+    app: &App,
+    bearer: &HeaderValue,
+    scope: Scope,
+    filter: Document,
+) -> Reply<serde_json::Value> {
+    let mut found: Vec<Saved> = Vec::new();
+    let mut cursor = (app.assembly.orders.find(filter))
+        .sort(doc! {"number": 1})
+        .limit(MAX_DUE as i64 + 1)
+        .await?;
+    while cursor.advance().await? {
+        found.push(cursor.deserialize_current()?);
+    }
+    let truncated = found.len() > MAX_DUE;
+    found.truncate(MAX_DUE);
+    let mut open = HashMap::new();
+    for page in found.chunks(PAGE as usize) {
+        open.extend(states(bearer, scope, page).await?);
+    }
+    let dates = if found.is_empty() {
+        HashMap::new()
+    } else {
+        delivery_dates(bearer, scope).await?
+    };
+    found.retain(|saved| {
+        (open.get(&saved.key.assembly_order_id)).is_none_or(|state| state.state != "cancelled")
+    });
+    let due = |saved: &Saved| dates.get(&saved.sales_order_id);
+    // What is due first comes first; without a delivery date last.
+    found.sort_by(|a, b| {
+        let key = |saved: &Saved| (due(saved).is_none(), due(saved).cloned(), saved.number);
+        key(a).cmp(&key(b))
+    });
+    let items = (found.iter())
+        .map(|saved| listed(saved, open.get(&saved.key.assembly_order_id), due(saved)))
+        .collect::<Reply<Vec<_>>>()?;
+    Ok(serde_json::json!({"items": items, "next_after": null, "truncated": truncated}))
 }
 
 async fn list(
@@ -1215,6 +1390,28 @@ async fn list(
         }
         Some(_) => return Err(invalid("state is open, completed or cancelled")),
     }
+    if let Some(text) = &query.q {
+        let text = said(text, 100).ok_or_else(|| invalid("q has 1 to 100 characters"))?;
+        let part = doc! {"$regex": regex_escape(&text), "$options": "i"};
+        filter.insert(
+            "$or",
+            ["article_name", "sku", "sales_order_number"]
+                .map(|field| doc! {field: &part})
+                .to_vec(),
+        );
+    }
+    if let Some(sort) = &query.sort {
+        if sort != "delivery_date"
+            || query.state.as_deref() != Some("open")
+            || query.after.is_some()
+        {
+            return Err(invalid("sort=delivery_date lists state=open without after"));
+        }
+        return structure::within(async {
+            Ok(Json(due_first(&app, &bearer, scope, filter).await?))
+        })
+        .await;
+    }
     if let Some(after) = query.after {
         filter.insert("number", doc! {"$gt": after});
         if query.number.is_some() {
@@ -1236,16 +1433,19 @@ async fn list(
         let more = items.len() > usize::try_from(PAGE).unwrap_or(usize::MAX);
         items.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
         let next_after = more.then(|| items.last().map(|saved: &Saved| saved.number));
-        let gone = cancelled(&bearer, scope, &items).await?;
+        let open = states(&bearer, scope, &items).await?;
         let items = items
             .iter()
-            .map(|saved| (saved, gone.contains(&saved.key.assembly_order_id)))
-            .filter(|(_, cancelled)| match query.state.as_deref() {
-                Some("open") => !cancelled,
-                Some("cancelled") => *cancelled,
-                _ => true,
+            .map(|saved| (saved, open.get(&saved.key.assembly_order_id)))
+            .filter(|(_, state)| {
+                let cancelled = state.is_some_and(|state| state.state == "cancelled");
+                match query.state.as_deref() {
+                    Some("open") => !cancelled,
+                    Some("cancelled") => cancelled,
+                    _ => true,
+                }
             })
-            .map(|(saved, cancelled)| view_json(saved, cancelled))
+            .map(|(saved, state)| listed(saved, state, None))
             .collect::<Reply<Vec<_>>>()?;
         Ok(Json(
             serde_json::json!({"items": items, "next_after": next_after.flatten()}),

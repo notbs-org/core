@@ -688,12 +688,15 @@ paths:
       description: >
         Requires manufacturing.assembly-order.read. Assembly orders by number, oldest first, 50 per page. Whether an
         open order's Sales order was cancelled is Inventory's answer, read with the caller's credentials, so a page
-        filtered by state may hold fewer than 50 items while next_after is set.
+        filtered by state may hold fewer than 50 items while next_after is set. With sort=delivery_date all open
+        orders come at once, what is due first comes first and what has no delivery date last; Sales gives the dates.
       parameters:
         - { in: query, name: sales_order_id, schema: { type: string, format: uuid } }
         - { in: query, name: number, schema: { type: string, pattern: '^(?:AO-|#)?[0-9]{1,18}$' }, description: 'AO-00000007, 7 or #7' }
         - { in: query, name: state, schema: { type: string, enum: [open, completed, cancelled] } }
         - { in: query, name: after, schema: { type: integer, minimum: 0 }, description: next_after of the previous page }
+        - { in: query, name: q, schema: { type: string, minLength: 1, maxLength: 100 }, description: Part of the name or number of the article or of the number of the Sales order }
+        - { in: query, name: sort, schema: { type: string, enum: [delivery_date] }, description: Only with state=open and without after }
       responses:
         '200':
           description: One page of assembly orders
@@ -704,8 +707,9 @@ paths:
                 additionalProperties: false
                 required: [items, next_after]
                 properties:
-                  items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/AssemblyOrder' } }
+                  items: { type: array, maxItems: 500, description: '50 at most without sort', items: { $ref: '#/components/schemas/AssemblyOrder' } }
                   next_after: { type: [integer, 'null'] }
+                  truncated: { type: boolean, description: Only with sort; there are more open orders than are listed. }
         '400': { $ref: '#/components/responses/StructureProblem' }
         '401': { description: Missing or invalid access token }
         '403': { description: Missing read permission }
@@ -909,8 +913,11 @@ paths:
         that takes its service, else to the group it is named after; the lines of one group are one step with the
         name of the group, because the packages of a project are worked on side by side. The steps of an order
         follow each other and end the working day before the delivery date; what no longer fits before today, and
-        everything without a delivery date, starts today. Nothing is moved because a group is full. No date is stored; every read works them out
-        anew.
+        everything without a delivery date, starts today. Nothing is moved because a group is full; full_week names the
+        orders this may delay. What the assembly orders of the order finished is not open any more: with one article
+        the hours of a step shrink with every finished piece, with several the steps end when all are finished,
+        unless a step names its assembly order. Taking a piece back opens the hours again. No date is stored; every
+        read works them out anew.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -1547,6 +1554,8 @@ components:
         hours: { $ref: '#/components/schemas/WorkHours' }
         external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
         start: { type: string, format: date, description: The day a person set for it to start. }
+        assembly_order_id: { type: string, format: uuid, description: It is finished with this assembly order; else with all that the order has. }
+        by_hand: { type: boolean, description: No assembly order finishes it; a person reports it. }
     WorkStepDone:
       type: object
       additionalProperties: false
@@ -1566,6 +1575,8 @@ components:
         hours: { $ref: '#/components/schemas/WorkHours' }
         external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
         start: { type: string, format: date, description: The day a person set for it to start. }
+        assembly_order_id: { type: string, format: uuid, description: It is finished with this assembly order; else with all that the order has. }
+        by_hand: { type: boolean, description: No assembly order finishes it; a person reports it. }
         done: { $ref: '#/components/schemas/WorkStepDone' }
     PlannedStep:
       type: object
@@ -1578,6 +1589,8 @@ components:
         hours: { $ref: '#/components/schemas/WorkHours' }
         external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
         start: { type: string, format: date, description: The day a person set for it to start. }
+        assembly_order_id: { type: string, format: uuid, description: It is finished with this assembly order; else with all that the order has. }
+        by_hand: { type: boolean, description: No assembly order finishes it; a person reports it. }
         done: { $ref: '#/components/schemas/WorkStepDone' }
         from: { type: string, format: date, description: Absent when it is done, or nobody knows where it is done. }
         to: { type: string, format: date }
@@ -1586,6 +1599,15 @@ components:
           description: Its hours by the Monday of the week.
           additionalProperties: { $ref: '#/components/schemas/WorkHours' }
         impossible: { type: boolean, description: The machine group has no hours for it. }
+        built:
+          type: object
+          description: The pieces that say how much of the step is finished; when all are, it is done without a report.
+          additionalProperties: false
+          required: [finished, total]
+          properties:
+            finished: { type: integer, minimum: 0 }
+            total: { type: integer, minimum: 0 }
+        open_hours: { $ref: '#/components/schemas/WorkHours', description: What the open pieces need; present once some are finished. }
     Workload:
       type: object
       additionalProperties: false
@@ -1632,7 +1654,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [kind, id, late, steps_from, revision, steps]
+            required: [kind, id, late, full_week, steps_from, revision, steps]
             properties:
               kind: { type: string, enum: [order, quotation] }
               id: { type: string, format: uuid }
@@ -1642,9 +1664,23 @@ components:
               delivery_date: { type: string, format: date }
               ready: { type: string, format: date, description: The day the last step ends. }
               late: { type: boolean, description: It is ready on the delivery date or later. }
-              steps_from: { type: string, enum: [calculation, person, missing] }
+              full_week: { type: boolean, description: 'Some of its work falls in a week over 100 percent, so ready is the earliest day.' }
+              steps_from: { type: string, enum: [calculation, person, missing, none], description: 'missing means there is something to assemble and nobody said how long it takes; none means nothing says that any steps are needed.' }
               revision: { type: integer, minimum: 0, description: Of the saved steps; 0 while they come from the calculation. }
               steps: { type: array, items: { $ref: '#/components/schemas/PlannedStep' } }
+              assembly_orders:
+                type: array
+                description: The assembly orders a step can follow.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [id, number, article, quantity, completed]
+                  properties:
+                    id: { type: string, format: uuid }
+                    number: { type: string }
+                    article: { type: string }
+                    quantity: { type: integer, minimum: 0 }
+                    completed: { type: integer, minimum: 0 }
         truncated: { type: boolean, description: There are more open orders or quotations than were counted. }
     Product:
       type: object
@@ -1716,6 +1752,8 @@ components:
         state:
           description: cancelled once its Sales order was cancelled, or people dropped it before its first piece; open is then 0.
           enum: [open, completed, cancelled]
+        buildable: { type: integer, minimum: 0, description: In the list, of an open order; the open pieces that the reserved components suffice for. }
+        delivery_date: { type: string, format: date, description: In the list by delivery date; the date of the Sales order. }
         sales_order_id: { type: string, format: uuid }
         sales_order_number:
           description: The Sales order's number as Sales gave it; null for orders created before 1.9.0.

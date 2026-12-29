@@ -953,7 +953,8 @@ paths:
       operationId: listAssemblyStates
       description: >
         Requires manufacturing.assembly-order.read or inventory.reservation.read. The state of up to 50 assembly
-        orders, so Manufacturing can say which ones were cancelled with their Sales order. When Inventory applies a
+        orders, so Manufacturing can say which ones were cancelled with their Sales order and how many pieces of an
+        open one can be built now. When Inventory applies a
         Sales order cancellation it also releases the components still reserved or outstanding for the order's open
         assembly orders and marks them cancelled, in the same transaction; a redelivered cancellation changes
         nothing. Unknown IDs are left out. A read only.
@@ -981,6 +982,7 @@ paths:
                       properties:
                         assembly_order_id: { $ref: '#/components/schemas/CanonicalId' }
                         state: { enum: [open, completed, cancelled] }
+                        buildable: { type: integer, minimum: 0, description: Of an open one; the open pieces that the reserved components suffice for. }
         '400': { description: Invalid scope or IDs }
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing grant }

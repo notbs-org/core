@@ -168,8 +168,9 @@ fn steps_spec() -> Spec {
     Spec {
         name: "order_work_steps".into(),
         description: "The work steps of open customer orders and quotations on the machine \
-                      groups, with hours, when each is planned, what is done, and whether the \
-                      order is ready before its delivery date."
+                      groups, with open hours, when each is planned, what is done, and whether \
+                      the order is ready before its delivery date. At risk: a week with its \
+                      work is over 100 percent, so the day it is ready is the earliest."
             .into(),
         permission: workload::READ.into(),
         kind: "order".into(),
@@ -187,7 +188,7 @@ fn steps_spec() -> Spec {
             Param::new(
                 "late",
                 ParamType::Choice,
-                "yes: only orders that are not ready in time",
+                "yes: only orders that are not ready in time or at risk",
             )
             .choices(&["yes"]),
         ],
@@ -642,7 +643,7 @@ fn work_steps(
     let mut rows = Vec::new();
     for job in &load.jobs {
         let known = [&job.number, &job.customer].into_iter().flatten();
-        if (late && !job.late)
+        if (late && !job.late && !job.full_week)
             || (order.is_some() && !known.into_iter().any(|text| part_of(text, order)))
         {
             continue;
@@ -667,7 +668,11 @@ fn work_steps(
                 "done": if step.done() { "yes" } else { "no" },
                 "ready": job.ready,
                 "delivery_date": job.delivery_date,
-                "late": if job.late { "yes" } else { "no" },
+                "late": match (job.late, job.full_week) {
+                    (true, _) => "yes",
+                    (false, true) => "at risk",
+                    (false, false) => "no",
+                },
             })));
         }
     }

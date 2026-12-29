@@ -1672,8 +1672,44 @@ struct StatesQuery {
     ids: String,
 }
 
-/// The state of each named assembly order: `open`, `completed` or `cancelled`. Unknown IDs
-/// are left out.
+/// How many of the open pieces the reserved components suffice for, per open assembly order.
+async fn buildable(db: &Database, scope: Scope, found: &[Record]) -> Result<HashMap<String, i32>> {
+    let open = || found.iter().filter(|record| record.open() > 0);
+    let keys: Vec<Document> = open()
+        .flat_map(|record| {
+            (record.components.iter()).map(|own| component_row_key(scope, record, own.line_id))
+        })
+        .collect();
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<Document> = preview::reservations(db)
+        .find(doc! {"_id": {"$in": keys}})
+        .await?
+        .try_collect()
+        .await?;
+    let mut reserved = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let key = row.get_document("_id").map_err(|_| inconsistent())?;
+        reserved.insert(
+            key.to_string(),
+            OpenLine::of(row).map_or(0, |line| line.reserved),
+        );
+    }
+    Ok(open()
+        .map(|record| {
+            let pieces = record.components.iter().map(|own| {
+                let key = component_row_key(scope, record, own.line_id).to_string();
+                reserved.get(&key).copied().unwrap_or(0) / own.per_unit.max(1)
+            });
+            let most = pieces.min().unwrap_or(0).clamp(0, record.open());
+            (record.key.assembly_order_id.clone(), most)
+        })
+        .collect())
+}
+
+/// The state of each named assembly order: `open`, `completed` or `cancelled`, and for an open
+/// one how many pieces can be built now. Unknown IDs are left out.
 async fn states(
     State(state): State<Inventory>,
     headers: HeaderMap,
@@ -1696,18 +1732,25 @@ async fn states(
         .map(|assembly| Key::new(scope, *assembly).bson())
         .collect::<Result<Vec<_>>>()
         .map_err(|_| refuse(StatusCode::SERVICE_UNAVAILABLE))?;
-    let found: Vec<Record> = bounded(async {
-        records(&state.db)
+    let (found, buildable) = bounded(async {
+        let found: Vec<Record> = records(&state.db)
             .find(doc! {"_id": {"$in": keys}})
             .await?
             .try_collect()
-            .await
+            .await?;
+        let buildable = buildable(&state.db, scope, &found).await?;
+        Ok((found, buildable))
     })
     .await?;
     let items = found
         .iter()
         .map(|record| {
-            serde_json::json!({"assembly_order_id": record.key.assembly_order_id, "state": record.state()})
+            let id = &record.key.assembly_order_id;
+            let mut item = serde_json::json!({"assembly_order_id": id, "state": record.state()});
+            if let Some(pieces) = buildable.get(id) {
+                item["buildable"] = (*pieces).into();
+            }
+            item
         })
         .collect::<Vec<_>>();
     Ok(Json(serde_json::json!({"items": items})))
@@ -2123,6 +2166,10 @@ pub(crate) mod tests {
             Some(Rejected::Short(_, missing))
                 if *missing == [("PRT-1".to_owned(), pieces(1).unwrap())]
         ));
+        // One of the two pieces has its part.
+        let found = records(&db).find_one(doc! {}).await.unwrap().unwrap();
+        let ready = buildable(&db, scope, std::slice::from_ref(&found)).await;
+        assert_eq!(ready.unwrap()[&id.to_string()], 1);
         complete.parts_later = true;
         let (record, _) =
             stock_admission::transaction(&db, (&db, scope, id, &complete), |session, ctx| {

@@ -616,9 +616,17 @@ def main():
     status, _, problem = assemble(machine_line, 1)
     assert status == 409 and "0 pieces left" in problem["detail"] and problem["pieces_left"] == each(0), problem
     status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'number': number.removeprefix('AO-')})}")
-    assert status == 200 and listed["items"] == [created], listed
+    assert status == 200 and listed["items"] == [{**created, "buildable": 0}], listed
     status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode({'sales_order_id': order_id, 'state': 'open'})}")
     assert status == 200 and [item["id"] for item in listed["items"]] == [assembly_id], listed
+    # What to build next: the open orders by delivery date, found by the article's name.
+    due_first = {"state": "open", "sort": "delivery_date", "q": created["article_name"][:6].lower()}
+    status, _, listed = manufacturing(f"{ASSEMBLY}?{urlencode(due_first)}")
+    [own] = [item for item in listed["items"] if item["id"] == assembly_id]
+    assert status == 200 and own["buildable"] == 0 and own["delivery_date"] == due, own
+    dates = [item.get("delivery_date", "9999") for item in listed["items"]]
+    assert dates == sorted(dates) and not listed["truncated"], listed
+    assert manufacturing(f"{ASSEMBLY}?sort=delivery_date")[0] == 400
 
     # 4. What is missing: the machine is assembled, not bought; its parts are needed for the order.
     components = [line["sku"] for line in in_coverage(order_id) if line.get("assembly_order_id")]

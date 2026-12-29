@@ -1887,6 +1887,41 @@ paths:
         '401': { description: Missing or invalid bearer token }
         '403': { description: Missing exact permission in this scope }
         '503': { description: Storage unavailable }
+  /v1/sales/orders:delivery-dates:
+    get:
+      operationId: listSalesDeliveryDates
+      description: >-
+        Requires manufacturing.assembly-order.read. The delivery dates of the confirmed orders
+        with something left to ship or do, so Manufacturing can list what is due first. Orders
+        without a date are left out.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+      responses:
+        '200':
+          description: The dates
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, truncated]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [order_id, delivery_date]
+                      properties:
+                        order_id: { type: string, format: uuid }
+                        delivery_date: { type: string, format: date }
+                  truncated: { type: boolean, description: There are more open orders than were read. }
+        '400': { description: Invalid scope }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '503': { description: Storage unavailable }
   /v1/sales/orders/{id}/costs:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -2590,6 +2625,22 @@ components:
               package: { type: string, description: Absent for work of the whole project. }
               sku: { type: string }
               hours: { type: string, description: Up to two decimals. }
+        goods:
+          type: array
+          description: The goods of an order that are counted in pieces.
+          items:
+            type: object
+            additionalProperties: false
+            required: [line_id, sku, ordered, shipped]
+            properties:
+              line_id: { type: string, format: uuid }
+              sku: { type: string }
+              ordered: { type: integer, minimum: 0 }
+              shipped: { type: integer, minimum: 0 }
+        services:
+          type: array
+          description: The articles of the services of an order that are not done.
+          items: { type: string }
     InvoiceItem:
       type: object
       required: [invoice_id, invoice_number, order_id, order_number, issued_at, customer, due_date, total, remaining, status]
