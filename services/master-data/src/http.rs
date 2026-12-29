@@ -57,6 +57,7 @@ pub(crate) fn router(
         .merge(crate::article_substitution::routes(&auth))
         .merge(crate::duplicates::routes(&auth))
         .merge(crate::article_gaps::routes(&auth))
+        .merge(crate::next_sku::routes(&auth))
         .merge(crate::merge::routes(&auth))
         .merge(crate::article_versions::routes(&auth))
         .merge(crate::article_images::routes(
@@ -518,7 +519,9 @@ async fn register(
             )
                 .into_response()
         }
-        Err(InsertError::Conflict) => problem(StatusCode::CONFLICT, "SKU already registered"),
+        Err(InsertError::Conflict) => {
+            coded(StatusCode::CONFLICT, "sku_exists", "SKU already registered")
+        }
         Err(InsertError::Database(error)) => unavailable("register_article", error),
     }
 }
@@ -804,6 +807,19 @@ async fn rename(
 pub(crate) fn unavailable(operation: &str, _error: mongodb::error::Error) -> Response {
     tracing::error!(operation, "MongoDB operation failed");
     problem(StatusCode::SERVICE_UNAVAILABLE, "Persistence unavailable")
+}
+
+/// A problem that programs tell apart by its `code`, not by its words.
+fn coded(status: StatusCode, code: &'static str, detail: &'static str) -> Response {
+    let problem = nabs_owner_http::problem::Problem::new(status).with_detail(detail);
+    let mut body = serde_json::to_value(problem).unwrap_or_default();
+    body["code"] = code.into();
+    (
+        status,
+        [(header::CONTENT_TYPE, nabs_owner_http::problem::CONTENT_TYPE)],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 pub(crate) fn problem(status: StatusCode, detail: &'static str) -> Response {

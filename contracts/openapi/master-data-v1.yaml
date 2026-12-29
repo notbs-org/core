@@ -1012,7 +1012,7 @@ paths:
       - $ref: '#/components/parameters/Organization'
     post:
       operationId: registerArticle
-      description: Register a unique SKU in the authenticated scope. A repeated SKU returns 409. The optional lifecycle is draft or active (default); any other state is a 422 and is reached with changeArticleLifecycle. Optional units write the first unit roles (and, for a purchase unit, the first pack rule) in the same transaction; they need master-data.article-unit-roles.write (and master-data.article-pack-rule.write) besides master-data.article.register, otherwise 403. Request bodies are limited to 4096 bytes.
+      description: Register a unique SKU in the authenticated scope. A repeated SKU returns 409 with the code `sku_exists`. The optional lifecycle is draft or active (default); any other state is a 422 and is reached with changeArticleLifecycle. Optional units write the first unit roles (and, for a purchase unit, the first pack rule) in the same transaction; they need master-data.article-unit-roles.write (and master-data.article-pack-rule.write) besides master-data.article.register, otherwise 403. Request bodies are limited to 4096 bytes.
       requestBody:
         required: true
         content:
@@ -1131,6 +1131,39 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/articles:next-sku:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: proposeNextArticleSku
+      description: >
+        Requires `master-data.article.read`. Proposes the next article number of a series, one after the highest
+        number that consists of the prefix and digits only, with as many digits (`MB-011` gives `MB-012`). A series
+        without a number begins with `001`. Nothing is reserved, so two callers may get the same proposal; the
+        second registration is refused with 409 and the code `sku_exists`.
+      parameters:
+        - in: query
+          name: prefix
+          required: true
+          description: What the numbers of the series begin with; empty for numbers of digits only.
+          schema: { type: string, maxLength: 31, pattern: '^[A-Z0-9-]*$' }
+      responses:
+        '200':
+          description: The proposal.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sku]
+                properties:
+                  sku: { $ref: '../schemas/register-article-v1.json#/properties/sku' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
   /v1/articles:find-by-name:
     parameters:

@@ -20,6 +20,7 @@ mod identity_directory;
 mod image_format;
 mod imports;
 mod merge;
+mod next_sku;
 mod object_storage;
 mod partners;
 mod session;

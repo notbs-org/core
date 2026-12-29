@@ -228,7 +228,8 @@ def verify_restore(compose, path, article, payload, classification):
                 assert unconfigured == configured
             status, _, restored = request(path, origin=origin)
             assert status == 200 and restored == article
-            assert request("/v1/articles:register", payload, origin=origin)[0] == 409
+            status, _, taken = request("/v1/articles:register", payload, origin=origin)
+            assert status == 409 and taken["code"] == "sku_exists", taken
             assert mongo_eval(target, count_articles, process_env=target_env) == snapshot_count
             assert mongo_eval(compose, count_articles) == snapshot_count
             assert request(path)[2] == article

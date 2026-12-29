@@ -54,6 +54,8 @@ struct Command {
     drawing_number: Option<String>,
     #[serde(default)]
     cad_revision: Option<String>,
+    #[serde(default)]
+    net_weight_kg: Option<String>,
     components: Vec<Node>,
 }
 
@@ -74,6 +76,8 @@ struct Node {
     supplier: Option<SupplierHint>,
     #[serde(default)]
     purchase_price: Option<PriceHint>,
+    #[serde(default)]
+    net_weight_kg: Option<String>,
     #[serde(default)]
     components: Vec<Node>,
 }
@@ -111,6 +115,8 @@ struct Wish {
     unit: Option<String>,
     supplier: Option<SupplierHint>,
     price: Option<PriceHint>,
+    /// In kilograms, canonical.
+    weight: Option<String>,
 }
 
 impl Wish {
@@ -200,6 +206,19 @@ fn valid_amount(amount: &str) -> bool {
             .all(|b| b.is_ascii_digit())
 }
 
+/// More than 0 and up to 1,000,000 kg, to the gram, as Master Data keeps it.
+fn weight(kilograms: &str) -> Option<String> {
+    if !valid_amount(kilograms) {
+        return None;
+    }
+    let canonical = canonical(kilograms);
+    let value: Decimal = canonical.parse().ok()?;
+    (value.is_positive()
+        && value.scale() <= 3
+        && value.units() <= 1_000_000 * 10_i128.pow(u32::from(value.scale())))
+    .then_some(canonical)
+}
+
 /// `7.250` and `07.25` are `7.25`, the only way Master Data takes an amount.
 fn canonical(amount: &str) -> String {
     let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
@@ -265,13 +284,19 @@ impl Plan {
                 if (wish.price.is_some() && known.price.is_some() && known.price != wish.price)
                     || (wish.supplier.is_some()
                         && known.supplier.is_some()
-                        && known.supplier != wish.supplier) =>
+                        && known.supplier != wish.supplier)
+                    || (wish.weight.is_some()
+                        && known.weight.is_some()
+                        && known.weight != wish.weight) =>
             {
                 Self::issue(
                     issues,
                     "inconsistent_article",
                     &wish.sku,
-                    format!("{} has two different price or supplier hints", wish.sku),
+                    format!(
+                        "{} has two different price, supplier or weight hints",
+                        wish.sku
+                    ),
                 );
             }
             Some(known)
@@ -290,6 +315,7 @@ impl Plan {
                     leaf: known.leaf && wish.leaf,
                     supplier: known.supplier.clone().or(wish.supplier),
                     price: known.price.clone().or(wish.price),
+                    weight: known.weight.clone().or(wish.weight),
                     ..known.clone()
                 };
                 self.articles.insert(merged.sku.clone(), merged);
@@ -411,6 +437,17 @@ impl Plan {
                 ),
             );
         }
+        let weighed = node.net_weight_kg.as_deref().map(weight);
+        if weighed == Some(None) {
+            Self::issue(
+                issues,
+                "invalid_weight",
+                sku,
+                format!(
+                    "The net weight of {sku} needs more than 0 and up to 1000000 kg with at most three decimals"
+                ),
+            );
+        }
         self.wish(
             issues,
             Wish {
@@ -420,6 +457,7 @@ impl Plan {
                 unit,
                 supplier: node.supplier.clone(),
                 price: node.purchase_price.clone(),
+                weight: weighed.flatten(),
             },
         );
         if node.components.is_empty() {
@@ -490,6 +528,7 @@ impl Plan {
             cad_revision: command.cad_revision.clone(),
             supplier: None,
             purchase_price: None,
+            net_weight_kg: command.net_weight_kg.clone(),
             components: command.components.iter().map(Node::clone_shallow).collect(),
         };
         let mut plan = Self::default();
@@ -580,6 +619,7 @@ impl Node {
             cad_revision: self.cad_revision.clone(),
             supplier: self.supplier.clone(),
             purchase_price: self.purchase_price.clone(),
+            net_weight_kg: self.net_weight_kg.clone(),
             components: self.components.iter().map(Self::clone_shallow).collect(),
         }
     }
@@ -897,7 +937,7 @@ fn fill(
 ) -> (Option<Value>, Vec<&'static str>, Vec<Conflict>) {
     let mut filled = Vec::new();
     let mut conflicts = Vec::new();
-    if wish.price.is_none() && wish.supplier.is_none() {
+    if wish.price.is_none() && wish.supplier.is_none() && wish.weight.is_none() {
         return (None, filled, conflicts);
     }
     let conflict =
@@ -908,6 +948,19 @@ fn fill(
             imported,
             detail,
         };
+    // A price or a supplier says what kind of article it is, a weight does not.
+    if stored.is_none() && wish.price.is_none() && wish.supplier.is_none() {
+        conflicts.push(conflict(
+            "net_weight_kg",
+            None,
+            wish.weight.clone(),
+            format!(
+                "{} has no kind yet; its weight is filled by an import after somebody chose one",
+                wish.sku
+            ),
+        ));
+        return (None, filled, conflicts);
+    }
     let mut facts = stored.cloned().unwrap_or_else(|| {
         filled.push("kind");
         json!({ "kind": if wish.leaf { "bought_in_part" } else { "goods" } })
@@ -918,7 +971,7 @@ fn fill(
             Some("service".into()),
             None,
             format!(
-                "{} is a service; price and supplier hints are not applied",
+                "{} is a service; price, supplier and weight hints are not applied",
                 wish.sku
             ),
         ));
@@ -1014,6 +1067,21 @@ fn fill(
             )),
         }
     }
+    if let Some(weight) = &wish.weight {
+        match facts["net_weight_kg"].as_str() {
+            None => {
+                facts["net_weight_kg"] = json!(weight);
+                filled.push("net_weight_kg");
+            }
+            Some(stored) if !same_amount(stored, weight) => conflicts.push(conflict(
+                "net_weight_kg",
+                Some(stored.to_owned()),
+                Some(weight.clone()),
+                format!("{} keeps its net weight", wish.sku),
+            )),
+            Some(_) => {}
+        }
+    }
     // Price breaks need their price; a filled price has none.
     if filled.is_empty() {
         return (None, filled, conflicts);
@@ -1098,9 +1166,10 @@ async fn settle(
         let refused = match article::set_commercial(&bearer, scope, id, &facts).await {
             Ok(Ok(())) => None,
             Ok(Err(409)) => Some("The Article changed meanwhile; import again".to_owned()),
-            Ok(Err(_)) => Some("Master Data refused the price or supplier".to_owned()),
+            Ok(Err(_)) => Some("Master Data refused the price, supplier or weight".to_owned()),
             Err(StatusCode::FORBIDDEN) => Some(
-                "Filling price or supplier needs master-data.article-commercial.write".to_owned(),
+                "Filling price, supplier or weight needs master-data.article-commercial.write"
+                    .to_owned(),
             ),
             Err(status) => return Err(Api::from(status)),
         };
@@ -1456,6 +1525,7 @@ mod tests {
             cad_revision: (!components.is_empty()).then(|| "A".into()),
             supplier: None,
             purchase_price: None,
+            net_weight_kg: None,
             components,
         }
     }
@@ -1466,6 +1536,7 @@ mod tests {
             name: "Packer".into(),
             drawing_number: Some("DRW-100".into()),
             cad_revision: Some("C.2".into()),
+            net_weight_kg: None,
             components,
         }
     }
@@ -1610,6 +1681,7 @@ mod tests {
                 amount: "0.40".into(),
                 currency: "EUR".into(),
             }),
+            weight: None,
         };
         let partner = Uuid::from_u128(7);
         let (facts, filled, conflicts) = fill(None, &wish, Some(Ok(Some(partner))), true);
@@ -1634,6 +1706,35 @@ mod tests {
     }
 
     #[test]
+    fn a_weight_is_filled_once_and_never_decides_the_kind() {
+        assert_eq!(weight("2.350").as_deref(), Some("2.35"));
+        for wrong in ["0", "0.000", "1.2345", "-1", "1000001", "2,5"] {
+            assert_eq!(weight(wrong), None, "{wrong}");
+        }
+        let wish = Wish {
+            sku: "PLATE".into(),
+            name: "Plate".into(),
+            leaf: true,
+            unit: None,
+            supplier: None,
+            price: None,
+            weight: Some("2.35".into()),
+        };
+        let (facts, filled, conflicts) = fill(None, &wish, None, true);
+        assert!(facts.is_none() && filled.is_empty());
+        assert_eq!(conflicts[0].field, "net_weight_kg");
+        let (facts, filled, conflicts) = fill(Some(&json!({"kind": "goods"})), &wish, None, false);
+        assert_eq!(facts.unwrap()["net_weight_kg"], "2.35");
+        assert!(filled == ["net_weight_kg"] && conflicts.is_empty());
+        let stored = json!({"kind": "goods", "net_weight_kg": "2.4"});
+        let (facts, _, conflicts) = fill(Some(&stored), &wish, None, true);
+        assert!(facts.is_none());
+        assert_eq!(conflicts[0].stored.as_deref(), Some("2.4"));
+        let stored = json!({"kind": "goods", "net_weight_kg": "2.35"});
+        assert!(fill(Some(&stored), &wish, None, true).2.is_empty());
+    }
+
+    #[test]
     fn without_the_right_to_purchase_prices_none_is_compared_applied_or_shown() {
         let wish = Wish {
             sku: "NM-1".into(),
@@ -1645,6 +1746,7 @@ mod tests {
                 amount: "0.40".into(),
                 currency: "EUR".into(),
             }),
+            weight: None,
         };
         let stored = json!({"kind": "goods", "purchase_price_withheld": true});
         let (facts, filled, conflicts) = fill(Some(&stored), &wish, None, false);

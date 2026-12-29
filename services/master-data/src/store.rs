@@ -473,6 +473,19 @@ impl Store {
             .await
     }
 
+    /// The first row a pipeline over the Articles gives.
+    pub(crate) async fn first_article(
+        &self,
+        pipeline: Vec<Document>,
+        max_time: Duration,
+    ) -> mongodb::error::Result<Option<Document>> {
+        let mut rows = self.articles.aggregate(pipeline).max_time(max_time).await?;
+        if rows.advance().await? {
+            return rows.deserialize_current().map(Some);
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn find_by_name(
         &self,
         scope: Scope,

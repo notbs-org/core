@@ -151,6 +151,7 @@ mod tests {
                 "administrator",
                 "sales",
                 "calculation",
+                "engineering",
                 "purchasing",
                 "warehouse"
             ]
@@ -159,7 +160,7 @@ mod tests {
             &catalog.predefined("administrator").unwrap().permissions,
             catalog.ids()
         );
-        for role in ["sales", "purchasing", "warehouse"] {
+        for role in ["sales", "engineering", "purchasing", "warehouse"] {
             let permissions = &catalog.predefined(role).unwrap().permissions;
             assert!(!permissions.contains(super::super::MANAGE), "{role}");
             assert!(
@@ -185,11 +186,17 @@ mod tests {
                 .iter()
                 .any(|p| p.starts_with("manufacturing.bom-revision."))
         );
+        // Engineering, a person or a connected program, drafts bills of materials; releasing
+        // them stays with someone else.
+        let engineering = &catalog.predefined("engineering").unwrap().permissions;
+        assert!(engineering.contains("manufacturing.bom-revision.draft"));
+        assert!(!engineering.iter().any(|p| p.contains("release")));
         // What articles are bought for is not for everyone who sees the article.
         for role in [
             "administrator",
             "purchasing",
             "calculation",
+            "engineering",
             "sales",
             "warehouse",
         ] {

@@ -222,11 +222,11 @@ paths:
       operationId: importBom
       description: >
         Requires manufacturing.bom-revision.draft and master-data.article.read; new Articles also need
-        master-data.article.register, filling a price or supplier master-data.article-commercial.write and
+        master-data.article.register, filling a price, supplier or weight master-data.article-commercial.write and
         supplier codes master-data.partner.read (all checked by Master Data). Brings one structure from a CAD or
         PDM system in one call. Articles are matched by SKU and registered through Master Data when missing,
-        never twice; of an existing Article only empty purchase price, preferred supplier and kind are filled,
-        and a differing name, price or supplier is reported in conflicts, never overwritten. Without
+        never twice; of an existing Article only empty purchase price, preferred supplier, kind and net weight are filled,
+        and a differing name, price, supplier or weight is reported in conflicts, never overwritten. Without
         master-data.purchase-price.read no purchase price is applied or compared; conflicts names each
         one that was left out. Every assembly
         (a node with components) becomes its article's draft; drafts are created subassemblies first and the
@@ -2016,6 +2016,7 @@ components:
           properties:
             amount: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
             currency: { type: string, pattern: '^[A-Z]{3}$' }
+        net_weight_kg: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$', description: 'Net weight of one in kilograms, more than 0 and up to 1000000 with at most three decimals; filled only where the Article has a kind and no weight.' }
         supplier:
           type: object
           additionalProperties: false
@@ -2040,6 +2041,7 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         drawing_number: { $ref: '#/components/schemas/ImportText' }
         cad_revision: { $ref: '#/components/schemas/ImportText' }
+        net_weight_kg: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$', description: 'Net weight of one in kilograms, more than 0 and up to 1000000 with at most three decimals; filled only where the Article has a kind and no weight.' }
         components:
           type: array
           minItems: 1
@@ -2082,7 +2084,7 @@ components:
                 properties:
                   sku: { type: string }
                   name: { type: string }
-                  filled: { type: array, items: { type: string, enum: [kind, purchase_price, preferred_supplier] } }
+                  filled: { type: array, items: { type: string, enum: [kind, purchase_price, preferred_supplier, net_weight_kg] } }
             updated:
               type: array
               items:
@@ -2091,7 +2093,7 @@ components:
                 properties:
                   sku: { type: string }
                   name: { type: string }
-                  filled: { type: array, items: { type: string, enum: [kind, purchase_price, preferred_supplier] } }
+                  filled: { type: array, items: { type: string, enum: [kind, purchase_price, preferred_supplier, net_weight_kg] } }
             unchanged: { type: array, items: { type: string } }
         revisions:
           type: array
@@ -2106,7 +2108,7 @@ components:
             required: [sku, field, detail]
             properties:
               sku: { type: string }
-              field: { type: string, enum: [name, kind, purchase_price, preferred_supplier, commercial, structure] }
+              field: { type: string, enum: [name, kind, purchase_price, preferred_supplier, net_weight_kg, commercial, structure] }
               stored: { type: string }
               imported: { type: string }
               detail: { type: string }

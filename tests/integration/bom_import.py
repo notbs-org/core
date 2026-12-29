@@ -68,12 +68,12 @@ def send(port, body, *, key=None, dry_run=False, subject=IMPORTER):
 def structure(servo_pieces="2"):
     return {
         "sku": "NM-PACKER", "name": "Packaging station",
-        "drawing_number": "DRW-1000", "cad_revision": "C.2",
+        "drawing_number": "DRW-1000", "cad_revision": "C.2", "net_weight_kg": "85.5",
         "components": [
             {"sku": "NM-FRAME", "name": "Machine frame", "quantity": "1", "unit": "EA",
              "cad_revision": "B", "drawing_number": "DRW-1100", "components": [
                  {"sku": "NM-BOLT-M8", "name": "Hex bolt M8x30", "quantity": "4", "unit": "EA",
-                  "purchase_price": {"amount": "0.18", "currency": "EUR"},
+                  "purchase_price": {"amount": "0.18", "currency": "EUR"}, "net_weight_kg": "0.020",
                   "supplier": {"code": "S-SCREWS", "lead_time_days": 3}},
                  {"sku": "NM-BOLT-M8", "name": "Hex bolt M8x30", "quantity": "4.0", "unit": "EA"},
              ]},
@@ -105,7 +105,9 @@ def checks(port, md, call):
     assert [r["identifier"] for r in report["revisions"]] == ["NM-FRAME/draft", "NM-PACKER/draft"], report
     assert report["draft"] == {**report["revisions"][1], "status": "draft"}, report
     bolt = next(a for a in report["articles"]["created"] if a["sku"] == "NM-BOLT-M8")
-    assert bolt["filled"] == ["kind", "purchase_price", "preferred_supplier"], report
+    assert bolt["filled"] == ["kind", "purchase_price", "preferred_supplier", "net_weight_kg"], report
+    # A weight alone does not decide what kind of article it is.
+    assert [c["field"] for c in report["conflicts"] if c["sku"] == "NM-PACKER"] == ["net_weight_kg"], report
     assert {"sku": "NM-SERVO", "name": "Servo 0.4 kW", "filled": ["kind", "purchase_price"]} in \
         report["articles"]["updated"], report
     assert report["plausibility"]["basis"] == "deterministic", report
@@ -124,6 +126,7 @@ def checks(port, md, call):
     found = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-BOLT-M8", subject="synthetic-writer")
     assert found["commercial"]["purchase_price"]["amount"] == "0.18", found
     assert found["commercial"]["preferred_supplier"]["lead_time_days"] == 3, found
+    assert found["commercial"]["net_weight_kg"] == "0.02", found
     kept = md.ok(200, "GET", "/v1/articles:find-by-sku?sku=NM-SERVO")
     assert kept["id"] == servo["id"] and kept["name"] == "Servo 0.4 kW", kept
 

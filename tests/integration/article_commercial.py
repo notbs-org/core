@@ -32,6 +32,25 @@ def register_partner(roles, **options):
     return partner["id"]
 
 
+def next_number():
+    """The next number of a series keeps its digits and reserves nothing."""
+    series = f"NX-{uuid4().hex[:8].upper()}-"
+
+    def proposed(prefix):
+        return call(f"/v1/articles:next-sku?prefix={prefix}")
+
+    assert proposed(series)[::2] == (200, {"sku": f"{series}001"})
+    for sku in ("011", "009", "X-500", "012A"):
+        assert call("/v1/articles:register", {"sku": series + sku, "name": "Synthetic plate"})[0] == 201
+    for _ in range(2):
+        assert proposed(series)[::2] == (200, {"sku": f"{series}012"})
+    status, headers, taken = call("/v1/articles:register", {"sku": f"{series}011", "name": "Another plate"})
+    assert status == 409 and taken["code"] == "sku_exists" and taken["detail"], taken
+    assert headers["Content-Type"] == "application/problem+json"
+    for wrong in ("nx-", "A" * 32, ".*"):
+        assert proposed(wrong)[0] == 400, wrong
+
+
 def without_purchase_price(location, path, stored, clerk):
     """Who may not see purchase prices gets the article without them, on every path, and can
     neither set, clear nor guess one; the rest of the article stays theirs to edit."""
@@ -143,6 +162,7 @@ def main():
     assert call(f"/v1/articles:find-by-sku?sku={part['sku']}")[2] == changed
     clerk = token(subject="synthetic-article-clerk")
     without_purchase_price(location, path, changed, clerk)
+    next_number()
     changed = call(location)[2]
 
     # A spare part without a supplier; replacing the facts clears what is omitted.
