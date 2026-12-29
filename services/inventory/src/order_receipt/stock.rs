@@ -161,6 +161,36 @@ impl Pool {
         true
     }
 
+    /// Which release counted pieces without a recorded one are, going by what the orders waiting
+    /// for them were `offered`: the first release, as for all such stock. An empty shelf may also
+    /// get another one, if a person names it or all orders wait for the same.
+    pub(crate) fn counted_as(
+        &self,
+        asked: Option<uuid::Uuid>,
+        offered: &[ArticleVersion],
+    ) -> Option<ArticleVersion> {
+        let [layer] = self.0.as_slice() else {
+            return None;
+        };
+        let empty = layer.available == 0 && layer.on_hand == Some(0);
+        let version = match (asked, offered) {
+            _ if layer.version.is_some() => None,
+            (Some(id), _) => offered.iter().find(|version| version.version_id == id),
+            (None, [first, rest @ ..]) => (offered.iter())
+                .find(|version| version.label == INITIAL)
+                .or((rest.iter().all(|other| other == first)).then_some(first)),
+            (None, []) => None,
+        }?;
+        (empty || version.label == INITIAL).then(|| version.clone())
+    }
+
+    /// Records the release [`Self::counted_as`] found for the only layer.
+    pub(crate) fn name(&mut self, version: &ArticleVersion) {
+        if let [layer] = self.0.as_mut_slice() {
+            layer.version = Some(version.clone());
+        }
+    }
+
     /// Whether receiving `version` needs the article's first release from Master Data.
     pub(crate) fn needs_initial(&self, version: Option<&ArticleVersion>) -> bool {
         match version {

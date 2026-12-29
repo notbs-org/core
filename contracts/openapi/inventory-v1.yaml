@@ -1385,7 +1385,7 @@ paths:
         - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
         - { in: query, name: sku, required: true, schema: { $ref: '#/components/schemas/ReceiptSku' } }
         - { in: query, name: product_revision, schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,32}$' } }
-        - { in: query, name: version_id, description: Select one stocked version. Required for mixed stock., schema: { $ref: '#/components/schemas/CanonicalId' } }
+        - { in: query, name: version_id, description: 'Select one stocked version. Required for mixed stock. For the first count, a version waiting orders name; without it the pieces get the version these orders wait for.', schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: counted, required: true, description: 'In the unit the article is kept in, else in pieces.', schema: { type: string, pattern: '^(?:0|0\.[0-9]{0,2}[1-9]|[1-9][0-9]{0,5}(?:\.[0-9]{0,2}[1-9])?|1000000)(?![\s\S])' } }
       responses:
         '200':

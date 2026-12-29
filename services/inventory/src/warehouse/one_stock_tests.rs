@@ -1744,3 +1744,87 @@ async fn a_taken_back_machine_keeps_its_number_and_a_cancelled_order_stays_as_it
     let error = sent(db, id, true, take_back(last, 2).1).await.unwrap_err();
     assert_eq!(refused(&error), "order_cancelled");
 }
+
+#[tokio::test]
+#[ignore = "requires INVENTORY_RECEIPT_TEST_MONGO_URI replica set"]
+async fn the_first_count_of_a_part_goes_to_the_orders_waiting_for_it() {
+    use crate::stock_correction::{self, Rejected};
+    let shop = shop().await;
+    let db = &shop.db;
+    let release = |label: &str| ArticleVersion {
+        article_id: Uuid::new_v4(),
+        version_id: Uuid::new_v4(),
+        label: label.into(),
+    };
+    let count = |sku: &str, version_id, counted| stock_correction::Command {
+        warehouse: shop.warehouse,
+        actor: shop.scope.actor,
+        correction_id: Uuid::new_v4(),
+        request: stock_correction::Request {
+            sku: sku.into(),
+            version_id,
+            product_revision: None,
+            unit: "EA".into(),
+            counted,
+            expected: None,
+            reason: "First count".into(),
+        },
+    };
+    // Without and with the release, which need not be the first one.
+    for (sku, label, named) in [
+        ("PART-1", "v1.0", false),
+        ("PART-2", "v1.0", true),
+        ("PART-3", "v1.1", false),
+        ("PART-4", "v1.1", true),
+    ] {
+        let version = release(label);
+        let (first, _) = shop.order(sku, 2, Some(version.clone())).await;
+        let (second, _) = shop.order(sku, 1, Some(version.clone())).await;
+        let count = count(sku, named.then_some(version.version_id), 3);
+        let (seen, seen_version) = stock_correction::preview(db, shop.warehouse, &count.request, 3)
+            .await
+            .unwrap();
+        assert_eq!(seen_version, Some(version), "{sku}");
+        let (booked, _) = stock_correction::correct(db, &count).await.unwrap();
+        assert_eq!(booked.outcome, seen, "{sku}");
+        let given: Vec<_> = (seen.changes.iter())
+            .map(|change| (change.sales_order_id, change.quantity))
+            .collect();
+        assert_eq!(given, [(first, 2), (second, 1)], "{sku}");
+        assert_eq!(seen.available, 0, "{sku}");
+    }
+    // Pieces counted before the order hold on to their first release, whoever comes later.
+    let version = release("v1.0");
+    stock_correction::correct(db, &count("PART-5", None, 2))
+        .await
+        .unwrap();
+    let old = shop.order("PART-5", 1, None).await.0;
+    let new = shop.order("PART-5", 3, Some(version)).await.0;
+    let (more, _) = stock_correction::correct(db, &count("PART-5", None, 5))
+        .await
+        .unwrap();
+    assert_eq!(more.outcome.changes.len(), 1);
+    assert_eq!(
+        (
+            more.outcome.changes[0].sales_order_id,
+            more.outcome.available
+        ),
+        (new, 1)
+    );
+    let (less, _) = stock_correction::correct(db, &count("PART-5", None, 0))
+        .await
+        .unwrap();
+    let mut lost: Vec<_> = (less.outcome.changes.iter())
+        .map(|change| (change.sales_order_id, change.quantity))
+        .collect();
+    lost.sort_by_key(|change| change.1);
+    assert_eq!(lost, [(new, -3), (old, -1)]);
+    // Nobody waits for that release, so nothing says which one it is.
+    let error = stock_correction::correct(db, &count("PART-6", Some(Uuid::new_v4()), 1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.get_custom::<Rejected>(),
+        Some(&Rejected::VersionRequired)
+    );
+}

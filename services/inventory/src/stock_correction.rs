@@ -20,7 +20,7 @@ use crate::warehouse::journal;
 use crate::{
     order_receipt::{
         ArticleVersion, Waiting, delivery_dates, priority, row_ids, share,
-        stock::{Hold, Pool},
+        stock::{Hold, Pool, adopt_holds},
         waiting_filter,
     },
     preview::{self, Warehouse},
@@ -258,6 +258,8 @@ struct Stock {
     key: Document,
     pool: Pool,
     version: Option<ArticleVersion>,
+    /// The release the count gives pieces that had none, see [`Pool::counted_as`].
+    named: Option<ArticleVersion>,
     warehouse_id: Uuid,
     /// `None` before the article's first receipt, order or correction.
     balance: Option<Document>,
@@ -285,7 +287,7 @@ impl Stock {
         };
         let reservations = preview::reservations(db);
         let query = reservations.find(waiting_filter(&key, false));
-        let rows: Vec<Document> = match session.as_mut() {
+        let mut rows: Vec<Document> = match session.as_mut() {
             Some(session) => {
                 query
                     .session(&mut **session)
@@ -308,11 +310,27 @@ impl Stock {
             session,
         )
         .await?;
-        let pool = Pool::read(
+        let mut pool = Pool::read(
             balance
                 .as_ref()
                 .unwrap_or(&doc! {"available": 0, "onHand": 0}),
         )?;
+        let mut offered = Vec::new();
+        for row in &rows {
+            if row.get_i32("outstanding").is_ok_and(|pieces| pieces > 0) {
+                offered.extend(ArticleVersion::read(row, "offeredVersion")?);
+            }
+        }
+        let named = pool.counted_as(version_id, &offered);
+        if let Some(version) = &named {
+            pool.name(version);
+            // What the orders hold already is that release, too, see `adopt_holds`.
+            for row in &mut rows {
+                if !row.contains_key("articleVersion") {
+                    row.insert("articleVersion", version.document());
+                }
+            }
+        }
         let version = pool
             .counted_layer(version_id)
             .ok_or_else(|| reject(Rejected::VersionRequired))?
@@ -349,6 +367,7 @@ impl Stock {
             key,
             pool,
             version,
+            named,
             warehouse_id: warehouse.id,
             balance,
             rows,
@@ -500,11 +519,15 @@ async fn correct_once(
     let balances = db.collection::<Document>("balances");
     match &stock.balance {
         None => {
+            let mut balance = doc! {
+                "_id": &stock.key, "available": plan.available, "expected": 0,
+                "onHand": request.counted, "schemaVersion": SCHEMA_VERSION,
+            };
+            if let Some(version) = &stock.version {
+                balance.insert("articleVersion", version.document());
+            }
             balances
-                .insert_one(doc! {
-                    "_id": &stock.key, "available": plan.available, "expected": 0,
-                    "onHand": request.counted, "schemaVersion": SCHEMA_VERSION,
-                })
+                .insert_one(balance)
                 .session(&mut *session)
                 .await
                 .map_err(stock_admission::retry_first_write)?;
@@ -515,6 +538,9 @@ async fn correct_once(
                 .correct(stock.version.as_ref(), plan.available, request.counted)?;
             stock.pool.save(session, db, balance).await?;
         }
+    }
+    if let Some(version) = &stock.named {
+        adopt_holds(db, &stock_key, &version.document(), session).await?;
     }
     for (index, quantity) in &plan.changes {
         let row = &stock.rows[*index];
