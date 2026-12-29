@@ -1,11 +1,12 @@
 """Raw Master Data article rows for fixtures that seed the database directly.
 
-Master Data writes the search keys with every article; it does not fill them in later. Rows a
+Master Data writes the search keys with every article and completes them only when it starts. Rows a
 fixture inserts directly carry the same keys, built as `article_search::index_keys` builds them.
 """
 import unicodedata
 
 MIN_PREFIX = 2
+MIN_INSIDE = 3
 FUZZY_LENGTH = range(4, 33)
 
 
@@ -29,6 +30,7 @@ def _deletions(term):
 
 def _term_keys(term):
     keys = {f"t:{term}"} | {f"p:{term[:end]}" for end in range(MIN_PREFIX, len(term))}
+    keys |= {f"s:{term[start:]}" for start in range(1, len(term) - MIN_INSIDE + 1)}
     return keys | _deletions(term)
 
 
@@ -56,13 +58,14 @@ const skuKeys = (sku) => {
     const term = sku.toLowerCase();
     const keys = [`b:${sku}`, `e:${term}`, `t:${term}`];
     for (let end = %d; end < term.length; end++) keys.push(`p:${term.slice(0, end)}`);
+    for (let start = 1; start <= term.length - %d; start++) keys.push(`s:${term.slice(start)}`);
     if (term.length >= %d && term.length <= %d && /[a-z]/.test(term)) {
         keys.push(`d:${term}`);
         for (let i = 0; i < term.length; i++) keys.push(`d:${term.slice(0, i)}${term.slice(i + 1)}`);
     }
     return keys;
 };
-""" % (MIN_PREFIX, FUZZY_LENGTH.start, FUZZY_LENGTH.stop - 1)
+""" % (MIN_PREFIX, MIN_INSIDE, FUZZY_LENGTH.start, FUZZY_LENGTH.stop - 1)
 
 
 def with_search_keys(row):

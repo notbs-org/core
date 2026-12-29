@@ -21,11 +21,12 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::timeout;
 
-const RELEVANCE: [Rank; 5] = [
+const RELEVANCE: [Rank; 6] = [
     Rank::BinaryExact,
     Rank::NormalizedExact,
     Rank::Token,
     Rank::Prefix,
+    Rank::Inside,
     Rank::Fuzzy,
 ];
 

@@ -67,6 +67,57 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: createArticleClasses
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+      description: >
+        Requires master-data.classification.define and master-data.classification.read. Creates
+        1–8 classes with their attributes in one transaction. An attribute the company already
+        has under that name, label or synonym is reused when its type, unit and choices fit; a
+        missing one is created. A unit may be given by code or name. The same request again
+        answers 200 and stores nothing. 409 when a class or attribute name is taken by something
+        else or a unit is unknown; classes:check says which.
+      requestBody: &newArticleClasses
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewArticleClasses' }
+      responses:
+        '200': &plannedArticleClasses
+          description: The classes, with what is new and what the company already has.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlannedArticleClasses' }
+        '201': *plannedArticleClasses
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '415': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/classification/classes:check:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    post:
+      operationId: checkArticleClasses
+      description: >
+        Requires master-data.classification.define and master-data.classification.read. Says what
+        createArticleClasses would do with the same request; nothing is stored.
+      requestBody: *newArticleClasses
+      responses:
+        '200': *plannedArticleClasses
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '415': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/classification/attributes/{id}:
     parameters:
       - $ref: '#/components/parameters/Tenant'
@@ -907,8 +958,9 @@ paths:
         Read-only, deterministic Article SKU/name search. Requires `master-data.article.read`.
         With `exact_sku_first: true`, an exact SKU (ignoring ASCII case) ranks ahead of
         all name hits. The default ranks binary whole-field matches first, then normalized
-        whole-field matches, token matches, token prefixes (two or more characters)
-        and one-edit matches (terms with a letter and 4–32 characters).
+        whole-field matches, token matches, token prefixes (two or more characters),
+        text inside a token or SKU (three or more characters: `profil` finds `Strebenprofil`,
+        `3042` finds `PRT-3042`) and one-edit matches (terms with a letter and 4–32 characters).
         Results within a rank are ordered by ascending SKU.
         Multi-token matches require every term in the same Article field.
         The text attribute values of the Article's current classification (an ISBN, an author,
@@ -4088,6 +4140,75 @@ components:
             properties:
               attribute_id: { $ref: '#/components/schemas/ClassificationId' }
               required: { type: boolean }
+    NewArticleClasses:
+      type: object
+      additionalProperties: false
+      required: [classes]
+      properties:
+        classes:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, attributes]
+            properties:
+              name: { $ref: '#/components/schemas/ClassificationText' }
+              attributes:
+                type: array
+                minItems: 1
+                maxItems: 16
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [name, constraint, required]
+                  properties:
+                    name: { $ref: '#/components/schemas/ClassificationText' }
+                    constraint:
+                      type: object
+                      description: As in ClassificationAttribute; the unit of a decimal may also be its name, such as Stunde.
+                      required: [type]
+                      properties:
+                        type: { enum: [text, boolean, integer, decimal, enum, multi_select] }
+                    required: { type: boolean }
+    PlannedArticleClasses:
+      type: object
+      additionalProperties: false
+      required: [classes]
+      properties:
+        classes:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, status, attributes]
+            properties:
+              name: { $ref: '#/components/schemas/ClassificationText' }
+              status:
+                enum: [new, known, differs]
+                description: known is the same class already stored; differs is that name with other attributes.
+              id: { $ref: '#/components/schemas/ClassificationId' }
+              attributes:
+                type: array
+                maxItems: 16
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [name, constraint, required, status]
+                  properties:
+                    id: { $ref: '#/components/schemas/ClassificationId' }
+                    name: { $ref: '#/components/schemas/ClassificationText' }
+                    constraint:
+                      type: object
+                      description: The stored one when the name is known, else the one asked for.
+                      required: [type]
+                      properties:
+                        type: { enum: [text, boolean, integer, decimal, enum, multi_select] }
+                    required: { type: boolean }
+                    status: { enum: [new, known, differs, unknown_unit] }
     CreateClassificationAttribute:
       type: object
       additionalProperties: false

@@ -4,7 +4,7 @@
 //! tools as an answer. The result is the exact owner request a confirmation will send and a
 //! summary of what it does; nothing is written to an owner here.
 use super::{
-    amount,
+    amount, article_classes,
     article_list::{self, Listed},
     assembly,
     company::{self, Address},
@@ -75,6 +75,7 @@ pub(in crate::workspace) enum Kind {
     PartnerRegistration,
     /// Add a tag to Articles or partners the person named.
     RecordTagging,
+    ArticleClasses,
     /// Change the address of the company's own letterhead.
     CompanyProfile,
     /// Open a service case for a delivered product.
@@ -125,6 +126,7 @@ impl Kind {
             Self::ArticleRegistration => Catalog::ArticleRegistration,
             Self::PartnerRegistration => Catalog::PartnerRegistration,
             Self::RecordTagging => Catalog::RecordTagging,
+            Self::ArticleClasses => Catalog::ArticleClasses,
             Self::CompanyProfile => Catalog::CompanyProfile,
             Self::ServiceCase => Catalog::ServiceCase,
             Self::WorkingTime => Catalog::WorkingTime,
@@ -159,6 +161,7 @@ impl Kind {
             | Self::ArticleRegistration
             | Self::PartnerRegistration
             | Self::RecordTagging
+            | Self::ArticleClasses
             | Self::CompanyProfile => Owner::MasterData,
             Self::QuotationMail | Self::InvoiceMail | Self::PurchaseOrderMail => Owner::Documents,
             Self::AddUser | Self::SetUserRoles | Self::WorkingTime | Self::PartnerNote => {
@@ -190,6 +193,7 @@ impl Kind {
             | Self::ArticleRegistration
             | Self::PartnerRegistration
             | Self::RecordTagging
+            | Self::ArticleClasses
             | Self::CompanyProfile => &[Owner::MasterData],
             Self::StockCorrection | Self::ServiceCase => &[Owner::MasterData, Owner::Inventory],
             Self::StockImport => &[Owner::Inventory],
@@ -255,6 +259,7 @@ impl Kind {
                 "Kunden oder Lieferanten anlegen",
             ),
             Self::RecordTagging => ("tag records", "Datensätze taggen"),
+            Self::ArticleClasses => ("define article classes", "Artikelklassen anlegen"),
             Self::ServiceCase => ("open service cases", "Servicefälle anlegen"),
             Self::WorkingTime => ("record working time", "Arbeitszeiten erfassen"),
             Self::PartnerNote => (
@@ -455,6 +460,8 @@ pub(super) enum Command {
         subject: Subject,
         tag: String,
     },
+    /// New article classes with their attributes, as Master Data takes them.
+    ArticleClasses(Value),
     /// "Our address changed to Beispielweg 5, 70173 Stuttgart".
     CompanyAddress(Address),
     /// "Servicefall PK-2026-0007: Förderband bleibt stehen".
@@ -494,6 +501,7 @@ impl Command {
             Self::Partner { .. } => Kind::PartnerRegistration,
             Self::Like(_) | Self::Inquiry(_) => Kind::SalesQuotation,
             Self::Tagging { .. } => Kind::RecordTagging,
+            Self::ArticleClasses(_) => Kind::ArticleClasses,
             Self::ServiceCase(_) => Kind::ServiceCase,
             Self::WorkingTime(_) => Kind::WorkingTime,
             Self::PartnerNote(_) => Kind::PartnerNote,
@@ -1282,6 +1290,7 @@ pub(super) fn validate(
         | Kind::ArticleRegistration
         | Kind::PartnerRegistration
         | Kind::RecordTagging
+        | Kind::ArticleClasses
         | Kind::CompanyProfile
         | Kind::GoodsReceipt
         | Kind::QuotationIssue
@@ -1390,6 +1399,7 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
         Command::Inquiry(attached) => register::prepare_inquiry(run, &attached).await,
         Command::Offer(attached) => offer::prepare(run, attached).await,
         Command::Tagging { role, subject, tag } => tagging::prepare(run, role, subject, tag).await,
+        Command::ArticleClasses(classes) => article_classes::prepare(run, classes).await,
         Command::CompanyAddress(address) => company::prepare(run, address).await,
         Command::ServiceCase(reported) => service_case::prepare(run, reported).await,
         Command::WorkingTime(said) => working_time::prepare(run, said).await,

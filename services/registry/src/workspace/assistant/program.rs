@@ -4,6 +4,7 @@
 use super::{
     Answer, Kind,
     actions::{self, Amount, Command, Item, Party, Wanted},
+    article_classes,
     article_list::{self, Listed},
     company,
     papers::{self, Paper},
@@ -23,7 +24,7 @@ use serde_json::{Map, Value, json};
 /// One command a program may prepare for this person.
 pub(in crate::workspace) struct Proposable(Kind);
 
-const KINDS: [Kind; 27] = [
+const KINDS: [Kind; 28] = [
     Kind::SalesQuotation,
     Kind::SalesOrderFromQuotation,
     Kind::PurchaseOrderDrafts,
@@ -51,6 +52,7 @@ const KINDS: [Kind; 27] = [
     Kind::WorkingTime,
     Kind::PartnerNote,
     Kind::RecordTagging,
+    Kind::ArticleClasses,
 ];
 
 /// Only for the assistant: the company's own letterhead stays in the house.
@@ -441,6 +443,15 @@ impl Proposable {
                 }),
                 &["on", "codes", "tag"],
             ),
+            Kind::ArticleClasses => (
+                "propose_article_classes",
+                "New article classes (Artikelklassen) with their attributes, all in one \
+                 proposal. An attribute the company has under that name is reused, a missing one \
+                 is created with the class. Look at article_classes first. Later the class is \
+                 given to articles.",
+                article_classes::properties(),
+                &["classes"],
+            ),
             Kind::CompanyProfile => (
                 "propose_company_address",
                 "Change the company's own address on documents.",
@@ -631,6 +642,7 @@ impl Proposable {
                 ),
                 tag: tagging::nabs_tag(&of("tag")?).ok_or(InvalidArguments)?,
             },
+            Kind::ArticleClasses => Command::ArticleClasses(article_classes::validate(arguments)?),
             Kind::CompanyProfile => Command::CompanyAddress(
                 company::Address::parse(&format!(
                     "{}, {} {}",
@@ -904,6 +916,8 @@ mod tests {
                 let value = match key.as_str() {
                     "lines" => json!([{"article": "SPR-2001", "quantity": 4}]),
                     "articles" => json!([{"sku": "NM-1", "name": "Teil", "sales_price": "12.50"}]),
+                    "classes" => json!([{"name": "Motor", "attributes": [
+                        {"name": "Nennspannung", "type": "number", "unit": "V"}]}]),
                     "remind_on" => json!(nabs_company_day::today().to_string()),
                     "due_on" | "valid_until" | "delivery_date" => json!("2026-12-24"),
                     "quotation" | "purchase_order" => json!("12"),

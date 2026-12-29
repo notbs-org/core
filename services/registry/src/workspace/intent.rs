@@ -101,6 +101,8 @@ pub(super) enum Catalog {
     PurchaseOrderIssue,
     /// Prepare the draft of a bill of materials.
     BillOfMaterials,
+    /// Prepare new article classes with their attributes.
+    ArticleClasses,
 }
 
 /// What Procurement needs to propose a delivery date: the grants of the purchase proposal.
@@ -185,6 +187,10 @@ impl Catalog {
             Self::PartnerRegistration => {
                 &["master-data.partner.register", "master-data.partner.read"]
             }
+            Self::ArticleClasses => &[
+                "master-data.classification.define",
+                "master-data.classification.read",
+            ],
             Self::RecordTagging => &["master-data.tag.assign", "master-data.tag.read"],
             Self::CompanyProfile => &[
                 "master-data.company-profile.write",
@@ -309,6 +315,7 @@ impl Catalog {
             | Self::ArticleRegistration
             | Self::PartnerRegistration
             | Self::RecordTagging
+            | Self::ArticleClasses
             | Self::CompanyProfile
             | Self::ServiceCase
             | Self::WorkingTime => None,

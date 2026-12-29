@@ -95,14 +95,11 @@ impl Store {
         &self.outbox
     }
 
-    /// Articles saved before a printed number was found without its hyphens get that key.
-    async fn add_number_codes(articles: &Collection<Article>) -> mongodb::error::Result<()> {
+    /// Articles saved before a text was found inside a word get those keys.
+    async fn complete_search_keys(articles: &Collection<Article>) -> mongodb::error::Result<()> {
         let articles = articles.clone_with_type::<Document>();
-        let pattern = doc! { "$regex": article_search::NUMBER_CODE };
         let mut cursor = articles
-            .find(doc! { "$or": [
-                { "sku": pattern.clone() }, { "name": pattern.clone() }, { ATTRIBUTE_TEXT: pattern },
-            ] })
+            .find(doc! { SEARCH_KEYS: { "$not": { "$regex": "^s:" } } })
             .projection(doc! { "sku": 1, "name": 1, ATTRIBUTE_TEXT: 1, SEARCH_KEYS: 1 })
             .await?;
         while cursor.advance().await? {
@@ -215,7 +212,13 @@ impl Store {
                     .build(),
             )
             .await?;
-        Self::add_number_codes(&articles).await?;
+        // Thousands of older articles take a while; until then they are found as before.
+        let older = articles.clone();
+        tokio::spawn(async move {
+            if let Err(error) = Self::complete_search_keys(&older).await {
+                tracing::error!(%error, "Article search keys were not completed");
+            }
+        });
         crate::article_catalog::ensure_indexes(&articles).await?;
         crate::tags::ensure_index(&database).await?;
         let article_tags = nabs_record_tags::RecordTags::open(&database, "article").await?;

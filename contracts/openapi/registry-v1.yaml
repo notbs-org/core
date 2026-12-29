@@ -3421,6 +3421,7 @@ components:
           - article_registration
           - partner_registration
           - record_tagging
+          - article_classes
           - company_profile
           - service_case
           - working_time
@@ -3469,6 +3470,8 @@ components:
             has one), customer, lines and total. purchase_order_issue names the draft (purchase_order.id),
             supplier, lines and total. bill_of_materials names the article built and the lines (sku, name,
             quantity) of its new draft. A goods_receipt of a part names the quantity that arrived per line.
+            article_classes lists the new classes (name) with their attributes (name, constraint, required,
+            and status, new or known).
         request:
           type: object
           additionalProperties: false

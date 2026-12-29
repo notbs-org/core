@@ -158,7 +158,7 @@ def check_article_classification(api):
     ):
         path = api["paths"][f"/v1/classification/{suffix}"]
         operation = path["get"]
-        assert set(path) == {"parameters", "get"}
+        assert set(path) == {"parameters", "get"} | ({"post"} if suffix == "classes" else set())
         assert not {"requestBody", "security"} & operation.keys()
         assert set(operation["responses"]) == {"200", "400", "401", "403", "503"}
         assert {p["name"]: p["schema"] for p in path["parameters"] if p.get("in") == "query"} == {

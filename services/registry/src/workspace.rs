@@ -431,6 +431,7 @@ impl Grants {
             Catalog::QuotationDecision,
             Catalog::PurchaseOrderIssue,
             Catalog::BillOfMaterials,
+            Catalog::ArticleClasses,
         ] {
             if operation == Catalog::Quote && !quote_enabled {
                 continue;
