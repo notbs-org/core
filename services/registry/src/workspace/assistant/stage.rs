@@ -25,16 +25,21 @@ fn reason(title: &Value) -> Option<(String, String)> {
         "sales-order.reason.missing-parts" => match p("parts") {
             // Counted are articles, not pieces; the next step says how many pieces.
             "1" => "1 Artikel ist weder am Lager noch bestellt".to_owned(),
-            parts => format!("{parts} Artikel sind weder am Lager noch bestellt"),
+            parts => format!("{parts} verschiedene Artikel sind weder am Lager noch bestellt"),
         },
         "sales-order.reason.supply-after-due" => format!(
-            "Bestellung {} wird erst am {} erwartet, nach dem Liefertermin {}",
+            "Bestellung {} wird erst am {} erwartet{}, nach dem gewünschten Liefertermin {}",
             p("purchase_order"),
             de(p("supply_date")),
+            if p("date_basis") == "expected" {
+                " (vom Lieferanten nicht bestätigt)"
+            } else {
+                ""
+            },
             de(p("due_date"))
         ),
         "sales-order.reason.draft-after-due" => format!(
-            "Eine Bestellung ist noch ein Entwurf und nicht verschickt, einen Termin des Lieferanten gibt es nicht; der Entwurf rechnet mit dem {}, nach dem Liefertermin {}",
+            "Eine Bestellung ist noch ein Entwurf und nicht verschickt, einen Termin des Lieferanten gibt es nicht; der Entwurf rechnet mit dem {}, nach dem gewünschten Liefertermin {}",
             de(p("supply_date")),
             de(p("due_date"))
         ),
@@ -47,7 +52,7 @@ fn reason(title: &Value) -> Option<(String, String)> {
             if text(&title["params"]["own_build"]).is_some() =>
         {
             format!(
-                "Montageauftrag {} wird voraussichtlich erst am {} fertig, nach dem Liefertermin {}: {} ist Eigenfertigung, Termin offen",
+                "Montageauftrag {} wird voraussichtlich erst am {} fertig, nach dem gewünschten Liefertermin {}: {} ist Eigenfertigung, Termin offen",
                 p("assembly_order"),
                 de(p("ready_date")),
                 de(p("due_date")),
@@ -55,7 +60,7 @@ fn reason(title: &Value) -> Option<(String, String)> {
             )
         }
         "sales-order.reason.assembly-after-due" => format!(
-            "Montageauftrag {} ist erst am {} fertig, nach dem Liefertermin {}",
+            "Montageauftrag {} ist erst am {} fertig, nach dem gewünschten Liefertermin {}",
             p("assembly_order"),
             de(p("ready_date")),
             de(p("due_date"))
@@ -80,17 +85,17 @@ fn next(step: &Value) -> Option<(String, String)> {
     let german = match text(&step["key"])? {
         "sales-order.next.confirm" => "den Auftrag bestätigen".to_owned(),
         "sales-order.next.order-part" => format!(
-            "{} × {} bestellen: aus dem Bestellvorschlag die Bestellung anlegen",
+            "{} Stück {} bestellen: aus dem Bestellvorschlag die Bestellung anlegen",
             p("missing"),
             p("sku")
         ),
         "sales-order.next.assemble-part" => format!(
-            "den Montageauftrag für {} × {} anlegen",
+            "den Montageauftrag für {} Stück {} anlegen",
             p("missing"),
             p("sku")
         ),
         "sales-order.next.build-part" => format!(
-            "{} × {} bauen; dieses Teil fertigt ihr selbst",
+            "{} Stück {} bauen; dieses Teil fertigt ihr selbst",
             p("missing"),
             p("sku")
         ),
@@ -350,7 +355,7 @@ mod tests {
         let step = json!({"key": "sales-order.next.order-part", "params": {"sku": "MCH-1007", "missing": "1", "more_parts": "0"}, "text": "Order 1 x MCH-1007"});
         assert_eq!(
             next(&step).unwrap().1,
-            "1 × MCH-1007 bestellen: aus dem Bestellvorschlag die Bestellung anlegen"
+            "1 Stück MCH-1007 bestellen: aus dem Bestellvorschlag die Bestellung anlegen"
         );
         let supplier = json!({"key": "sales-order.next.set-supplier", "params": {"sku": "BG-4002", "missing": "4", "more_parts": "3"}, "text": "Set the supplier"});
         assert_eq!(
@@ -360,7 +365,7 @@ mod tests {
         let late = json!({"key": "sales-order.reason.supply-after-due", "params": {"purchase_order": "PO-00000022", "supply_date": "2027-01-07", "due_date": "2027-01-01"}, "text": "x"});
         assert_eq!(
             reason(&late).unwrap().1,
-            "Bestellung PO-00000022 wird erst am 07.01.2027 erwartet, nach dem Liefertermin 01.01.2027"
+            "Bestellung PO-00000022 wird erst am 07.01.2027 erwartet, nach dem gewünschten Liefertermin 01.01.2027"
         );
         assert!(next(&Value::Null).is_none());
         let unchecked = json!({"severity": "ok", "due_unchecked": true});

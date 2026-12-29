@@ -2031,7 +2031,8 @@ paths:
         Until all goods are shipped, Procurement's availability and purchase orders
         for the order are read with the caller's token (procurement.purchase-order.read and
         inventory.reservation.read): a part neither reserved nor ordered blocks the order; a
-        purchase order due after the delivery date, an overdue purchase order, a passed
+        purchase order due after the delivery date (date_basis says whether the supplier confirmed
+        its day or it is only expected), an overdue purchase order, a passed
         delivery date or an overdue invoice put it at risk. A line built by an open assembly
         order is at risk when the assembly is ready after the delivery date
         (sales-order.reason.assembly-after-due): Procurement's delivery date proposal for the

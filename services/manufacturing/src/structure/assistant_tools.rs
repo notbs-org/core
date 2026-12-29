@@ -550,39 +550,32 @@ fn findings(report: &Value) -> Vec<Map<String, Value>> {
     rows
 }
 
-/// Whether prices were checked, whether there was a reference, and how many findings of each kind
-/// every severity has. The assistant keeps the first 200 characters.
+/// Whether prices were checked, whether there was a reference, and how many findings there are
+/// of each severity and of each kind. The assistant keeps the first 300 characters.
 fn findings_note(report: &Value, rows: &[Map<String, Value>]) -> String {
-    // In the order of the rows: errors come first.
-    let mut severities: Vec<(&str, Vec<(&str, usize)>)> = Vec::new();
-    let mut all = 0;
-    for row in rows
-        .iter()
-        .filter(|row| row["finding"] != "prices_withheld")
-    {
-        let word = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default();
-        let (severity, finding) = (word("severity"), word("finding"));
-        all += 1;
-        let at = (severities.iter())
-            .position(|(known, _)| *known == severity)
-            .unwrap_or_else(|| {
-                severities.push((severity, Vec::new()));
-                severities.len() - 1
-            });
-        let kinds = &mut severities[at].1;
-        match kinds.iter_mut().find(|(known, _)| *known == finding) {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((finding, 1)),
+    let count = |key: &str| {
+        let mut counted: Vec<(String, usize)> = Vec::new();
+        for word in rows
+            .iter()
+            .filter(|row| row["finding"] != "prices_withheld")
+            .map(|row| row.get(key).and_then(Value::as_str).unwrap_or_default())
+        {
+            match counted.iter_mut().find(|(known, _)| known == word) {
+                Some((_, count)) => *count += 1,
+                None => counted.push((word.to_owned(), 1)),
+            }
         }
-    }
-    let counted: Vec<String> = (severities.iter())
-        .map(|(severity, kinds)| {
-            let kinds: Vec<_> = (kinds.iter())
-                .map(|(finding, count)| format!("{count} {finding}"))
-                .collect();
-            format!("{severity}: {}", kinds.join(", "))
-        })
-        .collect();
+        counted
+    };
+    let list = |counted: &[(String, usize)]| {
+        let said: Vec<String> = (counted.iter())
+            .map(|(word, count)| format!("{count} {word}"))
+            .collect();
+        said.join(", ")
+    };
+    // Each finding is in both: one kind may be a warning for one part and a note for another.
+    let (severities, kinds) = (count("severity"), count("finding"));
+    let all: usize = kinds.iter().map(|(_, count)| count).sum();
     let compared = !report["reference"].is_null();
     let prices = if report["costs_withheld"] == true {
         "Prices were NOT checked: no permission."
@@ -598,9 +591,14 @@ fn findings_note(report: &Value, rows: &[Map<String, Value>]) -> String {
     } else {
         " Parts were NOT compared: no reference."
     };
-    format!("{prices}{parts} {all} findings. {}", counted.join("; "))
-        .trim_end()
-        .to_owned()
+    if all == 0 {
+        return format!("{prices}{parts} 0 findings.");
+    }
+    format!(
+        "{prices}{parts} {all} findings: {}. By kind: {}",
+        list(&severities),
+        list(&kinds)
+    )
 }
 
 fn part_of(name: &str, wanted: Option<&str>) -> bool {
@@ -711,15 +709,16 @@ mod tests {
         assert_eq!(
             findings_note(&hidden, &rows),
             "Prices were NOT checked: no permission. Parts were NOT compared: no reference. \
-             1 findings. warning: 1 no_price_no_supplier"
+             1 findings: 1 warning. By kind: 1 no_price_no_supplier"
         );
         let rows = findings(&report(130));
-        assert!(findings_note(&report(130), &rows).contains(" 130 findings. warning: 130 "));
+        assert!(findings_note(&report(130), &rows).contains(" 130 findings: 130 warning. "));
         let table = Table::new(&plausibility_spec(), Map::new(), rows, 130);
         let kinds = [
             ("error", "missing_part"),
             ("info", "extra_part"),
             ("info", "replaced_part"),
+            ("warning", "replaced_part"),
         ];
         let found = kinds.map(|(severity, code)| {
             json!({"severity": severity, "code": code, "sku": code, "evidence": {}})
@@ -728,8 +727,8 @@ mod tests {
             "cost": {}, "reference_cost": {}});
         assert_eq!(
             findings_note(&compared, &findings(&compared)),
-            "Prices and material cost were checked. 3 findings. \
-             error: 1 missing_part; info: 1 extra_part, 1 replaced_part"
+            "Prices and material cost were checked. 4 findings: 1 error, 2 info, 1 warning. \
+             By kind: 1 missing_part, 1 extra_part, 2 replaced_part"
         );
         assert_eq!((table.rows.len(), table.total), (100, 130));
     }

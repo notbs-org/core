@@ -432,7 +432,7 @@ async fn reads_the_caller_may_not_make_are_left_out_and_named() {
         body["answer"],
         "Auftrag SO-00000042 ist bestätigt und teilweise geliefert. \
          Laut Auftragsakte ist SO-00000042 blockiert: 1 Artikel ist weder am Lager noch bestellt. \
-         Nächster Schritt: 4 × NM-2000 bestellen: aus dem Bestellvorschlag die Bestellung anlegen. \
+         Nächster Schritt: 4 Stück NM-2000 bestellen: aus dem Bestellvorschlag die Bestellung anlegen. \
          Noch zu liefern: NM-1000 A 2 Stück, NM-2000 A 4 Stück."
     );
     assert_eq!(

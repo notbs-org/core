@@ -20,7 +20,7 @@ const MAX_LABEL_CHARS: usize = 64;
 const MAX_QUERY_CHARS: usize = 120;
 const MAX_THRESHOLD: u32 = 1_000_000;
 const MAX_RESULT_BYTES: usize = 6000;
-const MAX_TEXT_CHARS: usize = 200;
+const MAX_TEXT_CHARS: usize = 300;
 const MAX_DEPTH: usize = 16;
 /// Owner fields that identify scope or people; the model and the caller's result never need them.
 const HIDDEN_KEYS: [&str; 5] = [

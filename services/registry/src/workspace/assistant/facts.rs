@@ -95,6 +95,12 @@ pub(super) fn one_date(data: &mut Value) {
                     );
                 }
             }
+            // The day a customer asked for; under its plain name it is told as promised.
+            if record.contains_key("order_number")
+                && let Some(day) = record.remove("delivery_date")
+            {
+                record.insert("customer_wants_it_on".into(), day);
+            }
             record.values_mut().for_each(one_date);
         }
         _ => {}
@@ -200,6 +206,22 @@ mod tests {
             data_truncated: false,
             sources: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_day_a_customer_asked_for_is_not_told_as_promised() {
+        let mut data = json!({"items": [{"order": {"order_number": "SO-00000016",
+            "delivery_date": "2026-12-30"}}, {"purchase_order_number": "PO-00000021",
+            "confirmation": {"delivery_date": "2027-01-24"}}]});
+        one_date(&mut data);
+        let order = &data["items"][0]["order"];
+        assert_eq!(order["customer_wants_it_on"], "2026-12-30");
+        assert!(order.get("delivery_date").is_none());
+        // What the supplier confirmed keeps its name.
+        assert_eq!(
+            data["items"][1]["confirmation"]["delivery_date"],
+            "2027-01-24"
+        );
     }
 
     #[test]

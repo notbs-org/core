@@ -140,6 +140,8 @@ pub(crate) struct Purchase {
     record: RecordRef,
     /// The supplier's confirmed date, else the expected date.
     due: String,
+    /// The supplier gave this day.
+    confirmed: bool,
     overdue: bool,
     /// Not sent to the supplier yet.
     draft: bool,
@@ -658,8 +660,13 @@ fn stage_of(
                     (
                         "sales-order.reason.supply-after-due",
                         format!(
-                            "Purchase order {number} is expected on {}, after the delivery date {due}",
-                            purchase.due
+                            "Purchase order {number} is expected on {}{}, after the delivery date {due}",
+                            purchase.due,
+                            if purchase.confirmed {
+                                ""
+                            } else {
+                                " (not confirmed by the supplier)"
+                            }
                         ),
                     )
                 };
@@ -671,6 +678,14 @@ fn stage_of(
                         ("purchase_order", &number),
                         ("supply_date", &purchase.due),
                         ("due_date", due),
+                        (
+                            "date_basis",
+                            if purchase.confirmed {
+                                "confirmed"
+                            } else {
+                                "expected"
+                            },
+                        ),
                     ],
                 ));
             }
@@ -1010,6 +1025,7 @@ async fn supply(
                 order.purchase_order_id,
                 order.purchase_order_number.as_deref(),
             ),
+            confirmed: order.confirmation.is_some(),
             due: order
                 .confirmation
                 .map_or(order.expected_date, |confirmation| {
@@ -1367,6 +1383,7 @@ mod tests {
                 Some("PO-00000007"),
             ),
             due: due.into(),
+            confirmed: false,
             overdue,
             draft: false,
             supplier: Some("Synthetic Supplier".into()),
