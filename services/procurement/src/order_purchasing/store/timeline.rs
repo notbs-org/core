@@ -66,7 +66,7 @@ impl Record {
                     &rfc3339(issued.issued_at)?,
                     Source::User,
                     "order-purchase-order.issued",
-                    format!("Purchase order {number} sent to {supplier}"),
+                    format!("Purchase order {number} issued to {supplier}"),
                 )
                 .by(
                     Some(&issued.actor_id.to_string()),

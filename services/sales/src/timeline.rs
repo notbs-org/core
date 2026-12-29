@@ -162,8 +162,17 @@ async fn file(
     if id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    Ok(Json(order_file(&app, &headers, scope, id).await?))
+}
+
+pub(crate) async fn order_file(
+    app: &Sales,
+    headers: &HeaderMap,
+    scope: Scope,
+    id: Uuid,
+) -> Result<Timeline, StatusCode> {
     let now = OffsetDateTime::now_utc();
-    let mut file = order_part(&app, &headers, scope, id, now, true).await?;
+    let mut file = order_part(app, headers, scope, id, now, true).await?;
     let bearer = headers
         .get(header::AUTHORIZATION)
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -232,7 +241,7 @@ async fn file(
             None => file.missing("documents"),
         }
     }
-    Ok(Json(file.finish()))
+    Ok(file.finish())
 }
 
 /// Another owner's timeline, read with the caller's token; `None` when it cannot be read (not

@@ -73,7 +73,8 @@ pub(super) fn settled(step: &Step) -> Option<Value> {
     } else if state == Some("received") {
         "Settled: everything on this purchase order was received, no delivery is left to ask for."
     } else if record["fulfillment"]["status"] == "shipped" {
-        "Settled: everything on this order was shipped."
+        "Settled: everything on this order was shipped. Nothing here says that it arrived, who \
+         took it, or where the goods came from; order_history has what is on record."
     } else {
         return None;
     };

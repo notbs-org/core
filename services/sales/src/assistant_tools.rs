@@ -20,6 +20,7 @@ use nabs_assistant_tools::{
     CATALOG_PATH, Catalog, Column, ColumnType, Param, ParamType, Spec, Sum, Table, money, quantity,
 };
 use nabs_identity::Denial;
+use nabs_record_file::Timeline;
 use nabs_values::{Currency, Money};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, time::Duration};
@@ -30,6 +31,7 @@ use uuid::Uuid;
 const MAX_ORDERS: i64 = 5000;
 const PAYMENTS: &str = "invoice_payments";
 const ORDER_COSTS: &str = "order_costs";
+const ORDER_HISTORY: &str = "order_history";
 const BY_REVENUE: &str = "top_customers_by_revenue";
 const PERIODS: [&str; 5] = [
     "this_month",
@@ -448,6 +450,78 @@ fn order_costs() -> Spec {
     }
 }
 
+/// The order file as rows: what is on record, so nobody has to conclude it.
+fn order_history() -> Spec {
+    Spec {
+        name: ORDER_HISTORY.into(),
+        description: "What is on record for one customer's order, newest first, with day and \
+                      person: quotation, purchase orders, dates suppliers confirmed, goods \
+                      receipts, deliveries, invoices, payments, mail and documents. Use it for \
+                      what was sent, received or proven, how often, when and by whom, and where \
+                      the goods came from."
+            .into(),
+        permission: READ.into(),
+        kind: "order".into(),
+        parameters: vec![
+            Param::new(
+                "order_number",
+                ParamType::Text,
+                "The order number as the person or a result gives it",
+            )
+            .maximum(32)
+            .required(),
+        ],
+        columns: vec![
+            Column::new("day", "Day", ColumnType::Date),
+            Column::new("event", "Event", ColumnType::Text),
+            Column::new("record", "Record", ColumnType::Text),
+            Column::new("person", "Person", ColumnType::Text),
+            Column::new("order_id", "Order ID", ColumnType::Id),
+        ],
+    }
+}
+
+/// The entries of the order file, and what it cannot tell: a delivery note proves that goods
+/// left, not that they arrived.
+fn history_rows(file: &Timeline) -> Vec<Map<String, Value>> {
+    let id = || Some(Value::from(file.record.id.to_string()));
+    let said = |event: String| cells([("event", Some(event.into())), ("order_id", id())]);
+    let mut rows = Vec::new();
+    if file
+        .entries
+        .iter()
+        .any(|entry| entry.title.key == "sales-order.shipped")
+    {
+        rows.push(said(
+            "Not recorded anywhere: whether the customer received the goods, and who took them"
+                .to_owned(),
+        ));
+    }
+    if !file.incomplete.is_empty() {
+        rows.push(said(format!(
+            "Could not be read, so more may have happened there: {}",
+            file.incomplete.join(", ")
+        )));
+    }
+    rows.extend(file.entries.iter().map(|entry| {
+        cells([
+            ("day", entry.at.get(..10).map(Into::into)),
+            ("event", Some(entry.title.text.clone().into())),
+            ("record", entry.record.number.clone().map(Into::into)),
+            (
+                "person",
+                entry
+                    .actor
+                    .as_ref()
+                    .and_then(|actor| actor.name.clone())
+                    .map(Into::into),
+            ),
+            ("order_id", id()),
+        ])
+    }));
+    rows
+}
+
 fn version_changes_tool() -> Spec {
     Spec {
         name: "quotation_version_changes".into(),
@@ -521,6 +595,7 @@ fn lines_tool() -> Spec {
             Column::new("unit_price", "Unit price", ColumnType::Text),
             Column::new("amount", "Amount", ColumnType::Money),
             Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("subject", "Subject", ColumnType::Text),
             Column::new("state", "State", ColumnType::Text),
             Column::new("quotation_id", "Quotation ID", ColumnType::Id),
         ],
@@ -595,6 +670,7 @@ async fn line_rows(
         ("item", Some(word.into())),
         ("amount", Some(offer["total"].clone())),
         ("customer", text(&offer["customer"]["name"])),
+        ("subject", text(&offer["subject"])),
         ("state", state.map(Value::from)),
         ("quotation_id", id),
     ]));
@@ -1042,7 +1118,7 @@ fn specs() -> impl Iterator<Item = Spec> {
     .chain([invoice_payments(), recurring_invoices()])
     .chain([lines_tool(), version_changes_tool(), versions_tool()])
     .chain(calculation_tools())
-    .chain([order_costs()])
+    .chain([order_costs(), order_history()])
 }
 
 /// The tools the caller may run in the requested scope.
@@ -1075,8 +1151,8 @@ async fn run(
         .ok()
         .and_then(|arguments| spec.arguments(&arguments).ok())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    if spec.name == ORDER_COSTS {
-        // Both rights: the order's and the calculation's.
+    if [ORDER_COSTS, ORDER_HISTORY].contains(&spec.name.as_str()) {
+        // Costs need both rights: the order's and the calculation's.
         let orders = crate::scope(&app.auth, &headers, READ)?;
         let given = arguments["order_number"].as_str().unwrap_or_default();
         let number = given.trim().parse::<u32>().map_or_else(
@@ -1084,11 +1160,21 @@ async fn run(
             |own| format!("SO-{own:08}"),
         );
         let order = app.orders.order_by_number(orders, &number).await;
-        let rows = match order.map_err(crate::storage)? {
+        let mut rows = match order.map_err(crate::storage)? {
+            Some(order) if spec.name == ORDER_HISTORY => {
+                let id = order.current().id;
+                let file = crate::timeline::order_file(&app, &headers, orders, id);
+                history_rows(
+                    &tokio::time::timeout(Duration::from_secs(7), file)
+                        .await
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??,
+                )
+            }
             Some(order) => crate::costs::rows(&app, &headers, order.current().id).await?,
             None => Vec::new(),
         };
         let total = rows.len() as u64;
+        rows.truncate(50);
         return Ok(Json(Table::new(&spec, arguments, rows, total)));
     }
     if spec.name == lines_tool().name {
@@ -1303,6 +1389,35 @@ fn rank_revenue(
 mod tests {
     use super::*;
     use time::macros::date;
+
+    #[test]
+    fn the_history_of_a_shipped_order_does_not_say_that_it_arrived() {
+        use nabs_record_file::{Entry, RecordRef, Source};
+        let order = RecordRef::new("sales-order", Uuid::from_u128(1), Some("SO-00000001"));
+        let entry = |fact, key, text: &str| {
+            Entry::new(
+                &order,
+                fact,
+                "1970-01-01T08:00:00Z",
+                Source::User,
+                key,
+                text,
+            )
+        };
+        let mut file = Timeline::new(order.clone());
+        file.entries = vec![entry("confirmed", "sales-order.confirmed", "Confirmed")];
+        let rows = history_rows(&file);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["day"], "1970-01-01");
+        assert_eq!(rows[0]["record"], "SO-00000001");
+        file.entries
+            .push(entry("shipped:1", "sales-order.shipped", "Shipped"));
+        file.missing("inventory");
+        let rows = history_rows(&file);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0]["event"].as_str().unwrap().contains("Not recorded"));
+        assert!(rows[1]["event"].as_str().unwrap().contains("inventory"));
+    }
 
     #[test]
     fn customers_rank_by_what_was_invoiced() {

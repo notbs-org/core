@@ -2447,6 +2447,9 @@ paths:
         full count.
         order_costs (sales.calculation.read and sales.order.read) takes an order_number and has a row
         each for material, work, other and all costs: planned, so far and the difference.
+        order_history (sales.order.read) takes an order_number and lists what the order file has on
+        record, newest first, up to 50 entries with the full count. The rows before them say what is
+        not on record or could not be read with the caller's permissions.
         recurring_invoices (sales.invoice.read) takes no arguments and lists up to 50 agreements with
         the day they are billed until, the last invoice and the start of the next period.
         orders_to_bill (sales.order.read) takes no arguments and lists up to 50 orders with something
