@@ -408,6 +408,37 @@ pub(super) async fn prepare(
     if shown.is_empty() {
         return Ok(());
     }
+    // First of all what it is about: a list of open proposals shows the beginning.
+    let (changed, new): (Vec<&Value>, Vec<&Value>) =
+        shown.iter().partition(|a| a["existing"] == true);
+    if !new.is_empty() {
+        run.say(
+            format!(
+                "Create {}: {}.",
+                counted(&new, "article", "articles"),
+                named(&new, "more")
+            ),
+            format!(
+                "{} anlegen: {}.",
+                counted(&new, "Artikel", "Artikel"),
+                named(&new, "weitere")
+            ),
+        );
+    }
+    if !changed.is_empty() {
+        run.say(
+            format!(
+                "Change {}: {}.",
+                counted(&changed, "existing article", "existing articles"),
+                named(&changed, "more")
+            ),
+            format!(
+                "{} ändern: {}.",
+                counted(&changed, "vorhandenen Artikel", "vorhandene Artikel"),
+                named(&changed, "weitere")
+            ),
+        );
+    }
     if left_out {
         run.say(
             "I leave out the purchase prices: you may not see or set them.".to_owned(),
@@ -437,20 +468,6 @@ pub(super) async fn prepare(
         );
     }
     stays.say(run);
-    let changed = shown.iter().filter(|a| a["existing"] == true).count();
-    let new = shown.len() - changed;
-    if new > 0 {
-        run.say(
-            format!("Create {new} articles with one confirmation."),
-            format!("{new} Artikel mit einer Bestätigung anlegen."),
-        );
-    }
-    if changed > 0 {
-        run.say(
-            format!("Change {changed} existing articles with one confirmation."),
-            format!("{changed} vorhandene Artikel mit einer Bestätigung ändern."),
-        );
-    }
     let mut details = json!({
         "import": {"id": id, "kind": import["kind"]},
         "counts": check["counts"],
@@ -469,9 +486,47 @@ pub(super) async fn prepare(
     Ok(())
 }
 
+fn counted(articles: &[&Value], one: &str, several: &str) -> String {
+    let count = articles.len();
+    format!("{count} {}", if count == 1 { one } else { several })
+}
+
+/// The first articles by number and name, so a person tells two proposals apart.
+fn named(articles: &[&Value], more: &str) -> String {
+    const NAMED: usize = 3;
+    let mut list: Vec<String> = articles
+        .iter()
+        .take(NAMED)
+        .map(|article| {
+            let sku = article["sku"].as_str().unwrap_or_default();
+            match article["name"].as_str() {
+                Some(name) => format!("{sku} ({})", name.chars().take(40).collect::<String>()),
+                None => sku.to_owned(),
+            }
+        })
+        .collect();
+    if articles.len() > NAMED {
+        list.push(format!("{} {more}", articles.len() - NAMED));
+    }
+    list.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proposal_begins_with_the_first_articles() {
+        let article = |n: u8| json!({"sku": format!("TEST-{n}"), "name": format!("Halter {n}")});
+        let articles: Vec<Value> = (1..=5).map(article).collect();
+        let articles: Vec<&Value> = articles.iter().collect();
+        assert_eq!(named(&articles[..1], "more"), "TEST-1 (Halter 1)");
+        assert_eq!(counted(&articles[..1], "article", "articles"), "1 article");
+        assert_eq!(
+            named(&articles, "more"),
+            "TEST-1 (Halter 1), TEST-2 (Halter 2), TEST-3 (Halter 3), 2 more"
+        );
+    }
 
     #[test]
     fn a_name_with_quotes_and_line_ends_stays_one_cell() {
