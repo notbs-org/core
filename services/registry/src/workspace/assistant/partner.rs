@@ -556,7 +556,7 @@ fn exception(row: &Map<String, Value>, english: bool) -> String {
             de_date(param("due_date")),
         ),
         "sales-order.reason.draft-after-due" => format!(
-            "Auftrag {record} ist gefährdet: Eine Bestellung ist noch ein Entwurf, geplant für den {}, nach dem Liefertermin {}",
+            "Auftrag {record} ist gefährdet: Eine Bestellung ist noch ein Entwurf und nicht verschickt; der Entwurf rechnet mit dem {}, nach dem Liefertermin {}",
             de_date(param("supply_date")),
             de_date(param("due_date")),
         ),

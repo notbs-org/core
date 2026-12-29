@@ -34,7 +34,7 @@ fn reason(title: &Value) -> Option<(String, String)> {
             de(p("due_date"))
         ),
         "sales-order.reason.draft-after-due" => format!(
-            "Eine Bestellung ist noch ein Entwurf und nicht verschickt; geplant ist die Ware für den {}, nach dem Liefertermin {}",
+            "Eine Bestellung ist noch ein Entwurf und nicht verschickt, einen Termin des Lieferanten gibt es nicht; der Entwurf rechnet mit dem {}, nach dem Liefertermin {}",
             de(p("supply_date")),
             de(p("due_date"))
         ),
@@ -157,6 +157,12 @@ fn next(step: &Value) -> Option<(String, String)> {
         "sales-order.next.invoice" => "die gelieferte Ware in Rechnung stellen".to_owned(),
         "sales-order.next.await-payment" => "auf die Zahlung des Kunden warten".to_owned(),
         _ => english.clone(),
+    };
+    // The step names one article; counted are the others, not their pieces.
+    let german = match p("more_parts") {
+        "0" | "?" => german,
+        "1" => format!("{german}; außerdem fehlt 1 weiterer Artikel"),
+        more => format!("{german}; außerdem fehlen {more} weitere Artikel"),
     };
     Some((english, german))
 }
@@ -349,7 +355,7 @@ mod tests {
         let supplier = json!({"key": "sales-order.next.set-supplier", "params": {"sku": "BG-4002", "missing": "4", "more_parts": "3"}, "text": "Set the supplier"});
         assert_eq!(
             next(&supplier).unwrap().1,
-            "bevorzugten Lieferanten und Einkaufspreis von BG-4002 festlegen; der Bestellvorschlag kann die 4 fehlenden noch nicht bestellen"
+            "bevorzugten Lieferanten und Einkaufspreis von BG-4002 festlegen; der Bestellvorschlag kann die 4 fehlenden noch nicht bestellen; außerdem fehlen 3 weitere Artikel"
         );
         let late = json!({"key": "sales-order.reason.supply-after-due", "params": {"purchase_order": "PO-00000022", "supply_date": "2027-01-07", "due_date": "2027-01-01"}, "text": "x"});
         assert_eq!(
