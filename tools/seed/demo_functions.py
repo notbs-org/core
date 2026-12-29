@@ -159,7 +159,7 @@ WORKED = (("partly-shipped", 6, 210), ("partly-shipped", 5, 465), ("received", 5
 # The machine groups: how many machines, and the usable hours of one from Monday to Friday.
 MACHINES = {"milling": (1, "8"), "turning": (1, "7.5"), "assembly": (3, "7.5"), "commissioning": (1, "7.5")}
 # When the orders for parts are due, in days; the third one is still a quotation.
-PARTS_DUE = {"housings": 40, "shafts": 32, "brackets": 45}
+PARTS_DUE = {"housings": 40, "shafts": 28, "brackets": 45}
 # A person's own days: the orders and minutes of each working day, today's first.
 OWN_DAYS = ((("partly-shipped", 90),), (("received", 240), ("at-risk", 210)), (("partly-shipped", 450),),
             (("waiting", 120), ("partly-shipped", 330)), (("received", 435),), (("at-risk", 180), ("waiting", 285)))
