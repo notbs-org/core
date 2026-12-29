@@ -6,6 +6,7 @@ mod localized_reads;
 mod model;
 mod repository;
 mod search;
+mod together;
 mod written;
 
 pub(crate) use repository::{
@@ -13,7 +14,7 @@ pub(crate) use repository::{
 };
 pub(crate) use search::{ClassFilter, class_lookup};
 pub(crate) use written::{
-    Change, Classes, Planned, described, load as load_classes, save as save_planned,
+    Change, Classes, Planned, described, load as load_classes, overview, save as save_planned,
 };
 
 use self::{
@@ -107,7 +108,21 @@ pub(crate) fn routes(auth: Auth) -> Router<Store> {
         )
         .route(
             "/v1/classification/classes",
-            get(discovery::list_classes).layer(permit(READ)),
+            get(discovery::list_classes).layer(permit(READ)).merge(
+                together::PERMISSIONS
+                    .into_iter()
+                    .fold(post(together::create), |route, permission| {
+                        route.layer(permit(permission))
+                    }),
+            ),
+        )
+        .route(
+            "/v1/classification/classes:check",
+            together::PERMISSIONS
+                .into_iter()
+                .fold(post(together::check), |route, permission| {
+                    route.layer(permit(permission))
+                }),
         )
         .route(
             "/v1/classification/attributes/resolve",

@@ -80,13 +80,13 @@ pub(crate) async fn load(
     })
 }
 
-fn same(left: &str, right: &str) -> bool {
+pub(super) fn same(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 impl<T> Record<T> {
     /// Whether a person means this one: its name, or a label or synonym in German or English.
-    fn is_called(&self, name: &str, said: &str) -> bool {
+    pub(super) fn is_called(&self, name: &str, said: &str) -> bool {
         same(name, said) || self.localizations.terms().any(|term| same(term, said))
     }
 }
@@ -111,7 +111,7 @@ fn pairs(text: &str) -> Vec<(String, String)> {
 
 impl Attribute {
     /// What a value of it looks like.
-    fn hint(&self) -> String {
+    pub(super) fn hint(&self) -> String {
         match self.facet_kind() {
             FacetKind::Text => "text".into(),
             FacetKind::Integer => "whole number".into(),
@@ -316,6 +316,18 @@ impl Classes {
             attributes,
         }))
     }
+}
+
+/// The classes by name, each with its attributes and what their values look like.
+pub(crate) async fn overview(store: &Store, scope: Scope) -> Stored<Vec<(String, String)>> {
+    let known = load(store, scope, std::iter::empty(), &[]).await?;
+    let mut classes: Vec<_> = known
+        .classes
+        .iter()
+        .map(|class| (class.body.name.clone(), known.described(&class.body)))
+        .collect();
+    classes.sort_unstable();
+    Ok(classes)
 }
 
 /// The class and the attributes of these Articles as the import reads them back.

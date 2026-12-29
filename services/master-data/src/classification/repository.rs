@@ -1,6 +1,6 @@
 use super::{
     localization::{Locale, Localizations},
-    model::{Assignment, Attribute, CatalogFilter, Interval, Predicate},
+    model::{Assignment, Attribute, CatalogFilter, Class, Interval, Predicate},
 };
 use crate::{
     domain::Scope,
@@ -254,6 +254,47 @@ pub(super) async fn append_with_current<T: Serialize + Send + Sync>(
         .await
         .map_err(Store::classify_insert)?;
     Ok(record.body)
+}
+
+/// New attributes and the first revision of the classes that need them: all or nothing.
+pub(super) async fn append_together(
+    store: &Store,
+    attributes: &[Record<Attribute>],
+    definitions: &str,
+    classes: &[Record<Class>],
+    (history, current): (&str, &str),
+) -> std::result::Result<(), InsertError> {
+    let definitions = collection::<Attribute>(store.database(), definitions);
+    let history = collection::<Class>(store.database(), history);
+    let current = collection::<Class>(store.database(), current);
+    let mut session = store
+        .database()
+        .client()
+        .start_session()
+        .await
+        .map_err(InsertError::Database)?;
+    session
+        .start_transaction()
+        .write_concern(majority_write())
+        .max_commit_time(DB_TIMEOUT)
+        .and_run(
+            (definitions, history, current, attributes, classes),
+            |session, (definitions, history, current, attributes, classes)| {
+                Box::pin(async move {
+                    if !attributes.is_empty() {
+                        definitions
+                            .insert_many(*attributes)
+                            .session(&mut *session)
+                            .await?;
+                    }
+                    history.insert_many(*classes).session(&mut *session).await?;
+                    current.insert_many(*classes).session(session).await?;
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .map_err(Store::classify_insert)
 }
 
 pub(super) struct AttributeVisibility {

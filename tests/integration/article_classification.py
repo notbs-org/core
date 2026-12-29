@@ -26,6 +26,45 @@ def comparable(path, result):
     ]}
 
 
+def classes_with_their_attributes(request):
+    """Classes named with the attributes they need: known ones are reused, missing ones created."""
+    author, mark = token(subject="synthetic-class-author"), uuid4().hex[:8]
+    scope = (TENANT, OTHER_ORGANIZATION)
+
+    def send(path, payload, bearer=author):
+        status, _, result = request(path, json.dumps(payload).encode(), bearer=bearer, scope=scope)
+        return status, result
+
+    duration = {"name": f"Duration {mark}", "required": True, "constraint": {"type": "decimal", "unit": "hour"}}
+    proof = {"name": f"Proof {mark}", "required": False, "constraint": {"type": "boolean"}}
+    wanted = {"classes": [{"name": f"Commissioning {mark}", "attributes": [duration, proof]},
+                          {"name": f"Maintenance {mark}", "attributes": [proof]}]}
+    for path in (CLASSES, f"{CLASSES}:check"):
+        for subject in ("synthetic-classification-reader", "synthetic-classification-steward"):
+            assert send(path, wanted, token(subject=subject))[0] == 403
+    status, checked = send(f"{CLASSES}:check", wanted)
+    assert status == 200 and all(row["status"] == "new" for row in checked["classes"]), checked
+    status, created = send(CLASSES, wanted)
+    assert status == 201, (status, created)
+    commissioning, maintenance = created["classes"]
+    assert commissioning["attributes"][0]["constraint"] == {"type": "decimal", "unit": "H"}
+    assert commissioning["attributes"][1]["id"] == maintenance["attributes"][0]["id"]
+    status, _, stored = request(f"{CLASSES}/{commissioning['id']}/revisions/1", bearer=author, scope=scope)
+    assert (status, stored) == (200, {"name": f"Commissioning {mark}", "attributes": [
+        {"attribute_id": row["id"], "required": row["required"]} for row in commissioning["attributes"]]})
+    status, again = send(CLASSES, wanted)
+    assert status == 200 and [row["id"] for row in again["classes"]] == [
+        commissioning["id"], maintenance["id"]], again
+    # A name taken by something else stores nothing, not even the other class.
+    other = {"classes": [{"name": f"Repair {mark}", "attributes": [proof]},
+                         {"name": f"Travel {mark}", "attributes": [{**duration, "constraint": {"type": "text"}}]}]}
+    assert send(CLASSES, other)[0] == 409
+    status, checked = send(f"{CLASSES}:check", other)
+    assert [row["status"] for row in checked["classes"]] == ["new", "new"], checked
+    assert checked["classes"][1]["attributes"][0]["status"] == "differs", checked
+    assert send(CLASSES, {"classes": [{**wanted["classes"][0], "extra": 1}]})[0] == 422
+
+
 def exercise(request):
     reader = token(subject="synthetic-classification-reader")
     steward = token(subject="synthetic-classification-steward")
@@ -1164,6 +1203,8 @@ def exercise(request):
         attribute_entry(before_id, legacy_definition), attribute_entry(after_id, legacy_definition),
     ])
     print("Typed Article classification, scoped discovery, validation and concurrency checks passed")
+    # Last, because the checks above want the other organization empty.
+    classes_with_their_attributes(request)
     return checkpoints
 
 

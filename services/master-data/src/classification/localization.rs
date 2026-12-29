@@ -22,7 +22,7 @@ impl Locale {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Localizations {
     #[serde(
@@ -39,7 +39,7 @@ pub(super) struct Localizations {
     en: Option<Translation>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Translation {
     label: String,

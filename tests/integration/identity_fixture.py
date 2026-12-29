@@ -364,6 +364,11 @@ def initialize():
                                              (OTHER_TENANT, ORGANIZATION))
             ],
         },
+        "synthetic-class-author": {
+            "actor_id": "5d6a4c1e-6a0c-4b5e-9d0e-0b6b7f0f3c11",
+            "grants": [{"tenant_id": TENANT, "organization_id": OTHER_ORGANIZATION,
+                        "permissions": [CLASSIFICATION_DEFINE, CLASSIFICATION_READ]}],
+        },
         "synthetic-classification-steward": {
             "actor_id": "1e55aa6b-db32-4fb9-896e-a6fad9055221",
             "grants": [

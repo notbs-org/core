@@ -61,7 +61,7 @@ fn object_items<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         .map(|items| items.into_iter().map(|item| item.0).collect())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Bounds<T> {
     min: T,
@@ -91,7 +91,7 @@ fn compare_decimal(left: &str, right: &str) -> Ordering {
         .then_with(|| left_fraction.cmp(right_fraction))
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Attribute {
     pub(super) name: String,
@@ -115,7 +115,7 @@ pub(super) enum FacetKind<'a> {
     MultiSelect(&'a [String]),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Constraint {
     Text {},
@@ -147,6 +147,57 @@ enum Constraint {
 }
 
 impl Attribute {
+    /// `None` when the constraint is none of the known ones.
+    pub(super) fn named(name: String, constraint: serde_json::Value) -> Option<Self> {
+        Some(Self {
+            name,
+            constraint: serde_json::from_value(constraint).ok()?,
+            localizations: Localizations::default(),
+        })
+    }
+
+    pub(super) fn set_unit(&mut self, code: String) {
+        if let Constraint::Decimal { unit, .. } = &mut self.constraint {
+            *unit = code;
+        }
+    }
+
+    /// Whether every value `asked` is for fits this one too: the same type and unit, and at
+    /// least its choices. A definition without bounds asks for none.
+    pub(super) fn serves(&self, asked: &Self) -> bool {
+        match (&self.constraint, &asked.constraint) {
+            (Constraint::Text {}, Constraint::Text {})
+            | (Constraint::Boolean {}, Constraint::Boolean {}) => true,
+            (Constraint::Integer { range }, Constraint::Integer { range: asked }) => {
+                asked.is_none() || range == asked
+            }
+            (
+                Constraint::Decimal { unit, range },
+                Constraint::Decimal {
+                    unit: other,
+                    range: asked,
+                },
+            ) => unit == other && (asked.is_none() || range == asked),
+            (
+                Constraint::Enum { allowed_values },
+                Constraint::Enum {
+                    allowed_values: asked,
+                },
+            ) => asked.iter().all(|value| allowed_values.contains(value)),
+            (
+                Constraint::MultiSelect {
+                    allowed_ids,
+                    max_selections,
+                },
+                Constraint::MultiSelect {
+                    allowed_ids: asked,
+                    max_selections: most,
+                },
+            ) => max_selections >= most && asked.iter().all(|id| allowed_ids.contains(id)),
+            _ => false,
+        }
+    }
+
     pub(super) fn is_boolean(&self) -> bool {
         matches!(self.constraint, Constraint::Boolean {})
     }
@@ -342,6 +393,20 @@ struct Slot {
 }
 
 impl Class {
+    pub(super) fn of(name: String, slots: Vec<(Uuid, bool)>) -> Self {
+        Self {
+            name,
+            attributes: slots
+                .into_iter()
+                .map(|(attribute_id, required)| Slot {
+                    attribute_id,
+                    required,
+                })
+                .collect(),
+            localizations: Localizations::default(),
+        }
+    }
+
     pub(super) fn attribute_ids(&self) -> impl Iterator<Item = Uuid> {
         self.attributes.iter().map(|slot| slot.attribute_id)
     }

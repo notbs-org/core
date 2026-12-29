@@ -12,6 +12,7 @@
 mod actions;
 mod agent;
 mod amount;
+mod article_classes;
 mod article_list;
 mod assembly;
 mod calculate;

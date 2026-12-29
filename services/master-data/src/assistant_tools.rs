@@ -4,7 +4,7 @@
 use crate::{
     article_commercial::{Kind, PriceBreak, price_at},
     article_search::Query,
-    classification::{CLASSIFICATION_READ, technical_data},
+    classification::{self, CLASSIFICATION_READ, technical_data},
     domain::{Article, Scope},
     http::{PURCHASE_PRICE_READ, problem, unavailable},
     store::Store,
@@ -170,10 +170,26 @@ fn article_prices() -> Spec {
     }
 }
 
+fn article_classes() -> Spec {
+    Spec {
+        name: "article_classes".into(),
+        description: "The article classes (Artikelklassen) of the company, each with its \
+                      attributes (Merkmale, Attribute) and what their values look like."
+            .into(),
+        permission: CLASSIFICATION_READ.into(),
+        kind: "article_class".into(),
+        parameters: Vec::new(),
+        columns: vec![
+            Column::new("class", "Class", ColumnType::Text),
+            Column::new("attributes", "Attributes", ColumnType::Text),
+        ],
+    }
+}
+
 /// The tools; for someone who may not see purchase prices without every column, sort key and
 /// word about them, so neither a row nor an order of rows tells one.
-fn specs(sees_purchase_prices: bool) -> [Spec; 2] {
-    let mut specs = [article_search(), article_prices()];
+fn specs(sees_purchase_prices: bool) -> [Spec; 3] {
+    let mut specs = [article_search(), article_prices(), article_classes()];
     if !sees_purchase_prices {
         for spec in &mut specs {
             spec.columns
@@ -290,6 +306,20 @@ async fn run(auth: &Auth, store: &Store, name: &str, headers: &HeaderMap, body: 
                     found = search(store, scope, &spec, arguments, attributes).await?;
                 }
                 Ok(found)
+            }
+            "article_classes" => {
+                let rows: Vec<Map<String, Value>> = classification::overview(store, scope)
+                    .await?
+                    .into_iter()
+                    .map(|(class, attributes)| {
+                        Map::from_iter([
+                            ("class".to_owned(), class.into()),
+                            ("attributes".to_owned(), attributes.into()),
+                        ])
+                    })
+                    .collect();
+                let total = rows.len() as u64;
+                Ok(Ok(Table::new(&spec, arguments, rows, total)))
             }
             _ => prices(store, scope, &spec, arguments, partners).await,
         }
@@ -671,7 +701,7 @@ mod tests {
 
     #[test]
     fn without_the_permission_no_tool_shows_or_sorts_by_a_purchase_price() {
-        let [search, prices] = specs(false);
+        let [search, prices, _] = specs(false);
         for spec in [&search, &prices] {
             let text = serde_json::to_string(spec).unwrap();
             assert!(!text.contains("purchase_price"), "{text}");

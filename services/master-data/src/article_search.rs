@@ -1,4 +1,5 @@
 use crate::domain::{ArticleSummary, validate_sku};
+use mongodb::bson::{Bson, Regex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use unicode_normalization::UnicodeNormalization;
@@ -9,6 +10,9 @@ const MAX_TERMS: usize = 8;
 const MAX_QUERY_CHARS: usize = 120;
 pub(crate) const MAX_RESULT_LIMIT: u8 = 20;
 const MIN_PREFIX: usize = 2;
+/// From this many characters on, a text is also found inside a word: German names are
+/// compounds, and people know the digits of a number rather than what stands before them.
+const MIN_INSIDE: usize = 3;
 const FUZZY_LENGTH: std::ops::RangeInclusive<usize> = 4..=32;
 
 #[derive(Deserialize)]
@@ -47,6 +51,7 @@ pub(crate) enum Rank {
     NormalizedExact,
     Token,
     Prefix,
+    Inside,
     Fuzzy,
 }
 
@@ -90,12 +95,12 @@ impl Query {
 
     // Keep exact lanes independent of the term budget. A common prefix or a
     // fuzzy collision must not evict an exact hit from the candidate set.
-    pub(crate) fn lanes(&self) -> impl Iterator<Item = Vec<String>> + '_ {
-        let binary = vec![key('b', &self.text)];
+    pub(crate) fn lanes(&self) -> impl Iterator<Item = Vec<Bson>> + '_ {
+        let binary = vec![key('b', &self.text).into()];
         let normalized = std::iter::once(self.normalized_name.as_str())
             .chain(self.normalized_sku.as_deref())
             .chain(self.code.as_deref())
-            .map(|value| key('e', value))
+            .map(|value| key('e', value).into())
             .collect();
         let terms: BTreeSet<&str> = self
             .terms
@@ -103,14 +108,14 @@ impl Query {
             .map(String::as_str)
             .chain(self.normalized_sku.as_deref())
             .collect();
-        [binary, normalized]
-            .into_iter()
-            .chain(terms.into_iter().map(|term| {
-                let mut keys = deletion_keys(term);
-                keys.insert(key('t', term));
-                keys.insert(key('p', term));
-                keys.into_iter().collect()
-            }))
+        let words = terms.clone().into_iter().map(|term| {
+            let mut keys = deletion_keys(term);
+            keys.insert(key('t', term));
+            keys.insert(key('p', term));
+            keys.into_iter().map(Bson::from).collect()
+        });
+        let insides = terms.into_iter().filter_map(inside).map(|key| vec![key]);
+        [binary, normalized].into_iter().chain(words).chain(insides)
     }
 
     /// The best rank over SKU and name and the Article's text attribute values (an ISBN, an
@@ -168,10 +173,11 @@ impl Query {
         }
     }
 
-    fn page_keys(&self, rank: Option<Rank>) -> Vec<String> {
+    fn page_keys(&self, rank: Option<Rank>) -> Vec<Bson> {
         let strict_prefix = self.single_sku_term() && rank == Some(Rank::Prefix);
         let fuzzy_only = self.terms.len() == 1 && rank == Some(Rank::Fuzzy);
         let mut keys = BTreeSet::new();
+        let mut insides = Vec::new();
         if matches!(rank, None | Some(Rank::BinaryExact)) {
             keys.insert(key('b', &self.text));
         }
@@ -184,7 +190,10 @@ impl Query {
                 keys.insert(key('e', code));
             }
         }
-        if matches!(rank, None | Some(Rank::Token | Rank::Prefix | Rank::Fuzzy)) {
+        if matches!(
+            rank,
+            None | Some(Rank::Token | Rank::Prefix | Rank::Inside | Rank::Fuzzy)
+        ) {
             // Every name match must satisfy this term. The whole-SKU lane is
             // independent, including when its punctuation produced multiple terms.
             let anchor = self.terms.iter().max_by_key(|term| term.len());
@@ -195,12 +204,15 @@ impl Query {
                 if rank != Some(Rank::Token) && !fuzzy_only {
                     keys.insert(key('p', term));
                 }
+                if matches!(rank, None | Some(Rank::Inside | Rank::Fuzzy)) && !fuzzy_only {
+                    insides.extend(inside(term));
+                }
                 if matches!(rank, None | Some(Rank::Fuzzy)) {
                     keys.extend(deletion_keys(term));
                 }
             }
         }
-        keys.into_iter().collect()
+        keys.into_iter().map(Bson::from).chain(insides).collect()
     }
 
     fn single_sku_term(&self) -> bool {
@@ -246,8 +258,16 @@ fn number_code(value: &str) -> Option<String> {
     ((8..=14).contains(&digits.len()) && body.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
 }
 
-/// Texts that can have a [`number_code`], as a database pattern.
-pub(crate) const NUMBER_CODE: &str = "^ *[0-9][0-9 -]{6,}[0-9Xx] *$";
+/// Finds the words that hold this text after their first character.
+fn inside(term: &str) -> Option<Bson> {
+    // Terms and SKUs are letters, digits and hyphens, so nothing needs escaping.
+    (term.chars().count() >= MIN_INSIDE).then(|| {
+        Bson::RegularExpression(Regex {
+            pattern: format!("^{}", key('s', term)),
+            options: String::new(),
+        })
+    })
+}
 
 fn key(kind: char, value: &str) -> String {
     format!("{kind}:{value}")
@@ -273,6 +293,14 @@ pub(crate) fn index_keys(sku: &str, name: &str) -> Vec<String> {
         for (byte, _) in term.char_indices().skip(MIN_PREFIX) {
             // The terminal prefix is already represented by the token key.
             keys.insert(key('p', &term[..byte]));
+        }
+        let length = term.chars().count();
+        for (byte, _) in term
+            .char_indices()
+            .take((length + 1).saturating_sub(MIN_INSIDE))
+            .skip(1)
+        {
+            keys.insert(key('s', &term[byte..]));
         }
         keys.extend(deletion_keys(term));
     }
@@ -313,6 +341,9 @@ fn term_rank(query: &str, term: &str) -> Option<Rank> {
     if term.starts_with(query) && query.chars().count() >= MIN_PREFIX {
         return Some(Rank::Prefix);
     }
+    if term.contains(query) && query.chars().count() >= MIN_INSIDE {
+        return Some(Rank::Inside);
+    }
     if !fuzzy_term(query) || !fuzzy_term(term) {
         return None;
     }
@@ -337,6 +368,16 @@ fn one_edit_apart(left: &[char], right: &[char]) -> bool {
 mod tests {
     use super::*;
 
+    /// As the database compares a stored key with one that is looked for.
+    fn found(keys: &[String], wanted: &Bson) -> bool {
+        match wanted {
+            Bson::RegularExpression(regex) => {
+                keys.iter().any(|key| key.starts_with(&regex.pattern[1..]))
+            }
+            wanted => keys.iter().any(|key| Some(key.as_str()) == wanted.as_str()),
+        }
+    }
+
     #[test]
     fn edits_are_verified_after_index_signature_collisions() {
         for typo in ["motro", "motr", "motorr", "moter"] {
@@ -360,7 +401,7 @@ mod tests {
                 exact_sku_first: false,
             })
             .unwrap();
-            assert!(query.lanes().flatten().any(|key| keys.contains(&key)));
+            assert!(query.lanes().flatten().any(|key| found(&keys, &key)));
         }
     }
 
@@ -381,7 +422,7 @@ mod tests {
                 Some(expected),
                 "{text}"
             );
-            assert!(query.page_keys(None).iter().any(|key| keys.contains(key)));
+            assert!(query.page_keys(None).iter().any(|key| found(&keys, key)));
         }
         let query = Query::pageable("Beispiel").unwrap();
         assert_eq!(query.rank_with("BK-1001", "Der stille Hafen", &[]), None);
@@ -402,7 +443,12 @@ mod tests {
             ("m8 bol", "A", "Bolt M8", Rank::Prefix),
             ("mot", "A", "A motor", Rank::Prefix),
             ("nm-48", "NM-4812", "Pump", Rank::Prefix),
+            ("profil", "A", "Aluminium-Strebenprofil 40x80", Rank::Inside),
+            ("alu profil", "A", "Aluminium-Strebenprofil", Rank::Inside),
+            ("fuß", "A", "Stellfuß M16", Rank::Inside),
+            ("3042", "PRT-3042", "Pump", Rank::Inside),
             ("m8 blot", "A", "Bolt M8", Rank::Fuzzy),
+            ("profil blot", "A", "Strebenprofil Bolt", Rank::Fuzzy),
             ("motro", "A", "Motor", Rank::Fuzzy),
             ("nm-4813", "NM-4812", "Pump", Rank::Fuzzy),
             ("motor!", "MOTOR", "Motro", Rank::Fuzzy),
@@ -411,13 +457,13 @@ mod tests {
             let query = Query::pageable(text).unwrap();
             let keys = index_keys(sku, name);
             assert_eq!(query.rank_fields(sku, name), Some(expected), "{text}");
-            assert!(query.page_keys(None).iter().any(|key| keys.contains(key)));
+            assert!(query.page_keys(None).iter().any(|key| found(&keys, key)));
             if expected != Rank::ExactSku {
                 assert!(
                     query
                         .page_keys(Some(expected))
                         .iter()
-                        .any(|key| keys.contains(key))
+                        .any(|key| found(&keys, key))
                 );
             }
             if expected == Rank::Fuzzy {

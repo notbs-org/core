@@ -25,7 +25,9 @@ const APPLIED_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f2";
 const STOCK_IMPORT_ID: &str = "00000000-0000-4000-8000-0000000000f4";
 const SHIPPED_ORDER_ID: &str = "00000000-0000-4000-8000-0000000000c5";
 const SECOND_LINE_ID: &str = "00000000-0000-4000-8000-0000000000c6";
-const WRITERS: [&str; 30] = [
+const WRITERS: [&str; 32] = [
+    "master-data.classification.define",
+    "master-data.classification.read",
     "sales.quotation.issue",
     "sales.quotation.record-decision",
     "procurement.purchase-order.issue",
@@ -415,6 +417,23 @@ async fn owners(refuse: Arc<AtomicBool>) -> Mock {
             }
             let body: Value = serde_json::from_str(&seen.body).unwrap();
             return Reply::json(201, &json!({"recorded": body}));
+        }
+        if seen.path == "/v1/classification/classes:check" {
+            // Every class is new; "Dauer" is an attribute the company has, in hours.
+            let mut said: Value = serde_json::from_str(&seen.body).unwrap();
+            for class in said["classes"].as_array_mut().unwrap() {
+                class["status"] = json!("new");
+                for attribute in class["attributes"].as_array_mut().unwrap() {
+                    attribute["status"] = json!("new");
+                    if attribute["name"] == "Dauer" {
+                        let hours = json!({"type": "decimal", "unit": "H"});
+                        let fits = attribute["constraint"] == hours;
+                        attribute["status"] = json!(if fits { "known" } else { "differs" });
+                        attribute["constraint"] = hours;
+                    }
+                }
+            }
+            return Reply::json(200, &said);
         }
         if seen.path == "/v1/imports" {
             if seen.body.contains("Motor") {
@@ -1025,6 +1044,40 @@ async fn an_article_and_a_bill_of_materials_are_prepared_with_everything_known()
         &json!({"article": "NM-2000", "lines": [{"article": "NM-3000", "quantity": 1}]}),
     )
     .await;
+    assert!(body["proposal"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn article_classes_are_prepared_with_the_attributes_they_need() {
+    let classes = |duration: Value| {
+        json!({"classes": [
+            {"name": "Inbetriebnahme", "attributes": [
+                duration,
+                {"name": "Einsatzort", "type": "choice", "choices": ["Werk", "Kunde"], "required": true}]},
+            {"name": "Wartung", "attributes": [{"name": "Nachweis", "type": "yes_no"}]}]})
+    };
+    let hours = json!({"name": "Dauer", "type": "number", "unit": "H"});
+    let body = prepared("propose_article_classes", &classes(hours)).await;
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["command"], "article_classes", "{body}");
+    assert_eq!(proposal["permission"], "master-data.classification.define");
+    let request = &proposal["request"];
+    assert_eq!(request["path"], "/v1/classification/classes");
+    let first = &request["body"]["classes"][0];
+    assert_eq!(first["attributes"][0]["constraint"]["unit"], "H");
+    assert_eq!(first["attributes"][1]["required"], true);
+    assert_eq!(proposal["details"]["classes"][1]["name"], "Wartung");
+    let summary = proposal["summary"].as_str().unwrap();
+    for part in [
+        "Dauer (H)",
+        "Einsatzort (Werk / Kunde)",
+        "Neue Attribute: Einsatzort, Nachweis",
+    ] {
+        assert!(summary.contains(part), "{summary}");
+    }
+    // The name is taken by another kind of value: nothing is prepared.
+    let words = json!({"name": "Dauer", "type": "text"});
+    let body = prepared("propose_article_classes", &classes(words)).await;
     assert!(body["proposal"].is_null(), "{body}");
 }
 
