@@ -10,7 +10,7 @@ use super::{
     partner,
     process::{Language, days, de_date, one_period},
     records, reliability, stage, stock,
-    tools::{self, Outcome, compact},
+    tools::{self, Outcome, compact, compact_to},
     typed::{self, Offered},
 };
 use crate::workspace::{attention, intent::Clarification, owner::Owners};
@@ -2781,9 +2781,16 @@ impl Run<'_> {
     }
 }
 
+const MAX_LISTED: usize = 30;
+const MAX_LIST_BYTES: usize = 13_000;
+
 pub(super) fn step(number: usize, tool: &Offered, table: &Table) -> Step {
     let data = serde_json::to_value(table).unwrap_or_default();
-    let (data, data_truncated) = compact(&data);
+    // A list of one kind, such as all motors, is seen in full if it is not too long.
+    let (data, data_truncated) = match compact_to(&data, &[MAX_LISTED], MAX_LIST_BYTES) {
+        (Value::Null, _) => compact(&data),
+        listed => listed,
+    };
     Step {
         step: u8::try_from(number).unwrap_or(u8::MAX),
         tool: tool.spec.name.clone(),

@@ -778,6 +778,18 @@ fn told(step: &Step) -> Value {
     if step.data_truncated {
         told["shortened"] = true.into();
     }
+    let shown = step.data["rows"].as_array().map_or(0, Vec::len) as u64;
+    if let Some(total) = step.data["total"]
+        .as_u64()
+        .filter(|total| *total > shown && shown > 0)
+    {
+        told["not_shown"] = format!(
+            "Only {shown} of {total} are here. You know nothing about the other {}: ask with a \
+             higher limit, narrow the search, or say that you looked at {shown} of {total}.",
+            total - shown
+        )
+        .into();
+    }
     if let Some(note) = facts::settled(step) {
         told["note"] = note;
     }
@@ -790,6 +802,28 @@ fn told(step: &Step) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_is_not_complete_says_so() {
+        let step = |rows: usize, total: u64| Step {
+            step: 1,
+            tool: "article_search".to_owned(),
+            arguments: json!({}),
+            evidence: String::new(),
+            outcome: super::super::Outcome::Found,
+            data: json!({"rows": vec![json!({"sku": "M-1"}); rows], "total": total}),
+            data_truncated: false,
+            sources: Vec::new(),
+        };
+        let note = told(&step(25, 28))["not_shown"].to_string();
+        assert!(
+            note.contains("25 of 28") && note.contains("other 3"),
+            "{note}"
+        );
+        // A complete list says nothing, and neither does a mere count.
+        assert!(told(&step(28, 28)).get("not_shown").is_none());
+        assert!(told(&step(0, 61)).get("not_shown").is_none());
+    }
 
     #[test]
     fn what_a_second_try_leaves_out_is_named_with_its_reason() {
