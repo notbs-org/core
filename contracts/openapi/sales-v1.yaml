@@ -2058,8 +2058,8 @@ paths:
     get:
       operationId: getSalesOrderBoard
       description: >
-        Requires sales.order.read. The order board: every order that is not cancelled (newest
-        300) in its stage of the company's order process, with columns and counts in process
+        Requires sales.order.read. The order board: every order that is not cancelled (at most
+        300: those with something left to ship or do by delivery date, then the newest others) in its stage of the company's order process, with columns and counts in process
         order, a severity summary and one card per order (customer, value, due date, progress,
         severity with reasons, path of the order file). Stages: received (draft), procurement
         (confirmed, not every part still to be shipped is reserved), shipment (every open part is

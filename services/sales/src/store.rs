@@ -1014,7 +1014,9 @@ impl Store {
         Ok((items.into_iter().map(SavedOrder::view).collect(), next))
     }
 
-    /// Orders that are not cancelled, newest first: at most `cap`, and whether there were more.
+    /// Orders that are not cancelled: at most `cap`, and whether there were more. The ones with
+    /// something left to ship or do come first, by delivery date, so that no urgent order is
+    /// left out; then the newest others. Considers at most 5000 orders.
     pub(crate) async fn board_orders(
         &self,
         scope: Scope,
@@ -1030,16 +1032,26 @@ impl Store {
             .orders
             .find(filter)
             .sort(doc! {"draft.created_at": -1, "draft.id": 1})
-            .limit(cap as i64 + 1)
+            .limit(5000)
             .max_time(Duration::from_secs(4))
             .await?;
-        let mut orders = Vec::new();
+        let (mut open, mut others, mut read) = (Vec::new(), Vec::new(), 0);
         while cursor.advance().await? {
-            orders.push(cursor.deserialize_current()?);
+            read += 1;
+            let order: SavedOrder = cursor.deserialize_current()?;
+            if !crate::costs::complete(&order) {
+                open.push(order);
+            } else if others.len() < cap {
+                others.push(order);
+            }
         }
-        let more = orders.len() > cap;
-        orders.truncate(cap);
-        Ok((orders, more))
+        open.sort_by_cached_key(|order| {
+            let due = order.current().delivery_date().map(str::to_owned);
+            (due.is_none(), due)
+        });
+        open.extend(others);
+        open.truncate(cap);
+        Ok((open, read > cap))
     }
 
     /// Confirmed orders whose confirmation time starts with a date in `from..=until`

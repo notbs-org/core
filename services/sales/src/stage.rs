@@ -738,6 +738,16 @@ fn pieces(ready: i64, needed: i64) -> (u32, u32) {
     (count(ready.min(needed)), count(needed))
 }
 
+/// The reserved and needed pieces of the only article the order sells; its components do not
+/// make it several. `None` with several articles, or when only components are left to reserve.
+fn sold_alone(parts: &[PartAvailability], lines: &[String]) -> Option<(i64, i64)> {
+    let mut sold = parts.iter().filter(|part| lines.contains(&part.sku));
+    match (sold.next(), sold.next()) {
+        (Some(part), None) => Some((part.reserved.count()?, part.needed.count()?)),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 struct PartAvailability {
     sku: String,
@@ -1014,13 +1024,13 @@ async fn supply(
         } else if lines.contains(&part.sku) {
             shippable = false;
         }
-        if availability.parts.len() == 1 {
-            parts = pieces(reserved, needed);
-        }
         if short > 0 {
             missing += 1;
             missing_parts.push((part.sku.clone(), short));
         }
+    }
+    if let Some((reserved, needed)) = sold_alone(&availability.parts, lines) {
+        parts = pieces(reserved, needed);
     }
     let first_missing = match missing_parts.first() {
         Some((sku, _)) => source(order, sku, lines.contains(sku), bearer, scope).await,
@@ -1621,6 +1631,20 @@ mod tests {
     fn an_order_with_one_article_counts_its_pieces() {
         assert_eq!(pieces(2, 5), (2, 5));
         assert_eq!(pieces(7, 5), (5, 5));
+        let part = |sku: &str, reserved: &str, needed: &str| -> PartAvailability {
+            let count = |value: &str| serde_json::json!({"value": value, "unit": "EA"});
+            serde_json::from_value(serde_json::json!({
+                "sku": sku, "needed": count(needed), "reserved": count(reserved),
+                "missing": count("0"),
+            }))
+            .unwrap()
+        };
+        let hood = ["HOOD".to_owned()];
+        let parts = [part("HOOD", "0", "30"), part("SHEET", "60", "60")];
+        assert_eq!(sold_alone(&parts, &hood), Some((0, 30)));
+        assert_eq!(sold_alone(&parts[1..], &hood), None);
+        let both = ["HOOD".to_owned(), "SHEET".to_owned()];
+        assert_eq!(sold_alone(&parts, &both), None);
     }
 
     #[test]
