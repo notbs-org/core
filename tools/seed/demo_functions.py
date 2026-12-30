@@ -619,11 +619,19 @@ class Functions:
             self.count("functions_switched_on")
         if self.shop:
             return
+        # The hours of the project belong to its first work step, the assembly.
+        step = {}
+        if self.history.manufacturing is not None:
+            project = self.history.uuid("order", "project")
+            status, plan = self.history.manufacturing.call(
+                "GET", f"/v1/manufacturing/workload/orders/{project}/steps", expect=(200, 403, 404))
+            step = {"step": plan["steps"][0]["id"]} if status == 200 and plan["steps"] else {}
         for index, (order, days_ago, minutes) in enumerate(WORKED):
             registry.call("POST", "/v1/workspace/working-time", {
                 "id": self.uuid("working-time", str(index)), "day": self.history.day(-days_ago), "minutes": minutes,
                 "note": self.text["worked"][index % len(self.text["worked"])],
-                "subject": {"kind": "sales_order", "id": self.history.uuid("order", order)}},
+                "subject": {"kind": "sales_order", "id": self.history.uuid("order", order),
+                            **(step if order == "project" else {})}},
                 expect=(200, 201))
             self.count("working_times")
         # The drive units were built beforehand: their hours are on the assembly itself.

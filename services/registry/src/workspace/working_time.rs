@@ -80,6 +80,16 @@ pub(super) struct Subject {
     /// The Sales order an assembly order builds for: its hours belong to that order too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) order: Option<Record>,
+    /// The work step of the order, where the person said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) step: Option<Step>,
+}
+
+/// A work step as it was called when the work was recorded.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct Step {
+    id: String,
+    pub(super) title: String,
 }
 
 /// What a person names: a record by its ID or number.
@@ -93,6 +103,9 @@ pub(super) struct Named {
     number: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    /// A work step of the Sales order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -296,7 +309,8 @@ impl Store {
 
     /// Adds a favourite at the end; marking it again changes nothing.
     async fn mark(&self, scope: Scope, subject: &Subject) -> Result<(), StatusCode> {
-        let same = same(subject.kind, subject.id.as_deref(), &subject.label);
+        let step = subject.step.as_ref().map(|step| step.id.as_str());
+        let same = same(subject.kind, subject.id.as_deref(), &subject.label, step);
         let subject = mongodb::bson::to_bson(subject).map_err(|_| UNAVAILABLE)?;
         let known = doc! {"_id": person(scope), "subjects": {"$not": {"$elemMatch": same}}};
         let push = doc! {"$push": {"subjects": subject}};
@@ -441,10 +455,11 @@ impl Store {
 }
 
 /// The same work among the favourites: a record by its ID, other work by its words.
-fn same(kind: SubjectKind, id: Option<&str>, label: &str) -> Document {
+fn same(kind: SubjectKind, id: Option<&str>, label: &str, step: Option<&str>) -> Document {
     let kind = mongodb::bson::to_bson(&kind).unwrap_or_default();
     match id {
-        Some(id) => doc! {"kind": kind, "id": id},
+        // `null` also finds those without a step.
+        Some(id) => doc! {"kind": kind, "id": id, "step.id": step},
         None => doc! {"kind": kind, "label": label},
     }
 }
@@ -590,7 +605,40 @@ pub(super) async fn resolve(
     if named.kind == SubjectKind::Assembly && !built(owners, &found, scope, bearer).await? {
         return Ok(None);
     }
-    Ok(recorded(named.kind, &found))
+    let Some(mut subject) = recorded(named.kind, &found) else {
+        return Ok(None);
+    };
+    if let (Some(step), Some(order)) = (named.step, named.id) {
+        subject.step = step_of(owners, named.kind, order, step, scope, bearer).await?;
+        if subject.step.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(subject))
+}
+
+/// The step as Manufacturing calls it now; only a Sales order has work steps.
+async fn step_of(
+    owners: &Owners,
+    kind: SubjectKind,
+    order: Uuid,
+    step: Uuid,
+    scope: Scope,
+    bearer: &HeaderValue,
+) -> Result<Option<Step>, StatusCode> {
+    if kind != SubjectKind::SalesOrder {
+        return Ok(None);
+    }
+    let path = format!("/v1/manufacturing/workload/orders/{order}/steps");
+    let found = owners
+        .get(Owner::Manufacturing, &path, scope, bearer)
+        .await?;
+    let id = step.to_string();
+    Ok(found.and_then(|found| {
+        let own = (found["steps"].as_array()?.iter()).find(|own| own["id"] == id)?;
+        let title = own["title"].as_str()?.to_owned();
+        Some(Step { id, title })
+    }))
 }
 
 /// Whether the company assembles this article: it has a released bill of materials.
@@ -689,6 +737,7 @@ pub(super) fn recorded(kind: SubjectKind, found: &Value) -> Option<Subject> {
         number: Some(number),
         label,
         order,
+        step: None,
     })
 }
 
@@ -711,7 +760,7 @@ async fn subject(
         .ok_or(Refused::Said(
             StatusCode::NOT_FOUND,
             "Unknown record",
-            "There is no such order, assembly order, own assembly or service case.",
+            "There is no such order, work step, assembly order, own assembly or service case.",
         ))
 }
 
@@ -725,6 +774,24 @@ struct Range {
     /// `all` or a person's ID; without it one's own.
     #[serde(default)]
     person: Option<String>,
+}
+
+/// The hours by work step, each step as its newest entry calls it.
+fn by_step(entries: &[Entry]) -> Vec<Value> {
+    let mut steps: Vec<(&Step, i64)> = Vec::new();
+    for entry in entries {
+        let Some(step) = &entry.subject.step else {
+            continue;
+        };
+        let minutes = i64::from(entry.minutes.unwrap_or(0));
+        match steps.iter_mut().find(|(own, _)| own.id == step.id) {
+            Some((_, sum)) => *sum += minutes,
+            None => steps.push((step, minutes)),
+        }
+    }
+    (steps.into_iter())
+        .map(|(step, minutes)| json!({"id": step.id, "title": step.title, "minutes": minutes}))
+        .collect()
 }
 
 fn total(entries: &[Entry]) -> i64 {
@@ -970,6 +1037,7 @@ async fn favourite(State(workspace): State<Arc<Workspace>>, request: Request) ->
             mark.subject.kind,
             id.as_deref(),
             label.as_deref().unwrap_or_default(),
+            mark.subject.step.map(|step| step.to_string()).as_deref(),
         );
         caller.store.unmark(caller.scope, same).await?;
     }
@@ -1154,6 +1222,7 @@ async fn on_record(
         "own_minutes": entries.iter().filter(|entry| entry.person == own)
             .filter_map(|entry| entry.minutes).map(i64::from).sum::<i64>(),
         "running": running.len(),
+        "steps": by_step(&entries),
     });
     if authorized(READ_ALL).is_ok() {
         let mut people: BTreeMap<&str, (Option<&str>, i64)> = BTreeMap::new();
@@ -1205,6 +1274,7 @@ mod tests {
                 number: None,
                 label: "Werkstatt".into(),
                 order: None,
+                step: None,
             },
             day: "2026-12-24".into(),
             started_at: "2026-12-24T08:00:00Z".into(),
@@ -1267,6 +1337,32 @@ mod tests {
         assert_eq!(
             (subject.label.as_str(), subject.order),
             ("Antriebseinheit", None)
+        );
+    }
+
+    #[test]
+    fn the_hours_of_a_step_add_up_under_its_newest_name() {
+        let on = |step: Option<(&str, &str)>, minutes| {
+            let mut entry = after(3600).unwrap();
+            entry.subject.step = step.map(|(id, title)| Step {
+                id: id.into(),
+                title: title.into(),
+            });
+            entry.minutes = minutes;
+            entry
+        };
+        let entries = [
+            on(Some(("a", "Milling")), Some(90)),
+            on(None, Some(30)),
+            on(Some(("b", "Turning")), None),
+            on(Some(("a", "Mill")), Some(60)),
+        ];
+        assert_eq!(
+            json!(by_step(&entries)),
+            json!([
+                {"id": "a", "title": "Milling", "minutes": 150},
+                {"id": "b", "title": "Turning", "minutes": 0},
+            ])
         );
     }
 }

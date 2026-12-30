@@ -85,7 +85,7 @@ pub(crate) fn routes() -> Router<App> {
         )
         .route("/v1/manufacturing/workload", get(workload))
         .route("/v1/manufacturing/workload:try", post(trial::post))
-        .route(STEPS, put(save_steps))
+        .route(STEPS, get(steps).put(save_steps))
         .route(&format!("{STEPS}/{{step}}/begun"), put(begin))
         .route(&format!("{STEPS}/{{step}}/done"), put(report))
         .layer(DefaultBodyLimit::max(BODY))
@@ -857,6 +857,35 @@ fn reporter(app: &App, headers: &HeaderMap) -> Reply<NamedScope> {
         .or_else(|_| structure::require_named(app, headers, WRITE))
 }
 
+/// The steps of an order with their revision: the saved ones, else those of the calculation.
+async fn steps_of(
+    app: &App,
+    headers: &HeaderMap,
+    scope: Scope,
+    order: Uuid,
+) -> Reply<(u32, Vec<Step>)> {
+    if let Some(saved) = saved_steps(app, scope, order).await? {
+        return Ok((saved.revision, saved.steps));
+    }
+    let job = open_order(headers, scope, order).await?;
+    let plant = (saved_groups(app, scope).await?).map_or_else(Plant::default, |own| own.plant);
+    Ok((0, job.calculated(&plant)))
+}
+
+async fn steps(
+    State(app): State<App>,
+    Path(order): Path<Uuid>,
+    headers: HeaderMap,
+) -> Reply<Json<StepsView>> {
+    let scope = structure::require(&app, &headers, READ)?;
+    let (revision, steps) = structure::within(steps_of(&app, &headers, scope, order)).await?;
+    Ok(Json(StepsView {
+        order_id: order,
+        revision,
+        steps,
+    }))
+}
+
 async fn save_steps(
     State(app): State<App>,
     Path(order): Path<Uuid>,
@@ -940,17 +969,7 @@ async fn change_step(
     (order, step): (Uuid, Uuid),
     change: impl FnOnce(&mut Step) -> Reply<bool>,
 ) -> Reply<Json<StepsView>> {
-    let (revision, mut steps) = match saved_steps(app, by.scope, order).await? {
-        Some(saved) => (saved.revision, saved.steps),
-        None => {
-            let job = open_order(headers, by.scope, order).await?;
-            let plant = saved_groups(app, by.scope).await?;
-            (
-                0,
-                job.calculated(&plant.map_or_else(Plant::default, |own| own.plant)),
-            )
-        }
-    };
+    let (revision, mut steps) = steps_of(app, headers, by.scope, order).await?;
     let found = (steps.iter_mut())
         .find(|own| own.input.id == step)
         .ok_or_else(|| Api::not_found("The order has no such step"))?;

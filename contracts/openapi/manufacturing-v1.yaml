@@ -1074,6 +1074,22 @@ paths:
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { $ref: '#/components/responses/StructureProblem' }
   /v1/manufacturing/workload/orders/{id}/steps:
+    get:
+      operationId: getOrderSteps
+      description: >
+        Requires manufacturing.workload.read. The work steps of an order: the saved ones, else for an open order those
+        of its calculation (revision 0).
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid }, description: The Sales order }
+      responses:
+        '200': { $ref: '#/components/responses/OrderSteps' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '503': { $ref: '#/components/responses/StructureProblem' }
     put:
       operationId: putOrderSteps
       description: >

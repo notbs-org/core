@@ -137,6 +137,8 @@ def check(profile, summary):
     assert len(project["steps"]) == 2 and project["ready"] < project["delivery_date"], project
     assert [("done" in step, "begun" in step) for step in project["steps"]] == [(True, False), (False, True)], project
     assert any(job["steps_from"] == "calculation" for job in load["jobs"]), load
+    own = read(MANUFACTURING, f"/v1/manufacturing/workload/orders/{project['id']}/steps")
+    assert [step["id"] for step in own["steps"]] == [step["id"] for step in project["steps"]], own
     assert not any(word in json.dumps(load) for word in ("price", "rate", "margin", "cost")), load
     status, _, told = request("/v1/assistant/tools/machine_workload", b'{"weeks": 8}', bearer=token(subject=DEMO_SEED_SUBJECT),
                               scope=(DEMO_TENANT, COMPANIES[profile]), origin=MANUFACTURING)

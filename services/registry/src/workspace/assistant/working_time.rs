@@ -655,10 +655,16 @@ fn long(minutes: i64, language: Language) -> String {
 }
 
 fn called(subject: &Subject) -> String {
+    let step = subject.step.as_ref().map(|step| step.title.as_str());
+    let label = [step, Some(subject.label.as_str())];
+    let label: Vec<&str> = (label.into_iter().flatten())
+        .filter(|text| !text.is_empty())
+        .collect();
+    let label = label.join(", ");
     match &subject.number {
-        Some(number) if subject.label.is_empty() => number.clone(),
-        Some(number) => format!("{number} ({})", subject.label),
-        None => subject.label.clone(),
+        Some(number) if label.is_empty() => number.clone(),
+        Some(number) => format!("{number} ({label})"),
+        None => label,
     }
 }
 

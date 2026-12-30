@@ -139,6 +139,8 @@ def owner_facts(path, query):
             "unresolved": []}
     if path == f"/v1/articles/{BUILT['id']}" or path == "/v1/articles:find-by-sku" and query["sku"] == [BUILT["sku"]]:
         return 200, BUILT
+    if path == f"/v1/manufacturing/workload/orders/{ORDER_ID}/steps":
+        return 200, {"order_id": ORDER_ID, "revision": 0, "steps": [STEP]}
     if path == "/v1/manufacturing/assemblable-articles":
         return 200, {"items": [{"sku": sku, "assemblable": sku == BUILT["sku"], "revisions": []}
                                for sku in query["skus"]]}
@@ -467,6 +469,7 @@ def verify_actions(port, writes):
 
 FUNCTIONS = "/v1/registry/functions"
 TIME = "/v1/workspace/working-time"
+STEP = {"id": "7c0b1d52-3a47-4c1c-9a55-0d5a5b0c4e01", "title": "Milling", "hours": "4"}
 
 
 def verify_working_time(port, writes):
@@ -542,6 +545,24 @@ def verify_working_time(port, writes):
     proposal_call(port, "POST", TIME, (201,), body=by_number)
     proposal_call(port, "POST", TIME, (409,), body={**by_number, "minutes": 17})
     proposal_call(port, "POST", f"{TIME}/{by_number['id']}/correct", (200,), body={"minutes": 0})
+    # The work step of an order may be said, too; the hours of the order show it apart.
+    milling = {**order, "step": STEP["id"]}
+    on_step = {"id": str(uuid.uuid4()), "minutes": 45, "subject": milling}
+    proposal_call(port, "POST", TIME, (404,), body={**on_step, "subject": {**order, "step": str(uuid.uuid4())}})
+    proposal_call(port, "POST", TIME, (404,), body={**on_step, "subject": {**shop, "step": STEP["id"]}})
+    left = proposal_call(port, "POST", TIME, (201,), body=on_step)
+    assert left["entry"]["subject"]["step"] == {"id": STEP["id"], "title": "Milling"}, left
+    on_order = proposal_call(port, "GET", f"{TIME}/records/sales_order/{ORDER_ID}", (200,))
+    assert on_order["minutes"] == 315, on_order
+    assert on_order["steps"] == [{"id": STEP["id"], "title": "Milling", "minutes": 45}], on_order
+    # The order and its step are two favourites.
+    for favourite in (order, milling):
+        kept = proposal_call(port, "POST", mark, (200,), body={"subject": favourite, "favourite": True})["favourites"]
+    assert ["step" in subject for subject in kept] == [False, True], kept
+    kept = proposal_call(port, "POST", mark, (200,), body={"subject": order, "favourite": False})["favourites"]
+    assert ["step" in subject for subject in kept] == [True], kept
+    proposal_call(port, "POST", mark, (200,), body={"subject": milling, "favourite": False})
+    proposal_call(port, "POST", f"{TIME}/{on_step['id']}/correct", (200,), body={"minutes": 0})
     # What somebody east of here did "tomorrow" is not of today. Around midnight in Berlin
     # it is that day here too, and nobody lives in a later one yet.
     tomorrow = str(datetime.now(timezone.utc).date() + timedelta(days=1))
@@ -587,6 +608,7 @@ def verify_demo_hours(port):
         client = Client(f"http://127.0.0.1:{port}", identity.DEMO_TENANT, organization, bearer)
         history = object.__new__(demo_history.History)
         history.profile, history.counts, history.registry = f"machine-builder-{company}", {}, client
+        history.manufacturing = None
         history.today = datetime.now(ZoneInfo("Europe/Berlin")).date()
         seed = object.__new__(demo_functions.Functions)
         seed.history, seed.text, seed.shop = history, demo_functions.TEXTS[company], False

@@ -3642,6 +3642,11 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+        step:
+          type: string
+          format: uuid
+          description: >-
+            The work step of a sales_order that the work belongs to. Requires manufacturing.workload.read; 404 when the order has no such step.
     WorkingTimeSubject:
       type: object
       additionalProperties: false
@@ -3667,6 +3672,17 @@ components:
               type: string
               format: uuid
             number:
+              type: string
+        step:
+          type: object
+          description: The work step of the Sales order, as it was called when the work was recorded.
+          additionalProperties: false
+          required: [id, title]
+          properties:
+            id:
+              type: string
+              format: uuid
+            title:
               type: string
     WorkingTimeRunning:
       type: object
@@ -3924,7 +3940,7 @@ components:
     WorkingTimeOnRecord:
       type: object
       additionalProperties: false
-      required: [minutes, own_minutes, running]
+      required: [minutes, own_minutes, running, steps]
       properties:
         minutes:
           type: integer
@@ -3933,6 +3949,21 @@ components:
         running:
           type: integer
           description: How many people work on it right now.
+        steps:
+          type: array
+          description: The hours by work step, for those recorded with one. Work that runs now is not in it.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, minutes]
+            properties:
+              id:
+                type: string
+                format: uuid
+              title:
+                type: string
+              minutes:
+                type: integer
         people:
           type: array
           items:
