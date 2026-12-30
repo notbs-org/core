@@ -28,6 +28,14 @@ impl Capacity {
             .map_or(usual, |(_, _, hours)| *hours)
     }
 
+    /// What one machine worked since a day, before today.
+    pub(crate) fn worked(&self, since: Date, today: Date) -> i64 {
+        let since = since.max(today - Duration::days(HORIZON));
+        days(since, today - Duration::DAY)
+            .map(|day| self.machine(day))
+            .sum()
+    }
+
     /// What the whole group works from a day through a day.
     pub(crate) fn between(&self, from: Date, through: Date) -> i64 {
         days(from, through)
@@ -61,6 +69,8 @@ pub(crate) struct Step {
     pub work: Work,
     /// A person set the day it starts.
     pub start: Option<Date>,
+    /// The day it began; its hours are the ones still to do.
+    pub begun: Option<Date>,
     pub done: bool,
 }
 
@@ -151,6 +161,28 @@ impl Work {
     }
 }
 
+impl Step {
+    /// Where a step falls that began: work outside is away since that day and comes back today
+    /// at the earliest, a machine goes on today. It waits for no other step.
+    fn goes_on(
+        &self,
+        groups: &BTreeMap<Uuid, Capacity>,
+        begun: Date,
+        today: Date,
+    ) -> Option<Placed> {
+        let since = match self.work {
+            Work::External { .. } => begun,
+            _ => today,
+        };
+        let placed = self.work.place(groups, since, false)?;
+        Some(Placed {
+            from: begun,
+            to: placed.to.max(today),
+            ..placed
+        })
+    }
+}
+
 /// Places the steps one after the other so that the last ends the working day before the
 /// delivery date, as late as possible. What no longer fits before today, and everything without
 /// a delivery date, starts today instead. `gap` working days pass between two steps.
@@ -172,7 +204,7 @@ pub(crate) fn place(
             .filter(|(_, step)| counts(step))
         {
             // Before today it does not matter how far, and a date far back ends the search.
-            let from = match step.start {
+            let from = match step.begun.or(step.start) {
                 Some(start) => start,
                 None if end < today => today,
                 None => match step.work.place(groups, end, true) {
@@ -192,10 +224,13 @@ pub(crate) fn place(
             continue;
         }
         let start = step.start.or(latest).unwrap_or(today).max(earliest);
-        let placed = step.work.place(groups, start, false);
+        let placed = match step.begun {
+            Some(begun) => step.goes_on(groups, begun, today),
+            None => step.work.place(groups, start, false),
+        };
         if let Some(placed) = &placed {
-            earliest = working_days(placed.to, 1 + gap);
-            placement.ready = Some(placed.to);
+            earliest = earliest.max(working_days(placed.to, 1 + gap));
+            placement.ready = placement.ready.max(Some(placed.to));
         } else {
             placement.impossible = true;
         }
@@ -236,6 +271,7 @@ mod tests {
         Step {
             work: Work::Machine { group, hours },
             start: None,
+            begun: None,
             done: false,
         }
     }
@@ -292,6 +328,7 @@ mod tests {
         let outside = Step {
             work: Work::External { days: 5 },
             start: None,
+            begun: None,
             done: false,
         };
         let steps = [step(MILL, 800), outside, step(LATHE, 800)];
@@ -304,12 +341,49 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_began_counts_from_that_day() {
+        // Sent away on Monday the 4th for seven days: back on Tuesday the 12th, not a week later.
+        let mut outside = step(MILL, 0);
+        outside.work = Work::External { days: 7 };
+        let steps = |begun| {
+            let away = Step {
+                begun,
+                ..outside.clone()
+            };
+            [step(LATHE, 100), away, step(LATHE, 800)]
+        };
+        let planned = |begun, today| place(&groups(), &steps(begun), Some(day(14)), today, 0);
+        assert!(planned(None, day(11)).late);
+        let placement = planned(Some(day(4)), day(11));
+        // The step before it is not reported yet, and nothing waits for it.
+        assert_eq!(
+            span(&placement),
+            [Some((11, 11)), Some((4, 12)), Some((13, 13))]
+        );
+        assert!(!placement.late);
+        // Overdue: it comes back today at the earliest.
+        assert_eq!(span(&planned(Some(day(4)), day(14)))[1], Some((4, 14)));
+        // A machine goes on today and counts only in the weeks to come.
+        let mut mill = step(MILL, 900);
+        mill.begun = Some(day(7));
+        let placement = place(&groups(), &[mill], None, day(11), 0);
+        assert_eq!(span(&placement), [Some((7, 14))]);
+        assert_eq!(
+            placement.steps[0].as_ref().unwrap().hours,
+            BTreeMap::from([(day(11), 900)])
+        );
+        assert_eq!(groups()[&MILL].worked(day(7), day(11)), 1400);
+        assert_eq!(groups()[&MILL].worked(day(11), day(11)), 0);
+    }
+
+    #[test]
     fn a_group_without_hours_is_named_and_unknown_work_takes_no_time() {
         let mut none = groups();
         none.get_mut(&MILL).unwrap().week = [0; 7];
         let open = Step {
             work: Work::Open,
             start: None,
+            begun: None,
             done: false,
         };
         let placement = place(

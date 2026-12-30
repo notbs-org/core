@@ -565,8 +565,11 @@ class Functions:
         # The assembly of the running project is behind it.
         project = self.history.counts["project_order"]
         jobs = manufacturing.call("GET", "/v1/manufacturing/workload")[1]["jobs"]
-        step = next(job for job in jobs if job["id"] == project)["steps"][0]["id"]
-        manufacturing.call("PUT", f"/v1/manufacturing/workload/orders/{project}/steps/{step}/done", {"done": True})
+        steps = [step["id"] for step in next(job for job in jobs if job["id"] == project)["steps"]]
+        path = f"/v1/manufacturing/workload/orders/{project}/steps"
+        manufacturing.call("PUT", f"{path}/{steps[0]}/done", {"done": True})
+        # Putting it into service began yesterday.
+        manufacturing.call("PUT", f"{path}/{steps[1]}/begun", {"begun": True, "day": self.history.day(-1)})
         self.count("machine_groups", len(MACHINES))
 
     def parts_order(self, key, customer, subject, material, work, words):

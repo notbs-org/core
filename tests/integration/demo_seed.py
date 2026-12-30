@@ -135,6 +135,7 @@ def check(profile, summary):
     project = next(job for job in load["jobs"] if job["id"] == history["project_order"])
     # Its five packages are one step for each machine group.
     assert len(project["steps"]) == 2 and project["ready"] < project["delivery_date"], project
+    assert [("done" in step, "begun" in step) for step in project["steps"]] == [(True, False), (False, True)], project
     assert any(job["steps_from"] == "calculation" for job in load["jobs"]), load
     assert not any(word in json.dumps(load) for word in ("price", "rate", "margin", "cost")), load
     status, _, told = request("/v1/assistant/tools/machine_workload", b'{"weeks": 8}', bearer=token(subject=DEMO_SEED_SUBJECT),

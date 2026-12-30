@@ -943,7 +943,9 @@ paths:
         everything without a delivery date, starts today. Nothing is moved because a group is full; full_week names the
         orders this may delay. What the assembly orders of the order finished is not open any more: with one article
         the hours of a step shrink with every finished piece, with several the steps end when all are finished,
-        unless a step names its assembly order. Taking a piece back opens the hours again. No date is stored; every
+        unless a step names its assembly order. Taking a piece back opens the hours again. A step that began counts
+        from that day: work outside is away since then, and of a machine only the hours are left that it has not
+        worked on the days before today; an hour stays until it is reported as done. No date is stored; every
         read works them out anew.
       parameters:
         - $ref: '#/components/parameters/Tenant'
@@ -969,7 +971,7 @@ paths:
       operationId: putOrderSteps
       description: >
         Requires manufacturing.workload.write. Replaces the work steps of an open order; until then they come from its
-        calculation (revision 0). A step that is done stays done while its ID is kept.
+        calculation (revision 0). A step that began or is done stays so while its ID is kept.
       parameters:
         - $ref: '#/components/parameters/Tenant'
         - $ref: '#/components/parameters/Organization'
@@ -985,6 +987,39 @@ paths:
               properties:
                 expected_revision: { type: integer, minimum: 0 }
                 steps: { type: array, maxItems: 400, items: { $ref: '#/components/schemas/WorkStepInput' } }
+      responses:
+        '200': { $ref: '#/components/responses/OrderSteps' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { $ref: '#/components/responses/StructureProblem' }
+  /v1/manufacturing/workload/orders/{id}/steps/{step}/begun:
+    put:
+      operationId: putOrderStepBegun
+      description: >
+        Requires manufacturing.workload.write. Reports that a work step began, or that work outside was sent away, or
+        takes that back. From that day on only what is left of it counts. Repeating it changes nothing; another day
+        replaces the first.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid }, description: The Sales order }
+        - { in: path, name: step, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [begun]
+              properties:
+                begun: { type: boolean }
+                day: { type: string, format: date, description: The day it began; today or earlier. Absent means today. }
       responses:
         '200': { $ref: '#/components/responses/OrderSteps' }
         '400': { $ref: '#/components/responses/StructureProblem' }
@@ -1531,6 +1566,10 @@ components:
       type: string
       pattern: '^\d{1,6}(\.\d{1,2})?$'
       description: Hours as a decimal with up to two places.
+    WorkMinutes:
+      type: string
+      pattern: '^\d{1,5}(\.\d{1,2})?$'
+      description: Minutes as a decimal with up to two places, at most 60000.
     MachineGroup:
       type: object
       additionalProperties: false
@@ -1579,10 +1618,20 @@ components:
         title: { type: string, minLength: 1, maxLength: 120 }
         group_id: { type: string, format: uuid, description: Absent for work outside and while nobody knows it. }
         hours: { $ref: '#/components/schemas/WorkHours' }
+        piece_minutes: { $ref: '#/components/schemas/WorkMinutes', description: Minutes for one piece instead of the hours, which then follow the quantity of the assembly order or else of the order. }
+        setup_minutes: { $ref: '#/components/schemas/WorkMinutes', description: Minutes to set up once for all pieces; only with piece_minutes. }
         external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
         start: { type: string, format: date, description: The day a person set for it to start. }
         assembly_order_id: { type: string, format: uuid, description: It is finished with this assembly order; else with all that the order has. }
         by_hand: { type: boolean, description: No assembly order finishes it; a person reports it. }
+    WorkStepBegun:
+      type: object
+      additionalProperties: false
+      required: [day, by]
+      properties:
+        day: { type: string, format: date, description: The day it began or was sent away. }
+        by: { type: string, format: uuid }
+        by_name: { type: string }
     WorkStepDone:
       type: object
       additionalProperties: false
@@ -1600,10 +1649,13 @@ components:
         title: { type: string, minLength: 1, maxLength: 120 }
         group_id: { type: string, format: uuid, description: Absent for work outside and while nobody knows it. }
         hours: { $ref: '#/components/schemas/WorkHours' }
+        piece_minutes: { $ref: '#/components/schemas/WorkMinutes', description: Minutes for one piece instead of the hours, which then follow the quantity of the assembly order or else of the order. }
+        setup_minutes: { $ref: '#/components/schemas/WorkMinutes', description: Minutes to set up once for all pieces; only with piece_minutes. }
         external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
         start: { type: string, format: date, description: The day a person set for it to start. }
         assembly_order_id: { type: string, format: uuid, description: It is finished with this assembly order; else with all that the order has. }
         by_hand: { type: boolean, description: No assembly order finishes it; a person reports it. }
+        begun: { $ref: '#/components/schemas/WorkStepBegun' }
         done: { $ref: '#/components/schemas/WorkStepDone' }
     PlannedStep:
       type: object
@@ -1614,10 +1666,13 @@ components:
         title: { type: string, minLength: 1, maxLength: 120 }
         group_id: { type: string, format: uuid, description: Absent for work outside and while nobody knows it. }
         hours: { $ref: '#/components/schemas/WorkHours' }
+        piece_minutes: { $ref: '#/components/schemas/WorkMinutes', description: Minutes for one piece instead of the hours, which then follow the quantity of the assembly order or else of the order. }
+        setup_minutes: { $ref: '#/components/schemas/WorkMinutes', description: Minutes to set up once for all pieces; only with piece_minutes. }
         external_days: { type: integer, minimum: 1, maximum: 250, description: Somebody else does it and it takes this many working days; then without hours and group. }
         start: { type: string, format: date, description: The day a person set for it to start. }
         assembly_order_id: { type: string, format: uuid, description: It is finished with this assembly order; else with all that the order has. }
         by_hand: { type: boolean, description: No assembly order finishes it; a person reports it. }
+        begun: { $ref: '#/components/schemas/WorkStepBegun' }
         done: { $ref: '#/components/schemas/WorkStepDone' }
         from: { type: string, format: date, description: Absent when it is done, or nobody knows where it is done. }
         to: { type: string, format: date }
@@ -1634,7 +1689,8 @@ components:
           properties:
             finished: { type: integer, minimum: 0 }
             total: { type: integer, minimum: 0 }
-        open_hours: { $ref: '#/components/schemas/WorkHours', description: What the open pieces need; present once some are finished. }
+        total_hours: { $ref: '#/components/schemas/WorkHours', description: Setting up and all pieces; present with piece_minutes. }
+        open_hours: { $ref: '#/components/schemas/WorkHours', description: What is still to do; present once it began or some pieces are finished. }
     Workload:
       type: object
       additionalProperties: false
@@ -1695,6 +1751,7 @@ components:
               steps_from: { type: string, enum: [calculation, person, missing, none], description: 'missing means there is something to assemble and nobody said how long it takes; none means nothing says that any steps are needed.' }
               revision: { type: integer, minimum: 0, description: Of the saved steps; 0 while they come from the calculation. }
               steps: { type: array, items: { $ref: '#/components/schemas/PlannedStep' } }
+              pieces: { type: integer, minimum: 1, description: The pieces a step makes that names no assembly order. }
               assembly_orders:
                 type: array
                 description: The assembly orders a step can follow.

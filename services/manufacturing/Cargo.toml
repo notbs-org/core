@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 nabs-article-code.workspace = true
 nabs-assistant-tools.workspace = true
+nabs-company-day.workspace = true
 axum = "=0.8.9"
 nabs-article-catalog = { workspace = true, features = ["hyper-transport"] }
 nabs-identity.workspace = true

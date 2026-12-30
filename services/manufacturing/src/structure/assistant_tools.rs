@@ -168,7 +168,7 @@ fn steps_spec() -> Spec {
     Spec {
         name: "order_work_steps".into(),
         description: "The work steps of open customer orders and quotations on the machine \
-                      groups, with open hours, when each is planned, what is done, and whether \
+                      groups, with open hours, when each is planned, what began or is done, and whether \
                       the order is ready before its delivery date. At risk: a week with its \
                       work is over 100 percent, so the day it is ready is the earliest."
             .into(),
@@ -201,6 +201,7 @@ fn steps_spec() -> Spec {
             Column::new("hours", "Hours", ColumnType::Quantity),
             Column::new("from", "From", ColumnType::Date),
             Column::new("to", "To", ColumnType::Date),
+            Column::new("begun", "Begun", ColumnType::Date),
             Column::new("done", "Done", ColumnType::Text),
             Column::new("ready", "Ready", ColumnType::Date),
             Column::new("delivery_date", "Delivery date", ColumnType::Date),
@@ -665,6 +666,7 @@ fn work_steps(
                 "hours": step.hours().map(hours),
                 "from": step.from,
                 "to": step.to,
+                "begun": step.begun(),
                 "done": if step.done() { "yes" } else { "no" },
                 "ready": job.ready,
                 "delivery_date": job.delivery_date,

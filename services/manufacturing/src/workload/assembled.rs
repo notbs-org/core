@@ -55,3 +55,13 @@ pub(crate) fn whole(lines: &[Progress]) -> Option<Progress> {
         }),
     }
 }
+
+/// The pieces the order makes: those that are assembled, else all it sells.
+pub(crate) fn pieces(lines: &[Progress], goods: &[Goods]) -> u32 {
+    let sum = |pieces: &mut dyn Iterator<Item = u32>| pieces.fold(0, u32::saturating_add);
+    if lines.is_empty() {
+        sum(&mut goods.iter().map(|line| line.ordered))
+    } else {
+        sum(&mut lines.iter().map(|line| line.total))
+    }
+}
