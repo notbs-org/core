@@ -30,6 +30,18 @@ pub(super) struct Passage {
     pub(super) snippet: String,
 }
 
+/// A received mail that names every word of the query, itself or in an attachment.
+#[derive(Debug, PartialEq, Serialize)]
+pub(super) struct Mail {
+    subject: String,
+    from: String,
+    received_at: String,
+    /// The attachment the words are in, unless they are in the mail itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
+    snippet: String,
+}
+
 /// How the provider ranked: by meaning and keywords, or by keywords only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +54,8 @@ pub(super) enum Ranking {
 pub(super) struct Retrieved {
     pub(super) evidence: String,
     pub(super) passages: Vec<Passage>,
+    /// Only for a caller who may read the mailbox.
+    pub(super) mails: Vec<Mail>,
     pub(super) ranking: Ranking,
 }
 
@@ -80,6 +94,7 @@ impl<'a> Provider<'a> {
                 Ok(Retrieved {
                     evidence,
                     passages,
+                    mails: mails(&data),
                     ranking,
                 })
             }
@@ -120,6 +135,26 @@ fn passage(data: &Value) -> Option<Passage> {
     })
 }
 
+/// Mail is written by others: a line break in a subject costs the break, not the mail.
+fn mails(data: &Value) -> Vec<Mail> {
+    let line = |value: &Value, max: usize| {
+        let text: String = value.as_str()?.chars().take(max).collect();
+        bounded(&text.replace(char::is_control, " "), max)
+    };
+    let list = data["mails"].as_array().into_iter().flatten();
+    list.take(MAX_PASSAGES)
+        .filter_map(|mail| {
+            Some(Mail {
+                subject: line(&mail["subject"], MAX_TITLE_CHARS).unwrap_or_default(),
+                from: line(&mail["from"], MAX_TITLE_CHARS)?,
+                received_at: line(&mail["received_at"], 40)?,
+                file_name: line(&mail["file_name"], MAX_TITLE_CHARS),
+                snippet: line(&mail["snippet"], MAX_SNIPPET_CHARS).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
 fn bounded(text: &str, max: usize) -> Option<String> {
     (!text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control))
         .then(|| text.to_owned())
@@ -149,6 +184,21 @@ mod tests {
             json!([{"document_id": ID, "version": 2, "page": null, "title": "Terms",
                     "snippet": "Payment within 30 days."}])
         );
+    }
+
+    #[test]
+    fn a_mail_that_names_a_customers_reference_is_kept() {
+        let mail = json!({
+            "mail_id": "m1", "subject": "Our order\nREF-297", "from": "buyer@customer.example",
+            "received_at": "2026-12-29T10:00:00Z", "snippet": "Order REF-297 for SQ-00000025"
+        });
+        assert_eq!(
+            serde_json::to_value(mails(&json!({"mails": [mail, {"subject": 7}]}))).unwrap(),
+            json!([{"subject": "Our order REF-297", "from": "buyer@customer.example",
+                    "received_at": "2026-12-29T10:00:00Z",
+                    "snippet": "Order REF-297 for SQ-00000025"}])
+        );
+        assert_eq!(mails(&json!({"passages": []})), []);
     }
 
     #[test]

@@ -232,10 +232,10 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             let order_de = name.map_or("einem Montageauftrag", String::as_str);
             (
                 format!(
-                    "{amount} assembled in {order} by {date}: {sku} {english}, plus {days} of assembly"
+                    "{amount} still in assembly in {order}, by calculation ready on {date}: {sku} {english}, plus {days} of assembly"
                 ),
                 format!(
-                    "{amount} montiert in {order_de} bis {de}: {sku} {german}, plus {tage} Montage"
+                    "{amount} noch in Montage in {order_de}, rechnerisch fertig am {de}: {sku} {german}, plus {tage} Montage"
                 ),
             )
         }
@@ -875,9 +875,9 @@ pub(super) async fn order_date(run: &mut Run<'_>, number: &str) -> Result<(), St
             );
         }
         (Some(date), Some(agreed)) => run.say(
-            format!("The delivery date {agreed} of {number} can be kept: everything is there by {date}{if_ordered}."),
+            format!("The delivery date {agreed} of {number} can be kept: by calculation everything is ready to ship on {date}{if_ordered}."),
             format!(
-                "Der Liefertermin {} von {number} ist zu halten: Alles ist bis {} da{wenn_bestellt}.",
+                "Der Liefertermin {} von {number} ist zu halten: Rechnerisch ist alles am {} versandbereit{wenn_bestellt}.",
                 de_date(agreed),
                 de_date(date)
             ),

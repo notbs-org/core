@@ -1971,8 +1971,8 @@ fn parts(run: &mut Run<'_>, availability: &Value) -> bool {
         (String::new(), String::new())
     };
     run.say(
-        format!("Not yet reserved or ordered: {list}{and_more}."),
-        format!("Weder reserviert noch bestellt: {list}{und_weitere}."),
+        format!("Neither reserved, ordered nor in assembly: {list}{and_more}."),
+        format!("Weder reserviert noch bestellt noch in Montage: {list}{und_weitere}."),
     );
     true
 }

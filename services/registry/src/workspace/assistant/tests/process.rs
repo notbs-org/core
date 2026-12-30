@@ -231,7 +231,7 @@ async fn what_is_missing_for_an_order_is_answered_from_owner_facts_without_a_mod
              order from the purchase proposal. Still waiting for stock: \
              NM-1000 A: 1 pcs of 2 waiting, 1 pcs on order; \
              NM-2000 A: 4 pcs of 4 waiting. \
-             Not yet reserved or ordered: NM-2000 A 4 pcs. \
+             Neither reserved, ordered nor in assembly: NM-2000 A 4 pcs. \
              Open purchase orders: PO-00000007 from Synthetic Works (issued, expected 2026-12-01, late)."
         );
         assert_eq!(body["usage"]["model_calls"], 0);
@@ -410,7 +410,7 @@ async fn an_uncovered_part_without_a_step_from_the_order_file_still_ends_in_what
     let answer = body["answer"].as_str().unwrap();
     assert!(
         answer.contains(
-            "Weder reserviert noch bestellt: NM-2000 A 4 Stück. Nächster Schritt: In Auftrag \
+            "Weder reserviert noch bestellt noch in Montage: NM-2000 A 4 Stück. Nächster Schritt: In Auftrag \
              SO-00000042 unter „Was fehlt“ die fehlenden Teile bestellen, die Montage anlegen \
              oder den Lieferanten am Artikel festlegen."
         ),
@@ -700,7 +700,7 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
     assert!(!answer.contains(".."), "{answer}");
     assert!(
         answer.contains(
-            "1 Stück NM-1000 A Machine NM: 08.01.2099 (1 Stück montiert in AO-00000012 bis 08.01.2099: \
+            "1 Stück NM-1000 A Machine NM: 08.01.2099 (1 Stück noch in Montage in AO-00000012, rechnerisch fertig am 08.01.2099: \
              SPR-2005 auf PO-00000007 bestätigt für 06.01.2099, plus 2 Tage Montage)"
         ),
         "{answer}"

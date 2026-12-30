@@ -51,6 +51,7 @@ use uuid::Uuid;
 struct Sales {
     auth: Auth,
     orders: Store,
+    boards: stage::Boards,
 }
 
 #[derive(Deserialize)]
@@ -419,6 +420,7 @@ async fn serve() -> io::Result<()> {
         .with_state(Sales {
             auth: auth.clone(),
             orders: orders.clone(),
+            boards: stage::Boards::default(),
         });
     let router = nabs_table_export::with_exports(router, &auth, export::LISTS, export::RECORDS);
     let earlier = orders;

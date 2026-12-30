@@ -29,7 +29,11 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     routing::get,
 };
-use futures_util::{StreamExt, stream};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{BoxFuture, Shared, WeakShared},
+    stream,
+};
 use nabs_identity::Scope;
 use nabs_owner_http::{
     Method, Request, Scope as OwnerScope,
@@ -40,7 +44,11 @@ use nabs_record_file::{
     stage::{Board, Health, NextStep, Progress, Reason, RecordStage, Stage},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
@@ -55,8 +63,11 @@ const MANUFACTURING: (&str, &str) = ("manufacturing:8090", "manufacturing");
 /// Registry knows who took over an open step (#826); it is optional, so without it cards have
 /// no assignee.
 pub(crate) const REGISTRY: (&str, &str) = ("registry-peer:8096", "registry-peer:8096");
-/// Orders a board considers, newest first.
+/// Orders a board shows: the open ones first, and of those the ones whose work ends too late.
 const MAX_ORDERS: usize = 300;
+/// A page asks for the board, the tasks and their number at once; what is asked for this soon
+/// after another one began shares its answer.
+const SAME_MOMENT: Duration = Duration::from_secs(1);
 const PARALLEL_LOOKUPS: usize = 8;
 
 const ASSEMBLY_ORDER: &str = "assembly-order";
@@ -1305,10 +1316,79 @@ struct OneStage {
     incomplete: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Reader {
     scope: Scope,
     invoices: bool,
     bearer: HeaderValue,
+}
+
+impl Reader {
+    /// The same person in the same company; the rest of the rights follow from the token.
+    fn is(&self, other: &Self) -> bool {
+        (self.scope.tenant, self.scope.organization, &self.bearer)
+            == (other.scope.tenant, other.scope.organization, &other.bearer)
+    }
+}
+
+/// The orders a board is about.
+#[derive(Clone, PartialEq)]
+struct Asked {
+    customer: Option<Uuid>,
+    due_from: Option<String>,
+    due_to: Option<String>,
+}
+
+/// The cards of these orders, before the filters for stage and health.
+struct Cards {
+    cards: Vec<RecordStage>,
+    production: bool,
+    truncated: bool,
+    incomplete: Vec<String>,
+}
+
+type Reading = BoxFuture<'static, Result<Arc<Cards>, StatusCode>>;
+
+struct Running {
+    reader: Reader,
+    asked: Asked,
+    since: Instant,
+    reading: WeakShared<Reading>,
+}
+
+/// The boards being read right now.
+#[derive(Clone, Default)]
+pub(crate) struct Boards(Arc<Mutex<Vec<Running>>>);
+
+impl Boards {
+    /// The answer to a question the same person asked just now, else a new one. Nothing is
+    /// kept: once everybody who waited has the answer, the next question reads again.
+    fn share(
+        &self,
+        reader: &Reader,
+        asked: &Asked,
+        read: impl FnOnce() -> Reading,
+    ) -> Shared<Reading> {
+        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        running.retain(|other| {
+            other.since.elapsed() < SAME_MOMENT && other.reading.upgrade().is_some()
+        });
+        if let Some(reading) = running
+            .iter()
+            .find(|other| other.reader.is(reader) && other.asked == *asked)
+            .and_then(|other| other.reading.upgrade())
+        {
+            return reading;
+        }
+        let reading = read().shared();
+        running.extend(reading.downgrade().map(|weak| Running {
+            reader: reader.clone(),
+            asked: asked.clone(),
+            since: Instant::now(),
+            reading: weak,
+        }));
+        reading
+    }
 }
 
 fn reader(app: &Sales, headers: &HeaderMap, kind: &str) -> Result<Reader, StatusCode> {
@@ -1353,6 +1433,7 @@ async fn cards(
     invoices: &[SavedInvoice],
     reader: &Reader,
     today: Date,
+    mut work: BTreeMap<Uuid, Work>,
     incomplete: &mut Vec<String>,
 ) -> (Vec<RecordStage>, bool) {
     let scope = owner(reader.scope);
@@ -1380,18 +1461,10 @@ async fn cards(
             }
         }
     });
-    let (mut supplies, mut work) = tokio::join!(
-        stream::iter(lookups)
-            .buffered(PARALLEL_LOOKUPS)
-            .collect::<Vec<Option<Supply>>>(),
-        async {
-            if orders.iter().any(needs_supply) {
-                work(&reader.bearer, scope).await
-            } else {
-                BTreeMap::new()
-            }
-        }
-    );
+    let mut supplies: Vec<Option<Supply>> = stream::iter(lookups)
+        .buffered(PARALLEL_LOOKUPS)
+        .collect()
+        .await;
     for (order, supply) in orders.iter().zip(&mut supplies) {
         if let Some(supply) = supply {
             supply.work = work.remove(&order.draft.id);
@@ -1450,26 +1523,61 @@ async fn board(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let (orders, truncated) = app
-        .orders
-        .board_orders(reader.scope, query.customer_id, MAX_ORDERS)
-        .await
-        .map_err(storage)?;
+    let asked = Asked {
+        customer: query.customer_id,
+        due_from: query.due_from,
+        due_to: query.due_to,
+    };
+    let read = {
+        let (app, reader, asked) = (app.clone(), reader.clone(), asked.clone());
+        || async move { read_board(app, reader, asked).await.map(Arc::new) }.boxed()
+    };
+    let found = app.boards.share(&reader, &asked, read).await?;
+    let mut board = Board::new(
+        ORDER,
+        stages(found.production),
+        found.cards.clone(),
+        |item| {
+            query
+                .stage
+                .as_deref()
+                .is_none_or(|stage| item.stage == stage)
+                && query
+                    .severity
+                    .is_none_or(|severity| item.severity == severity)
+                && (query.open_step != Some(true)
+                    || item.stage == RECEIVED
+                    || item.stage == SHIPMENT
+                    || item.severity != Health::Ok)
+        },
+    );
+    board.truncated = found.truncated;
+    board.incomplete.clone_from(&found.incomplete);
+    Ok(Json(board))
+}
+
+async fn read_board(app: Sales, reader: Reader, asked: Asked) -> Result<Cards, StatusCode> {
+    let (orders, work) = tokio::join!(
+        app.orders
+            .board_orders(reader.scope, asked.customer, MAX_ORDERS),
+        work(&reader.bearer, owner(reader.scope)),
+    );
+    let (mut open, others, found) = orders.map_err(storage)?;
+    // Many orders that only wait to be shipped must not hide one that will be late.
+    open.sort_by_key(|order| {
+        work.get(&order.draft.id)
+            .is_none_or(|work| work.late.is_none())
+    });
+    open.extend(others);
+    open.truncate(MAX_ORDERS);
     // Due filters first, so Procurement is asked only about orders the board shows.
-    let in_range = |order: &SavedOrder| {
+    open.retain(|order| {
         let current = order.current();
         let due = current.delivery_date();
-        query
-            .due_from
-            .as_deref()
-            .is_none_or(|from| due.is_some_and(|due| due >= from))
-            && query
-                .due_to
-                .as_deref()
-                .is_none_or(|to| due.is_some_and(|due| due <= to))
-    };
-    let orders: Vec<SavedOrder> = orders.into_iter().filter(in_range).collect();
-    let ids: Vec<Uuid> = orders.iter().map(|order| order.draft.id).collect();
+        (asked.due_from.as_deref()).is_none_or(|from| due.is_some_and(|due| due >= from))
+            && (asked.due_to.as_deref()).is_none_or(|to| due.is_some_and(|due| due <= to))
+    });
+    let ids: Vec<Uuid> = open.iter().map(|order| order.draft.id).collect();
     let mut incomplete = Vec::new();
     let invoices = if reader.invoices {
         app.orders
@@ -1485,30 +1593,21 @@ async fn board(
         .company_today(reader.scope)
         .await
         .map_err(storage)?;
-    let (mut all, production) = cards(&orders, &invoices, &reader, today, &mut incomplete).await;
-    all.sort_by(|a, b| {
+    let (mut cards, production) =
+        cards(&open, &invoices, &reader, today, work, &mut incomplete).await;
+    cards.sort_by(|a, b| {
         (a.due.is_none(), &a.due, &a.record.number).cmp(&(
             b.due.is_none(),
             &b.due,
             &b.record.number,
         ))
     });
-    let mut board = Board::new(ORDER, stages(production), all, |item| {
-        query
-            .stage
-            .as_deref()
-            .is_none_or(|stage| item.stage == stage)
-            && query
-                .severity
-                .is_none_or(|severity| item.severity == severity)
-            && (query.open_step != Some(true)
-                || item.stage == RECEIVED
-                || item.stage == SHIPMENT
-                || item.severity != Health::Ok)
-    });
-    board.truncated = truncated;
-    board.incomplete = incomplete;
-    Ok(Json(board))
+    Ok(Cards {
+        cards,
+        production,
+        truncated: found > MAX_ORDERS,
+        incomplete,
+    })
 }
 
 async fn one(
@@ -1541,11 +1640,17 @@ async fn one(
         .company_today(reader.scope)
         .await
         .map_err(storage)?;
+    let work = if needs_supply(&order) {
+        work(&reader.bearer, owner(reader.scope)).await
+    } else {
+        BTreeMap::new()
+    };
     let (mut items, production) = cards(
         std::slice::from_ref(&order),
         &invoices,
         &reader,
         today,
+        work,
         &mut incomplete,
     )
     .await;
@@ -1581,6 +1686,44 @@ mod tests {
             draft: false,
             supplier: Some("Synthetic Supplier".into()),
         }
+    }
+
+    #[tokio::test]
+    async fn who_asks_at_the_same_moment_shares_one_answer() {
+        let boards = Boards::default();
+        let reader = |bearer: &'static str| Reader {
+            scope: Scope {
+                tenant: Uuid::from_u128(1),
+                organization: Uuid::from_u128(2),
+                actor: Uuid::from_u128(3),
+            },
+            invoices: true,
+            bearer: HeaderValue::from_static(bearer),
+        };
+        let asked = Asked {
+            customer: None,
+            due_from: None,
+            due_to: None,
+        };
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ask = |bearer| {
+            let reads = reads.clone();
+            boards.share(&reader(bearer), &asked, || {
+                async move {
+                    reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    Err(StatusCode::NOT_FOUND)
+                }
+                .boxed()
+            })
+        };
+        let count = || reads.load(std::sync::atomic::Ordering::SeqCst);
+        // The board and the tasks of one person; another person reads with their own rights.
+        let _ = tokio::join!(ask("Bearer a"), ask("Bearer a"), ask("Bearer b"));
+        assert_eq!(count(), 2);
+        // Nothing is kept for later.
+        let _ = ask("Bearer a").await;
+        assert_eq!(count(), 3);
     }
 
     #[test]

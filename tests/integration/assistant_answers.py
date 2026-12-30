@@ -271,7 +271,7 @@ def verify_exact(port, seen):
         "The order file shows SO-00000042 blocked: 1 article is neither in stock nor ordered. "
         "Still waiting for stock: "
         "NM-1000 A: 2 pcs of 3 waiting, 1 pcs on order. "
-        "Not yet reserved or ordered: NM-1000 A 1 pcs. "
+        "Neither reserved, ordered nor in assembly: NM-1000 A 1 pcs. "
         "Next step: in order SO-00000042 under “What is missing”, order the missing parts, "
         "create the assembly or set the article's supplier. "
         "Open purchase orders: PO-00000007 from Synthetic Works "

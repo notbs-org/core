@@ -1014,15 +1014,15 @@ impl Store {
         Ok((items.into_iter().map(SavedOrder::view).collect(), next))
     }
 
-    /// Orders that are not cancelled: at most `cap`, and whether there were more. The ones with
-    /// something left to ship or do come first, by delivery date, so that no urgent order is
-    /// left out; then the newest others. Considers at most 5000 orders.
+    /// Orders that are not cancelled: the ones with something left to ship or do, by delivery
+    /// date, and at most `cap` of the newest others; and how many there are in all. Considers at
+    /// most 5000 orders.
     pub(crate) async fn board_orders(
         &self,
         scope: Scope,
         customer: Option<Uuid>,
         cap: usize,
-    ) -> Result<(Vec<SavedOrder>, bool), Error> {
+    ) -> Result<(Vec<SavedOrder>, Vec<SavedOrder>, usize), Error> {
         let mut filter = scoped(scope);
         filter.insert("draft.status", doc! {"$ne": "cancelled"});
         if let Some(customer) = customer {
@@ -1049,9 +1049,7 @@ impl Store {
             let due = order.current().delivery_date().map(str::to_owned);
             (due.is_none(), due)
         });
-        open.extend(others);
-        open.truncate(cap);
-        Ok((open, read > cap))
+        Ok((open, others, read))
     }
 
     /// Confirmed orders whose confirmation time starts with a date in `from..=until`
