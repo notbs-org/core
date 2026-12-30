@@ -65,6 +65,11 @@ fn reason(title: &Value) -> Option<(String, String)> {
             de(p("ready_date")),
             de(p("due_date"))
         ),
+        "sales-order.reason.work-after-due" => format!(
+            "Die Arbeitsschritte enden erst am {}, zu spät für den Liefertermin {}",
+            de(p("ready_date")),
+            de(p("due_date"))
+        ),
         "sales-order.reason.late" => {
             format!("Der Liefertermin {} ist verstrichen", de(p("due_date")))
         }
@@ -158,6 +163,11 @@ fn next(step: &Value) -> Option<(String, String)> {
             "die Leistung {} erbringen und als erledigt melden",
             p("service")
         ),
+        "sales-order.next.advance-work" => format!(
+            "die Arbeit vorziehen oder mit dem Kunden einen späteren Termin als den {} vereinbaren",
+            de(p("due_date"))
+        ),
+        "sales-order.next.finish-work" => "fertigen und die fertigen Stücke melden".to_owned(),
         "sales-order.next.ship" => "liefern; alle Teile sind da".to_owned(),
         "sales-order.next.invoice" => "die gelieferte Ware in Rechnung stellen".to_owned(),
         "sales-order.next.await-payment" => "auf die Zahlung des Kunden warten".to_owned(),

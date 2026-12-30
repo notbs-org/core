@@ -2062,7 +2062,9 @@ paths:
         300: those with something left to ship or do by delivery date, then the newest others) in its stage of the company's order process, with columns and counts in process
         order, a severity summary and one card per order (customer, value, due date, progress,
         severity with reasons, path of the order file). Stages: received (draft), procurement
-        (confirmed, not every part still to be shipped is reserved), shipment (every open part is
+        (confirmed, not every part still to be shipped is reserved), production (nothing is left to buy and
+        the company still builds it, or a work step began; the column is left out while no order is
+        built), shipment (every open part is
         reserved), invoicing, payment, done. A partly shipped order is placed by its open rest.
         Until all goods are shipped, Procurement's availability and purchase orders
         for the order are read with the caller's token (procurement.purchase-order.read and
@@ -2079,7 +2081,10 @@ paths:
         holding the part up and refs the assembly order. When that part is overdue nobody knows yet
         when it comes: was_due names the day it was due instead of supply_date, and next_step asks
         the supplier instead of proposing a date. That purchase order adds no second
-        reason. The severity starts with the order's confirmation, so a repeated supplier
+        reason. When the work steps of the order end too late for the delivery date
+        (sales-order.reason.work-after-due: ready_date, due_date; Manufacturing's workload,
+        manufacturing.workload.read), it is at risk too, but only once a person saved the steps or
+        reported on them. The severity starts with the order's confirmation, so a repeated supplier
         confirmation is the same exception. Facts that cannot be read are named in incomplete. next_step is a short hint derived from the same facts, most
         pressing first: confirm a draft, for a part nobody ordered (sku, missing) the step that
         is possible: assemble an order line Manufacturing can assemble
@@ -2093,13 +2098,13 @@ paths:
         the ready date of a late assembly as the new delivery date (sales-order.next.propose-date:
         ready_date, due_date, purchase_order, supplier, part; sales-order.next.propose-new-date with
         ready_date and due_date when no supplier can be asked), agree a new date or ship a late
-        order, remind an overdue invoice; else the stage's own step (wait
-        for goods, ship, invoice, wait for payment). assignee names who took the card's current step over (Registry's
+        order, bring late work forward (sales-order.next.advance-work), remind an overdue invoice; else the stage's own step (wait
+        for goods, finish the work (sales-order.next.finish-work), ship, invoice, wait for payment). assignee names who took the card's current step over (Registry's
         work items, read with the caller's token; left out when Registry is not there). Columns
         and summary count the orders matching customer_id and the due range; stage and severity
         select the cards. Reads never write.
       parameters:
-        - { in: query, name: stage, schema: { type: string, enum: [received, procurement, shipment, invoicing, payment, done] } }
+        - { in: query, name: stage, schema: { type: string, enum: [received, procurement, production, shipment, invoicing, payment, done] } }
         - { in: query, name: severity, schema: { type: string, enum: [ok, at_risk, blocked] } }
         - { in: query, name: customer_id, schema: { type: string, format: uuid } }
         - { in: query, name: due_from, schema: { type: string, format: date } }

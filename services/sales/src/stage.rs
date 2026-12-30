@@ -11,6 +11,10 @@
 //! the delivery date: Procurement dates it as the day its last component is there (a supplier's
 //! confirmed date, else the expected one) plus the assembly lead time. Manufacturing names the
 //! assembly order. The supplier's date is entered once, on the purchase order.
+//!
+//! An order is in production once nothing is left to buy and the company still builds, or as
+//! soon as its work has begun. Its work steps put it at risk like a late assembly, but only the
+//! steps a person looked after: hours nobody reports on would make every order late.
 use crate::{
     READ, Sales, invoice, scope, storage,
     store::{
@@ -44,6 +48,8 @@ use crate::domain::{Fulfillment, ServiceStatus, ShipmentStatus, Status, fulfillm
 
 const OWNER_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+/// The workload names every open order with its steps.
+const MAX_WORKLOAD_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const PROCUREMENT: (&str, &str) = ("procurement:8094", "procurement");
 const MANUFACTURING: (&str, &str) = ("manufacturing:8090", "manufacturing");
 /// Registry knows who took over an open step (#826); it is optional, so without it cards have
@@ -56,23 +62,25 @@ const PARALLEL_LOOKUPS: usize = 8;
 const ASSEMBLY_ORDER: &str = "assembly-order";
 const RECEIVED: &str = "received";
 const PROCUREMENT_STAGE: &str = "procurement";
+const PRODUCTION: &str = "production";
 const SHIPMENT: &str = "shipment";
 const INVOICING: &str = "invoicing";
 const PAYMENT: &str = "payment";
 const DONE: &str = "done";
 
-/// The customer order process of a company that buys its parts. A production stage joins
-/// when Manufacturing reports runs per order.
-fn stages() -> Vec<Stage> {
+/// The company's customer order process. Who only buys and sells has no production.
+fn stages(production: bool) -> Vec<Stage> {
     [
         (RECEIVED, "Order received"),
         (PROCUREMENT_STAGE, "Procurement"),
+        (PRODUCTION, "Production"),
         (SHIPMENT, "Shipment"),
         (INVOICING, "Invoicing"),
         (PAYMENT, "Payment"),
         (DONE, "Done"),
     ]
     .into_iter()
+    .filter(|(id, _)| production || *id != PRODUCTION)
     .map(|(id, text)| Stage::new(ORDER, id, text))
     .collect()
 }
@@ -101,6 +109,32 @@ pub(crate) struct Supply {
     purchases: Vec<Purchase>,
     /// Open assembly orders of the order with the day they are ready.
     assemblies: Vec<Assembly>,
+    /// An assembly order of the order is open.
+    assembling: bool,
+    /// The order's work steps on the machines.
+    work: Option<Work>,
+}
+
+/// What the workload says about the work steps of one order.
+#[derive(Clone, Default)]
+struct Work {
+    open: bool,
+    /// A step began or is done, or some pieces are finished.
+    begun: bool,
+    /// The day the last step ends when that is too late for the delivery date; only of steps a
+    /// person saved or reported on.
+    late: Option<String>,
+}
+
+impl Supply {
+    /// Building is what the order waits for, not buying.
+    fn producing(&self) -> bool {
+        let work = self.work.as_ref();
+        work.is_some_and(|work| work.begun && work.open)
+            || self.missing == 0
+                && self.purchases.is_empty()
+                && (self.assembling || work.is_some_and(|work| work.open))
+    }
 }
 
 /// How a missing part can come in.
@@ -268,7 +302,7 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                 None,
             ));
         }
-        if card.stage == PROCUREMENT_STAGE
+        if [PROCUREMENT_STAGE, PRODUCTION].contains(&card.stage.as_str())
             && let Some(draft) = supply.purchases.iter().find(|p| p.draft)
         {
             let supplier = draft.supplier.clone().unwrap_or_default();
@@ -352,6 +386,17 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                     found.record.clone(),
                 )
             }
+            "sales-order.reason.work-after-due" => {
+                let ready = param(found, "ready_date").unwrap_or_default();
+                step(
+                    "sales-order.next.advance-work",
+                    format!(
+                        "Bring the work forward, or agree a later delivery date with the customer: it ends on {ready}, delivery is on {due}"
+                    ),
+                    &[("ready_date", &ready), ("due_date", &due)],
+                    None,
+                )
+            }
             "sales-order.reason.late" if card.stage == SHIPMENT => step(
                 "sales-order.next.ship-late",
                 format!("Ship the order now; its delivery date {due} has passed"),
@@ -396,6 +441,12 @@ fn next_step(card: &RecordStage, supply: Option<&Supply>) -> Option<NextStep> {
                 Some(latest.record.clone()),
             ))
         }
+        PRODUCTION => Some(step(
+            "sales-order.next.finish-work",
+            "Build the order and report the finished pieces".to_owned(),
+            &[],
+            None,
+        )),
         SHIPMENT => Some(step(
             "sales-order.next.ship",
             "Ship the order: every part is there".to_owned(),
@@ -511,6 +562,8 @@ fn stage_of(
             let goods = shipped.as_ref().is_some_and(goods_open);
             card.stage = if !goods || supply.is_some_and(|supply| supply.shippable) {
                 SHIPMENT
+            } else if supply.is_some_and(Supply::producing) {
+                PRODUCTION
             } else {
                 PROCUREMENT_STAGE
             }
@@ -626,6 +679,19 @@ fn stage_of(
                 held.push(purchase.id);
             }
             card.reason(found);
+            starts.push((Health::AtRisk, confirmed.clone()));
+        }
+        // Once the date has passed, that is the reason.
+        if !late
+            && let Some(due) = due.as_deref()
+            && let Some(ready) = supply.work.as_ref().and_then(|work| work.late.as_deref())
+        {
+            card.reason(reason(
+                Health::AtRisk,
+                "sales-order.reason.work-after-due",
+                format!("The work ends on {ready}, too late for the delivery date {due}"),
+                &[("ready_date", ready), ("due_date", due)],
+            ));
             starts.push((Health::AtRisk, confirmed.clone()));
         }
         for purchase in &supply.purchases {
@@ -896,11 +962,22 @@ async fn fetch<T: serde::de::DeserializeOwned>(
 }
 
 pub(crate) async fn fetch_from<T: serde::de::DeserializeOwned>(
+    owner: (&str, &str),
+    path: String,
+    query: Option<serde_json::Value>,
+    bearer: &HeaderValue,
+    scope: OwnerScope,
+) -> Option<T> {
+    fetch_up_to(owner, path, query, bearer, scope, MAX_RESPONSE_BYTES).await
+}
+
+async fn fetch_up_to<T: serde::de::DeserializeOwned>(
     (address, host): (&str, &str),
     path: String,
     query: Option<serde_json::Value>,
     bearer: &HeaderValue,
     scope: OwnerScope,
+    bytes: usize,
 ) -> Option<T> {
     let peer = Peer::new(address, host, OWNER_TIMEOUT).ok()?;
     let request = Request {
@@ -909,10 +986,8 @@ pub(crate) async fn fetch_from<T: serde::de::DeserializeOwned>(
         query,
         body: None,
     };
-    let result = peer
-        .send(bearer, scope, request, MAX_RESPONSE_BYTES, &[200])
-        .await;
-    check_no_store_json_response(result, MAX_RESPONSE_BYTES, &[200]).ok()
+    let result = peer.send(bearer, scope, request, bytes, &[200]).await;
+    check_no_store_json_response(result, bytes, &[200]).ok()
 }
 
 #[derive(Deserialize)]
@@ -1065,6 +1140,81 @@ async fn supply(
         first_missing,
         purchases,
         assemblies,
+        assembling,
+        work: None,
+    })
+}
+
+#[derive(Deserialize)]
+struct WorkStep {
+    begun: Option<serde::de::IgnoredAny>,
+    done: Option<serde::de::IgnoredAny>,
+    built: Option<BuiltPieces>,
+}
+
+#[derive(Deserialize)]
+struct BuiltPieces {
+    finished: u32,
+    total: u32,
+}
+
+impl WorkStep {
+    fn done(&self) -> bool {
+        self.done.is_some()
+            || (self.built.as_ref())
+                .is_some_and(|pieces| pieces.total > 0 && pieces.finished >= pieces.total)
+    }
+    fn begun(&self) -> bool {
+        self.begun.is_some() || self.done() || self.built.as_ref().is_some_and(|b| b.finished > 0)
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkJob {
+    kind: String,
+    id: Uuid,
+    ready: Option<String>,
+    late: bool,
+    revision: u32,
+    steps: Vec<WorkStep>,
+}
+
+impl From<WorkJob> for Work {
+    fn from(job: WorkJob) -> Self {
+        let begun = job.steps.iter().any(WorkStep::begun);
+        Self {
+            open: job.steps.iter().any(|step| !step.done()),
+            begun,
+            late: job
+                .ready
+                .filter(|_| job.late && (begun || job.revision > 0)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkloadPage {
+    jobs: Vec<WorkJob>,
+}
+
+/// The work steps of the open orders. Without the company function or the permission nothing is
+/// known about them, and the cards say what they said before.
+async fn work(bearer: &HeaderValue, scope: OwnerScope) -> BTreeMap<Uuid, Work> {
+    let page = fetch_up_to::<WorkloadPage>(
+        MANUFACTURING,
+        "/v1/manufacturing/workload".to_owned(),
+        Some(serde_json::json!({"weeks": 1})),
+        bearer,
+        scope,
+        MAX_WORKLOAD_BYTES,
+    )
+    .await;
+    page.map_or_else(BTreeMap::new, |page| {
+        page.jobs
+            .into_iter()
+            .filter(|job| job.kind == "order")
+            .map(|job| (job.id, Work::from(job)))
+            .collect()
     })
 }
 
@@ -1190,14 +1340,15 @@ fn needs_supply(order: &SavedOrder) -> bool {
             .is_some_and(goods_open)
 }
 
-/// The cards of these orders, reading Procurement for those not shipped in full yet.
+/// The cards of these orders, reading Procurement for those not shipped in full yet, and
+/// whether the company builds any of them.
 async fn cards(
     orders: &[SavedOrder],
     invoices: &[SavedInvoice],
     reader: &Reader,
     today: Date,
     incomplete: &mut Vec<String>,
-) -> Vec<RecordStage> {
+) -> (Vec<RecordStage>, bool) {
     let scope = owner(reader.scope);
     let wanted: Vec<Option<(Uuid, Vec<String>)>> = orders
         .iter()
@@ -1223,10 +1374,27 @@ async fn cards(
             }
         }
     });
-    let supplies: Vec<Option<Supply>> = stream::iter(lookups)
-        .buffered(PARALLEL_LOOKUPS)
-        .collect()
-        .await;
+    let (mut supplies, mut work) = tokio::join!(
+        stream::iter(lookups)
+            .buffered(PARALLEL_LOOKUPS)
+            .collect::<Vec<Option<Supply>>>(),
+        async {
+            if orders.iter().any(needs_supply) {
+                work(&reader.bearer, scope).await
+            } else {
+                BTreeMap::new()
+            }
+        }
+    );
+    for (order, supply) in orders.iter().zip(&mut supplies) {
+        if let Some(supply) = supply {
+            supply.work = work.remove(&order.draft.id);
+        }
+    }
+    let builds = |supply: &Supply| {
+        supply.assembling || supply.work.as_ref().is_some_and(|w| w.open || w.begun)
+    };
+    let production = supplies.iter().flatten().any(builds);
     let mut cards = Vec::new();
     for (order, supply) in orders.iter().zip(&supplies) {
         if needs_supply(order) && supply.is_none() && !incomplete.iter().any(|o| o == "procurement")
@@ -1254,7 +1422,7 @@ async fn cards(
     if !cards.is_empty() {
         assign(&mut cards, &takers(&reader.bearer, scope).await);
     }
-    cards
+    (cards, production)
 }
 
 async fn board(
@@ -1265,12 +1433,11 @@ async fn board(
 ) -> Result<Json<Board>, StatusCode> {
     let reader = reader(&app, &headers, &kind)?;
     let Query(query) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
-    let stages = stages();
     let bad_date = |date: &Option<String>| date.as_deref().is_some_and(|d| parse_date(d).is_none());
     if query
         .stage
         .as_deref()
-        .is_some_and(|stage| !stages.iter().any(|known| known.id == stage))
+        .is_some_and(|stage| !stages(true).iter().any(|known| known.id == stage))
         || bad_date(&query.due_from)
         || bad_date(&query.due_to)
         || query.customer_id.is_some_and(|id| id.is_nil())
@@ -1312,7 +1479,7 @@ async fn board(
         .company_today(reader.scope)
         .await
         .map_err(storage)?;
-    let mut all = cards(&orders, &invoices, &reader, today, &mut incomplete).await;
+    let (mut all, production) = cards(&orders, &invoices, &reader, today, &mut incomplete).await;
     all.sort_by(|a, b| {
         (a.due.is_none(), &a.due, &a.record.number).cmp(&(
             b.due.is_none(),
@@ -1320,7 +1487,7 @@ async fn board(
             &b.record.number,
         ))
     });
-    let mut board = Board::new(ORDER, stages, all, |item| {
+    let mut board = Board::new(ORDER, stages(production), all, |item| {
         query
             .stage
             .as_deref()
@@ -1368,19 +1535,18 @@ async fn one(
         .company_today(reader.scope)
         .await
         .map_err(storage)?;
-    let item = cards(
+    let (mut items, production) = cards(
         std::slice::from_ref(&order),
         &invoices,
         &reader,
         today,
         &mut incomplete,
     )
-    .await
-    .pop()
+    .await;
     // A cancelled order is in no stage of the process.
-    .ok_or(StatusCode::CONFLICT)?;
+    let item = items.pop().ok_or(StatusCode::CONFLICT)?;
     Ok(Json(OneStage {
-        stages: stages(),
+        stages: stages(production),
         item,
         incomplete,
     }))
@@ -1497,6 +1663,7 @@ mod tests {
             first_missing: Source::Buy,
             purchases: vec![purchase("2027-01-10", false)],
             assemblies: Vec::new(),
+            ..Supply::default()
         };
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         assert_eq!(card.stage, PROCUREMENT_STAGE);
@@ -1527,6 +1694,7 @@ mod tests {
             first_missing: Source::Buy,
             purchases: Vec::new(),
             assemblies: Vec::new(),
+            ..Supply::default()
         };
         let ready = derive(&order, &[], Some(&on_time), today()).unwrap();
         assert_eq!(
@@ -1540,6 +1708,61 @@ mod tests {
         assert_eq!(card.severity_since.as_deref(), Some("2026-12-02T10:00:00Z"));
         assert_eq!(late.severity_since.as_deref(), Some("2026-12-11T00:00:00Z"));
         assert_eq!(ready.severity_since, None);
+    }
+
+    #[test]
+    fn an_order_is_in_production_once_nothing_is_left_to_buy_or_its_work_began() {
+        let order = confirmed("2027-01-05");
+        let stage = |supply: &Supply| derive(&order, &[], Some(supply), today()).unwrap();
+        let mut supply = Supply {
+            assembling: true,
+            ..Supply::default()
+        };
+        assert_eq!(stage(&supply).stage, PRODUCTION);
+        assert_eq!(next(&stage(&supply)).0, "sales-order.next.finish-work");
+        supply.purchases = vec![purchase("2026-12-30", false)];
+        assert_eq!(stage(&supply).stage, PROCUREMENT_STAGE);
+
+        let work = |more: serde_json::Value| {
+            let mut job = serde_json::json!({"kind": "order", "id": Uuid::from_u128(1),
+                "ready": "2027-01-08", "late": true, "revision": 0, "steps": [{"title": "Milling"}]});
+            job.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            Some(Work::from(serde_json::from_value::<WorkJob>(job).unwrap()))
+        };
+        // Hours of the calculation nobody reports on make no order late.
+        supply.work = work(serde_json::json!({}));
+        let card = stage(&supply);
+        assert_eq!(
+            (card.stage.as_str(), card.severity),
+            (PROCUREMENT_STAGE, Health::Ok)
+        );
+        // Begun although a part is still to come.
+        let begun = serde_json::json!({"steps": [{"begun": {"day": "2026-12-17"}}, {}]});
+        supply.work = work(begun.clone());
+        let card = stage(&supply);
+        assert_eq!(
+            (card.stage.as_str(), card.severity),
+            (PRODUCTION, Health::AtRisk)
+        );
+        assert_eq!(
+            card.reasons[0].title.key,
+            "sales-order.reason.work-after-due"
+        );
+        assert_eq!(next(&card).0, "sales-order.next.advance-work");
+        // Once the date has passed that is said, not both.
+        let late = derive(&confirmed("2026-12-10"), &[], Some(&supply), today()).unwrap();
+        assert_eq!(late.reasons.len(), 1 + supply.purchases.len());
+        assert_eq!(late.reasons[0].title.key, "sales-order.reason.late");
+        // Everything done or finished: nothing is left to build.
+        supply.work = work(
+            serde_json::json!({"steps": [{"done": {}}, {"built": {"finished": 3, "total": 3}}]}),
+        );
+        assert!(!supply.work.as_ref().unwrap().open);
+        supply.shippable = true;
+        assert_eq!(stage(&supply).stage, SHIPMENT);
+        assert_eq!(stages(false).len() + 1, stages(true).len());
     }
 
     fn next(card: &RecordStage) -> (&str, &BTreeMap<String, String>) {
@@ -1558,6 +1781,7 @@ mod tests {
             first_missing: Source::Buy,
             purchases: vec![purchase("2027-01-10", false)],
             assemblies: Vec::new(),
+            ..Supply::default()
         };
         let card = derive(&order, &[], Some(&supply), today()).unwrap();
         let (key, params) = next(&card);
