@@ -1593,7 +1593,7 @@ components:
         exceptions:
           type: array
           maxItems: 100
-          description: Other hours for a while; the last one that covers a day counts.
+          description: 'Other hours for a while; the last one that covers a day counts. A day on which the group is closed stays closed, unless the whole period is made of such days: overtime on a Saturday.'
           items:
             type: object
             additionalProperties: false

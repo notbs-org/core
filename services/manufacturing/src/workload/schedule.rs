@@ -20,11 +20,20 @@ pub(crate) struct Capacity {
 }
 
 impl Capacity {
-    /// What one machine works on this day, in hundredths of an hour.
+    /// The usual hours of one machine on the weekday.
+    fn usual(&self, day: Date) -> i64 {
+        self.week[usize::from(day.weekday().number_days_from_monday())]
+    }
+
+    /// What one machine works on this day, in hundredths of an hour. Other hours from Wednesday
+    /// to Tuesday leave a closed weekend closed; other hours for the Saturday alone open it.
     fn machine(&self, day: Date) -> i64 {
-        let usual = self.week[usize::from(day.weekday().number_days_from_monday())];
+        let usual = self.usual(day);
         (self.exceptions.iter().rev())
-            .find(|(from, to, _)| (*from..=*to).contains(&day))
+            .find(|(from, to, _)| {
+                (*from..=*to).contains(&day)
+                    && (usual > 0 || days(*from, *to).take(7).all(|day| self.usual(day) == 0))
+            })
             .map_or(usual, |(_, _, hours)| *hours)
     }
 
@@ -288,6 +297,16 @@ mod tests {
         assert_eq!(mill.between(day(4), day(10)), 2 * 3800);
         assert_eq!(mill.between(day(11), day(17)), 2 * 2200);
         assert_eq!(monday(day(17)), day(11));
+    }
+
+    #[test]
+    fn other_hours_leave_a_closed_weekend_closed_unless_they_are_for_it_alone() {
+        let mut lathe = groups()[&LATHE].clone();
+        lathe.exceptions = vec![(day(6), day(12), 500)];
+        // Wednesday to Tuesday with five hours: five working days of them.
+        assert_eq!(lathe.between(day(6), day(12)), 5 * 500);
+        lathe.exceptions.push((day(9), day(9), 600));
+        assert_eq!(lathe.between(day(6), day(12)), 5 * 500 + 600);
     }
 
     #[test]
