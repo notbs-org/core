@@ -12,7 +12,7 @@ use axum::{
 use nabs_record_file::{RecordRef, Severity, task::WorkItem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use time::{Date, format_description::well_known::Iso8601};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -391,6 +391,19 @@ fn line(item: &WorkItem, german: bool) -> String {
     text
 }
 
+/// One cause, one entry: an overdue purchase order that holds up a customer order is named there
+/// already. Purchasing keeps it as work of its own.
+fn bundle(items: &mut Vec<Shown>) {
+    let named: BTreeSet<_> = items
+        .iter()
+        .filter(|shown| shown.item.kind.starts_with("sales-order-"))
+        .flat_map(|shown| shown.item.refs.iter().map(|record| record.id))
+        .collect();
+    items.retain(|shown| {
+        shown.item.kind != "purchase-order-overdue" || !named.contains(&shown.item.record.id)
+    });
+}
+
 async fn viewed(
     workspace: &Workspace,
     headers: &HeaderMap,
@@ -432,6 +445,9 @@ async fn viewed(
             }
         })
         .collect();
+    if view == View::Management {
+        bundle(&mut items);
+    }
     items.sort_by(|a, b| {
         (
             std::cmp::Reverse(a.impact),
@@ -525,6 +541,26 @@ mod tests {
         assert_eq!(own(true, true), all);
         assert_eq!(own(false, true), all[..3]);
         assert_eq!(own(false, false), all[..2]);
+    }
+
+    #[test]
+    fn a_late_purchase_order_shows_with_the_order_it_holds_up() {
+        let shown = |item| Shown { impact: 0, item };
+        let mut late = item("purchase-order-overdue", Severity::Warning, None);
+        late.record.id = Uuid::from_u128(8);
+        let mut other = item("purchase-order-overdue", Severity::Warning, None);
+        other.record.id = Uuid::from_u128(9);
+        let mut order = item("sales-order-at-risk", Severity::Warning, None);
+        order.refs = vec![late.record.clone()];
+        let mut items = vec![shown(late), shown(other), shown(order)];
+        bundle(&mut items);
+        let kinds: Vec<_> = items
+            .iter()
+            .map(|shown| (shown.item.kind.as_str(), shown.item.record.id.as_u128()))
+            .collect();
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds[0], ("purchase-order-overdue", 9));
+        assert_eq!(kinds[1].0, "sales-order-at-risk");
     }
 
     #[test]
