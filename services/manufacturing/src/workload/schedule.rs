@@ -237,7 +237,8 @@ impl Step {
 
 /// Places the steps one after the other so that the last ends the working day before the
 /// delivery date, as late as possible. What no longer fits before today, and everything without
-/// a delivery date, starts today instead. `gap` working days pass between two steps.
+/// a delivery date, starts today instead. `gap` working days are kept free between two steps while
+/// there is time; what is already tight goes straight on to the next machine.
 pub(crate) fn place(
     groups: &BTreeMap<Uuid, Capacity>,
     steps: &[Step],
@@ -280,7 +281,7 @@ pub(crate) fn place(
             None => step.work.place(groups, start, false),
         };
         if let Some(placed) = &placed {
-            earliest = earliest.max(working_days(placed.to, 1 + gap));
+            earliest = earliest.max(next_working_day(placed.to));
             placement.ready = placement.ready.max(Some(placed.to));
         } else {
             placement.impossible = true;
@@ -308,14 +309,14 @@ pub(crate) struct Queued {
 }
 
 /// When the orders are ready if every group takes first what is due first, and what began goes
-/// on. What a person put on a day goes first there. An order that is due later uses the hours the others leave free. The quotations follow at
-/// the end, each by itself, so that none of them moves an order. `None` without a step to place.
+/// on. What a person put on a day goes first there. An order that is due later uses the hours the
+/// others leave free. The quotations follow at the end, each by itself, so that none of them moves
+/// an order. `None` without a step to place.
 pub(crate) fn queue(
     groups: &BTreeMap<Uuid, Capacity>,
     orders: &[Waiting<'_>],
     quotations: &[Waiting<'_>],
     today: Date,
-    gap: i64,
 ) -> (Vec<Option<Queued>>, Vec<Option<Queued>>) {
     let mut taken = Taken::new();
     let mut turn: Vec<usize> = (0..orders.len()).collect();
@@ -360,7 +361,7 @@ pub(crate) fn queue(
                 {
                     longest = (waits, Some(group));
                 }
-                earliest = earliest.max(working_days(placed.to, 1 + gap));
+                earliest = earliest.max(next_working_day(placed.to));
                 ready = ready.max(Some(placed.to));
             }
             Some(Queued {
@@ -500,6 +501,18 @@ mod tests {
     }
 
     #[test]
+    fn the_days_between_two_steps_make_no_order_late() {
+        let steps = [step(LATHE, 800), step(MILL, 800)];
+        // Time enough: a working day stays free between them.
+        let roomy = place(&groups(), &steps, Some(day(9)), day(4), 1);
+        assert_eq!(span(&roomy), [Some((5, 5)), Some((7, 7))]);
+        // Tight: the part goes straight on to the next machine, and that is in time.
+        let tight = place(&groups(), &steps, Some(day(6)), day(4), 1);
+        assert_eq!(span(&tight), [Some((4, 4)), Some((5, 5))]);
+        assert!(!tight.late);
+    }
+
+    #[test]
     fn what_is_due_first_goes_first_and_the_rest_fills_the_gaps() {
         let ready = |orders: &[(&[Step], Option<u8>)]| -> Vec<_> {
             let orders: Vec<_> = (orders.iter())
@@ -508,7 +521,7 @@ mod tests {
                     due: due.map(day),
                 })
                 .collect();
-            let (queued, _) = queue(&groups(), &orders, &[], day(4), 0);
+            let (queued, _) = queue(&groups(), &orders, &[], day(4));
             (queued.into_iter())
                 .map(|own| own.map(|own| (own.ready.day(), own.waits_at)))
                 .collect()

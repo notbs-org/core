@@ -700,8 +700,8 @@ async fn can_we_deliver_order_42_on_a_day_is_answered_without_a_model_with_the_l
     assert!(!answer.contains(".."), "{answer}");
     assert!(
         answer.contains(
-            "1 Stück NM-1000 A Machine NM: 08.01.2099 (1 Stück noch in Montage in AO-00000012, rechnerisch fertig am 08.01.2099: \
-             SPR-2005 auf PO-00000007 bestätigt für 06.01.2099, plus 2 Tage Montage)"
+            "1 Stück NM-1000 A Machine NM: 08.01.2099 (1 Stück noch in Montage in AO-00000012, rechnerisch fertig am 08.01.2099; \
+             das letzte Teil dafür ist SPR-2005 (auf PO-00000007 bestätigt für 06.01.2099), danach 2 Tage Montage)"
         ),
         "{answer}"
     );
@@ -818,7 +818,7 @@ async fn an_overdue_purchase_order_is_no_promise_for_the_delivery() {
             [
                 "Only if the overdue goods come today: order SO-00000042 can then be delivered on \
                  Friday 2099-01-09",
-                "SPR-2005 on PO-00000007, was due on 2026-12-01, not here yet, plus 2 days",
+                "SPR-2005 (on PO-00000007, was due on 2026-12-01, not here yet), then 2 days",
                 "1 pcs on PO-00000007 (was due on 2026-12-01, not here yet)",
                 "ask the supplier for a new date.",
             ],
@@ -827,7 +827,7 @@ async fn an_overdue_purchase_order_is_no_promise_for_the_delivery() {
             "Können wir Auftrag 42 am 09.01.2099 liefern?",
             [
                 "Nur wenn die überfällige Ware heute kommt: Dann kann Auftrag SO-00000042",
-                "SPR-2005 auf PO-00000007, war am 01.12.2026 fällig, noch nicht da, plus 2 Tage",
+                "SPR-2005 (auf PO-00000007, war am 01.12.2026 fällig, noch nicht da), danach 2 Tage",
                 "1 Stück aus PO-00000007 (war am 01.12.2026 fällig, noch nicht da)",
                 "frage beim Lieferanten nach einem neuen Termin.",
             ],

@@ -1669,7 +1669,7 @@ components:
       type: integer
       minimum: 0
       maximum: 20
-      description: Working days between two steps of an order; 2 at first.
+      description: Working days kept free between two steps of an order while there is time; 2 at first. Work that is already tight goes straight on, so these days alone make no order late.
     WorkHours:
       type: string
       pattern: '^\d{1,6}(\.\d{1,2})?$'

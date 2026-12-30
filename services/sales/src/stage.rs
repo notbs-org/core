@@ -932,6 +932,20 @@ async fn assemblies(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> Vec
         .collect()
 }
 
+/// Whether pieces were built for an order. Without the read nobody knows, and the order file
+/// says nothing of production.
+async fn built(order: Uuid, bearer: &HeaderValue, scope: OwnerScope) -> bool {
+    fetch_from::<AssemblyPage>(
+        MANUFACTURING,
+        "/v1/manufacturing/assembly-orders".to_owned(),
+        Some(serde_json::json!({"sales_order_id": order.to_string(), "state": "completed"})),
+        bearer,
+        scope,
+    )
+    .await
+    .is_some_and(|page| !page.items.is_empty())
+}
+
 #[derive(Deserialize)]
 struct Availability {
     parts: Vec<PartAvailability>,
@@ -1656,6 +1670,8 @@ async fn one(
     .await;
     // A cancelled order is in no stage of the process.
     let item = items.pop().ok_or(StatusCode::CONFLICT)?;
+    // What was built stays a stage of the order once the last piece is there.
+    let production = production || built(id, &reader.bearer, owner(reader.scope)).await;
     Ok(Json(OneStage {
         stages: stages(production),
         item,

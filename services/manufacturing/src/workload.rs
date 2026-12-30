@@ -1427,7 +1427,7 @@ fn weigh(
             assembly_orders: built.into_iter().map(AssemblyView::from).collect(),
         });
     }
-    let queued = line_up(&groups, &jobs, &plans, today, i64::from(plant.gap_days));
+    let queued = line_up(&groups, &jobs, &plans, today);
     for ((job, own), (_, due)) in jobs.iter_mut().zip(&queued).zip(&plans) {
         let Some(own) = own else { continue };
         let ready = own.ready.to_string();
@@ -1518,7 +1518,6 @@ fn line_up(
     jobs: &[JobView],
     plans: &[(Vec<Planned>, Option<Date>)],
     today: Date,
-    gap: i64,
 ) -> Vec<Option<Queued>> {
     let pick = |wanted: &dyn Fn(&JobView) -> bool| -> (Vec<usize>, Vec<Waiting<'_>>) {
         (jobs.iter().zip(plans).enumerate())
@@ -1528,7 +1527,7 @@ fn line_up(
     };
     let (orders, waiting) = pick(&in_queue);
     let (quotations, offered) = pick(&|job| job.kind == Kind::Quotation && !in_queue(job));
-    let (waiting, offered) = schedule::queue(groups, &waiting, &offered, today, gap);
+    let (waiting, offered) = schedule::queue(groups, &waiting, &offered, today);
     let mut queued = vec![None; jobs.len()];
     let found = (orders.into_iter().zip(waiting)).chain(quotations.into_iter().zip(offered));
     for (index, own) in found {

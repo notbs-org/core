@@ -222,9 +222,11 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             if kind == "build" {
                 return Some((
                     format!(
-                        "{amount} to build ourselves by {date}: {sku} {english}, plus {days} of assembly"
+                        "{amount} to build ourselves by {date}; the last part it needs is {sku} ({english}), then {days} of assembly"
                     ),
-                    format!("{amount} selbst bauen bis {de}: {sku} {german}, plus {tage} Montage"),
+                    format!(
+                        "{amount} selbst bauen bis {de}; das letzte Teil dafür ist {sku} ({german}), danach {tage} Montage"
+                    ),
                 ));
             }
             let name = text(&row["assembly_order_id"]).and_then(|id| names.get(id));
@@ -232,10 +234,10 @@ fn source(row: &Value, names: &Names) -> Option<(String, String)> {
             let order_de = name.map_or("einem Montageauftrag", String::as_str);
             (
                 format!(
-                    "{amount} still in assembly in {order}, by calculation ready on {date}: {sku} {english}, plus {days} of assembly"
+                    "{amount} still in assembly in {order}, by calculation ready on {date}; the last part it needs is {sku} ({english}), then {days} of assembly"
                 ),
                 format!(
-                    "{amount} noch in Montage in {order_de}, rechnerisch fertig am {de}: {sku} {german}, plus {tage} Montage"
+                    "{amount} noch in Montage in {order_de}, rechnerisch fertig am {de}; das letzte Teil dafür ist {sku} ({german}), danach {tage} Montage"
                 ),
             )
         }
