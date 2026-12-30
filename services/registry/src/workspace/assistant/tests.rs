@@ -1569,17 +1569,16 @@ fn operator_budget_configuration_fails_closed() {
     assert_eq!(build(&Setup::new()), Some(Ok(())));
     assert_eq!(build(&metered(5_000_000, Setup::new())), Some(Ok(())));
 
-    // The public demonstration never exceeds EUR 20 per calendar month.
+    // A public demonstration's limit is the operator's; paid routes need their own consent.
     let demo = |monthly| {
         let mut setup = metered(monthly, Setup::new());
         setup.public_demo = true;
         build(&setup)
     };
     assert_eq!(
-        demo(20_000_000),
+        demo(50_000_000),
         Some(Err(ConfigError::PublicDemoPaidDisabled))
     );
-    assert_eq!(demo(20_000_001), Some(Err(ConfigError::InvalidBudget)));
     assert_eq!(demo(0), Some(Err(ConfigError::InvalidBudget)));
 
     // A metered profile needs a persistent ledger so the cap survives a restart.

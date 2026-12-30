@@ -859,7 +859,7 @@ def verify_model_admin(file, config, env):
         with registry(env) as (port, _):
             budget = model_status(port)["effective"]["budget"]
             assert budget == {"state": "unknown", "reason": "ledger_missing", "currency": "EUR",
-                              "limit": "0.002880", "demo_ceiling": None}, budget
+                              "limit": "0.002880"}, budget
             call(port, (409,), probe, method="POST")
         assert not requests and not ledger.exists()
         provision_ledger(env, file)
@@ -949,7 +949,7 @@ def verify_assistant(file, config, env):
         with registry(env) as (port, _):
             budget = model_status(port)["effective"]["budget"]
             assert budget == {"state": "unknown", "reason": "not_persistent", "currency": "EUR",
-                              "limit": "20.000000", "demo_ceiling": "20.000000"}, budget
+                              "limit": "20.000000"}, budget
             _, disabled = call(port, (200,), GOAL, body=question | {"allow_model": False})
             assert disabled["reason"] == "model_disabled"
             for scope in ({"tenant": identity.OTHER_TENANT}, {"organization": identity.OTHER_ORGANIZATION}):
@@ -1127,7 +1127,7 @@ def verify_editable_policy(file, config, env, mongo, uri, article):
             assert ask(port, effort="deep")["kind"] == "assistant_answer"
             assert len(seen_second) == 6 and len(requests_second) == 7
             assert model_status(port)["effective"]["budget"] == status["budget"] | {
-                "spent": "0.000960", "available": "0.010540", "demo_ceiling": "20.000000",
+                "spent": "0.000960", "available": "0.010540",
             }
 
 

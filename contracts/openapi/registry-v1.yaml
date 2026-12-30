@@ -4614,7 +4614,6 @@ components:
       required:
       - currency
       - limit
-      - demo_ceiling
       - state
       properties:
         currency:
@@ -4624,12 +4623,6 @@ components:
           - $ref: '#/components/schemas/Euro'
           - type: 'null'
           description: Validated configured monthly cap; null if absent or invalid.
-        demo_ceiling:
-          oneOf:
-          - $ref: '#/components/schemas/Euro'
-          - type: 'null'
-          description: Immutable 20.000000 EUR ceiling in public demo mode, null otherwise. Demo metered and upstream
-            calls remain disabled.
       oneOf:
       - required:
         - state

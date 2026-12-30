@@ -1235,10 +1235,10 @@ for schema in ("Role", "User"):
 assert not api_validator(access_contract, "RoleChange").is_valid({"name": "Buyer", "permissions": ["Not A Permission"]})
 model_admin = registry_contract
 model_budget = api_validator(model_admin, "Budget")
-known_budget = {"currency": "EUR", "limit": "20.000000", "demo_ceiling": "20.000000",
+known_budget = {"currency": "EUR", "limit": "20.000000",
                 "state": "known", "month": "2026-12", "spent": "12.000000",
                 "reserved": "4.000000", "available": "4.000000", "warning": True}
-unknown_budget = {"currency": "EUR", "limit": "20.000000", "demo_ceiling": "20.000000",
+unknown_budget = {"currency": "EUR", "limit": "20.000000",
                   "state": "unknown", "reason": "ledger_unsettled"}
 model_budget.validate(known_budget)
 model_budget.validate(unknown_budget)

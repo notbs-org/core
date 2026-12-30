@@ -189,6 +189,8 @@ mod tests {
         // Engineering, a person or a connected program, drafts bills of materials; releasing
         // them stays with someone else.
         let engineering = &catalog.predefined("engineering").unwrap().permissions;
+        // A CAD program with this role alone fills in the attributes of its articles.
+        assert!(engineering.contains("master-data.classification.assign"));
         assert!(engineering.contains("manufacturing.bom-revision.draft"));
         assert!(!engineering.iter().any(|p| p.contains("release")));
         // What articles are bought for is not for everyone who sees the article.

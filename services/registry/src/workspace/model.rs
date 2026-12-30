@@ -4,7 +4,7 @@ pub(super) mod policy;
 use super::{
     assistant::{Assistant, Lane, Limits},
     intent::{Catalog, Clarification, Intent, validate_proposal},
-    usage::{Cost, Denied, Ledger, Metered, PUBLIC_DEMO_CEILING_MICRO_EUR},
+    usage::{Cost, Denied, Ledger, Metered},
 };
 use nabs_identity::Scope;
 use nabs_model_adapter::v1::{
@@ -107,11 +107,11 @@ struct AssistantConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BudgetConfig {
-    /// Hard monthly cap in micro-EUR (1 EUR = 1,000,000).
+    /// Hard monthly cap in micro-EUR (1 EUR = 1,000,000), as high as the operator sets it.
     monthly_limit_micro_eur: u64,
     /// Required for any metered profile so the cap survives restarts.
     ledger_file: Option<PathBuf>,
-    /// Apply the public demonstration ceiling and route policy.
+    /// Apply the public demonstration's route policy. Its limit is the monthly one above.
     #[serde(default)]
     public_demo: bool,
     /// Explicit operator opt-in for a reviewed, priced private HTTPS gateway.
@@ -429,7 +429,6 @@ pub(super) fn drop_embedding(model: &mut serde_json::Value) -> bool {
 impl BudgetConfig {
     fn valid(&self) -> bool {
         self.monthly_limit_micro_eur > 0
-            && (!self.public_demo || self.monthly_limit_micro_eur <= PUBLIC_DEMO_CEILING_MICRO_EUR)
             && self.ledger_file.as_deref().is_none_or(Path::is_absolute)
             && (!self.allow_metered_public_demo || (self.public_demo && self.ledger_file.is_some()))
     }

@@ -165,11 +165,9 @@ fn every_route_is_rejected_unless_it_is_priced_and_capped() {
     assert_eq!(fast_build(&no_budget), Err(ConfigError::InvalidBudget));
 
     // The local cap does not enforce billed cost, so public demo refuses even
-    // a metered loopback alias with a valid ledger and ceiling.
-    let mut demo = setup(20_000_001);
+    // a metered loopback alias with a valid ledger and limit.
+    let mut demo = setup(50_000_000);
     demo.public_demo = true;
-    assert_eq!(fast_build(&demo), Err(ConfigError::InvalidBudget));
-    demo.monthly = 20_000_000;
     assert_eq!(fast_build(&demo), Err(ConfigError::PublicDemoPaidDisabled));
     let mut free_demo = Setup::new();
     free_demo.public_demo = true;

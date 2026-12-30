@@ -29,8 +29,6 @@ use std::{
 };
 use uuid::Uuid;
 
-/// The public demonstration environment may never exceed EUR 20 per month.
-pub(super) const PUBLIC_DEMO_CEILING_MICRO_EUR: u64 = 20_000_000;
 const MAX_SESSIONS: usize = 4096;
 const SESSION_IDLE: Duration = Duration::from_secs(3600);
 const LEDGER_FILE_LIMIT: u64 = 1024;

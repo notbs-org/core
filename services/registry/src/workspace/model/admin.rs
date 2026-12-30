@@ -2,7 +2,7 @@
 use super::{
     ASSISTANT_INPUT_TOKEN_CEILING, AllowedScope, BudgetConfig, Capability, CapabilityStatus,
     Config, ConfigError, Configuration, Cost, DEADLINE, Egress, FAST_INPUT_TOKEN_CEILING, Ledger,
-    Observation, PUBLIC_DEMO_CEILING_MICRO_EUR, Profile, Recent, Role, policy::Snapshot,
+    Observation, Profile, Recent, Role, policy::Snapshot,
 };
 use crate::workspace::usage::{BalanceUnknown, MonthlyBalance};
 use nabs_model_adapter::v1::{
@@ -231,7 +231,6 @@ struct ProviderProfile {
 
 struct OperatorBudget {
     limit: Option<u64>,
-    demo_ceiling: Option<u64>,
     ledger: Result<Arc<Ledger>, Unknown>,
 }
 
@@ -240,7 +239,6 @@ impl OperatorBudget {
         let valid = config.valid();
         Self {
             limit: valid.then_some(config.monthly_limit_micro_eur),
-            demo_ceiling: config.public_demo.then_some(PUBLIC_DEMO_CEILING_MICRO_EUR),
             ledger: ledger.map_err(|error| match error {
                 ConfigError::MissingLedger => Unknown::LedgerMissing,
                 ConfigError::LedgerLocked => Unknown::LedgerLocked,
@@ -256,7 +254,6 @@ impl OperatorBudget {
 struct BudgetStatus {
     currency: &'static str,
     limit: Option<String>,
-    demo_ceiling: Option<String>,
     #[serde(flatten)]
     accounting: Accounting,
 }
@@ -278,7 +275,6 @@ impl BudgetStatus {
         Self {
             currency: "EUR",
             limit: budget.and_then(|budget| budget.limit).map(eur),
-            demo_ceiling: budget.and_then(|budget| budget.demo_ceiling).map(eur),
             accounting,
         }
     }

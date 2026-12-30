@@ -41,13 +41,13 @@ const VALID: &str = r#"{"intent":"article_sku","sku":"A-123"}"#;
 const ARTICLE: Catalog = Catalog::Article;
 
 #[test]
-fn public_demo_metering_requires_opt_in_private_https_and_a_ledger_within_the_ceiling() {
+fn public_demo_metering_requires_opt_in_private_https_and_a_ledger_whatever_its_limit() {
     let metered = serde_json::from_value::<Cost>(
         json!({"metered":{"input_micro_eur_per_million":120000,"output_micro_eur_per_million":180000}}),
     )
     .unwrap();
     let mut budget = BudgetConfig {
-        monthly_limit_micro_eur: PUBLIC_DEMO_CEILING_MICRO_EUR,
+        monthly_limit_micro_eur: 50_000_000,
         ledger_file: Some("/budget/ledger.json".into()),
         public_demo: true,
         allow_metered_public_demo: false,
@@ -61,9 +61,9 @@ fn public_demo_metering_requires_opt_in_private_https_and_a_ledger_within_the_ce
     assert!(!budget.permits(Egress::TrustedHttps, Cost::Free));
     assert!(!budget.permits(Egress::LoopbackNoUpstream, metered));
 
-    budget.monthly_limit_micro_eur += 1;
+    budget.monthly_limit_micro_eur = 0;
     assert!(!budget.valid());
-    budget.monthly_limit_micro_eur -= 1;
+    budget.monthly_limit_micro_eur = 50_000_000;
     budget.ledger_file = None;
     assert!(!budget.valid());
     budget.ledger_file = Some("/budget/ledger.json".into());
