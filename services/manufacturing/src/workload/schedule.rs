@@ -308,7 +308,7 @@ pub(crate) struct Queued {
 }
 
 /// When the orders are ready if every group takes first what is due first, and what began goes
-/// on. An order that is due later uses the hours the others leave free. The quotations follow at
+/// on. What a person put on a day goes first there. An order that is due later uses the hours the others leave free. The quotations follow at
 /// the end, each by itself, so that none of them moves an order. `None` without a step to place.
 pub(crate) fn queue(
     groups: &BTreeMap<Uuid, Capacity>,
@@ -320,8 +320,10 @@ pub(crate) fn queue(
     let mut taken = Taken::new();
     let mut turn: Vec<usize> = (0..orders.len()).collect();
     turn.sort_by_key(|index| {
-        let due = orders[*index].due;
-        (due.is_none(), due)
+        let own = &orders[*index];
+        let set = (own.steps.iter())
+            .any(|step| step.counts() && step.begun.is_none() && step.start.is_some());
+        (!set, own.due.is_none(), own.due)
     });
     // What began holds its machine, whatever is due before it.
     let mut going = BTreeMap::new();

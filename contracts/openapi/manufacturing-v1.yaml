@@ -981,7 +981,7 @@ paths:
         follow each other and end the working day before the delivery date; what no longer fits before today, and
         everything without a delivery date, starts today. Nothing is moved because a group is full. Whether an
         order is ready in time is worked out in a queue: every group takes first what is due first, what began goes
-        on, and a later order uses the hours the others leave free. Orders whose steps a person saved stand in it;
+        on, an order with a step that a person put on a day goes first there, and a later order uses the hours the others leave free. Orders whose steps a person saved stand in it;
         quotations follow after them and move nobody. waits_at names the group where an order waits longest;
         full_week names the orders a full week may delay beyond that, because the steps of others are not saved. What the assembly orders of the order finished is not open any more: with one article
         the hours of a step shrink with every finished piece, with several the steps end when all are finished,
@@ -1007,6 +1007,71 @@ paths:
         '400': { $ref: '#/components/responses/StructureProblem' }
         '401': { description: Missing or invalid access token }
         '403': { description: Missing permission }
+        '503': { $ref: '#/components/responses/StructureProblem' }
+  /v1/manufacturing/workload:try:
+    post:
+      operationId: tryWorkload
+      description: >
+        Requires manufacturing.workload.read. The workload as it would be if steps started on another day, quotations
+        were won or machine groups worked other hours. Nothing is saved and nothing is reserved. A quotation with a
+        moved step counts as an order and stands in the queue; so does an order whose steps nobody saved yet. Moved
+        steps and hours that belong to nothing open any more are left out. To take a trial over, save the steps it
+        returns (putOrderSteps) and add the hours to the exceptions of the machine groups (putMachineGroups).
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: query, name: weeks, required: false, schema: { type: integer, minimum: 1, maximum: 52, default: 12 } }
+        - in: query
+          name: quotation
+          required: false
+          schema: { type: string, format: uuid }
+          description: A quotation that is still written and is to be counted too; needs sales.calculation.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                moved:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, step_id]
+                    properties:
+                      id: { type: string, format: uuid, description: The Sales order or the quotation }
+                      step_id: { type: string, format: uuid }
+                      start:
+                        type: string
+                        format: date
+                        description: The day it starts at the earliest. Absent means as late as the delivery date allows.
+                hours:
+                  type: array
+                  maxItems: 200
+                  description: Other hours of a machine group for a while, on top of its own exceptions.
+                  items:
+                    type: object
+                    required: [group_id, from, through, hours]
+                    properties:
+                      group_id: { type: string, format: uuid }
+                      from: { type: string, format: date }
+                      through: { type: string, format: date }
+                      hours: { type: string, description: Hours of one machine per day }
+                      reason: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        '200':
+          description: The workload with these changes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workload' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { $ref: '#/components/responses/StructureProblem' }
   /v1/manufacturing/workload/orders/{id}/steps:
     put:

@@ -8,6 +8,7 @@
 mod assembled;
 mod schedule;
 mod standstill;
+mod trial;
 
 use crate::{
     App,
@@ -21,7 +22,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -42,6 +43,7 @@ use std::{
     time::Duration,
 };
 use time::{Date, format_description::well_known::Iso8601};
+use trial::{Changes, Starts};
 use uuid::Uuid;
 
 pub(crate) const READ: &str = "manufacturing.workload.read";
@@ -80,6 +82,7 @@ pub(crate) fn routes() -> Router<App> {
             put(standstill::put),
         )
         .route("/v1/manufacturing/workload", get(workload))
+        .route("/v1/manufacturing/workload:try", post(trial::post))
         .route(STEPS, put(save_steps))
         .route(&format!("{STEPS}/{{step}}/begun"), put(begin))
         .route(&format!("{STEPS}/{{step}}/done"), put(report))
@@ -248,6 +251,15 @@ fn text(value: &str, most: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+impl Exception {
+    fn valid(&self) -> bool {
+        let days = date(&self.from).zip(date(&self.through));
+        days.is_some_and(|(from, through)| from <= through)
+            && hundredths(&self.hours, DAY).is_some()
+            && (self.reason.as_deref()).is_none_or(|reason| text(reason, 80))
+    }
+}
+
 impl Group {
     fn problem(&self) -> Option<&'static str> {
         if self.id.is_nil() || !text(&self.name, 60) {
@@ -268,13 +280,7 @@ impl Group {
         {
             return Some("A machine group takes the hours of up to 20 services by article number");
         }
-        let exception = |own: &Exception| {
-            let days = date(&own.from).zip(date(&own.through));
-            days.is_some_and(|(from, through)| from <= through)
-                && hundredths(&own.hours, DAY).is_some()
-                && own.reason.as_deref().is_none_or(|reason| text(reason, 80))
-        };
-        if self.exceptions.len() > MAX_EXCEPTIONS || !self.exceptions.iter().all(exception) {
+        if self.exceptions.len() > MAX_EXCEPTIONS || !self.exceptions.iter().all(Exception::valid) {
             return Some("Other hours need a first and a last day and 0 to 24 hours");
         }
         None
@@ -1222,6 +1228,17 @@ pub(crate) async fn read(
     scope: Scope,
     asked: Asked,
 ) -> Reply<Workload> {
+    read_with(app, headers, scope, asked, Changes::default()).await
+}
+
+/// The workload as it would be with these changes.
+async fn read_with(
+    app: &App,
+    headers: &HeaderMap,
+    scope: Scope,
+    asked: Asked,
+    changes: Changes,
+) -> Reply<Workload> {
     let weeks = asked.weeks.unwrap_or(WEEKS);
     if !(1..=MAX_WEEKS).contains(&weeks) {
         return Err(Api::new(
@@ -1233,6 +1250,7 @@ pub(crate) async fn read(
     let bearer = structure::bearer(headers)?;
     structure::within(async {
         let plant = (saved_groups(app, scope).await?).map_or_else(Plant::default, |own| own.plant);
+        let plant = changes.plant(plant);
         let sold = sold(&bearer, scope, asked.quotation).await?;
         let ids: Vec<String> = sold.orders.iter().map(|job| job.id.to_string()).collect();
         let company = Company::new(scope);
@@ -1250,6 +1268,7 @@ pub(crate) async fn read(
         let today = date(&sold.today).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let mut facts = Facts {
             standstills: standstill::read(app, scope, today).await?,
+            starts: changes.starts,
             ..Facts::default()
         };
         for own in assembly::built(app, scope, &ids).await? {
@@ -1286,6 +1305,8 @@ struct Facts {
     buildable: HashSet<String>,
     /// By machine group.
     standstills: HashMap<String, Vec<Standstill>>,
+    /// The steps that somebody tries on another day.
+    starts: Starts,
 }
 
 /// Places every job and adds its hours to the weeks.
@@ -1324,9 +1345,21 @@ fn weigh(
         let own = (kind == Kind::Order)
             .then(|| saved.remove(&job.id.to_string()))
             .flatten();
-        let (revision, origin, steps) = match own {
+        let (revision, mut origin, mut steps) = match own {
             Some(own) => (own.revision, Origin::Person, own.steps),
             None => (0, Origin::Calculation, job.calculated(plant)),
+        };
+        for step in &mut steps {
+            if let Some(start) = facts.starts.get(&(job.id, step.input.id)) {
+                step.input.start.clone_from(start);
+                // Taking it over saves the steps; a quotation counts as if it was won.
+                origin = Origin::Person;
+            }
+        }
+        let counts = if origin == Origin::Person {
+            Kind::Order
+        } else {
+            kind
         };
         let built = facts.built.remove(&job.id.to_string()).unwrap_or_default();
         let lines = assembled::lines(&job, &built, &facts.buildable);
@@ -1353,7 +1386,7 @@ fn weigh(
                     if kind == Kind::Order && origin == Origin::Calculation {
                         *unsure.entry((*group, *week)).or_insert(0) += hours;
                     }
-                    *loads.entry((kind, *group, *week)).or_insert(0) += hours;
+                    *loads.entry((counts, *group, *week)).or_insert(0) += hours;
                     *own.entry((*group, *week)).or_insert(0) += hours;
                 }
             }
@@ -1427,7 +1460,11 @@ fn weigh(
             if queued.is_some() && !unsure.contains_key(&(group, week)) {
                 return false;
             }
-            let more = if job.kind == Kind::Order { 0 } else { own };
+            let more = if in_queue(job) || job.kind == Kind::Order {
+                0
+            } else {
+                own
+            };
             capacity(&group, week)
                 .and_then(|most| percent(hours(Kind::Order, group, week) + more, most))
                 .is_some_and(|percent| percent > 100)
@@ -1469,6 +1506,11 @@ fn weigh(
     })
 }
 
+/// A person saved the steps, or tries them out.
+fn in_queue(job: &JobView) -> bool {
+    job.steps_from == Origin::Person
+}
+
 /// The day each job is ready behind the others: the orders whose steps a person saved, and the
 /// quotations after them. The calculation of any other order is only a guess at its steps.
 fn line_up(
@@ -1484,9 +1526,8 @@ fn line_up(
             .map(|(index, (_, (steps, due)))| (index, Waiting { steps, due: *due }))
             .unzip()
     };
-    let (orders, waiting) =
-        pick(&|job| job.kind == Kind::Order && job.steps_from == Origin::Person);
-    let (quotations, offered) = pick(&|job| job.kind == Kind::Quotation);
+    let (orders, waiting) = pick(&in_queue);
+    let (quotations, offered) = pick(&|job| job.kind == Kind::Quotation && !in_queue(job));
     let (waiting, offered) = schedule::queue(groups, &waiting, &offered, today, gap);
     let mut queued = vec![None; jobs.len()];
     let found = (orders.into_iter().zip(waiting)).chain(quotations.into_iter().zip(offered));
@@ -1792,6 +1833,78 @@ mod tests {
         assert_eq!(load.groups[1].weeks[0].capacity.to_string(), "15");
         assert_eq!(load.groups[1].standstills.len(), 1);
         assert!(load.jobs.iter().take(3).all(|job| job.late));
+    }
+
+    #[test]
+    fn a_trial_moves_orders_takes_a_quotation_and_adds_hours() {
+        let turning = |id: u128| {
+            json!({"id": Uuid::from_u128(100 + id), "title": "Turning",
+                   "group_id": Uuid::from_u128(2), "hours": "15"})
+        };
+        let load = |starts: &[(u128, Option<&str>)], plant: Plant| {
+            let orders: Vec<_> = [(1, "2027-01-07"), (2, "2027-01-08"), (3, "2027-01-12")]
+                .map(|(id, due)| job(Uuid::from_u128(id), Some(due), json!([])))
+                .into();
+            let mut offered = job(Uuid::from_u128(4), Some("2027-01-29"), json!([]));
+            offered["work"] = json!([{"id": Uuid::from_u128(104), "name": "Turning",
+                                      "package": null, "sku": null, "hours": "30"}]);
+            let saved = (1..=3).map(|id| {
+                let order = Uuid::from_u128(id).to_string();
+                let saved = json!({"_id": {"tenant_id": "t", "organization_id": "o",
+                    "order_id": order}, "revision": 1, "steps": [turning(id)],
+                    "updated_at": "", "updated_by": ""});
+                (order, serde_json::from_value(saved).unwrap())
+            });
+            let sold = json!({"today": "2027-01-04", "truncated": false, "orders": orders,
+                              "quotations": [offered]});
+            let facts = Facts {
+                starts: (starts.iter())
+                    .map(|(id, start)| {
+                        let own = (Uuid::from_u128(*id), Uuid::from_u128(100 + id));
+                        (own, start.map(str::to_owned))
+                    })
+                    .collect(),
+                ..Facts::default()
+            };
+            let sold = serde_json::from_value(sold).unwrap();
+            let mut load = weigh(&plant, sold, saved.collect(), facts, 4).unwrap();
+            load.jobs.sort_by_key(|job| job.id);
+            load
+        };
+        let ready = |load: &Workload| -> Vec<String> {
+            (load.jobs.iter())
+                .map(|job| job.ready.clone().unwrap())
+                .collect()
+        };
+        // The third waits for the two in front, the lathe is closed on Friday.
+        let now = load(&[], plant());
+        assert_eq!(ready(&now)[..3], ["2027-01-06", "2027-01-07", "2027-01-12"]);
+        assert!(now.jobs[2].late);
+        // A step that a person puts on a day goes first there.
+        let first = load(&[(3, Some("2027-01-04"))], plant());
+        assert_eq!(
+            ready(&first)[..3],
+            ["2027-01-07", "2027-01-12", "2027-01-05"]
+        );
+        // The quotation counts as an order, and takes its hours away from the others.
+        let won = load(&[(4, Some("2027-01-04"))], plant());
+        assert!(won.jobs[..3].iter().all(|job| job.late));
+        assert_eq!(won.jobs[3].kind, Kind::Quotation);
+        assert_eq!(won.jobs[3].steps_from, Origin::Person);
+        assert_eq!(won.groups[1].weeks[3].percent_with_quotations, Some(0));
+        assert!(load(&[(4, None)], plant()).jobs[0].ready == now.jobs[0].ready);
+        // Two turns on Friday, and everybody is on time.
+        let own: Exception = serde_json::from_value(
+            json!({"from": "2027-01-08", "through": "2027-01-08", "hours": "15"}),
+        )
+        .unwrap();
+        let changes = Changes {
+            hours: vec![(Uuid::from_u128(2), own)],
+            ..Changes::default()
+        };
+        let more = load(&[], changes.plant(plant()));
+        assert_eq!(more.groups[1].weeks[0].capacity.to_string(), "45");
+        assert!(more.jobs[..3].iter().all(|job| !job.late));
     }
 
     #[test]

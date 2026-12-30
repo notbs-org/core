@@ -130,8 +130,8 @@ New capabilities start as a published contract (API first); the UI and the assis
    - **Done:** the dates know the queue. Every machine group takes first what is due first, so an order
      that waits behind others shows as too late. Nothing is stored or moved.
    - **Done:** a machine that stands still is reported with one entry; its hours are missing until it runs.
-   - **Next:** trying out: move orders between the weeks, add hours, compare two or three ways and take
-     one over.
+   - **Done:** trying out: move orders and quotations between the weeks, add hours, compare three ways
+     and take one over. Nothing is saved before.
    - "Can we do this?" on a quotation shows three ways: at the end of the queue, by the wished date
      with the orders that would then be late, or with overtime. An enquiry kept in view blocks
      nothing and expires by itself.
