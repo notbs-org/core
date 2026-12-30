@@ -27,7 +27,7 @@ use axum::{
 };
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -81,6 +81,14 @@ struct Wanted {
     component_of: Option<(Uuid, Uuid)>,
     /// Built from its bill of materials, also if a supplier could deliver it.
     built_first: bool,
+}
+
+impl Wanted {
+    /// What still has to come from stock or a supplier. Reserved pieces are here, and pieces in
+    /// assembly are dated by their components.
+    fn bought(&self) -> i64 {
+        self.need - self.assembled
+    }
 }
 
 #[derive(Serialize)]
@@ -566,23 +574,32 @@ async fn propose(
     let mut parts: Vec<Part> = wanted.iter().map(|line| line.part.clone()).collect();
     parts.sort();
     parts.dedup();
-    let stocks = owners::article_stocks(
-        &api.inventory,
-        bearer,
-        scope,
-        parts.iter().cloned(),
-        any_revision,
-    )
-    .await?;
-    before(deadline)?;
     let mut skus: Vec<String> = parts.iter().map(|part| part.sku.clone()).collect();
     skus.dedup();
-    let mut facts = owners::articles(bearer, scope, skus.iter().cloned()).await?;
+    // Only a line that waits for something needs the stock and the supplier of its article.
+    let waiting: HashSet<&Part> = (wanted.iter())
+        .filter(|line| line.bought() > 0)
+        .map(|line| &line.part)
+        .collect();
+    parts.retain(|part| waiting.contains(part));
+    let (stocks, facts) = tokio::join!(
+        owners::article_stocks(
+            &api.inventory,
+            bearer,
+            scope,
+            parts.iter().cloned(),
+            any_revision,
+        ),
+        owners::articles(bearer, scope, skus.into_iter()),
+    );
+    let (stocks, mut facts) = (stocks?, facts?);
+    let mut skus: Vec<String> = parts.iter().map(|part| part.sku.clone()).collect();
+    skus.dedup();
     before(deadline)?;
     // The purchase proposal makes the same choice.
     let own: Vec<String> = wanted
         .iter()
-        .filter(|line| line.built_first)
+        .filter(|line| line.built_first && line.bought() > 0)
         .map(|line| line.part.sku.clone())
         .collect();
     let built = api
@@ -593,10 +610,8 @@ async fn propose(
     let suppliers = owners::suppliers(
         bearer,
         scope,
-        facts
-            .values()
-            .flatten()
-            .filter_map(|facts| facts.preferred_supplier.as_ref())
+        skus.iter()
+            .filter_map(|sku| facts.get(sku)?.as_ref()?.preferred_supplier.as_ref())
             .map(|supplier| supplier.partner_id),
     )
     .await?;
@@ -626,7 +641,7 @@ async fn propose(
         let article = facts.get(&line.part.sku).and_then(Option::as_ref);
         let purchase = purchase_of(article, &suppliers);
         // Pieces in assembly are dated by their components below.
-        let bought = line.need - line.assembled;
+        let bought = line.bought();
         let builds = built
             .get(&line.part.sku)
             .filter(|_| !line.drafted)

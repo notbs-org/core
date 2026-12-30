@@ -1078,11 +1078,6 @@ async fn supply(
         .parts
         .iter()
         .any(|part| part.in_assembly.as_ref().and_then(Pieces::count) > Some(0));
-    let assemblies = if assembling {
-        assemblies(order, bearer, scope).await
-    } else {
-        Vec::new()
-    };
     let mut parts = (0, 0);
     let mut shippable = true;
     let mut missing = 0;
@@ -1107,10 +1102,21 @@ async fn supply(
     if let Some((reserved, needed)) = sold_alone(&availability.parts, lines) {
         parts = pieces(reserved, needed);
     }
-    let first_missing = match missing_parts.first() {
-        Some((sku, _)) => source(order, sku, lines.contains(sku), bearer, scope).await,
-        None => Source::Buy,
-    };
+    let (assemblies, first_missing) = tokio::join!(
+        async {
+            if assembling {
+                assemblies(order, bearer, scope).await
+            } else {
+                Vec::new()
+            }
+        },
+        async {
+            match missing_parts.first() {
+                Some((sku, _)) => source(order, sku, lines.contains(sku), bearer, scope).await,
+                None => Source::Buy,
+            }
+        }
+    );
     let purchases = purchases
         .items
         .into_iter()
