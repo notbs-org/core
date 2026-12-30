@@ -29,7 +29,7 @@ use mongodb::{
     Collection, Database,
     bson::{DateTime, doc},
 };
-use nabs_identity::Scope;
+use nabs_identity::{NamedScope, Scope};
 use nabs_owner_http::{
     Method, Request as OwnerRequest,
     hyper_transport::{JsonResponseError, Peer, check_no_store_json_response},
@@ -47,8 +47,10 @@ use trial::{Changes, Starts};
 use uuid::Uuid;
 
 pub(crate) const READ: &str = "manufacturing.workload.read";
-/// Change the steps of an order and report them as done.
+/// Change the steps of an order, and report on them.
 const WRITE: &str = "manufacturing.workload.write";
+/// Only report: a step began or is done, a machine stands still.
+const REPORT: &str = "manufacturing.workload.report";
 /// Set up the machine groups.
 const SETTINGS: &str = "manufacturing.settings.write";
 
@@ -849,6 +851,12 @@ async fn open_order(headers: &HeaderMap, scope: Scope, order: Uuid) -> Reply<Job
         .ok_or_else(|| Api::not_found("There is no such open order"))
 }
 
+/// Who changes the steps may report on them, too.
+fn reporter(app: &App, headers: &HeaderMap) -> Reply<NamedScope> {
+    structure::require_named(app, headers, REPORT)
+        .or_else(|_| structure::require_named(app, headers, WRITE))
+}
+
 async fn save_steps(
     State(app): State<App>,
     Path(order): Path<Uuid>,
@@ -962,7 +970,7 @@ async fn report(
     Path(step): Path<(Uuid, Uuid)>,
     request: Request,
 ) -> Reply<Json<StepsView>> {
-    let by = structure::require_named(&app, request.headers(), WRITE)?;
+    let by = reporter(&app, request.headers())?;
     let headers = request.headers().clone();
     let put: PutDone = structure::body(request).await?;
     structure::within(change_step(&app, &headers, &by, step, |step| {
@@ -989,7 +997,7 @@ async fn begin(
     Path(step): Path<(Uuid, Uuid)>,
     request: Request,
 ) -> Reply<Json<StepsView>> {
-    let by = structure::require_named(&app, request.headers(), WRITE)?;
+    let by = reporter(&app, request.headers())?;
     let headers = request.headers().clone();
     let put: PutBegun = structure::body(request).await?;
     let today = nabs_company_day::today();

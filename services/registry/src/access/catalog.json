@@ -89,6 +89,7 @@
     {"id": "manufacturing.settings.write", "area": "production", "label": "Set up own assembly and machine groups", "de": "Eigene Montage und Maschinengruppen einrichten"},
     {"id": "manufacturing.workload.read", "area": "production", "label": "View the workload of the machines", "de": "Auslastung der Maschinen ansehen"},
     {"id": "manufacturing.workload.write", "area": "production", "label": "Change the work steps of an order and report them as done", "de": "Arbeitsschritte eines Auftrags ändern und fertig melden"},
+    {"id": "manufacturing.workload.report", "area": "production", "label": "Only report: work step begun or done, machine stands still", "de": "Nur melden: Arbeitsschritt begonnen oder fertig, Maschine steht"},
 
     {"id": "master-data.article.read", "area": "master_data", "label": "View articles", "de": "Artikel ansehen"},
     {"id": "master-data.article.register", "area": "master_data", "label": "Create articles", "de": "Artikel anlegen"},
@@ -249,6 +250,15 @@
       "documents.link.write",
       "manufacturing.plan.read", "manufacturing.assembly-order.read", "manufacturing.assembly-order.create", "manufacturing.assembly-order.complete",
       "manufacturing.workload.read", "manufacturing.workload.write"
+    ]},
+    {"id": "workshop", "name": "Workshop", "de": "Werkstatt", "permissions": [
+      "registry.working-time.record",
+      "sales.order.read",
+      "master-data.article.read", "master-data.article-image.read", "master-data.unit.read",
+      "documents.directory.read", "documents.document.read", "documents.version.read",
+      "inventory.reservation.read",
+      "manufacturing.plan.read", "manufacturing.assembly-order.read", "manufacturing.assembly-order.complete",
+      "manufacturing.workload.read", "manufacturing.workload.report"
     ]}
   ]
 }

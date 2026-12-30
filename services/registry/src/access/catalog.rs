@@ -153,14 +153,21 @@ mod tests {
                 "calculation",
                 "engineering",
                 "purchasing",
-                "warehouse"
+                "warehouse",
+                "workshop"
             ]
         );
         assert_eq!(
             &catalog.predefined("administrator").unwrap().permissions,
             catalog.ids()
         );
-        for role in ["sales", "engineering", "purchasing", "warehouse"] {
+        for role in [
+            "sales",
+            "engineering",
+            "purchasing",
+            "warehouse",
+            "workshop",
+        ] {
             let permissions = &catalog.predefined(role).unwrap().permissions;
             assert!(!permissions.contains(super::super::MANAGE), "{role}");
             assert!(
@@ -193,6 +200,10 @@ mod tests {
         assert!(engineering.contains("master-data.classification.assign"));
         assert!(engineering.contains("manufacturing.bom-revision.draft"));
         assert!(!engineering.iter().any(|p| p.contains("release")));
+        // Whoever stands at the machine reports what happens there and does not change the plan.
+        let workshop = &catalog.predefined("workshop").unwrap().permissions;
+        assert!(workshop.contains("manufacturing.workload.report"));
+        assert!(!workshop.iter().any(|p| p.ends_with(".write")));
         // What articles are bought for is not for everyone who sees the article.
         for role in [
             "administrator",
@@ -201,6 +212,7 @@ mod tests {
             "engineering",
             "sales",
             "warehouse",
+            "workshop",
         ] {
             assert_eq!(
                 catalog
@@ -208,7 +220,7 @@ mod tests {
                     .unwrap()
                     .permissions
                     .contains("master-data.purchase-price.read"),
-                !["sales", "warehouse"].contains(&role),
+                !["sales", "warehouse", "workshop"].contains(&role),
                 "{role}"
             );
         }

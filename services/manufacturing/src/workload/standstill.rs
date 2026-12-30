@@ -1,6 +1,6 @@
 //! A machine stands still: reported by the person who sees it, with the day it probably runs
 //! again. Its hours are missing until then, and longer as long as nobody says that it runs.
-use super::{Company, WRITE, changed, date, invalid, now, saved_groups, text};
+use super::{Company, changed, date, invalid, now, reporter, saved_groups, text};
 use crate::{
     App,
     structure::{self, Api, Reply},
@@ -152,7 +152,7 @@ pub(super) async fn put(
     Path((group, id)): Path<(Uuid, Uuid)>,
     request: Request,
 ) -> Reply<Json<Standstill>> {
-    let by = structure::require_named(&app, request.headers(), WRITE)?;
+    let by = reporter(&app, request.headers())?;
     let put: Put = structure::body(request).await?;
     structure::within(async {
         let plant = saved_groups(&app, by.scope).await?;

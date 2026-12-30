@@ -91,7 +91,7 @@ DEMO_SEED_PERMISSIONS = SEED_PERMISSIONS + [
         "article-substitution.read", "article-substitution.write", "article-image.read", "article-image.write")),
     *(f"manufacturing.bom-revision.{grant}" for grant in ("create", "draft", "release")),
     *(f"manufacturing.assembly-order.{grant}" for grant in ("read", "create", "complete")),
-    "manufacturing.settings.write", "manufacturing.workload.read", "manufacturing.workload.write",
+    "manufacturing.settings.write", "manufacturing.workload.read", "manufacturing.workload.write", "manufacturing.workload.report",
     "manufacturing.plan.read",
     "sales.calculation.read", "sales.calculation.write",
     "sales.tag.assign", "procurement.tag.assign", "manufacturing.tag.assign", "documents.tag.assign",

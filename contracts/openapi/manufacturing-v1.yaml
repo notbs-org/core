@@ -934,7 +934,7 @@ paths:
     put:
       operationId: putMachineStandstill
       description: >
-        Requires manufacturing.workload.write. Reports that machines of a group stand still, changes that, or reports
+        Requires manufacturing.workload.report or manufacturing.workload.write. Reports that machines of a group stand still, changes that, or reports
         with ended that they run again. Their hours are missing until the day they probably run again, and longer as
         long as nobody reports it. The client chooses the ID; repeating a report changes nothing.
       parameters:
@@ -1108,7 +1108,7 @@ paths:
     put:
       operationId: putOrderStepBegun
       description: >
-        Requires manufacturing.workload.write. Reports that a work step began, or that work outside was sent away, or
+        Requires manufacturing.workload.report or manufacturing.workload.write. Reports that a work step began, or that work outside was sent away, or
         takes that back. From that day on only what is left of it counts: by the finished pieces once there are any,
         else by the hours the machine had since. Repeating it changes nothing; another day
         replaces the first.
@@ -1142,7 +1142,7 @@ paths:
     put:
       operationId: putOrderStepDone
       description: >
-        Requires manufacturing.workload.write. Reports a work step as done or takes that back; its hours no longer
+        Requires manufacturing.workload.report or manufacturing.workload.write. Reports a work step as done or takes that back; its hours no longer
         count. Repeating it changes nothing.
       parameters:
         - $ref: '#/components/parameters/Tenant'
