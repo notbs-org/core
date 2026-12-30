@@ -7,6 +7,7 @@
 //! every read; delivery dates stay with Sales.
 mod assembled;
 mod schedule;
+mod standstill;
 
 use crate::{
     App,
@@ -33,8 +34,9 @@ use nabs_owner_http::{
     hyper_transport::{JsonResponseError, Peer, check_no_store_json_response},
 };
 use nabs_values::Decimal;
-use schedule::{Capacity, Placed, Step as Planned, Work, monday, place};
+use schedule::{Capacity, Placed, Queued, Step as Planned, Waiting, Work, monday, place};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use standstill::Standstill;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::Duration,
@@ -73,6 +75,10 @@ pub(crate) fn routes() -> Router<App> {
             "/v1/manufacturing/machine-groups",
             get(groups).put(save_groups),
         )
+        .route(
+            "/v1/manufacturing/machine-groups/{group}/standstills/{id}",
+            put(standstill::put),
+        )
         .route("/v1/manufacturing/workload", get(workload))
         .route(STEPS, put(save_steps))
         .route(&format!("{STEPS}/{{step}}/begun"), put(begin))
@@ -84,6 +90,7 @@ pub(crate) fn routes() -> Router<App> {
 pub(crate) struct Records {
     groups: Collection<SavedGroups>,
     steps: Collection<SavedSteps>,
+    standstills: Collection<standstill::Saved>,
 }
 
 impl Records {
@@ -91,6 +98,7 @@ impl Records {
         Self {
             groups: database.collection("machine_groups"),
             steps: database.collection("order_steps"),
+            standstills: database.collection("machine_standstills"),
         }
     }
 }
@@ -272,7 +280,7 @@ impl Group {
         None
     }
 
-    fn capacity(&self) -> Option<Capacity> {
+    fn capacity(&self, standing: &[Standstill], today: Date) -> Option<Capacity> {
         let mut week = [0; 7];
         for (hours, day) in self.hours.iter().zip(&mut week) {
             *day = hundredths(hours, DAY)?;
@@ -288,6 +296,9 @@ impl Group {
             machines: i64::from(self.machines),
             week,
             exceptions: exceptions.collect::<Option<_>>()?,
+            standing: (standing.iter())
+                .filter_map(|own| own.span(today))
+                .collect(),
         })
     }
 }
@@ -1051,8 +1062,21 @@ pub(crate) struct GroupLoad {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) machines: u32,
+    /// Machines that stand still now; their hours are missing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    standstills: Vec<Standstill>,
     /// One per week; the first counts from today on.
     pub(crate) weeks: Vec<Load>,
+}
+
+impl GroupLoad {
+    /// "1 of 2 since 2027-01-04, probably until 2027-01-06: Spindle"
+    pub(crate) fn standing(&self) -> Option<String> {
+        let told: Vec<_> = (self.standstills.iter())
+            .map(|own| own.told(self.machines))
+            .collect();
+        (!told.is_empty()).then(|| told.join("; "))
+    }
 }
 
 #[derive(Serialize)]
@@ -1084,12 +1108,19 @@ pub(crate) struct JobView {
     pub(crate) subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) delivery_date: Option<String>,
-    /// The day the last step ends, if nothing else is in the way.
+    /// The day the last step ends, behind the orders that are due earlier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ready: Option<String>,
     /// It is ready on the delivery date or later.
     pub(crate) late: bool,
-    /// Some of its work falls in a week over 100 percent, so `ready` is the earliest day.
+    /// The machine group where it waits so long for the orders in front that it is too late.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "uuid::serde::hyphenated::option"
+    )]
+    pub(crate) waits_at: Option<Uuid>,
+    /// Some of its work falls in a week over 100 percent, partly with orders whose steps nobody
+    /// saved, so `ready` is the earliest day.
     pub(crate) full_week: bool,
     pub(crate) steps_from: Origin,
     /// Of the saved steps; 0 while they come from the calculation.
@@ -1216,7 +1247,11 @@ pub(crate) async fn read(
         let saved = (saved.into_iter())
             .map(|own| (own.key.order_id.clone(), own))
             .collect();
-        let mut facts = Facts::default();
+        let today = date(&sold.today).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut facts = Facts {
+            standstills: standstill::read(app, scope, today).await?,
+            ..Facts::default()
+        };
         for own in assembly::built(app, scope, &ids).await? {
             facts
                 .built
@@ -1249,6 +1284,8 @@ struct Facts {
     built: HashMap<String, Vec<Built>>,
     /// The articles with a released bill of materials.
     buildable: HashSet<String>,
+    /// By machine group.
+    standstills: HashMap<String, Vec<Standstill>>,
 }
 
 /// Places every job and adds its hours to the weeks.
@@ -1264,12 +1301,20 @@ fn weigh(
         .map(|week| monday(today) + time::Duration::weeks(i64::from(week)))
         .collect();
     let groups = (plant.groups.iter())
-        .map(|group| Some((group.id, group.capacity()?)))
+        .map(|group| {
+            let standing = facts.standstills.get(&group.id.to_string());
+            let standing = standing.map_or(&[][..], Vec::as_slice);
+            Some((group.id, group.capacity(standing, today)?))
+        })
         .collect::<Option<BTreeMap<_, _>>>()?;
     let mut loads: HashMap<(Kind, Uuid, Date), i64> = HashMap::new();
     let mut jobs = Vec::new();
     // The hours of each job by machine group and week.
     let mut taken = Vec::new();
+    // What each job still has to do, for the queue.
+    let mut plans = Vec::new();
+    // The hours of the orders whose steps nobody saved; they are not in the queue.
+    let mut unsure: HashMap<(Uuid, Date), i64> = HashMap::new();
     let sold_jobs = (sold.orders.into_iter().map(|job| (Kind::Order, job))).chain(
         sold.quotations
             .into_iter()
@@ -1301,10 +1346,13 @@ fn weigh(
         let mut views = Vec::with_capacity(steps.len());
         let mut own = HashMap::new();
         let steps = steps.into_iter().zip(progress).zip(efforts);
-        for ((step, planned), placed) in steps.zip(planned).zip(placement.steps) {
+        for ((step, planned), placed) in steps.zip(&planned).zip(placement.steps) {
             let ((step, built), effort) = step;
             if let (Work::Machine { group, .. }, Some(placed)) = (&planned.work, &placed) {
                 for (week, hours) in &placed.hours {
+                    if kind == Kind::Order && origin == Origin::Calculation {
+                        *unsure.entry((*group, *week)).or_insert(0) += hours;
+                    }
                     *loads.entry((kind, *group, *week)).or_insert(0) += hours;
                     *own.entry((*group, *week)).or_insert(0) += hours;
                 }
@@ -1321,6 +1369,7 @@ fn weigh(
             });
         }
         taken.push(own);
+        plans.push((planned, due));
         jobs.push(JobView {
             kind,
             id: job.id,
@@ -1330,6 +1379,7 @@ fn weigh(
             delivery_date: job.delivery_date,
             ready: placement.ready.map(|day| day.to_string()),
             late: placement.late,
+            waits_at: None,
             full_week: false,
             steps_from: if !views.is_empty() {
                 origin
@@ -1343,6 +1393,16 @@ fn weigh(
             pieces,
             assembly_orders: built.into_iter().map(AssemblyView::from).collect(),
         });
+    }
+    let queued = line_up(&groups, &jobs, &plans, today, i64::from(plant.gap_days));
+    for ((job, own), (_, due)) in jobs.iter_mut().zip(&queued).zip(&plans) {
+        let Some(own) = own else { continue };
+        let ready = own.ready.to_string();
+        if (job.ready.as_ref()).is_some_and(|alone| *alone < ready) {
+            job.waits_at = own.waits_at;
+            job.late = due.is_some_and(|due| own.ready >= due);
+            job.ready = Some(ready);
+        }
     }
     let capacity = |group: &Uuid, week: Date| {
         (groups.get(group)).map(|own| own.between(week.max(today), week + time::Duration::days(6)))
@@ -1360,9 +1420,13 @@ fn weigh(
             percent_with_quotations: percent(orders + quotations, capacity),
         })
     };
-    for (job, own) in jobs.iter_mut().zip(taken) {
+    for ((job, own), queued) in jobs.iter_mut().zip(taken).zip(queued) {
         // A quotation counts by itself on top of the orders; the others may never come.
         job.full_week = own.into_iter().any(|((group, week), own)| {
+            // The queue knows whom a full week delays, as far as the steps are known.
+            if queued.is_some() && !unsure.contains_key(&(group, week)) {
+                return false;
+            }
             let more = if job.kind == Kind::Order { 0 } else { own };
             capacity(&group, week)
                 .and_then(|most| percent(hours(Kind::Order, group, week) + more, most))
@@ -1380,6 +1444,11 @@ fn weigh(
                 id: group.id,
                 name: group.name.clone(),
                 machines: group.machines,
+                standstills: (facts.standstills.remove(&group.id.to_string()))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(Standstill::open)
+                    .collect(),
                 weeks: (mondays.iter())
                     .map(|week| load(group, *week))
                     .collect::<Option<_>>()?,
@@ -1398,6 +1467,33 @@ fn weigh(
         jobs,
         truncated: sold.truncated,
     })
+}
+
+/// The day each job is ready behind the others: the orders whose steps a person saved, and the
+/// quotations after them. The calculation of any other order is only a guess at its steps.
+fn line_up(
+    groups: &BTreeMap<Uuid, Capacity>,
+    jobs: &[JobView],
+    plans: &[(Vec<Planned>, Option<Date>)],
+    today: Date,
+    gap: i64,
+) -> Vec<Option<Queued>> {
+    let pick = |wanted: &dyn Fn(&JobView) -> bool| -> (Vec<usize>, Vec<Waiting<'_>>) {
+        (jobs.iter().zip(plans).enumerate())
+            .filter(|(_, (job, _))| wanted(job))
+            .map(|(index, (_, (steps, due)))| (index, Waiting { steps, due: *due }))
+            .unzip()
+    };
+    let (orders, waiting) =
+        pick(&|job| job.kind == Kind::Order && job.steps_from == Origin::Person);
+    let (quotations, offered) = pick(&|job| job.kind == Kind::Quotation);
+    let (waiting, offered) = schedule::queue(groups, &waiting, &offered, today, gap);
+    let mut queued = vec![None; jobs.len()];
+    let found = (orders.into_iter().zip(waiting)).chain(quotations.into_iter().zip(offered));
+    for (index, own) in found {
+        queued[index] = own;
+    }
+    queued
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // Serde asks this way.
@@ -1604,6 +1700,7 @@ mod tests {
         let facts = Facts {
             built: HashMap::from([(ORDER.to_string(), built)]),
             buildable: HashSet::from(["M-42".into()]),
+            ..Facts::default()
         };
         let sold = serde_json::from_value(sold).unwrap();
         weigh(&plant(), sold, HashMap::new(), facts, 4).unwrap()
@@ -1634,6 +1731,67 @@ mod tests {
         assert!(!open(0) && open(1));
         // Something with a bill of materials waits for its hours.
         assert_eq!(load.jobs[1].steps_from, Origin::Missing);
+    }
+
+    #[test]
+    fn an_order_waits_for_those_that_are_due_first() {
+        // Three orders of 15 hours for the one lathe, which has 30 a week.
+        let turning = |id: u128| {
+            json!({"id": Uuid::from_u128(id), "title": "Turning", "group_id": Uuid::from_u128(2),
+                   "hours": "15"})
+        };
+        let orders: Vec<_> = [(1, "2027-01-08"), (2, "2027-01-07"), (3, "2027-01-11")]
+            .map(|(id, due)| job(Uuid::from_u128(id), Some(due), json!([])))
+            .into();
+        let mut offered = job(Uuid::from_u128(4), Some("2027-01-08"), json!([]));
+        offered["work"] = json!([{"id": Uuid::from_u128(40), "name": "Turning", "package": null,
+                                  "sku": null, "hours": "7.5"}]);
+        let weigh = |standing: Vec<Standstill>| {
+            let saved = (1..=3).map(|id| {
+                let order = Uuid::from_u128(id).to_string();
+                let saved = json!({"_id": {"tenant_id": "t", "organization_id": "o",
+                    "order_id": order}, "revision": 1, "steps": [turning(id)],
+                    "updated_at": "", "updated_by": ""});
+                (order, serde_json::from_value(saved).unwrap())
+            });
+            let sold = json!({"today": "2027-01-04", "truncated": false, "orders": orders,
+                              "quotations": [offered]});
+            let facts = Facts {
+                standstills: HashMap::from([(Uuid::from_u128(2).to_string(), standing)]),
+                ..Facts::default()
+            };
+            let sold = serde_json::from_value(sold).unwrap();
+            let mut load = weigh(&plant(), sold, saved.collect(), facts, 4).unwrap();
+            load.jobs.sort_by_key(|job| job.id);
+            load
+        };
+        let told = |load: &Workload| -> Vec<_> {
+            (load.jobs.iter())
+                .map(|job| (job.ready.clone().unwrap(), job.late, job.waits_at.is_some()))
+                .collect()
+        };
+        let load = weigh(Vec::new());
+        assert_eq!(
+            told(&load),
+            [
+                ("2027-01-07".into(), false, false),
+                ("2027-01-06".into(), false, false),
+                // The lathe is taken until Thursday and closed from Friday on.
+                ("2027-01-12".into(), true, true),
+                // The quotation moves nobody.
+                ("2027-01-13".into(), true, true),
+            ]
+        );
+        // The queue says whom the full week delays.
+        assert!(load.groups[1].weeks[0].percent > Some(100));
+        assert!(load.jobs.iter().all(|job| !job.full_week));
+        // The lathe stands until Wednesday: nobody in the first week is done in time.
+        let standing = json!({"id": Uuid::from_u128(9), "machines": 1, "since": "2027-01-04",
+                              "until": "2027-01-06", "updated_at": "", "by": ""});
+        let load = weigh(vec![serde_json::from_value(standing).unwrap()]);
+        assert_eq!(load.groups[1].weeks[0].capacity.to_string(), "15");
+        assert_eq!(load.groups[1].standstills.len(), 1);
+        assert!(load.jobs.iter().take(3).all(|job| job.late));
     }
 
     #[test]

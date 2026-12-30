@@ -930,6 +930,45 @@ paths:
         '415': { description: Expected application/json }
         '422': { $ref: '#/components/responses/StructureProblem' }
         '503': { description: Machine groups unavailable }
+  /v1/manufacturing/machine-groups/{group}/standstills/{id}:
+    put:
+      operationId: putMachineStandstill
+      description: >
+        Requires manufacturing.workload.write. Reports that machines of a group stand still, changes that, or reports
+        with ended that they run again. Their hours are missing until the day they probably run again, and longer as
+        long as nobody reports it. The client chooses the ID; repeating a report changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/Organization'
+        - { in: path, name: group, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                machines: { type: integer, minimum: 1, maximum: 99, default: 1 }
+                since: { type: string, format: date, description: The first day; absent means today. }
+                until: { type: string, format: date, description: The day they probably run again; absent means the next working day. }
+                reason: { type: string, minLength: 1, maxLength: 80 }
+                ended: { type: string, format: date, description: The day they run again; absent while they stand. }
+      responses:
+        '200':
+          description: The standstill
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MachineStandstill' }
+        '400': { $ref: '#/components/responses/StructureProblem' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Missing permission }
+        '404': { $ref: '#/components/responses/StructureProblem' }
+        '409': { $ref: '#/components/responses/StructureProblem' }
+        '415': { description: Expected application/json }
+        '422': { $ref: '#/components/responses/StructureProblem' }
+        '503': { $ref: '#/components/responses/StructureProblem' }
   /v1/manufacturing/workload:
     get:
       operationId: getWorkload
@@ -940,8 +979,11 @@ paths:
         that takes its service, else to the group it is named after; the lines of one group are one step with the
         name of the group, because the packages of a project are worked on side by side. The steps of an order
         follow each other and end the working day before the delivery date; what no longer fits before today, and
-        everything without a delivery date, starts today. Nothing is moved because a group is full; full_week names the
-        orders this may delay. What the assembly orders of the order finished is not open any more: with one article
+        everything without a delivery date, starts today. Nothing is moved because a group is full. Whether an
+        order is ready in time is worked out in a queue: every group takes first what is due first, what began goes
+        on, and a later order uses the hours the others leave free. Orders whose steps a person saved stand in it;
+        quotations follow after them and move nobody. waits_at names the group where an order waits longest;
+        full_week names the orders a full week may delay beyond that, because the steps of others are not saved. What the assembly orders of the order finished is not open any more: with one article
         the hours of a step shrink with every finished piece, with several the steps end when all are finished,
         unless a step names its assembly order. Taking a piece back opens the hours again. A step that began counts
         from that day: work outside is away since then, and of a machine only the hours are left that it has not
@@ -1610,6 +1652,21 @@ components:
         machines: 2
         hours: ['8', '8', '8', '8', '6', '0', '0']
         services: [SRV-MILL]
+    MachineStandstill:
+      type: object
+      additionalProperties: false
+      description: Machines of a group that stand still.
+      required: [id, machines, since, until, updated_at, by]
+      properties:
+        id: { type: string, format: uuid }
+        machines: { type: integer, minimum: 1, maximum: 99 }
+        since: { type: string, format: date }
+        until: { type: string, format: date, description: The day they probably run again. }
+        reason: { type: string }
+        ended: { type: string, format: date, description: The day they ran again. }
+        updated_at: { type: string, format: date-time }
+        by: { type: string, format: uuid }
+        by_name: { type: string }
     WorkStepInput:
       type: object
       additionalProperties: false
@@ -1719,6 +1776,10 @@ components:
               id: { type: string, format: uuid }
               name: { type: string }
               machines: { type: integer }
+              standstills:
+                type: array
+                description: Machines that stand still now.
+                items: { $ref: '#/components/schemas/MachineStandstill' }
               weeks:
                 type: array
                 description: One per week; the first counts from today on.
@@ -1746,9 +1807,10 @@ components:
               customer: { type: string }
               subject: { type: string }
               delivery_date: { type: string, format: date }
-              ready: { type: string, format: date, description: The day the last step ends. }
+              ready: { type: string, format: date, description: The day the last step ends, behind the orders that are due earlier. }
               late: { type: boolean, description: It is ready on the delivery date or later. }
-              full_week: { type: boolean, description: 'Some of its work falls in a week over 100 percent, so ready is the earliest day.' }
+              waits_at: { type: string, format: uuid, description: The machine group where it waits longest for the orders in front of it. }
+              full_week: { type: boolean, description: 'Some of its work falls in a week over 100 percent, partly with orders whose steps nobody saved, so ready is the earliest day.' }
               steps_from: { type: string, enum: [calculation, person, missing, none], description: 'missing means there is something to assemble and nobody said how long it takes; none means nothing says that any steps are needed.' }
               revision: { type: integer, minimum: 0, description: Of the saved steps; 0 while they come from the calculation. }
               steps: { type: array, items: { $ref: '#/components/schemas/PlannedStep' } }

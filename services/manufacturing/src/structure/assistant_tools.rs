@@ -131,8 +131,8 @@ fn workload_spec() -> Spec {
         name: "machine_workload".into(),
         description: "How full the machine groups are per week: the hours they have, the hours \
                       the customer orders need and the hours open quotations would need on top. \
-                      Over 100 percent the group is overbooked. Answers where it gets tight and \
-                      which week still has room."
+                      Over 100 percent the group is overbooked. Answers where it gets tight, \
+                      which week still has room and which machines stand still."
             .into(),
         permission: workload::READ.into(),
         kind: "machine_group".into(),
@@ -154,6 +154,7 @@ fn workload_spec() -> Spec {
             Column::new("capacity", "Hours available", ColumnType::Quantity),
             Column::new("orders", "Hours for orders", ColumnType::Quantity),
             Column::new("quotations", "Hours for quotations", ColumnType::Quantity),
+            Column::new("standing", "Standing still", ColumnType::Text),
             Column::new("percent", "Orders in percent", ColumnType::Number),
             Column::new(
                 "percent_with_quotations",
@@ -169,8 +170,8 @@ fn steps_spec() -> Spec {
         name: "order_work_steps".into(),
         description: "The work steps of open customer orders and quotations on the machine \
                       groups, with open hours, when each is planned, what began or is done, and whether \
-                      the order is ready before its delivery date. At risk: a week with its \
-                      work is over 100 percent, so the day it is ready is the earliest."
+                      the order is ready before its delivery date, behind the orders due \
+                      earlier. At risk: a week with its work is over 100 percent."
             .into(),
         permission: workload::READ.into(),
         kind: "order".into(),
@@ -206,6 +207,7 @@ fn steps_spec() -> Spec {
             Column::new("ready", "Ready", ColumnType::Date),
             Column::new("delivery_date", "Delivery date", ColumnType::Date),
             Column::new("late", "Too late", ColumnType::Text),
+            Column::new("waits_at", "Waits at", ColumnType::Text),
         ],
     }
 }
@@ -615,13 +617,15 @@ fn machine_weeks(load: &Workload, group: Option<&str>) -> Vec<Map<String, Value>
     let groups = load.groups.iter().filter(|own| part_of(&own.name, group));
     groups
         .flat_map(|own| {
-            load.weeks.iter().zip(&own.weeks).map(|(week, load)| {
+            let now = load.weeks.first().map(|week| &week.start);
+            load.weeks.iter().zip(&own.weeks).map(move |(week, load)| {
                 row(json!({
                     "group": own.name,
                     "week": week.start,
                     "capacity": hours(&load.capacity),
                     "orders": hours(&load.orders),
                     "quotations": hours(&load.quotations),
+                    "standing": (Some(&week.start) == now).then(|| own.standing()).flatten(),
                     "percent": load.percent,
                     "percent_with_quotations": load.percent_with_quotations,
                 }))
@@ -675,6 +679,7 @@ fn work_steps(
                     (false, true) => "at risk",
                     (false, false) => "no",
                 },
+                "waits_at": name(job.waits_at),
             })));
         }
     }

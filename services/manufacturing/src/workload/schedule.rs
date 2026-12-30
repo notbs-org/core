@@ -1,7 +1,7 @@
 //! When the steps of an order fall and how full that makes each machine group. Nothing here is
 //! stored: it is worked out anew from the delivery dates, the open steps and the hours of the
-//! groups. It does not move anything because a group is full; it shows where it gets tight, and
-//! a person decides.
+//! groups. It does not move anything because a group is full; it shows where it gets tight and
+//! which order will be too late because others are in front of it, and a person decides.
 use std::collections::BTreeMap;
 use time::{Date, Duration, Weekday};
 use uuid::Uuid;
@@ -17,6 +17,8 @@ pub(crate) struct Capacity {
     pub week: [i64; 7],
     /// Other hours of one machine from a day through a day; the last one that fits counts.
     pub exceptions: Vec<(Date, Date, i64)>,
+    /// So many machines stand still from a day through a day.
+    pub standing: Vec<(Date, Date, i64)>,
 }
 
 impl Capacity {
@@ -25,9 +27,20 @@ impl Capacity {
         self.week[usize::from(day.weekday().number_days_from_monday())]
     }
 
+    /// The machines that do not stand still on this day.
+    fn running(&self, day: Date) -> i64 {
+        let standing = (self.standing.iter())
+            .filter(|(from, to, _)| (*from..=*to).contains(&day))
+            .map(|(_, _, machines)| machines);
+        (self.machines - standing.sum::<i64>()).max(0)
+    }
+
     /// What one machine works on this day, in hundredths of an hour. Other hours from Wednesday
     /// to Tuesday leave a closed weekend closed; other hours for the Saturday alone open it.
     fn machine(&self, day: Date) -> i64 {
+        if self.running(day) == 0 {
+            return 0;
+        }
         let usual = self.usual(day);
         (self.exceptions.iter().rev())
             .find(|(from, to, _)| {
@@ -48,9 +61,8 @@ impl Capacity {
     /// What the whole group works from a day through a day.
     pub(crate) fn between(&self, from: Date, through: Date) -> i64 {
         days(from, through)
-            .map(|day| self.machine(day))
-            .sum::<i64>()
-            * self.machines
+            .map(|day| self.machine(day) * self.running(day))
+            .sum()
     }
 }
 
@@ -107,6 +119,11 @@ fn weekend(day: Date) -> bool {
     matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
+/// The next working day.
+pub(crate) fn next_working_day(day: Date) -> Date {
+    working_days(day, 1)
+}
+
 /// The working day `count` working days after (or, below zero, before) a day.
 fn working_days(mut day: Date, count: i64) -> Date {
     let step = Duration::days(count.signum());
@@ -120,12 +137,23 @@ fn working_days(mut day: Date, count: i64) -> Date {
 }
 
 impl Work {
-    /// The days from `start` on, or up to it, that the work takes.
+    /// The days from `start` on, or up to it, that the work takes if nothing else is there.
     fn place(
         &self,
         groups: &BTreeMap<Uuid, Capacity>,
         start: Date,
         backwards: bool,
+    ) -> Option<Placed> {
+        self.place_between(groups, start, backwards, None)
+    }
+
+    /// The same in the hours that others leave free, which it then takes.
+    fn place_between(
+        &self,
+        groups: &BTreeMap<Uuid, Capacity>,
+        start: Date,
+        backwards: bool,
+        mut others: Option<&mut Taken>,
     ) -> Option<Placed> {
         let step = Duration::days(if backwards { -1 } else { 1 });
         let mut taken = BTreeMap::new();
@@ -143,7 +171,10 @@ impl Work {
                 let capacity = groups.get(group)?;
                 let (mut left, mut day) = (*hours, start);
                 for _ in 0..HORIZON {
-                    let today = capacity.machine(day).min(left);
+                    let others = others.as_ref().and_then(|own| own.get(&(*group, day)));
+                    let free = capacity.machine(day) * capacity.running(day)
+                        - others.copied().unwrap_or(0);
+                    let today = capacity.machine(day).min(free).min(left);
                     if today > 0 {
                         taken.insert(day, today);
                         left -= today;
@@ -155,6 +186,11 @@ impl Work {
                 }
                 if left > 0 {
                     return None;
+                }
+                if let Some(others) = &mut others {
+                    for (day, hours) in &taken {
+                        *others.entry((*group, *day)).or_insert(0) += hours;
+                    }
                 }
             }
         }
@@ -170,7 +206,14 @@ impl Work {
     }
 }
 
+/// The hours that are taken of a group on a day.
+type Taken = BTreeMap<(Uuid, Date), i64>;
+
 impl Step {
+    fn counts(&self) -> bool {
+        !self.done && self.work != Work::Open
+    }
+
     /// Where a step falls that began: work outside is away since that day and comes back today
     /// at the earliest, a machine goes on today. It waits for no other step.
     fn goes_on(
@@ -202,7 +245,6 @@ pub(crate) fn place(
     today: Date,
     gap: i64,
 ) -> Placement {
-    let counts = |step: &Step| !step.done && step.work != Work::Open;
     let mut latest = vec![None; steps.len()];
     if let Some(due) = due {
         let mut end = working_days(due, -1);
@@ -210,7 +252,7 @@ pub(crate) fn place(
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, step)| counts(step))
+            .filter(|(_, step)| step.counts())
         {
             // Before today it does not matter how far, and a date far back ends the search.
             let from = match step.begun.or(step.start) {
@@ -228,7 +270,7 @@ pub(crate) fn place(
     let mut placement = Placement::default();
     let mut earliest = today;
     for (step, latest) in steps.iter().zip(latest) {
-        if !counts(step) {
+        if !step.counts() {
             placement.steps.push(None);
             continue;
         }
@@ -251,6 +293,90 @@ pub(crate) fn place(
     placement
 }
 
+/// The steps of an order in the queue at the machines.
+pub(crate) struct Waiting<'a> {
+    pub steps: &'a [Step],
+    pub due: Option<Date>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Queued {
+    /// The day the last step ends.
+    pub ready: Date,
+    /// The group where others in front cost it the most days.
+    pub waits_at: Option<Uuid>,
+}
+
+/// When the orders are ready if every group takes first what is due first, and what began goes
+/// on. An order that is due later uses the hours the others leave free. The quotations follow at
+/// the end, each by itself, so that none of them moves an order. `None` without a step to place.
+pub(crate) fn queue(
+    groups: &BTreeMap<Uuid, Capacity>,
+    orders: &[Waiting<'_>],
+    quotations: &[Waiting<'_>],
+    today: Date,
+    gap: i64,
+) -> (Vec<Option<Queued>>, Vec<Option<Queued>>) {
+    let mut taken = Taken::new();
+    let mut turn: Vec<usize> = (0..orders.len()).collect();
+    turn.sort_by_key(|index| {
+        let due = orders[*index].due;
+        (due.is_none(), due)
+    });
+    // What began holds its machine, whatever is due before it.
+    let mut going = BTreeMap::new();
+    for order in &turn {
+        for (index, step) in orders[*order].steps.iter().enumerate() {
+            if step.counts() && step.begun.is_some() && matches!(step.work, Work::Machine { .. }) {
+                let placed = (step.work).place_between(groups, today, false, Some(&mut taken));
+                going.insert((*order, index), placed);
+            }
+        }
+    }
+    let line_up =
+        |own: &Waiting<'_>, going: &dyn Fn(usize) -> Option<Placed>, taken: &mut Taken| {
+            let (mut earliest, mut ready) = (today, None);
+            let mut longest = (0, None);
+            for (index, step) in own.steps.iter().enumerate().filter(|(_, own)| own.counts()) {
+                let start = step.start.unwrap_or(today).max(earliest);
+                let (alone, placed) = match (step.begun, &step.work) {
+                    (Some(_), Work::Machine { .. }) => {
+                        (step.work.place(groups, today, false)?, going(index)?)
+                    }
+                    (Some(begun), _) => {
+                        let placed = step.goes_on(groups, begun, today)?;
+                        (placed.clone(), placed)
+                    }
+                    _ => (
+                        step.work.place(groups, start, false)?,
+                        (step.work).place_between(groups, start, false, Some(taken))?,
+                    ),
+                };
+                let waits = (placed.to - alone.to).whole_days();
+                if let Work::Machine { group, .. } = step.work
+                    && waits > longest.0
+                {
+                    longest = (waits, Some(group));
+                }
+                earliest = earliest.max(working_days(placed.to, 1 + gap));
+                ready = ready.max(Some(placed.to));
+            }
+            Some(Queued {
+                ready: ready?,
+                waits_at: longest.1,
+            })
+        };
+    let mut queued = vec![None; orders.len()];
+    for order in turn {
+        let begun = |index| going.get(&(order, index)).cloned().flatten();
+        queued[order] = line_up(&orders[order], &begun, &mut taken);
+    }
+    let offered = (quotations.iter())
+        .map(|own| line_up(own, &|_| None, &mut taken.clone()))
+        .collect();
+    (queued, offered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +395,7 @@ mod tests {
             machines,
             week: [800, 800, 800, 800, 600, 0, 0],
             exceptions,
+            standing: Vec::new(),
         };
         BTreeMap::from([
             (MILL, group(2, vec![(day(12), day(13), 0)])),
@@ -357,6 +484,61 @@ mod tests {
             [Some((11, 11)), Some((14, 20)), Some((21, 21))]
         );
         assert!(placement.steps[1].as_ref().unwrap().hours.is_empty());
+    }
+
+    #[test]
+    fn a_machine_that_stands_takes_its_hours_along() {
+        let mut mill = groups()[&MILL].clone();
+        mill.standing = vec![(day(4), day(5), 1)];
+        assert_eq!(mill.between(day(4), day(8)), 2 * 3800 - 1600);
+        // The other machine goes on; with both standing nobody works.
+        assert_eq!(mill.worked(day(4), day(6)), 1600);
+        mill.standing.push((day(5), day(5), 1));
+        assert_eq!(mill.worked(day(4), day(6)), 800);
+    }
+
+    #[test]
+    fn what_is_due_first_goes_first_and_the_rest_fills_the_gaps() {
+        let ready = |orders: &[(&[Step], Option<u8>)]| -> Vec<_> {
+            let orders: Vec<_> = (orders.iter())
+                .map(|(steps, due)| Waiting {
+                    steps,
+                    due: due.map(day),
+                })
+                .collect();
+            let (queued, _) = queue(&groups(), &orders, &[], day(4), 0);
+            (queued.into_iter())
+                .map(|own| own.map(|own| (own.ready.day(), own.waits_at)))
+                .collect()
+        };
+        let long = [step(LATHE, 1600)];
+        let short = [step(LATHE, 800)];
+        // Milling first: the lathe is free on Monday, and a later order uses that.
+        let behind = [step(MILL, 800), step(LATHE, 1600)];
+        assert_eq!(
+            ready(&[(&short, None), (&behind, Some(8)), (&long, Some(12))]),
+            [
+                Some((11, Some(LATHE))),
+                Some((6, None)),
+                Some((7, Some(LATHE)))
+            ]
+        );
+        // What began goes on, also when something else is due before.
+        let mut begun = [step(LATHE, 800)];
+        begun[0].begun = Some(day(4));
+        assert_eq!(
+            ready(&[(&short, Some(5)), (&begun, None)]),
+            [Some((5, Some(LATHE))), Some((4, None))]
+        );
+        // Two mills: two orders side by side, but one order does not use both.
+        let mill = [step(MILL, 1600)];
+        assert_eq!(
+            ready(&[(&mill, Some(8)), (&mill, Some(8)), (&mill, Some(8))]),
+            [Some((5, None)), Some((5, None)), Some((7, Some(MILL)))]
+        );
+        let mut done = [step(LATHE, 800)];
+        done[0].done = true;
+        assert_eq!(ready(&[(&done, Some(8))]), [None]);
     }
 
     #[test]
