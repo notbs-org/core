@@ -654,14 +654,15 @@ impl Step {
             },
             (None, Some(group)) => match (groups.get(&group), effort) {
                 (Some(capacity), Some(effort)) if effort > 0 => {
-                    let left = input.left(effort, built);
-                    let by_days = begun.map_or(effort, |day| {
-                        (effort - capacity.worked(day, today)).max(REST.min(effort))
-                    });
-                    Work::Machine {
-                        group,
-                        hours: left.min(by_days),
-                    }
+                    let hours = match (built, begun) {
+                        // Finished pieces are a fact, the calendar is only a guess.
+                        (Some(pieces), _) if pieces.finished > 0 => input.left(effort, built),
+                        (_, Some(day)) => {
+                            (effort - capacity.worked(day, today)).max(REST.min(effort))
+                        }
+                        _ => effort,
+                    };
+                    Work::Machine { group, hours }
                 }
                 _ => Work::Open,
             },
@@ -1726,7 +1727,9 @@ mod tests {
         // It takes longer than planned: an hour stays until somebody reports it.
         let own = &pieces(100, None, &steps("10")).steps[0];
         assert_eq!(own.hours().unwrap().to_string(), "1");
-        // The finished pieces say more than the days.
+        // The finished pieces count instead of the days, also when they say that more is left.
+        let own = &pieces(100, Some(50), &steps("20")).steps[0];
+        assert_eq!(own.hours().unwrap().to_string(), "10");
         let own = &pieces(100, Some(90), &steps("20")).steps[0];
         assert_eq!(own.hours().unwrap().to_string(), "2");
     }

@@ -1002,7 +1002,8 @@ paths:
       operationId: putOrderStepBegun
       description: >
         Requires manufacturing.workload.write. Reports that a work step began, or that work outside was sent away, or
-        takes that back. From that day on only what is left of it counts. Repeating it changes nothing; another day
+        takes that back. From that day on only what is left of it counts: by the finished pieces once there are any,
+        else by the hours the machine had since. Repeating it changes nothing; another day
         replaces the first.
       parameters:
         - $ref: '#/components/parameters/Tenant'
