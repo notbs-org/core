@@ -622,7 +622,10 @@ def verify_foreman(port, on_step):
     found = proposal_call(port, "GET", checks, (200,), subject=FOREMAN)["items"]
     assert [item["kind"] for item in found] == ["step_skipped", "same_time_twice"], found
     assert (found[1]["minutes"], found[1]["steps"]) == (45, [{"id": STEP["id"], "title": "Milling"}]), found
-    proposal_call(port, "GET", checks, (403,))
+    # A colleague hears of what they booked twice themselves, not of the time of others.
+    own = proposal_call(port, "GET", checks, (200,))
+    assert own["times"] is False and own["items"] == found, own
+    proposal_call(port, "GET", checks, (403,), subject="synthetic-editor")
     record = f"{TIME}/records/sales_order/{ORDER_ID}?entries=true"
     proposal_call(port, "GET", record, (403,))
     entries = proposal_call(port, "GET", record, (200,), subject="synthetic-reader")["entries"]
@@ -681,7 +684,7 @@ def exercise(mongo_uri, directory):
                  "permissions": list(permissions)}]
 
     policy["principals"]["synthetic-writer"]["grants"] = grant(
-        *PROCESS, *ACTIONS, "registry.functions.manage", "registry.working-time.record")
+        *PROCESS, *ACTIONS, "manufacturing.workload.read", "registry.functions.manage", "registry.working-time.record")
     policy["principals"]["synthetic-reader"]["grants"] = grant(
         *PROCESS, *ACTIONS, "registry.working-time.record", "registry.working-time.read")
     policy["principals"]["synthetic-editor"]["grants"] = grant("sales.order.read")

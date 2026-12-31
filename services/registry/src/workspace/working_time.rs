@@ -496,13 +496,20 @@ impl Store {
         &self,
         scope: Scope,
         orders: &[&str],
+        everybody: bool,
     ) -> Result<Option<Vec<Entry>>, StatusCode> {
+        let mut filter = person(scope);
+        if everybody {
+            filter.remove("person");
+        }
         let orders = doc! {"$in": orders};
-        let filter = doc! {
-            "tenant": scope.tenant.to_string(),
-            "organization": scope.organization.to_string(),
-            "$or": [{"subject.id": orders.clone()}, {"subject.order.id": orders}],
-        };
+        filter.insert(
+            "$or",
+            vec![
+                doc! {"subject.id": orders.clone()},
+                doc! {"subject.order.id": orders},
+            ],
+        );
         let found = bounded(self.entries.find(filter).limit(MOST_ON_ORDERS + 1))
             .await
             .map_err(unavailable)?;

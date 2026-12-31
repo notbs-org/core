@@ -1292,7 +1292,7 @@ paths:
     get:
       operationId: checkOrders
       description: >-
-        Reports from the workshop on open orders that do not fit together, for a person to look at; nothing is blocked. Requires manufacturing.workload.read. Working time is compared too when the company records it and the caller holds registry.working-time.read. Time that names no step may belong to any step of its order, and differences under 30 minutes are left out.
+        Reports from the workshop on open orders that do not fit together, for a person to look at; nothing is blocked. Requires manufacturing.workload.read. When the company records working time it is compared too: everybody's for a caller with registry.working-time.read, else only the caller's own, which says nothing about too little of it. Time that names no step may belong to any step of its order, and differences under 30 minutes are left out.
       responses:
         '200':
           description: OK
@@ -3864,7 +3864,7 @@ components:
                 type: string
         times:
           type: boolean
-          description: Whether working time was compared too.
+          description: Whether everybody's working time was compared, not only the caller's own.
         truncated:
           type: boolean
     WorkingTimeList:

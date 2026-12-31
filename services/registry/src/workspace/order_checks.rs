@@ -128,13 +128,14 @@ struct Finding {
 #[derive(Serialize)]
 struct Checks {
     items: Vec<Finding>,
-    /// Whether the working time was compared too.
+    /// Whether everybody's working time was compared, not only the caller's own.
     times: bool,
     truncated: bool,
 }
 
-/// What does not fit together, order by order as they are due.
-fn compare(jobs: &[Job], entries: &[Entry]) -> Vec<Finding> {
+/// What does not fit together, order by order as they are due. One person's own time says nothing
+/// about too little: somebody else may have done the rest.
+fn compare(jobs: &[Job], entries: &[Entry], everybody: bool) -> Vec<Finding> {
     // A company that finishes pieces without reporting steps has nothing to check there.
     let steps_used = (jobs.iter().flat_map(|job| &job.steps)).any(Step::reported);
     let mut times: HashMap<&str, Vec<&Entry>> = HashMap::new();
@@ -152,7 +153,10 @@ fn compare(jobs: &[Job], entries: &[Entry]) -> Vec<Finding> {
         }
         if let Some(entries) = times.get(job.id.as_str()) {
             found.extend(twice(job, entries));
-            found.extend(hours(job, entries));
+            found.extend(
+                (hours(job, entries).into_iter())
+                    .filter(|own| everybody || own.kind != Kind::TooLittleTime),
+            );
         }
     }
     found
@@ -294,7 +298,7 @@ fn hours(job: &Job, entries: &[&Entry]) -> Vec<Finding> {
 }
 
 /// `GET /v1/workspace/order-checks`: read with the person's own rights. Without the right to see
-/// everybody's working time only steps and pieces are compared.
+/// everybody's working time only one's own is compared.
 async fn checks(
     State(workspace): State<Arc<Workspace>>,
     headers: HeaderMap,
@@ -309,20 +313,24 @@ async fn checks(
         .await?
         .and_then(|found| serde_json::from_value::<Workload>(found).ok())
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let everybody = workspace.auth.authorize(&headers, READ_ALL).is_ok();
     let mut entries = None;
-    if workspace.auth.authorize(&headers, READ_ALL).is_ok() {
-        let store = (workspace.owners.time()).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        if store.used(scope).await? {
-            let orders: Vec<&str> = workload.jobs.iter().map(|job| job.id.as_str()).collect();
-            entries = store.on_orders(scope, &orders).await?;
-        }
+    if let Some(store) = workspace.owners.time()
+        && store.used(scope).await?
+    {
+        let orders: Vec<&str> = workload.jobs.iter().map(|job| job.id.as_str()).collect();
+        entries = store.on_orders(scope, &orders, everybody).await?;
     }
-    let mut items = compare(&workload.jobs, entries.as_deref().unwrap_or_default());
+    let mut items = compare(
+        &workload.jobs,
+        entries.as_deref().unwrap_or_default(),
+        everybody,
+    );
     let truncated = workload.truncated || items.len() > MOST;
     items.truncate(MOST);
     Ok(Json(Checks {
         items,
-        times: entries.is_some(),
+        times: everybody && entries.is_some(),
         truncated,
     }))
 }
@@ -357,7 +365,7 @@ mod tests {
     }
 
     fn kinds(steps: Value, entries: &[Entry]) -> Vec<(Kind, Vec<String>)> {
-        (compare(&[job(steps)], entries).into_iter())
+        (compare(&[job(steps)], entries, true).into_iter())
             .map(|own| {
                 let steps = own.steps.into_iter().map(|step| step.id).collect();
                 (own.kind, steps)
@@ -433,5 +441,11 @@ mod tests {
             entry(Some("saw"), 60, Some("2026-12-30T10:00:00Z")),
         ];
         assert_eq!(check(&clocked), []);
+        // Of one's own time only too much of it can be told.
+        let own = |minutes| {
+            let entries = [entry(Some("saw"), minutes, None)];
+            compare(&[job(steps.clone())], &entries, false).len()
+        };
+        assert_eq!((own(2), own(400)), (0, 1));
     }
 }
