@@ -13,7 +13,7 @@ use super::{
     shifts::{self, Shift},
 };
 
-/// So many machine groups are looked at, and so many ways offered.
+/// So many ways are offered.
 const MOST: usize = 3;
 /// Nobody plans extra shifts further ahead.
 const WEEKS: usize = 12;
@@ -157,42 +157,30 @@ pub(super) fn find(
     };
     let before = late(now);
     let places: BTreeSet<Uuid> = waiting().filter_map(|job| job.waits_at).collect();
+    let fewer = |group: Uuid, hours: &[Exception]| {
+        let mut plant = plant.clone();
+        if let Some(own) = plant.groups.iter_mut().find(|own| own.id == group) {
+            own.exceptions.extend_from_slice(hours);
+        }
+        weigh(&plant).map_or(0, |load| before.saturating_sub(late(&load)))
+    };
+    // Every place counts, whatever its position in the list.
     let mut found = Vec::new();
-    for group in (plant.groups.iter())
-        .filter(|group| places.contains(&group.id))
-        .take(MOST)
-    {
+    for group in (plant.groups.iter()).filter(|group| places.contains(&group.id)) {
         for way in [Way::Saturday, Way::SecondShift] {
             let Some((hours, shift)) = hours(group, &plant.shifts, way, today, until) else {
                 continue;
             };
-            let fewer = |weeks: usize| {
-                let mut plant = plant.clone();
-                if let Some(own) = plant.groups.iter_mut().find(|own| own.id == group.id) {
-                    own.exceptions.extend_from_slice(&hours[..weeks]);
-                }
-                weigh(&plant).map_or(0, |load| before.saturating_sub(late(&load)))
-            };
-            let most = fewer(hours.len());
+            let most = fewer(group.id, &hours);
             if most == 0 {
                 continue;
-            }
-            // As few weeks as do the same.
-            let (mut low, mut high) = (1, hours.len());
-            while low < high {
-                let half = usize::midpoint(low, high);
-                if fewer(half) >= most {
-                    high = half;
-                } else {
-                    low = half + 1;
-                }
             }
             found.push(Relief {
                 group_id: group.id,
                 way,
                 shift,
                 fewer_late: most,
-                hours: hours[..low].to_vec(),
+                hours,
             });
         }
     }
@@ -208,5 +196,18 @@ pub(super) fn find(
     });
     found.sort_by_key(|own| (std::cmp::Reverse(own.fewer_late), own.way));
     found.truncate(MOST);
+    // As few weeks as do the same.
+    for own in &mut found {
+        let (mut low, mut high) = (1, own.hours.len());
+        while low < high {
+            let half = usize::midpoint(low, high);
+            if fewer(own.group_id, &own.hours[..half]) >= own.fewer_late {
+                high = half;
+            } else {
+                low = half + 1;
+            }
+        }
+        own.hours.truncate(low);
+    }
     found
 }

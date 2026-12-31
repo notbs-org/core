@@ -2093,6 +2093,61 @@ mod tests {
     }
 
     #[test]
+    fn the_best_way_out_does_not_depend_on_the_order_of_the_groups() {
+        let ways = |helped: u128| {
+            // At every group two orders wait that nothing can save; at one a third that a
+            // second shift brings in time.
+            let mut plant = plant();
+            let lathe = plant.groups[1].clone();
+            plant.groups = (1..=5)
+                .map(|id| {
+                    let mut own = lathe.clone();
+                    own.id = Uuid::from_u128(id);
+                    own.name = format!("Group {id}");
+                    own
+                })
+                .collect();
+            let mut orders = Vec::new();
+            let mut saved = HashMap::new();
+            let mut add = |id: u128, group: u128, hours: &str, due: &str| {
+                let order = Uuid::from_u128(id);
+                orders.push(job(order, Some(due), json!([])));
+                let own = json!({"_id": {"tenant_id": "t", "organization_id": "o",
+                    "order_id": order.to_string()}, "revision": 1, "updated_at": "",
+                    "updated_by": "", "steps": [{"id": order, "title": "Work",
+                    "group_id": Uuid::from_u128(group), "hours": hours}]});
+                saved.insert(order.to_string(), serde_json::from_value(own).unwrap());
+            };
+            for group in 1..=5 {
+                if group == helped {
+                    add(100 + group, group, "15", "2027-01-07");
+                    add(200 + group, group, "15", "2027-01-08");
+                    add(300 + group, group, "15", "2027-01-11");
+                } else {
+                    add(100 + group, group, "300", "2027-01-08");
+                    add(200 + group, group, "300", "2027-01-11");
+                }
+            }
+            let sold = json!({"today": "2027-01-04", "truncated": false, "orders": orders,
+                              "quotations": []});
+            let weigh = |plant: &Plant| {
+                let sold = serde_json::from_value(sold.clone()).unwrap();
+                weigh(plant, sold, saved.clone(), Facts::default(), 4)
+            };
+            let now = weigh(&plant).unwrap();
+            serde_json::to_value(relief::find(&plant, &now, weigh)).unwrap()
+        };
+        for helped in 1..=5 {
+            assert_eq!(
+                ways(helped),
+                json!([{"group_id": Uuid::from_u128(helped), "way": "second_shift",
+                        "fewer_late": 1, "hours": [{"from": "2027-01-04",
+                        "through": "2027-01-08", "hours": "15"}]}])
+            );
+        }
+    }
+
+    #[test]
     fn a_trial_moves_orders_takes_a_quotation_and_adds_hours() {
         let turning = |id: u128| {
             json!({"id": Uuid::from_u128(100 + id), "title": "Turning",
