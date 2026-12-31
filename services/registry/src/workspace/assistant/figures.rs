@@ -213,21 +213,22 @@ pub(super) fn named_right(answer: &str, question: &str, steps: &[Step]) -> Strin
     answer
 }
 
+const WEEKDAYS: [(&str, &str, Weekday); 7] = [
+    ("Montag", "Monday", Weekday::Monday),
+    ("Dienstag", "Tuesday", Weekday::Tuesday),
+    ("Mittwoch", "Wednesday", Weekday::Wednesday),
+    ("Donnerstag", "Thursday", Weekday::Thursday),
+    ("Freitag", "Friday", Weekday::Friday),
+    ("Samstag", "Saturday", Weekday::Saturday),
+    ("Sonntag", "Sunday", Weekday::Sunday),
+];
+
 /// The answer with the weekday that belongs to a date: "Sonntag, 04.01.2027" becomes
 /// "Montag, 04.01.2027". The date was read, the weekday beside it is only guessed.
 pub(super) fn right_weekdays(answer: &str) -> String {
-    const NAMES: [(&str, &str, Weekday); 7] = [
-        ("Montag", "Monday", Weekday::Monday),
-        ("Dienstag", "Tuesday", Weekday::Tuesday),
-        ("Mittwoch", "Wednesday", Weekday::Wednesday),
-        ("Donnerstag", "Thursday", Weekday::Thursday),
-        ("Freitag", "Friday", Weekday::Friday),
-        ("Samstag", "Saturday", Weekday::Saturday),
-        ("Sonntag", "Sunday", Weekday::Sunday),
-    ];
     let mut right = String::with_capacity(answer.len());
     let mut rest = answer;
-    while let Some((at, said, german)) = NAMES
+    while let Some((at, said, german)) = WEEKDAYS
         .iter()
         .flat_map(|(german, english, _)| [(*german, true), (*english, false)])
         .filter_map(|(name, german)| rest.find(name).map(|at| (at, name, german)))
@@ -244,7 +245,7 @@ pub(super) fn right_weekdays(answer: &str) -> String {
             Some(Figure::Date(day)) => Some(day.weekday()),
             _ => None,
         };
-        let name = NAMES
+        let name = WEEKDAYS
             .iter()
             .find(|(.., weekday)| Some(*weekday) == day)
             .map_or(said, |(own, english, _)| if german { own } else { english });
@@ -253,6 +254,53 @@ pub(super) fn right_weekdays(answer: &str) -> String {
         rest = after;
     }
     right + rest
+}
+
+/// Weekdays that nothing backs: "Komm am Montag wieder" when nobody said Monday, and no date
+/// that was read or stands in the answer is one.
+pub(super) fn guessed_weekdays(
+    answer: &str,
+    question: &str,
+    earlier: &[Turn],
+    steps: &[Step],
+    today: Date,
+) -> Vec<String> {
+    let mut known = Known::read(steps, None);
+    for turn in earlier {
+        turn.read.iter().for_each(|read| known.collect(&read.told));
+        turn.became.iter().for_each(|report| known.collect(report));
+    }
+    let texts = || {
+        earlier
+            .iter()
+            .flat_map(|turn| [turn.question.as_str(), turn.answer.as_str()])
+            .chain([question])
+    };
+    known.figures.extend(
+        texts()
+            .chain([answer])
+            .flat_map(written)
+            .flat_map(|(_, forms)| forms),
+    );
+    known
+        .figures
+        .extend((0..2).map(|days| Figure::Date(today + time::Duration::days(days))));
+    let says = |text: &str, name: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case(name))
+    };
+    WEEKDAYS
+        .iter()
+        .filter(|(german, english, weekday)| {
+            !texts().any(|text| says(text, german) || says(text, english))
+                && !known.figures.iter().any(
+                    |figure| matches!(figure, Figure::Date(date) if date.weekday() == *weekday),
+                )
+        })
+        .flat_map(|(german, english, _)| [*german, *english])
+        .filter(|name| says(answer, name))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The answer without the sentences that hold one of these words. `None` when its first
@@ -826,6 +874,23 @@ mod tests {
         ] {
             assert_eq!(super::right_weekdays(said), right);
         }
+    }
+
+    #[test]
+    fn a_weekday_nobody_named_is_guessed() {
+        let thursday = Date::from_calendar_date(2026, Month::December, 31).unwrap();
+        let guessed = |answer: &str, question: &str| {
+            super::guessed_weekdays(answer, question, &[], &[], thursday)
+        };
+        let question = "Wie sag ich das dem Fahrer?";
+        assert_eq!(
+            guessed("Bitte komm am Montag wieder.", question),
+            ["Montag"]
+        );
+        // Asked for, the day of a date in the answer, or tomorrow.
+        assert!(guessed("Am Montag geht es.", "Geht es Montag?").is_empty());
+        assert!(guessed("Am 04.01.2027, also am Montag.", question).is_empty());
+        assert!(guessed("Morgen ist Freitag.", question).is_empty());
     }
 
     #[test]

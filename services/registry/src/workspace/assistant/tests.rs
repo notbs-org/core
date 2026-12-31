@@ -1728,7 +1728,7 @@ async fn long_results_are_shortened_until_the_next_call_fits() {
     )])
     .await;
     let mut setup = Setup::new();
-    setup.max_input_tokens = 3930;
+    setup.max_input_tokens = 3970;
     let ((_, body), model, _) = run(
         setup,
         vec![tool("article_search", &json!({"query": "m"})), done("A-0.")],
