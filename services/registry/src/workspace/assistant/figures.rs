@@ -278,9 +278,32 @@ pub(super) fn without(answer: &str, wrong: &[String]) -> Option<String> {
             lines.push(kept.join(" "));
         }
     }
+    renumber(&mut lines);
     let kept = lines.join("\n").trim().to_owned();
     // An answer that ends in the announcement of a list lost the list.
     (kept.chars().count() >= 20 && !kept.ends_with(':') && kept != answer.trim()).then_some(kept)
+}
+
+/// Closes the gaps in a numbered list that lost entries: "1., 2., 4." becomes "1., 2., 3.".
+fn renumber(lines: &mut [String]) {
+    let mut next = 1;
+    for line in lines {
+        let Some((number, rest)) = line.split_once(". ") else {
+            continue;
+        };
+        let Ok(number) = number.parse::<usize>() else {
+            continue;
+        };
+        // Another list begins.
+        if number == 1 {
+            next = 1;
+        } else if next == 1 || number < next {
+            // "3. Januar" begins no list.
+            continue;
+        }
+        *line = format!("{next}. {rest}");
+        next += 1;
+    }
 }
 
 /// The sentences of a line. The point in "am 27. Dezember" or "ca. 8" ends none.
@@ -722,6 +745,20 @@ mod tests {
         // The answer itself is wrong, or nothing of it is left.
         assert_eq!(cut("Es fehlen 5 Ventile. Sie kommen später.", "5"), None);
         assert_eq!(cut("Das sind die Aufträge:\n- SO-2 bis 9", "9"), None);
+    }
+
+    #[test]
+    fn a_list_that_loses_an_entry_has_no_gap() {
+        let answer = "Two things:\n1. PO-1 is late.\n2. It costs 77 EUR.\n3. SO-3 waits.\n\nAlso:\n1. Call them.";
+        assert_eq!(
+            super::without(answer, &["77".to_owned()]).as_deref(),
+            Some("Two things:\n1. PO-1 is late.\n2. SO-3 waits.\n\nAlso:\n1. Call them.")
+        );
+        let day = "It is late, sorry.\n3. Januar is the new day.\nThat is 77 EUR.";
+        assert_eq!(
+            super::without(day, &["77".to_owned()]).as_deref(),
+            Some("It is late, sorry.\n3. Januar is the new day.")
+        );
     }
 
     #[test]

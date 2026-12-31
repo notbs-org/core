@@ -763,7 +763,13 @@ fn finish(
     }
     // The person sees first which part nothing backs up, and decides what the rest is worth.
     if !verified {
-        let figures = wrong.join(", ");
+        let mut figures: Vec<&str> = Vec::new();
+        for figure in wrong {
+            if !figures.contains(&figure.as_str()) {
+                figures.push(figure);
+            }
+        }
+        let figures = figures.join(", ");
         let warning = match request.language {
             Language::German => "Nicht alles davon steht in euren Daten, bitte prüfen",
             Language::English => "Not all of this is in your records, please check",
