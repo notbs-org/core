@@ -382,6 +382,18 @@ impl<P: ModelProvider + Sync> Assistant<P> {
                         .rfind('\n')
                         .or_else(|| answer.rfind(". ").map(|at| at + 1));
                     answer.truncate(whole.unwrap_or(0));
+                    // The person must know that something is missing.
+                    if !answer.is_empty() {
+                        answer.push('\n');
+                        answer.push_str(match request.language {
+                            Language::German => {
+                                "(Die Antwort war zu lang und bricht hier ab. Frag nach dem Rest.)"
+                            }
+                            Language::English => {
+                                "(The answer was too long and stops here. Ask for the rest.)"
+                            }
+                        });
+                    }
                 }
                 let steps = &desk.run.steps;
                 // Neither words nor a call, or words that stop halfway: said once, never shown.

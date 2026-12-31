@@ -1510,10 +1510,11 @@ async fn an_answer_that_is_too_long_is_asked_for_shorter() {
     let read = || tool("article_search", &json!({"query": "motor"}));
     let long = "NM2-AUT-00002 is Motor 24V.\nNM2-AUT-0";
     let short = "One motor: NM2-AUT-00002.";
-    let whole = "NM2-AUT-00002 is Motor 24V.";
+    let whole =
+        "NM2-AUT-00002 is Motor 24V.\n(The answer was too long and stops here. Ask for the rest.)";
     for (script, answer) in [
         (vec![read(), cut(long), done(short)], short),
-        // Still too long: the whole lines of it.
+        // Still too long: the whole lines of it, and that it goes on.
         (vec![read(), cut(long), cut(long)], whole),
     ] {
         let ((_, body), model, _) = run(Setup::new(), script, default_owner().await).await;

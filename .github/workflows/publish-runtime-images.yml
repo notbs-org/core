@@ -100,7 +100,11 @@ jobs:
           skopeo --version
           skopeo copy --retry-times 3 --preserve-digests --override-os linux --override-arch amd64 \
             "oci-archive:$RUNNER_TEMP/runtime/image.oci.tar" "docker://$repository:$GITHUB_SHA"
-          remote="sha256:$(skopeo inspect --raw "docker://$repository:$GITHUB_SHA" | sha256sum | cut -d ' ' -f1)"
+          # The registry sometimes finds a new image only after a few seconds.
+          for wait in 5 10 20 40 0; do
+            remote="sha256:$(skopeo inspect --raw "docker://$repository:$GITHUB_SHA" | sha256sum | cut -d ' ' -f1)" && break
+            sleep "$wait"
+          done
           test "$remote" = "$digest"
           mkdir "$RUNNER_TEMP/published"
           printf '%s=%s:%s@%s\n' "$SERVICE" "$repository" "$GITHUB_SHA" "$digest" > "$RUNNER_TEMP/published/$SERVICE.lock"
@@ -180,6 +184,11 @@ jobs:
             exit 0
           fi
           while IFS='=' read -r name reference; do
-            skopeo copy --retry-times 3 --preserve-digests \
-              "docker://${reference%%:*}@${reference##*@}" "docker://$REPOSITORY_PREFIX$name:main"
+            # The registry sometimes finds a new image only after a few seconds.
+            for wait in 5 10 20 40 none; do
+              skopeo copy --retry-times 3 --preserve-digests \
+                "docker://${reference%%:*}@${reference##*@}" "docker://$REPOSITORY_PREFIX$name:main" && break
+              [[ "$wait" != none ]] || exit 1
+              sleep "$wait"
+            done
           done < "$RUNNER_TEMP/runtime-images/images.lock"
