@@ -510,3 +510,32 @@ async fn a_german_reader_gets_a_sentence_for_an_unproven_answer() {
         "{said}"
     );
 }
+
+/// The list of many articles and the detail of one are two tools; neither hides the other.
+#[tokio::test]
+async fn the_stock_of_many_articles_is_one_call_and_one_article_has_its_detail() {
+    let owner = owners("0").await;
+    let model = scripted(vec![done("Ja.")]).await;
+    let setup = Setup::new();
+    let mut config = config(&owner);
+    config["model"] = setup.model(model.addr);
+    let gateway = Gateway::start_with_config(&GRANTS, config, None).await;
+    gateway
+        .send(
+            TENANT,
+            &json!({"text": "Haben wir Motoren auf Lager?", "mode": "assistant_v1",
+                    "allow_model": true, "session_id": SESSION}),
+        )
+        .await;
+    let request: Value = serde_json::from_str(&model.requests()[0].body).unwrap();
+    let parameters = |name: &str| {
+        let tool = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == name);
+        tool.unwrap_or_else(|| panic!("{name}"))["function"]["parameters"]["properties"].clone()
+    };
+    assert!(parameters("article_stock")["skus"].is_object());
+    assert!(parameters("article_stock_detail")["sku"].is_object());
+}

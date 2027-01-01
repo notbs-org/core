@@ -93,8 +93,14 @@ fn kind(tool: &str) -> &'static str {
         | "check_article_delivery" => "search_articles",
         "partner_search" | "partner_get" => "search_partners",
         "search_documents" => "read_documents",
-        "stock_below" | "stock_age" | "stock_count_effect" | "article_stock" | "bin_usage"
-        | "kanban_points" | "check_reorder" => "read_stock",
+        "stock_below"
+        | "stock_age"
+        | "stock_count_effect"
+        | "article_stock"
+        | "article_stock_detail"
+        | "bin_usage"
+        | "kanban_points"
+        | "check_reorder" => "read_stock",
         "sales_order_by_number"
         | "open_quotations"
         | "overdue_orders"

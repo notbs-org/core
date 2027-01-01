@@ -38,7 +38,9 @@ fn stock_spec() -> Spec {
         name: "article_stock".into(),
         description: "What is in stock (Lagerbestand) over all warehouses: on hand and available \
                       (not reserved) per article. Without skus every article that has stock. For \
-                      words such as motors first find the SKUs with article_search."
+                      words such as motors first find the SKUs with article_search, then ask for all of \
+                      them at once. Shelves, orders and goods on order of one article: \
+                      article_stock_detail."
             .into(),
         permission: DIRECTORY_READ.into(),
         kind: "article".into(),
