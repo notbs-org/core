@@ -220,6 +220,10 @@ impl Entry {
                 || !prepared.details["articles"].is_null()
                     && self.prepared.details["articles"] == prepared.details["articles"])
             && self.prepared.summary == prepared.summary
+            // Confirmed, it belongs to the mail or file it came from, so that has to be the same.
+            && ["mail", "source"]
+                .iter()
+                .all(|from| self.prepared.details[from] == prepared.details[from])
             && without_ids(&self.prepared.body) == without_ids(&prepared.body)
     }
 }
@@ -1024,6 +1028,21 @@ mod tests {
         assert_ne!(
             first,
             id(proposals.store(scope(4), receipt(4, "8")).unwrap())
+        );
+        // So is the same asked for in another mail: confirmed, it would be tied to the first.
+        let from_mail = |command: u128, mail: u128| Prepared {
+            details: json!({"mail": {"id": Uuid::from_u128(mail)}}),
+            ..receipt(command, "8")
+        };
+        let mail = id(proposals.store(scope(3), from_mail(6, 1)).unwrap());
+        assert_ne!(first, mail);
+        assert_eq!(
+            mail,
+            id(proposals.store(scope(3), from_mail(7, 1)).unwrap())
+        );
+        assert_ne!(
+            mail,
+            id(proposals.store(scope(3), from_mail(8, 2)).unwrap())
         );
         // Discarded, it may be asked for again.
         proposals.withdraw(first, scope(3)).unwrap();
