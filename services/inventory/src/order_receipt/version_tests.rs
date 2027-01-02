@@ -85,6 +85,7 @@ async fn ship_the_received_release_against_an_older_offer() {
         received_on: None,
         verified: Default::default(),
         initial: Default::default(),
+        not_accepted: Vec::new(),
         lines: vec![ReceivedQuantity {
             line_id,
             version_id: None,
@@ -373,6 +374,7 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
             received_on: None,
             verified: Default::default(),
             initial: Default::default(),
+            not_accepted: Vec::new(),
             lines: vec![ReceivedQuantity {
                 line_id,
                 version_id: None,
@@ -482,4 +484,101 @@ async fn stock_from_before_versions_is_received_allocated_and_shipped_as_the_fir
     let received = serde_json::to_value(received).unwrap();
     assert_eq!(received["allocations"][0]["quantity"]["value"], "2");
     assert_eq!(pool(wh).await, [(Some("v1.0".into()), 1, Some(3))]);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB replica set"]
+async fn goods_not_accepted_change_nothing_but_the_record() {
+    let db =
+        mongodb::Client::with_uri_str(std::env::var("INVENTORY_RECEIPT_TEST_MONGO_URI").unwrap())
+            .await
+            .unwrap()
+            .default_database()
+            .unwrap();
+    let wh = preview::Warehouse {
+        tenant: Uuid::new_v4(),
+        organization: Uuid::new_v4(),
+        id: Uuid::new_v4(),
+    };
+    let scope = nabs_identity::Scope {
+        tenant: wh.tenant,
+        organization: wh.organization,
+        actor: Uuid::new_v4(),
+    };
+    let (purchase_order_id, line_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let purchase = PurchaseFact::Issued {
+        amended: false,
+        purchase_order_id,
+        revision: 2,
+        number: "PO-00000003".into(),
+        expected_date: "2027-01-01".into(),
+        sales_order_id: None,
+        lines: vec![OrderedLine {
+            line_id,
+            sku: "SHEET-3MM".into(),
+            product_revision: None,
+            article_version: None,
+            ordered: 70,
+            unit: "EA".into(),
+        }],
+    };
+    apply(&db, wh, Uuid::new_v4(), &purchase).await.unwrap();
+    let goods = |quantity| NotAccepted {
+        line_id,
+        quantity,
+        unit: "EA".into(),
+        reason: Reason::WrongArticle,
+        note: Some("Aluminium instead of steel".into()),
+    };
+    let mut command = Command {
+        scope,
+        purchase_order_id,
+        receipt_id: Uuid::new_v4(),
+        actor_name: None,
+        received_on: None,
+        verified: Default::default(),
+        initial: Default::default(),
+        lines: Vec::new(),
+        not_accepted: vec![goods(70)],
+    };
+    let (view, created) = receive(&db, &command).await.unwrap();
+    assert!(created);
+    let view = serde_json::to_value(view).unwrap();
+    assert_eq!(view["lines"], serde_json::json!([]));
+    assert_eq!(view["not_accepted"][0]["reason"], "wrong_article");
+    assert_eq!(view["not_accepted"][0]["quantity"]["value"], "70");
+    // A retry returns it; other goods under the same ID are refused.
+    assert!(!receive(&db, &command).await.unwrap().1);
+    command.not_accepted = vec![goods(69)];
+    assert!(receive(&db, &command).await.is_err());
+
+    let stored = orders(&db)
+        .find_one(doc! {"_id.purchaseOrderId": purchase_order_id.to_string()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.state == OrderState::Open && stored.events.is_empty());
+    assert_eq!(stored.lines[0].received, 0);
+
+    // The replacement comes in full, with more than was ordered.
+    command.receipt_id = Uuid::new_v4();
+    command.lines = vec![ReceivedQuantity {
+        line_id,
+        version_id: None,
+        quantity: 70,
+        unit: "EA".into(),
+        location_id: None,
+        lot: None,
+    }];
+    command.not_accepted = vec![NotAccepted {
+        quantity: 5,
+        reason: Reason::Surplus,
+        note: None,
+        ..goods(5)
+    }];
+    let (view, created) = receive(&db, &command).await.unwrap();
+    assert!(created);
+    let view = serde_json::to_value(view).unwrap();
+    assert_eq!(view["lines"][0]["received_total"]["value"], "70");
+    assert_eq!(view["not_accepted"][0]["reason"], "surplus");
 }

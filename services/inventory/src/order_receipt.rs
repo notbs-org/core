@@ -8,7 +8,8 @@
 //! reservation, then order and line ID. Receiving more than is still open on a line is
 //! rejected; a cancelled purchase order receives nothing more. The receipt and its
 //! `purchase-receipt.recorded.v1` event commit together; the relay publishes the event so
-//! Procurement can record the received quantities.
+//! Procurement can record the received quantities. Goods that were delivered and not accepted
+//! are kept on the receipt with their reason: they change no stock and the line stays open.
 pub(crate) mod events;
 pub(crate) mod http;
 pub(crate) mod releases;
@@ -384,6 +385,35 @@ pub(crate) struct ReceivedQuantity {
     pub lot: Option<String>,
 }
 
+/// Why delivered goods were not accepted. Too few needs no reason: the rest stays open.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reason {
+    Damaged,
+    WrongArticle,
+    Surplus,
+}
+
+/// Delivered for one line and not accepted.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotAccepted {
+    #[serde(with = "uuid::serde::hyphenated")]
+    pub(crate) line_id: Uuid,
+    pub(crate) quantity: i32,
+    pub(crate) unit: String,
+    pub(crate) reason: Reason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotAcceptedLine {
+    sku: String,
+    goods: NotAccepted,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReceiptLine {
@@ -433,13 +463,17 @@ struct Receipt {
     actor_name: Option<String>,
     request: Vec<ReceivedQuantity>,
     lines: Vec<ReceiptLine>,
+    /// Delivered and not accepted; it changed no stock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    not_accepted: Vec<NotAcceptedLine>,
     /// Whether nothing of the purchase order was open after it. Receipts recorded before this
     /// was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     completes_order: Option<bool>,
     allocations: Vec<Allocation>,
-    #[serde(with = "uuid::serde::hyphenated")]
-    message_id: Uuid,
+    /// None when nothing was accepted: then there is nothing to publish.
+    #[serde(default, with = "optional_id")]
+    message_id: Option<Uuid>,
     recorded_at: DateTime,
     schema_version: i32,
 }
@@ -1118,6 +1152,7 @@ pub(crate) struct Command {
     pub purchase_order_id: Uuid,
     pub receipt_id: Uuid,
     pub lines: Vec<ReceivedQuantity>,
+    pub(crate) not_accepted: Vec<NotAccepted>,
     /// The day the goods arrived, when they are booked later.
     pub received_on: Option<time::Date>,
     pub(crate) verified: HashMap<Uuid, ArticleVersion>,
@@ -1184,6 +1219,19 @@ fn recorded_lines(lines: &[ReceiptLine]) -> Result<Vec<events::RecordedLine>> {
         .collect()
 }
 
+/// The unit the line is ordered in, which is also how its goods are counted.
+fn ordered_in(line: &ExpectedLine, counted: &str) -> Result<String> {
+    let unit = unit_of(&line.stock)?;
+    if unit != counted {
+        return Err(Error::custom(OtherUnit {
+            sku: line.sku.clone(),
+            ordered: unit.to_owned(),
+            received: counted.to_owned(),
+        }));
+    }
+    Ok(unit.to_owned())
+}
+
 async fn receive_once(
     session: &mut ClientSession,
     db: &Database,
@@ -1199,6 +1247,11 @@ async fn receive_once(
         if receipt.purchase_order_id != command.purchase_order_id
             || receipt.actor_id != scope.actor
             || receipt.request != command.lines
+            || !receipt
+                .not_accepted
+                .iter()
+                .map(|line| &line.goods)
+                .eq(&command.not_accepted)
         {
             return Err(reject(Rejected::Conflict));
         }
@@ -1222,20 +1275,26 @@ async fn receive_once(
     let recorded_at = crate::values::happened_at(command.received_on);
     let mut lines = Vec::with_capacity(command.lines.len());
     let mut allocations = Vec::new();
+    let mut not_accepted = Vec::with_capacity(command.not_accepted.len());
+    for goods in &command.not_accepted {
+        let line = order
+            .lines
+            .iter()
+            .find(|line| line.line_id == goods.line_id)
+            .ok_or_else(|| reject(Rejected::OverReceipt))?;
+        ordered_in(line, &goods.unit)?;
+        not_accepted.push(NotAcceptedLine {
+            sku: line.sku.clone(),
+            goods: goods.clone(),
+        });
+    }
     for received in &command.lines {
         let line = order
             .lines
             .iter_mut()
             .find(|line| line.line_id == received.line_id)
             .ok_or_else(|| reject(Rejected::OverReceipt))?;
-        let unit = unit_of(&line.stock)?.to_owned();
-        if unit != received.unit {
-            return Err(Error::custom(OtherUnit {
-                sku: line.sku.clone(),
-                ordered: unit,
-                received: received.unit.clone(),
-            }));
-        }
+        let unit = ordered_in(line, &received.unit)?;
         let total = line
             .received
             .checked_add(received.quantity)
@@ -1305,34 +1364,38 @@ async fn receive_once(
     } else {
         OrderState::Open
     };
-    let event = events::recorded(
-        scope,
-        events::PurchaseReceiptRecorded {
-            receipt_id: command.receipt_id,
-            purchase_order_id: command.purchase_order_id,
-            received_on: command.received_on.map(|day| day.to_string()),
-            lines: recorded_lines(&lines)?,
+    let mut update = doc! {
+        "$set": {
+            "lines": bson::to_bson(&order.lines).map_err(Error::custom)?,
+            "state": bson::to_bson(&state).map_err(Error::custom)?,
+            "updatedAt": DateTime::now(),
         },
-    )
-    .map_err(Error::custom)?;
-    let message_id = event.message_id;
-    let outbox = OutboxEvent {
-        message_id,
-        envelope_json: event.json,
-        pending: true,
     };
-    let result = orders(db)
-        .update_one(
-            doc! {"_id": &order_key, "state": "open"},
-            doc! {
-                "$set": {
-                    "lines": bson::to_bson(&order.lines).map_err(Error::custom)?,
-                    "state": bson::to_bson(&state).map_err(Error::custom)?,
-                    "updatedAt": DateTime::now(),
-                },
-                "$push": {"events": bson::to_bson(&outbox).map_err(Error::custom)?},
+    let mut message_id = None;
+    if !lines.is_empty() {
+        let event = events::recorded(
+            scope,
+            events::PurchaseReceiptRecorded {
+                receipt_id: command.receipt_id,
+                purchase_order_id: command.purchase_order_id,
+                received_on: command.received_on.map(|day| day.to_string()),
+                lines: recorded_lines(&lines)?,
             },
         )
+        .map_err(Error::custom)?;
+        message_id = Some(event.message_id);
+        let outbox = OutboxEvent {
+            message_id: event.message_id,
+            envelope_json: event.json,
+            pending: true,
+        };
+        update.insert(
+            "$push",
+            doc! {"events": bson::to_bson(&outbox).map_err(Error::custom)?},
+        );
+    }
+    let result = orders(db)
+        .update_one(doc! {"_id": &order_key, "state": "open"}, update)
         .session(&mut *session)
         .await?;
     if result.matched_count != 1 {
@@ -1350,6 +1413,7 @@ async fn receive_once(
         actor_name: command.actor_name.clone(),
         request: command.lines.clone(),
         lines,
+        not_accepted,
         completes_order: Some(state == OrderState::Received),
         allocations,
         message_id,
@@ -1580,9 +1644,10 @@ mod tests {
                 lot: None,
             }],
             lines: Vec::new(),
+            not_accepted: Vec::new(),
             completes_order: None,
             allocations: Vec::new(),
-            message_id: Uuid::from_u128(7),
+            message_id: Some(Uuid::from_u128(7)),
             recorded_at: DateTime::from_millis(0),
             schema_version: SCHEMA_VERSION,
         };

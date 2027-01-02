@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.38.0
+  version: 1.39.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. An article is kept in one unit (EA for pieces, else such as M or KG); a command that names another one is refused with 409, inventory-other-unit, and a detail that names the unit. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -1240,8 +1240,9 @@ paths:
       description: >
         Requires inventory.reservation.read in the verified organization. Goods receipts as
         record-timeline entries (kind goods-receipt, source user, key goods-receipt.received
-        with purchase_order, lines, complete (nothing of the purchase order was open after it)
-        and reserved), newest first, at most 100, read from the stored receipts:
+        with purchase_order, lines, complete (nothing of the purchase order was open after it),
+        reserved and not_accepted, or key goods-receipt.not-accepted when nothing was accepted),
+        newest first, at most 100, read from the stored receipts:
         one receipt (goods-receipt, 404 when unknown, linked to its purchase order and the Sales
         orders it reserved stock for), Inventory's part of a purchase order (its receipts; 404 when Inventory knows neither the order nor a receipt)
         or of a Sales order's file (the receipts of its purchase orders and those that reserved
@@ -1291,7 +1292,10 @@ paths:
         last), then the oldest reservation; lines held by warehouse work are left alone.
         Receiving more than is still open on a line, or a line that is not on the order, is
         rejected (422). Procurement learns the received totals from
-        inventory.event.purchase-receipt.recorded.v1. command_id is the receipt ID: a retry by
+        inventory.event.purchase-receipt.recorded.v1. Goods that were delivered and not accepted
+        (damaged, the wrong article, more than ordered) are recorded with their reason in
+        not_accepted: they change no stock, and the line stays open. A receipt of nothing else
+        has no lines and sends no event. command_id is the receipt ID: a retry by
         the same actor with the same lines returns the recorded receipt (200); different lines
         are a conflict.
       requestBody:
@@ -2875,14 +2879,16 @@ components:
       type: object
       additionalProperties: false
       required: [command_id, lines]
+      anyOf:
+        - { properties: { lines: { minItems: 1 } } }
+        - { required: [not_accepted] }
       properties:
         command_id: { $ref: '#/components/schemas/CanonicalId', description: Also the receipt ID. }
         received_on: { type: string, format: date, description: 'The day the goods arrived (today on German clocks at the latest) when they are booked later. Without it: now. Delivery times and stock ages count from it.' }
         lines:
           type: array
-          minItems: 1
           maxItems: 100
-          description: What arrived, with a positive quantity. A purchase order line may appear several times, each time for another shelf, release or lot. The ordered release is the default.
+          description: What was accepted, with a positive quantity; empty only with not_accepted. A purchase order line may appear several times, each time for another shelf, release or lot. The ordered release is the default.
           items:
             type: object
             additionalProperties: false
@@ -2893,6 +2899,22 @@ components:
               quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
               location_id: { $ref: '#/components/schemas/CanonicalId', description: 'The shelf (an active location of the warehouse layout) the pieces go onto. Left out, they lie on no shelf. An unknown or inactive shelf is refused (422, inventory-unknown-shelf).' }
               lot: { $ref: '#/components/schemas/SerialNumber', description: 'The supplier''s lot, optional. Stock is not kept apart by lot.' }
+        not_accepted:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: What was delivered and not accepted, once per line and reason. Too few needs none; the rest stays open.
+          items:
+            type: object
+            additionalProperties: false
+            required: [line_id, quantity, reason]
+            properties:
+              line_id: { $ref: '#/components/schemas/CanonicalId' }
+              quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+              reason: { $ref: '#/components/schemas/NotAcceptedReason' }
+              note: { $ref: '#/components/schemas/NotAcceptedNote' }
+    NotAcceptedReason: { type: string, enum: [damaged, wrong_article, surplus], description: 'Damaged, another article than ordered, or more than ordered.' }
+    NotAcceptedNote: { type: string, minLength: 1, maxLength: 200, description: 'One line of text without outer spaces, e.g. what arrived instead.' }
     OrderedArticleVersion:
       description: Exact article release; an assembly is built from the bill of materials of the same release.
       type: object
@@ -2915,9 +2937,8 @@ components:
         recorded_by_name: { $ref: '#/components/schemas/ActorName' }
         lines:
           type: array
-          minItems: 1
           maxItems: 100
-          description: As booked; a line split over shelves or lots appears once per part, and received_total runs along.
+          description: As booked; a line split over shelves or lots appears once per part, and received_total runs along. Empty when nothing was accepted.
           items:
             type: object
             additionalProperties: false
@@ -2931,6 +2952,21 @@ components:
               received_total: { $ref: '#/components/schemas/ReceivedQuantity' }
               ordered: { $ref: '#/components/schemas/ReceivedQuantity' }
               lot: { $ref: '#/components/schemas/SerialNumber', description: The supplier's lot. }
+        not_accepted:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Delivered and not accepted; left out when there was nothing of the kind.
+          items:
+            type: object
+            additionalProperties: false
+            required: [line_id, sku, quantity, reason]
+            properties:
+              line_id: { $ref: '#/components/schemas/CanonicalId' }
+              sku: { $ref: '#/components/schemas/ReceiptSku' }
+              quantity: { $ref: '#/components/schemas/ReceivedQuantity' }
+              reason: { $ref: '#/components/schemas/NotAcceptedReason' }
+              note: { $ref: '#/components/schemas/NotAcceptedNote' }
         allocations:
           type: array
           description: >

@@ -1071,8 +1071,15 @@ def check_goods_receipt(inventory):
     for bad in ({"quantity": {"value": "0", "unit": "EA"}}, {"quantity": {"value": "1.5", "unit": "EA"}},
                 {"quantity": {"value": "2.3511", "unit": "M"}}, {"quantity": "1"}, {"extra": 1}):
         assert not receive.is_valid({**example["receive"], "lines": [{**line, **bad}]}), bad
+    # Nothing accepted is a receipt too, nothing at all is none.
+    receive.validate({**example["receive"], "lines": []})
+    accepted = {key: value for key, value in example["receive"].items() if key != "not_accepted"}
+    receive.validate(accepted)
+    [refused] = example["receive"]["not_accepted"]
+    for bad in ({"reason": "late"}, {"note": ""}, {"quantity": {"value": "0", "unit": "EA"}}, {"extra": 1}):
+        assert not receive.is_valid({**accepted, "not_accepted": [{**refused, **bad}]}), bad
     for bad in ({"lines": []}, {"tenant_id": str(uuid4())}, {"command_id": "x"}):
-        assert not receive.is_valid({**example["receive"], **bad}), bad
+        assert not receive.is_valid({**accepted, **bad}), bad
     assert not receipts.is_valid({**example["receipts"], "state": "partly_received"})
     for bad in ({"revision": 1}, {"lines": []}, {"expectedDate": "06.01.2027"}, {"tenantId": str(uuid4())}):
         assert not issued_wire.is_valid({**issued, "payload": {**issued["payload"], **bad}}), bad

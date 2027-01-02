@@ -504,15 +504,20 @@ class History:
         self.count("purchase_orders_confirmed")
         return confirmed
 
-    def receive(self, order, key, quantities=None, days_ago=0):
-        """Book goods against an issued order once Inventory knows it; all of every line by default."""
+    def receive(self, order, key, quantities=None, days_ago=0, not_accepted=None):
+        """Book goods against an issued order once Inventory knows it; all of every line by default.
+        `not_accepted` names goods sent back as `{sku: (quantity, reason, note)}`."""
         path = f"/v1/inventory/purchase-orders/{order['purchase_order_id']}/receipts"
         eventually(lambda: self.inventory.call("GET", path, expect=(200, 404))[0] == 200,
                    f"purchase order {order['purchase_order_id']} in Inventory")
         lines = [{"line_id": line["line_id"],
                   "quantity": each((quantities or {}).get(line["sku"], line["quantity"]["value"]))}
                  for line in order["lines"]]
+        refused = [{"line_id": line["line_id"], "quantity": each(quantity), "reason": reason, "note": note}
+                   for line in order["lines"]
+                   for quantity, reason, note in [(not_accepted or {}).get(line["sku"], (0, "", ""))] if quantity]
         self.inventory.call("POST", path, {"command_id": self.uuid("receipt", key), "lines": lines,
+                                           **({"not_accepted": refused} if refused else {}),
                                            **({"received_on": self.day(-days_ago)} if days_ago else {})},
                             expect=(201,))
         self.count("goods_receipts")
@@ -921,7 +926,7 @@ class History:
     def open_work(self, roles):
         """Work still to do for the order board and the task lists: a quotation accepted but not yet
         an order, an order whose purchase order is still a draft, and an order whose two machines
-        arrive in two deliveries, the first one received."""
+        arrived, one of them damaged and not accepted."""
         m, sp, customers = roles["machines"], roles["order_spares"], roles["customers"]
         self.quotation("to-convert", customers[18], [{"sku": m[1], "quantity": each(1)},
                                                      {"sku": sp[2], "quantity": each(2)}], decision="accept")
@@ -934,7 +939,9 @@ class History:
         self.buy_for(created["purchase-drafted"], "purchase-drafted", issue=False)
         bought = self.buy_for(created["partly-received"], "partly-received")[0]
         self.confirm(bought, "partly-received", 1)
-        self.receive(bought, "partly-received", {m[8]: 1})
+        self.receive(bought, "partly-received", {m[8]: 1},
+                     not_accepted={m[8]: (1, "damaged", "Gehäuse beim Transport eingedrückt")})
+        self.count("goods_not_accepted")
         return created
 
     def blocked(self, order, key):

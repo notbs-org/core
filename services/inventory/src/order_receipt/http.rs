@@ -1,9 +1,9 @@
 //! Goods receipt for purchase orders and stock per article. Reads never write; a receipt is an
 //! explicit, idempotent command.
 use super::{
-    Allocation, Command, ExpectedOrder, MAX_PARTS, OrderState, OtherUnit, Receipt,
-    ReceivedQuantity, Rejected, delivery_dates, order_key, orders, priority, receipts,
-    waiting_filter,
+    Allocation, Command, ExpectedOrder, MAX_PARTS, NotAccepted, NotAcceptedLine, OrderState,
+    OtherUnit, Reason, Receipt, ReceivedQuantity, Rejected, delivery_dates, order_key, orders,
+    priority, receipts, waiting_filter,
 };
 use crate::{
     exact_stock, preview,
@@ -135,6 +135,16 @@ pub(crate) struct AllocationView {
     delivery_date: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct NotAcceptedView {
+    line_id: Uuid,
+    sku: String,
+    quantity: Quantity,
+    reason: Reason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
 /// A recorded receipt: what was booked and which waiting order lines got it.
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct ReceiptView {
@@ -146,6 +156,8 @@ pub(crate) struct ReceiptView {
     #[serde(skip_serializing_if = "Option::is_none")]
     recorded_by_name: Option<String>,
     lines: Vec<ReceiptLineView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_accepted: Vec<NotAcceptedView>,
     allocations: Vec<AllocationView>,
 }
 
@@ -177,6 +189,11 @@ impl ReceiptView {
                     })
                 })
                 .collect::<Option<_>>()?,
+            not_accepted: receipt
+                .not_accepted
+                .iter()
+                .map(not_accepted)
+                .collect::<Option<_>>()?,
             allocations: receipt
                 .allocations
                 .iter()
@@ -184,6 +201,17 @@ impl ReceiptView {
                 .collect::<Option<_>>()?,
         })
     }
+}
+
+fn not_accepted(line: &NotAcceptedLine) -> Option<NotAcceptedView> {
+    let goods = &line.goods;
+    Some(NotAcceptedView {
+        line_id: goods.line_id,
+        sku: line.sku.clone(),
+        quantity: amount(goods.quantity, &goods.unit)?,
+        reason: goods.reason,
+        note: goods.note.clone(),
+    })
 }
 
 fn allocation(allocation: &Allocation) -> Option<AllocationView> {
@@ -211,17 +239,30 @@ struct ReceiveLine {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NotAcceptedGoods {
+    line_id: String,
+    quantity: Quantity,
+    reason: Reason,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Receive {
     command_id: String,
     /// The day the goods arrived, when they are booked later.
     #[serde(default)]
     received_on: Option<String>,
     lines: Vec<ReceiveLine>,
+    /// Delivered and not accepted.
+    #[serde(default)]
+    not_accepted: Vec<NotAcceptedGoods>,
 }
 
 impl Receive {
     fn lines(&self) -> Result<Vec<ReceivedQuantity>, StatusCode> {
-        if !(1..=MAX_PARTS).contains(&self.lines.len()) {
+        if self.lines.len() > MAX_PARTS || self.lines.is_empty() && self.not_accepted.is_empty() {
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut lines: Vec<ReceivedQuantity> = Vec::with_capacity(self.lines.len());
@@ -253,6 +294,40 @@ impl Receive {
         }
         Ok(lines)
     }
+
+    fn not_accepted(&self) -> Result<Vec<NotAccepted>, StatusCode> {
+        if self.not_accepted.len() > MAX_PARTS {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let mut found: Vec<NotAccepted> = Vec::with_capacity(self.not_accepted.len());
+        for goods in &self.not_accepted {
+            let goods = NotAccepted {
+                line_id: id(&goods.line_id)?,
+                quantity: steps(&goods.quantity).ok_or(StatusCode::BAD_REQUEST)?,
+                unit: goods.quantity.unit.to_string(),
+                reason: goods.reason,
+                note: goods.note.as_deref().map(note).transpose()?,
+            };
+            if found
+                .iter()
+                .any(|other| (other.line_id, other.reason) == (goods.line_id, goods.reason))
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            found.push(goods);
+        }
+        Ok(found)
+    }
+}
+
+/// One line of text.
+fn note(text: &str) -> Result<String, StatusCode> {
+    let valid = (1..=200).contains(&text.chars().count())
+        && text.trim() == text
+        && !text.chars().any(char::is_control);
+    valid
+        .then(|| text.to_owned())
+        .ok_or(StatusCode::BAD_REQUEST)
 }
 
 async fn receive(
@@ -300,6 +375,7 @@ async fn receive_checked(
         purchase_order_id,
         receipt_id: id(&request.command_id).map_err(refuse)?,
         lines: request.lines().map_err(refuse)?,
+        not_accepted: request.not_accepted().map_err(refuse)?,
         received_on: request
             .received_on
             .as_deref()
