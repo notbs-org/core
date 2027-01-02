@@ -43,6 +43,7 @@ pub(super) enum Catalog {
     BinUsage,
     /// Prepare a draft Sales quotation for a customer.
     QuotationDraft,
+    OrderDraft,
     /// Prepare the conversion of an accepted quotation into a Sales order draft.
     QuotationConversion,
     /// Prepare draft purchase orders for the missing parts of a Sales order.
@@ -136,6 +137,11 @@ impl Catalog {
             // The owner's write permission first, then the reads that prepare the command.
             Self::QuotationDraft => &[
                 "sales.quotation.draft.write",
+                "master-data.partner.read",
+                "master-data.article.read",
+            ],
+            Self::OrderDraft => &[
+                "sales.order.draft.create",
                 "master-data.partner.read",
                 "master-data.article.read",
             ],
@@ -292,6 +298,7 @@ impl Catalog {
             | Self::ArticleStock
             | Self::BinUsage
             | Self::QuotationDraft
+            | Self::OrderDraft
             | Self::QuotationConversion
             | Self::PurchaseDrafts
             | Self::GoodsReceipt

@@ -666,7 +666,7 @@ fn mail_record(command: &Prepared, created: &Value) -> Option<(Uuid, Value)> {
             return Some((mail, json!({ "kind": "delivered-unit", "id": unit })));
         }
         Kind::SalesQuotation => ("sales-quotation", "quotation_number"),
-        Kind::SalesOrderFromQuotation => ("sales-order", "order_number"),
+        Kind::SalesOrder | Kind::SalesOrderFromQuotation => ("sales-order", "order_number"),
         _ => return None,
     };
     let id = created["id"]

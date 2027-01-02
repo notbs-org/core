@@ -39,6 +39,8 @@ const MAX_NAME_CHARS: usize = 120;
 #[serde(rename_all = "snake_case")]
 pub(in crate::workspace) enum Kind {
     SalesQuotation,
+    /// The draft of an order a customer sent by mail without a quotation of ours.
+    SalesOrder,
     SalesOrderFromQuotation,
     PurchaseOrderDrafts,
     GoodsReceipt,
@@ -108,6 +110,7 @@ impl Kind {
     pub(super) const fn catalog(self) -> Catalog {
         match self {
             Self::SalesQuotation => Catalog::QuotationDraft,
+            Self::SalesOrder => Catalog::OrderDraft,
             Self::SalesOrderFromQuotation => Catalog::QuotationConversion,
             Self::PurchaseOrderDrafts => Catalog::PurchaseDrafts,
             Self::GoodsReceipt => Catalog::GoodsReceipt,
@@ -145,6 +148,7 @@ impl Kind {
     pub(in crate::workspace) const fn owner(self) -> Owner {
         match self {
             Self::SalesQuotation
+            | Self::SalesOrder
             | Self::SalesOrderFromQuotation
             | Self::OrderRemainderCancellation
             | Self::OrderDeliveryDate
@@ -187,7 +191,9 @@ impl Kind {
     /// Every owner the preparation reads from and the owner that executes.
     pub(super) fn served(self, owners: &Owners) -> bool {
         let needed: &[Owner] = match self {
-            Self::SalesQuotation => &[Owner::MasterData, Owner::Sales, Owner::Manufacturing],
+            Self::SalesQuotation | Self::SalesOrder => {
+                &[Owner::MasterData, Owner::Sales, Owner::Manufacturing]
+            }
             Self::SalesOrderFromQuotation | Self::QuotationDecision => &[Owner::Sales],
             Self::QuotationIssue => &[Owner::Sales, Owner::MasterData],
             Self::PurchaseOrderIssue => &[Owner::Procurement, Owner::MasterData],
@@ -229,6 +235,7 @@ impl Kind {
                 "Auftragsbestätigungen erfassen",
             ),
             Self::SalesQuotation => ("create quotations", "Angebote anlegen"),
+            Self::SalesOrder => ("create orders", "Aufträge anlegen"),
             Self::SalesOrderFromQuotation => (
                 "turn quotations into orders",
                 "Angebote in Aufträge umwandeln",
@@ -375,6 +382,11 @@ pub(super) enum Command {
         customer: Party,
         lines: Vec<Wanted>,
     },
+    /// The draft of an order without a quotation, read from a mail.
+    Order {
+        customer: Party,
+        lines: Vec<Wanted>,
+    },
     Conversion(String),
     PurchaseDrafts(String),
     /// What arrived of a purchase order; without lines everything still open.
@@ -490,6 +502,7 @@ impl Command {
     pub(super) fn kind(&self) -> Kind {
         match self {
             Self::Quotation { .. } => Kind::SalesQuotation,
+            Self::Order { .. } => Kind::SalesOrder,
             Self::Conversion(_) => Kind::SalesOrderFromQuotation,
             Self::PurchaseDrafts(_) => Kind::PurchaseOrderDrafts,
             Self::Receipt { .. } => Kind::GoodsReceipt,
@@ -556,6 +569,15 @@ impl Recognized {
             },
             language,
         }
+    }
+
+    /// The draft of an order, as read from a mail.
+    pub(super) fn order(customer: Uuid, lines: Vec<(u32, String)>, language: Language) -> Self {
+        let mut recognized = Self::quotation(customer, lines, language);
+        if let Command::Quotation { customer, lines } = recognized.command {
+            recognized.command = Command::Order { customer, lines };
+        }
+        recognized
     }
 
     /// Whether it registers a new Article or partner, which a file can add facts to.
@@ -1295,6 +1317,7 @@ pub(super) fn validate(
         Kind::WorkingTime => Command::WorkingTime(working_time::validate(arguments)?),
         Kind::PartnerNote => Command::PartnerNote(partner_note::validate(arguments)?),
         Kind::SalesQuotation
+        | Kind::SalesOrder
         | Kind::AddUser
         | Kind::SetUserRoles
         | Kind::SupplierConfirmation
@@ -1363,6 +1386,9 @@ pub(super) async fn prepare(command: Command, run: &mut Run<'_>) -> Result<(), S
     }
     match command {
         Command::Quotation { customer, lines } => prepare_quotation(run, customer, lines).await,
+        Command::Order { customer, lines } => {
+            prepare_offer(run, customer, lines, Kind::SalesOrder).await
+        }
         Command::Conversion(number) => prepare_conversion(run, &number).await,
         Command::PurchaseDrafts(number) => prepare_purchase_drafts(run, &number).await,
         Command::Receipt { number, lines } => prepare_receipt(run, &number, lines).await,
@@ -1660,6 +1686,17 @@ pub(super) async fn prepare_quotation(
     party: Party,
     wanted: Vec<Wanted>,
 ) -> Result<(), StatusCode> {
+    prepare_offer(run, party, wanted, Kind::SalesQuotation).await
+}
+
+/// The draft of a quotation or of an order: Sales takes the same offer for both.
+async fn prepare_offer(
+    run: &mut Run<'_>,
+    party: Party,
+    wanted: Vec<Wanted>,
+    kind: Kind,
+) -> Result<(), StatusCode> {
+    let order = kind == Kind::SalesOrder;
     // A draft may wait for its customer when a subject says what it is about.
     let (customer, subject) = match party {
         Party::Open(subject) => (None, Some(subject)),
@@ -1694,8 +1731,8 @@ pub(super) async fn prepare_quotation(
         gross |= row["commercial"]["sales_price_includes_vat"] == true;
         let Some(price) = price else {
             run.say(
-                format!("{sku} ({name}) has no sales price in EUR yet. Enter it on the article, or prepare the quotation in the form with your own price."),
-                format!("{sku} ({name}) hat noch keinen Verkaufspreis in EUR. Trag ihn am Artikel ein oder schreib das Angebot im Formular mit eigenem Preis."),
+                format!("{sku} ({name}) has no sales price in EUR yet. Enter it on the article, or use the form with your own price."),
+                format!("{sku} ({name}) hat noch keinen Verkaufspreis in EUR. Trag ihn am Artikel ein oder nutze das Formular mit eigenem Preis."),
             );
             return Ok(());
         };
@@ -1754,9 +1791,14 @@ pub(super) async fn prepare_quotation(
         format!("{}{note}", amount::of(&total, language))
     };
     let (total_en, total_de) = (with_vat(Language::English), with_vat(Language::German));
+    let (what, was) = if order {
+        ("order", "Auftragsentwurf")
+    } else {
+        ("quotation", "Angebotsentwurf")
+    };
     run.say(
-        format!("Create a draft quotation {who_en}: {list}. Total {total_en} at today's catalog prices; Sales prices the draft when it saves it."),
-        format!("Angebotsentwurf {who_de} anlegen: {german_list}. Summe {total_de} zu heutigen Katalogpreisen; Sales berechnet die Preise beim Speichern."),
+        format!("Create a draft {what} {who_en}: {list}. Total {total_en} at today's catalog prices; Sales prices the draft when it saves it."),
+        format!("{was} {who_de} anlegen: {german_list}. Summe {total_de} zu heutigen Katalogpreisen; Sales berechnet die Preise beim Speichern."),
     );
     let mut offer = json!({"lines": body_lines});
     let mut details = json!({"lines": lines, "total": total});
@@ -1772,8 +1814,12 @@ pub(super) async fn prepare_quotation(
         details["subject"] = json!(subject);
     }
     run.prepared = Some(Prepared {
-        kind: Kind::SalesQuotation,
-        path: "/v1/sales/quotations".to_owned(),
+        kind,
+        path: if order {
+            "/v1/sales/orders".to_owned()
+        } else {
+            "/v1/sales/quotations".to_owned()
+        },
         body: json!({
             "id": Uuid::new_v4(),
             "offer": offer
