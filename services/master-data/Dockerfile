@@ -16,10 +16,12 @@ RUN cargo build --locked --release -p master-data
 FROM debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 # Apply pending Debian security updates; the pinned base lags behind them.
 # CI passes the ISO week, so this layer is rebuilt at least weekly.
+# The root certificates let the service reach an S3 store over https (platform#278).
 ARG SECURITY_REFRESH=
 RUN echo "Debian security refresh: ${SECURITY_REFRESH:-unset}" \
     && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/master-data /usr/local/bin/master-data
 # The synthetic seed; `nabsctl demo-data` copies it out and runs it against the owner APIs.
