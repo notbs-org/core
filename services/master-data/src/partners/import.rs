@@ -509,6 +509,7 @@ pub(crate) async fn run(
                 key: code,
                 status,
                 changes,
+                class: None,
                 attributes: Vec::new(),
                 sales_price: None,
                 purchase: None,

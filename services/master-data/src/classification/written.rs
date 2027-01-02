@@ -36,8 +36,9 @@ pub(crate) struct Change {
 pub(crate) struct Planned {
     revision: i32,
     assignment: Assignment,
-    /// The class, when the Article has none yet.
-    pub(crate) class: Option<String>,
+    /// The class the Article has afterwards, and whether it has none yet.
+    pub(crate) class: String,
+    pub(crate) classed: bool,
     pub(crate) attributes: Vec<Change>,
 }
 
@@ -312,7 +313,8 @@ impl Classes {
         Ok(Some(Planned {
             revision: before.map_or(0, |before| before.revision) + 1,
             assignment,
-            class: before.is_none().then(|| class.body.name.clone()),
+            class: class.body.name.clone(),
+            classed: before.is_none(),
             attributes,
         }))
     }

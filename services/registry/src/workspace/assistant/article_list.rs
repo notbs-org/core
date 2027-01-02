@@ -435,7 +435,12 @@ pub(super) async fn prepare(
                 .as_array()
                 .is_some_and(|changes| changes.iter().any(|change| change == "class"));
             if let Some(article) = article.as_object_mut().filter(|_| !classed) {
+                // New values belong to the class it has: say which, and that it stays.
                 article.remove("class");
+                if let Some(class) = text(&row["class"]) {
+                    article.insert("class".into(), json!(class));
+                    article.insert("class_stays".into(), json!(true));
+                }
             }
         }
         true

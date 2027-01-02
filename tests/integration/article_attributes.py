@@ -162,6 +162,7 @@ def described_by_file(call):
     change = "sku,attributes,tags\nIMP-M1,Rated voltage: 230; Rated power: -,spare\n"
     row = imported(call, change)["IMP-M1"]
     assert row["status"] == "updated" and row["changes"] == ["attributes", "tags"], row
+    assert row["class"], row
     assert row["attributes"] == [{"name": "Rated voltage", "before": "400", "after": "230"},
                                  {"name": "Rated power", "before": "1.5 KW"}], row
     after = stored_article(call, "IMP-M1")

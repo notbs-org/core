@@ -262,6 +262,9 @@ pub(crate) struct Report {
     pub(crate) status: Status,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) changes: Vec<String>,
+    /// The class the Article has afterwards, when the row says something about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) class: Option<String>,
     /// Each attribute the row sets, before and after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) attributes: Vec<Change>,
@@ -285,6 +288,7 @@ impl Report {
             key: key.to_owned(),
             status: Status::Error,
             changes: Vec::new(),
+            class: None,
             attributes: Vec::new(),
             sales_price: None,
             purchase: None,

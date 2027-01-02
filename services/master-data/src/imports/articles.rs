@@ -912,6 +912,7 @@ pub(crate) async fn run(
                     key: sku,
                     status: Status::Unchanged,
                     changes: Vec::new(),
+                    class: None,
                     attributes: Vec::new(),
                     sales_price: None,
                     purchase: None,
@@ -984,7 +985,7 @@ pub(crate) async fn run(
             tags.push(AddedTag { name: tag, new });
         }
         let described = [
-            ("class", planned.as_ref().is_some_and(|p| p.class.is_some())),
+            ("class", planned.as_ref().is_some_and(|p| p.classed)),
             (
                 "attributes",
                 planned.as_ref().is_some_and(|p| !p.attributes.is_empty()),
@@ -996,6 +997,7 @@ pub(crate) async fn run(
             .filter(|(_, changed)| *changed)
             .map(|(name, _)| (*name).to_owned())
             .collect();
+        let class = planned.as_ref().map(|planned| planned.class.clone());
         let attributes: Vec<Change> = planned
             .as_ref()
             .map(|planned| planned.attributes.clone())
@@ -1053,6 +1055,7 @@ pub(crate) async fn run(
                 key: sku,
                 status,
                 changes,
+                class,
                 attributes,
                 sales_price,
                 purchase,

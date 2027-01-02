@@ -487,7 +487,7 @@ async fn owners(refuse: Arc<AtomicBool>) -> Mock {
                                  "tags": [{"name": "Neu", "new": true}],
                                  "attributes": [{"name": "Nennleistung", "after": "2 KW"}]},
                                 {"row": 3, "key": "NM-1000", "status": "changed",
-                                 "changes": ["attributes"],
+                                 "changes": ["attributes"], "class": "Motor",
                                  "attributes": [{"name": "Nennleistung", "before": "1.5 KW",
                                                  "after": "2 KW"}]}]}}),
                 );
@@ -1942,8 +1942,11 @@ async fn class_attributes_and_tags_come_with_the_article() {
     assert_eq!(shown[0]["class"], "Motor", "{body}");
     assert_eq!(shown[0]["tags"], json!(["Neu"]));
     assert!(shown[0]["existing"].is_null());
-    // The person sees what the value was.
+    assert!(shown[0]["class_stays"].is_null());
+    // The person sees what the value was, and the class it belongs to.
     assert_eq!(shown[1]["existing"], true);
+    assert_eq!(shown[1]["class"], "Motor");
+    assert_eq!(shown[1]["class_stays"], true);
     assert_eq!(shown[1]["attributes"][0]["before"], "1.5 KW");
     assert_eq!(shown[1]["attributes"][0]["after"], "2 KW");
 
