@@ -1248,8 +1248,10 @@ async fn run(
         if by_revenue {
             let revenue = app.orders.revenue(scope, from, until).await.ok()?;
             let sum = total_revenue(&revenue)?;
+            let invoices: i64 = revenue.iter().map(|customer| customer.invoices).sum();
+            let note = format!("{invoices} invoices with all customers together");
             let (rows, total) = rank_revenue(revenue, limit)?;
-            return Some((rows, total, vec![sum]));
+            return Some((rows, total, vec![sum], Some(note)));
         }
         let (from, until) = (from.to_string(), until.to_string());
         let orders = app
@@ -1258,9 +1260,9 @@ async fn run(
             .await
             .ok()?;
         let (rows, total) = rank(&orders, limit)?;
-        Some((rows, total, Vec::new()))
+        Some((rows, total, Vec::new(), None))
     };
-    let (rows, total, sums) = tokio::time::timeout(Duration::from_secs(5), ranked)
+    let (rows, total, sums, note) = tokio::time::timeout(Duration::from_secs(5), ranked)
         .await
         .ok()
         .flatten()
@@ -1270,6 +1272,7 @@ async fn run(
     arguments.insert("until".into(), until.to_string().into());
     let mut table = Table::new(&spec, arguments, rows, total);
     table.sums = sums;
+    table.note = note;
     Ok(Json(table))
 }
 
