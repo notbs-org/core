@@ -21,11 +21,20 @@ async fn start(mail_type: &str, references: Vec<Value>, earlier: Vec<Value>) -> 
     } else {
         "buyer"
     };
-    let mail_type = mail_type.trim_end_matches("_again");
-    let mail = json!({"id": MAIL, "direction": "inbound", "state": "received", "from": format!("{from}@customer.example"),
+    let read = mail_type.ends_with("_read");
+    let mail_type = mail_type
+        .trim_end_matches("_again")
+        .trim_end_matches("_read");
+    let mut mail = json!({"id": MAIL, "direction": "inbound", "state": "received", "from": format!("{from}@customer.example"),
         "subject": "AW: Bestellung", "references": references, "work": {"state": "new"},
         "analysis": {"type": mail_type, "customer_order_number": "4500-17"},
         "text": "Supplier: SUP-1\nArticle: AX-4 | 2027-02-02 | 2 EA | 12.00 EUR per 1 EA\nBestellnummer: 4500-17"});
+    if read {
+        mail["analysis"]["lines"] = json!([{"quantity": 7, "other_quantity": 2, "article": "NM-1000", "unit_price": "11"},
+            {"quantity": 3, "article": "NM-2000", "unit_price": "60"}]);
+        mail["analysis"]["delivery_date"] = json!("2199-02-19");
+        mail["analysis"]["several_delivery_dates"] = json!(true);
+    }
     let saved =
         [("cancelled", "SO-00000008"), ("confirmed", "SO-00000009")].map(|(status, number)| {
             json!({"kind": "legacy", "order_number": number, "late": false,
@@ -43,6 +52,21 @@ async fn start(mail_type: &str, references: Vec<Value>, earlier: Vec<Value>) -> 
         "/v1/sales/order-directory/combined?customer_reference=4500-17&limit=20" => {
             let saved = if mail["from"] == "again@customer.example" { &saved[..] } else { &[] };
             Reply::json(200, &json!({"items": saved}))
+        }
+        "/v1/partners/00000000-0000-4000-8000-000000000055" => Reply::json(
+            200,
+            &json!({"id": PARTNER, "code": "CUST-SYN", "name": "Synthetic Works"}),
+        ),
+        "/v1/articles:find-by-sku?sku=NM-1000" | "/v1/articles:find-by-sku?sku=NM-2000" => {
+            let (sku, price) = request.path.rsplit_once('=').map_or(("", ""), |(_, sku)| {
+                (sku, if sku == "NM-1000" { "12" } else { "60" })
+            });
+            Reply::json(
+                200,
+                &json!({"article_id": QUOTATION, "sku": sku, "name": "Synthetic part", "revision": 1,
+                    "commercial": {"kind": "goods", "sales_price": {"amount": price, "currency": "EUR",
+                        "per": {"value": "1", "unit": "EA"}}}}),
+            )
         }
         "/v1/procurement/order-purchase-orders?purchase_order_number=PO-00000042&limit=2" => {
             Reply::json(200, &json!({"items": [order]}))
@@ -76,6 +100,8 @@ async fn start(mail_type: &str, references: Vec<Value>, earlier: Vec<Value>) -> 
         "sales.order.draft.create",
         "sales.order.confirm",
         "sales.order.write",
+        "master-data.partner.read",
+        "master-data.article.read",
     ];
     (
         Gateway::start_with_config(&permissions, config, None).await,
@@ -198,4 +224,37 @@ async fn confirming_an_order_from_a_mail_ties_the_mail_to_the_order() {
         body,
         json!({"references": [{"kind": "sales-order", "id": ORDER, "number": "SO-00000043"}]})
     );
+}
+
+#[tokio::test]
+async fn an_order_without_a_quotation_becomes_a_draft_that_names_what_to_check() {
+    let partner = reference("partner", PARTNER, None);
+    let (gateway, owner) = start("customer_order_read", vec![partner.clone()], vec![]).await;
+    let (_, answer) = gateway.ask(&format!("prepare mail {MAIL}")).await;
+    let proposal = &answer["proposal"];
+    assert_eq!(proposal["command"], "sales_order", "{answer}");
+    assert_eq!(proposal["permission"], "sales.order.draft.create");
+    let body = &proposal["request"]["body"];
+    assert_eq!(body["customer_reference"], "4500-17");
+    assert_eq!(body["offer"]["customer_id"], PARTNER);
+    assert_eq!(body["offer"]["delivery_date"], "2199-02-19");
+    // The price the customer wrote is named, never taken.
+    assert!(!body.to_string().contains("price"), "{body}");
+    let text = proposal["summary"].as_str().unwrap();
+    for named in [
+        "draft order",
+        "2199-02-19",
+        "several days",
+        "price of NM-1000",
+    ] {
+        assert!(text.contains(named), "{named}: {text}");
+    }
+    assert!(!text.contains("price of NM-2000"), "{text}");
+    assert!(owner.requests().iter().all(|r| r.method == "GET"));
+
+    // Without readable lines a person uses the form.
+    let (gateway, _) = start("customer_order", vec![partner], vec![]).await;
+    let (_, answer) = gateway.ask(&format!("prepare mail {MAIL}")).await;
+    assert!(answer.get("proposal").is_none(), "{answer}");
+    assert!(answer["answer"].as_str().unwrap().contains("Create order"));
 }

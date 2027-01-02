@@ -400,6 +400,7 @@ impl Grants {
             Catalog::ArticleStock,
             Catalog::BinUsage,
             Catalog::QuotationDraft,
+            Catalog::OrderDraft,
             Catalog::QuotationConversion,
             Catalog::PurchaseDrafts,
             Catalog::GoodsReceipt,

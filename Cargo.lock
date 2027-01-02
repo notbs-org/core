@@ -1269,6 +1269,7 @@ dependencies = [
  "nabs-record-tags",
  "nabs-s3",
  "nabs-service-runtime",
+ "nabs-values",
  "ring",
  "roxmltree",
  "rustix",

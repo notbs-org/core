@@ -5,7 +5,8 @@
 //! - a customer's request becomes a quotation draft for the partner the sender is tied to,
 //!   with the lines Documents' model read from the mail, or else the article numbers and
 //!   quantities written in it; each article is looked up in the master data;
-//! - a customer's order becomes the order of the accepted quotation it refers to, unless the
+//! - a customer's order becomes the order of the accepted quotation it refers to, or else a
+//!   draft of what it orders, naming where its prices and days need a person; unless the
 //!   mail already belongs to an order or an earlier mail of the same customer carried the
 //!   same order number, or an order already carries it: then the answer warns instead of
 //!   preparing a second order;
@@ -17,16 +18,19 @@
 use super::{
     Answer, Catalog, Owners,
     actions::{self, Recognized},
-    confirmation,
+    amount, confirmation,
     process::{Language, Run},
     service_case,
 };
 use crate::workspace::{Grants, intent, owner::Owner};
 use axum::http::{HeaderValue, StatusCode};
+use nabs_values::{Money, Quantity, Rounding, UnitPrice, line_net};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 const MAX_LINES: usize = 50;
+/// The most lines Documents reads from one mail; a longer order has more.
+const READ_LINES: usize = 20;
 /// How people write "pieces" beside a quantity.
 pub(super) const UNITS: &[&str] = &[
     "x", "stk", "stk.", "stück", "st.", "pcs", "pcs.", "pc", "pieces", "ea", "units", "mal",
@@ -219,7 +223,14 @@ fn from_this_mail(run: &mut Run<'_>, mail: Uuid) {
 
 /// The lines Documents' model read from a request: whole quantities and articles as written.
 fn model_lines(mail: &Value) -> Vec<(u32, String)> {
-    let mut found: Vec<(u32, String)> = Vec::new();
+    read_lines(mail)
+        .map(|(quantity, article, _)| (quantity, article))
+        .collect()
+}
+
+/// The same lines, each with the net price per piece the mail states.
+fn read_lines(mail: &Value) -> impl Iterator<Item = (u32, String, Option<&str>)> {
+    let mut found: Vec<(u32, String, Option<&str>)> = Vec::new();
     for line in mail["analysis"]["lines"].as_array().into_iter().flatten() {
         let quantity = line["quantity"]
             .as_u64()
@@ -230,13 +241,14 @@ fn model_lines(mail: &Value) -> Vec<(u32, String)> {
             .map(str::trim)
             .filter(|article| (1..=80).contains(&article.chars().count()));
         if let (Some(quantity), Some(article)) = (quantity, article)
-            && !found.iter().any(|(_, known)| known == article)
+            && !found.iter().any(|(_, known, _)| known == article)
             && found.len() < MAX_LINES
         {
-            found.push((quantity, article.to_owned()));
+            let price = line["unit_price"].as_str();
+            found.push((quantity, article.to_owned(), price));
         }
     }
-    found
+    found.into_iter()
 }
 
 /// The partner the sender's address is tied to; a stranger first needs a person.
@@ -244,8 +256,8 @@ fn customer(run: &mut Run<'_>, mail: &Value) -> Option<Uuid> {
     let partner = reference(mail, "partner").and_then(|(id, _)| id);
     if partner.is_none() {
         run.say(
-            "The sender is not tied to a customer. Assign the mail to the customer first, or use “Create quotation” on the mail and choose the customer there.".into(),
-            "Der Absender ist keinem Kunden zugeordnet. Ordne die E-Mail zuerst dem Kunden zu, oder nutze „Angebot anlegen“ an der E-Mail und wähle dort den Kunden.".into(),
+            "The sender is not tied to a customer. Assign the mail to the customer first, or use the button on the mail to create it and choose the customer there.".into(),
+            "Der Absender ist keinem Kunden zugeordnet. Ordne die E-Mail zuerst dem Kunden zu, oder nutze den Knopf zum Anlegen an der E-Mail und wähle dort den Kunden.".into(),
         );
     }
     partner
@@ -306,21 +318,107 @@ async fn order(run: &mut Run<'_>, mail: &Value) -> Result<(), StatusCode> {
         );
         return Ok(());
     }
-    match reference(mail, "sales-quotation") {
-        Some((_, Some(number))) => {
-            let number = number.to_owned();
-            let language = run.language;
-            actions::prepare_recognized(Recognized::conversion(number, language), run).await?;
-            ordered_as(run, mail);
-            Ok(())
-        }
-        _ => {
-            run.say(
-                "The order refers to none of our quotations. Use “Create order” on the mail, or assign the mail to the quotation.".into(),
-                "Die Bestellung bezieht sich auf keines unserer Angebote. Nutze „Auftrag anlegen“ an der E-Mail oder ordne sie dem Angebot zu.".into(),
-            );
-            Ok(())
-        }
+    let language = run.language;
+    if let Some((_, Some(number))) = reference(mail, "sales-quotation") {
+        let number = number.to_owned();
+        actions::prepare_recognized(Recognized::conversion(number, language), run).await?;
+        ordered_as(run, mail);
+        return Ok(());
+    }
+    let lines = model_lines(mail);
+    if lines.is_empty() {
+        run.say(
+            "I could not read from the mail what is ordered. Use “Create order” on the mail and add the articles there, or assign the mail to the quotation.".into(),
+            "Ich konnte aus der E-Mail nicht lesen, was bestellt ist. Nutze „Auftrag anlegen“ an der E-Mail und trage die Artikel dort ein, oder ordne sie dem Angebot zu.".into(),
+        );
+        return Ok(());
+    }
+    let Some(customer) = customer(run, mail) else {
+        return Ok(());
+    };
+    actions::prepare_recognized(Recognized::order(customer, lines, language), run).await?;
+    if run.prepared.is_none() {
+        return Ok(());
+    }
+    ordered_as(run, mail);
+    if mail["analysis"]["lines"].as_array().map_or(0, Vec::len) >= READ_LINES {
+        run.say(
+            format!("I read the first {READ_LINES} lines of the order; add the others in the draft."),
+            format!("Ich habe die ersten {READ_LINES} Positionen der Bestellung gelesen; ergänze weitere im Entwurf."),
+        );
+    }
+    wanted_on(run, mail);
+    differing_prices(run, mail);
+    differing_quantities(run, mail);
+    Ok(())
+}
+
+/// The day the customer wants the goods goes with the order; several days need a person.
+fn wanted_on(run: &mut Run<'_>, mail: &Value) {
+    if mail["analysis"]["several_delivery_dates"] == true {
+        run.say(
+            "The customer wants the goods on several days. An order has one delivery date, so plan the partial deliveries yourself.".into(),
+            "Der Kunde will die Ware zu mehreren Terminen. Ein Auftrag hat einen Liefertermin, plane die Teillieferungen also selbst.".into(),
+        );
+    }
+    let Some(day) = mail["analysis"]["delivery_date"].as_str() else {
+        return;
+    };
+    // Both are YYYY-MM-DD, so the earlier day is the smaller text.
+    if day < nabs_company_day::today().to_string().as_str() {
+        run.say(
+            format!("The customer's delivery date {day} has passed, so the order carries none."),
+            format!("Der Wunschtermin des Kunden ({day}) ist vorbei, der Auftrag bekommt deshalb keinen."),
+        );
+        return;
+    }
+    if let Some(prepared) = run.prepared.as_mut() {
+        prepared.body["offer"]["delivery_date"] = day.into();
+        prepared.details["delivery_date"] = day.into();
+        run.say(
+            format!("The customer wants it on {day}; check whether that works before you confirm the order to them."),
+            format!("Der Kunde wünscht {day}; prüfe, ob das geht, bevor du ihm den Auftrag bestätigst."),
+        );
+    }
+}
+
+/// Names the articles whose price in the customer's order is not ours.
+fn differing_prices(run: &mut Run<'_>, mail: &Value) {
+    let Some(prepared) = &run.prepared else {
+        return;
+    };
+    // Prices that include VAT do not compare with the net price of an order.
+    if prepared.details["prices_include_vat"] == true {
+        return;
+    }
+    let ours = prepared.details["lines"].as_array().into_iter().flatten();
+    let differing: Vec<_> = read_lines(mail)
+        .zip(ours)
+        .filter_map(|((_, _, stated), line)| {
+            let quantity: Quantity = serde_json::from_value(line["quantity"].clone()).ok()?;
+            let net: Money = serde_json::from_value(line["net"].clone()).ok()?;
+            let price = UnitPrice {
+                amount: stated?.parse().ok()?,
+                currency: net.currency(),
+                per: Quantity::parse("1", quantity.unit.as_str()).ok()?,
+            };
+            let theirs = line_net(&quantity, &price, Rounding::COMMERCIAL).ok()?;
+            (theirs != net).then(|| (line["sku"].as_str().unwrap_or("?").to_owned(), theirs, net))
+        })
+        .collect();
+    for (sku, theirs, net) in differing {
+        run.say(
+            format!(
+                "Check the price of {sku}: the customer's order comes to {}, ours to {}.",
+                amount::of(&theirs, Language::English),
+                amount::of(&net, Language::English)
+            ),
+            format!(
+                "Prüfe den Preis von {sku}: Die Bestellung kommt auf {}, unser Preis auf {}.",
+                amount::of(&theirs, Language::German),
+                amount::of(&net, Language::German)
+            ),
+        );
     }
 }
 

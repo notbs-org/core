@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Documents
-  version: 1.23.0
+  version: 1.24.0
   description: Immutable, checksum-verified business documents with owner-authorized references. Bytes live in private object storage and are only reachable through a short-lived, actor-bound URL and grant redeemed at this service. All current references must be readable to return a document or its versions. Upload and link changes additionally require separate attach authorization for the affected references. If an owner cannot answer, the request fails closed. A document uploaded without references waits in the inbox; only its owner (the uploader, or the person a mail to the assistant came from) and callers with documents.inbox.manage see, file or delete it; adding the first reference files it.
 security:
   - AccessToken: []
@@ -1162,6 +1162,9 @@ components:
               quantity: { type: integer, minimum: 1, maximum: 1000000 }
               other_quantity: { type: integer, minimum: 1, maximum: 1000000, description: 'Only when the mail states another quantity for the same article, as in its text beside an attached order: a person has to decide which one counts' }
               article: { type: string, maxLength: 80 }
+              unit_price: { type: string, pattern: '^\d+(\.\d+)?$', description: 'The net price of one piece, only when the mail states it. The assistant compares it with ours; it never becomes the price of an order by itself' }
+        delivery_date: { type: string, format: date, description: 'Only when a customer request or order names one day for all goods, from the model' }
+        several_delivery_dates: { type: boolean, description: 'Only when a customer request or order names different days; a person has to plan them' }
         source: { type: string, enum: [rules, model] }
         model_state: { type: string, enum: [pending, done, disabled, skipped, budget, unavailable, invalid], description: 'pending: waits for the model; disabled: no model configured; skipped: decided by rules; budget: the monthly token budget is used up; unavailable or invalid: the model failed, the rules decided' }
         analysed_at: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
