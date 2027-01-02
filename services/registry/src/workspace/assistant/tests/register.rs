@@ -69,9 +69,15 @@ fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
                 json!({"items": [{"name": "Antrieb", "color": "blue"},
                                  {"name": "Pumpe", "color": null}]}),
             ),
-            ("GET", path) if path.starts_with("/v1/classification/attributes") => (
+            // The attribute of the file stands on the second page.
+            ("GET", "/v1/classification/attributes?limit=50") => (
                 200,
-                json!({"items": [{"name": "Nennleistung", "constraint": {"type": "text"}}]}),
+                json!({"items": [{"name": "Farbe"}], "next_after": ARTICLE_ID}),
+            ),
+            ("GET", path) if path.starts_with("/v1/classification/attributes?limit=50&after=") => (
+                200,
+                json!({"items": [{"name": "Nennleistung", "constraint": {"type": "text"}}],
+                       "next_after": null}),
             ),
             ("GET", path) if path.starts_with("/v1/partners?role=customer") => (
                 200,
