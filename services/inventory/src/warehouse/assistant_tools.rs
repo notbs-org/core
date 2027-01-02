@@ -6,6 +6,7 @@ use super::{
     http, kanban, stock_age, store, usage,
 };
 use crate::{
+    order_receipt::received,
     query::Inventory,
     shipment::{cases, components, instances},
     stock_unit,
@@ -169,12 +170,13 @@ fn kanban_spec() -> Spec {
     }
 }
 
-fn specs() -> [Spec; 7] {
+fn specs() -> [Spec; 8] {
     [
         kanban_spec(),
         stock_spec(),
         age_spec(),
         bin_spec(),
+        received::spec(),
         instances::spec(),
         components::spec(),
         cases::spec(),
@@ -238,6 +240,12 @@ async fn run(
         return http::bounded(instances::search(&state.db, scope, &spec, arguments))
             .await
             .map(Json);
+    }
+    if spec.name == received::TOOL {
+        return http::bounded(received::read(&state.db, scope, &spec, arguments))
+            .await?
+            .map(Json)
+            .ok_or(StatusCode::UNPROCESSABLE_ENTITY);
     }
     if spec.name == KANBAN {
         let refills = http::bounded(kanban::refills(&state.db, scope, 100)).await?;

@@ -22,7 +22,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const READ: &str = "inventory.reservation.read";
+pub(super) const READ: &str = "inventory.reservation.read";
 pub(crate) const RECEIPT: &str = "goods-receipt";
 const PURCHASE_ORDER: &str = "order-purchase-order";
 const SALES_ORDER: &str = "sales-order";
@@ -48,14 +48,9 @@ fn link(record: RecordRef, state: Option<&str>) -> Link {
     }
 }
 
-/// One receipt as an entry: who booked what against which purchase order, and the Sales orders
-/// whose waiting lines got the stock.
-fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
-    let record = RecordRef::new(RECEIPT, receipt.key.receipt_id, None);
-    let at = receipt.recorded_at.try_to_rfc3339_string().ok()?;
-    let lines = receipt
-        .lines
-        .iter()
+/// "3 x NM-1000, 2.35 M PRT-1".
+pub(super) fn goods(receipt: &Receipt) -> String {
+    (receipt.lines.iter())
         .map(|line| {
             if is_pieces(&line.unit) {
                 format!("{} x {}", line.quantity, line.sku)
@@ -64,7 +59,15 @@ fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
             }
         })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(", ")
+}
+
+/// One receipt as an entry: who booked what against which purchase order, and the Sales orders
+/// whose waiting lines got the stock.
+fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
+    let record = RecordRef::new(RECEIPT, receipt.key.receipt_id, None);
+    let at = receipt.recorded_at.try_to_rfc3339_string().ok()?;
+    let lines = goods(receipt);
     let not_accepted = receipt
         .not_accepted
         .iter()
