@@ -303,7 +303,7 @@ def assistant_tools(supplier, foreign):
     status, _, table = call(f"{tools}/article_prices", {"sku": motor["sku"].lower()})
     assert status == 200, table
     assert table["kind"] == "article" and table["total"] == 1
-    assert table["query"] == {"tool": "article_prices", "arguments": {"sku": motor["sku"].lower()}}
+    assert table["query"] == {"tool": "article_prices", "arguments": {"sku": motor["sku"]}}
     assert [column["key"] for column in table["columns"]][:2] == ["sku", "name"]
     assert table["rows"] == [{
         "sku": motor["sku"], "name": "Synthetic tool motor", "sales_price": price("48.5"), "sales_price_vat": "net",

@@ -86,16 +86,7 @@ pub(super) fn clean(text: &str) -> Option<String> {
 
 /// A SKU as Master Data accepts it: upper-case letters, digits and hyphens, at most 32.
 pub(super) fn sku_of(text: &str) -> Option<String> {
-    let mut sku = String::new();
-    for c in text.trim().chars() {
-        let c = c.to_ascii_uppercase();
-        if c.is_ascii_alphanumeric() {
-            sku.push(c);
-        } else if !sku.ends_with('-') && !sku.is_empty() {
-            sku.push('-');
-        }
-    }
-    let sku = sku.trim_end_matches('-').to_owned();
+    let sku = nabs_assistant_tools::stored_sku(text);
     (!sku.is_empty() && sku.len() <= MAX_CODE).then_some(sku)
 }
 

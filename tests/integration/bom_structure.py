@@ -204,7 +204,7 @@ def where_used_checks(call):
     catalog = expect(call, 200, "GET", "/v1/assistant/tools", subject=READER)
     assert [tool["name"] for tool in catalog["tools"]] == ["bom_where_used", "bom_components", "bom_plausibility"], catalog
     table = expect(call, 200, "POST", "/v1/assistant/tools/bom_where_used", {"sku": "screw-m8"}, subject=READER)
-    assert table["kind"] == "article" and table["query"]["arguments"] == {"sku": "screw-m8"}
+    assert table["kind"] == "article" and table["query"]["arguments"] == {"sku": "SCREW-M8"}
     assert [(r["sku"], r["relation"], r["quantity"]) for r in table["rows"]] == [
         ("DRIVE", "direct", {"value": "8", "unit": "EA"}), ("FRAME", "direct", {"value": "16", "unit": "EA"}),
         ("GRIPPER", "direct", {"value": "4", "unit": "EA"}),

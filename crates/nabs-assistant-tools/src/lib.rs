@@ -559,10 +559,33 @@ impl Spec {
                 }
                 continue;
             };
-            checked.insert(param.name.clone(), param.check(value)?);
+            let value = match (param.name.as_str(), param.check(value)?) {
+                ("sku", Value::String(text)) => stored_sku(&text).into(),
+                ("skus", Value::Array(list)) => {
+                    let mut skus: Vec<String> = Vec::with_capacity(list.len());
+                    for sku in list.iter().filter_map(Value::as_str).map(stored_sku) {
+                        if !skus.contains(&sku) {
+                            skus.push(sku);
+                        }
+                    }
+                    skus.into()
+                }
+                (_, value) => value,
+            };
+            checked.insert(param.name.clone(), value);
         }
         Ok(checked)
     }
+}
+
+/// An article number the way Master Data stores it: capital letters, digits and single hyphens.
+/// A data sheet says "XY.42", the article is XY-42.
+pub fn stored_sku(text: &str) -> String {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_uppercase()
 }
 
 /// The JSON Schema of an object with these parameters, for clients that are not the assistant.
@@ -755,6 +778,14 @@ mod tests {
         assert_eq!(
             Value::Object(checked),
             json!({"sku": "NM-1", "skus": ["NM-2"], "sort": "price", "limit": 5})
+        );
+        // As a data sheet writes them: the articles are stored with hyphens.
+        let typed = spec
+            .arguments(&json!({"sku": "xy.42", "skus": ["XY.42", "XY-42", "AB 7/3"]}))
+            .expect("valid");
+        assert_eq!(
+            Value::Object(typed),
+            json!({"sku": "XY-42", "skus": ["XY-42", "AB-7-3"]})
         );
         for bad in [
             json!({"text": "x"}),
