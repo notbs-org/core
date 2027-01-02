@@ -132,7 +132,7 @@ New capabilities start as a published contract (API first); the UI and the assis
    - **Done:** a machine that stands still is reported with one entry; its hours are missing until it runs.
    - **Done:** trying out: move orders and quotations between the weeks, add hours, compare three ways
      and take one over. Nothing is saved before.
-   - "Can we do this?" on a quotation shows three ways: at the end of the queue, by the wished date
+   - **Done:** "Can we do this?" on a quotation shows three ways: at the end of the queue, by the wished date
      with the orders that would then be late, or with overtime. An enquiry kept in view blocks
      nothing and expires by itself.
    - **Done:** public holidays and company holidays are set once for the whole company.

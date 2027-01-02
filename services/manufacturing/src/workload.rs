@@ -8,7 +8,7 @@
 mod assembled;
 mod holidays;
 mod machines;
-mod promise;
+pub(crate) mod promise;
 mod relief;
 mod schedule;
 mod shifts;

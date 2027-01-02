@@ -9,6 +9,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
+use nabs_identity::Scope;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -86,6 +87,71 @@ struct MoreHours {
     #[serde(skip_serializing_if = "Option::is_none")]
     shift: Option<String>,
     hours: Vec<Exception>,
+}
+
+impl Promise {
+    /// In words, for the assistant: what would bring it in time, and what is not counted.
+    fn told(&self) -> String {
+        let mut told = Vec::new();
+        if let Some(first) = &self.first {
+            let day = first.own.ready.as_deref().unwrap_or("an unknown day");
+            let late = if first.own.late {
+                ", still too late"
+            } else {
+                ", in time"
+            };
+            let waiting: Vec<String> = (first.delayed.iter())
+                .map(|own| {
+                    format!(
+                        "{} ({}, due {}, then ready {})",
+                        own.number.as_deref().unwrap_or("an order"),
+                        own.customer.as_deref().unwrap_or("no customer"),
+                        own.delivery_date.as_deref().unwrap_or("without a date"),
+                        own.ready.as_deref().unwrap_or("later")
+                    )
+                })
+                .collect();
+            let waiting = if waiting.is_empty() {
+                "No other order would be too late for that.".to_owned()
+            } else {
+                format!("Too late because of that: {}.", waiting.join(", "))
+            };
+            told.push(format!(
+                "Taken in front of other orders it is ready on {day}{late}. {waiting}"
+            ));
+            told.push(
+                (self.more_hours.as_ref())
+                    .and_then(|own| {
+                        relief::told(own.way, own.shift.as_deref(), &own.group, &own.hours)
+                    })
+                    .map_or_else(
+                        || "Neither Saturdays nor another shift bring it in time.".to_owned(),
+                        |way| format!("{way} would bring it in time, and no order waits."),
+                    ),
+            );
+        }
+        if !self.not_planned.is_empty() {
+            told.push(format!(
+                "Work no machine group does is not counted: {}.",
+                self.not_planned.join(", ")
+            ));
+        }
+        told.push(
+            "Delivery times of parts are not included. Nothing is saved; a person decides.".into(),
+        );
+        told.join(" ")
+    }
+}
+
+/// What the assistant is told about one quotation.
+pub(crate) async fn told(
+    app: &App,
+    headers: &HeaderMap,
+    scope: Scope,
+    id: Uuid,
+) -> Reply<Option<String>> {
+    let known = known(app, headers, scope, Some(id), Changes::default()).await?;
+    Ok(known.promise(id).map(|own| own.told()))
 }
 
 fn job(load: &Workload, id: Uuid) -> Option<&JobView> {
@@ -221,6 +287,10 @@ mod tests {
     /// One lathe that works from Monday to Thursday and two orders of 15 and 7.5 hours; the
     /// quotation needs 15 more.
     fn ask(wanted: Option<&str>, name: &str, hours: &str) -> Value {
+        serde_json::to_value(promise(wanted, name, hours)).unwrap()
+    }
+
+    fn promise(wanted: Option<&str>, name: &str, hours: &str) -> Promise {
         let lathe = Uuid::from_u128(2);
         let plant: Plant = serde_json::from_value(json!({"gap_days": 0, "groups": [
             {"id": lathe, "name": "Turning", "machines": 1,
@@ -255,7 +325,28 @@ mod tests {
             saved: saved.into(),
             facts: Facts::default(),
         };
-        serde_json::to_value(known.promise(ASKED).unwrap()).unwrap()
+        known.promise(ASKED).unwrap()
+    }
+
+    #[test]
+    fn the_assistant_is_told_what_would_bring_it_in_time() {
+        let told = |wanted, name| promise(Some(wanted), name, "7.5").told();
+        let soon = told("2027-01-07", "Turning");
+        assert!(soon.starts_with(
+            "Taken in front of other orders it is ready on 2027-01-05, in time. Too late because \
+             of that: SO-1 (Synthetic, due 2027-01-07, then ready 2027-01-07). A second shift at \
+             Turning from "
+        ));
+        assert!(soon.contains(" would bring it in time, and no order waits."));
+        let never = told("2027-01-05", "Turning");
+        assert!(never.contains("2027-01-05, still too late."));
+        assert!(never.contains("Neither Saturdays nor another shift bring it in time."));
+        // In time anyway: only what the answer leaves out.
+        assert_eq!(
+            told("2027-01-12", "Drawing"),
+            "Work no machine group does is not counted: Drawing. Delivery times of parts are not \
+             included. Nothing is saved; a person decides."
+        );
     }
 
     #[test]

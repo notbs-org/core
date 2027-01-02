@@ -45,20 +45,34 @@ impl Relief {
     /// In words, for the assistant.
     pub(crate) fn told(&self, load: &Workload) -> Option<String> {
         let group = load.groups.iter().find(|own| own.id == self.group_id)?;
-        let (first, last) = (self.hours.first()?, self.hours.last()?);
-        let way = match self.way {
-            Way::Saturday => "Work on Saturdays".to_owned(),
-            Way::SecondShift => (self.shift.as_ref()).map_or_else(
-                || "A second shift".to_owned(),
-                |own| format!("The shift {own} on top"),
-            ),
-        };
+        let way = told(self.way, self.shift.as_deref(), &group.name, &self.hours)?;
         Some(format!(
-            "{way} at {} from {} through {} ({} hours a day per machine) would leave {} fewer \
-             orders too late. A person tries it out under Workload and decides.",
-            group.name, first.from, last.through, first.hours, self.fewer_late
+            "{way} would leave {} fewer orders too late. A person tries it out under Workload \
+             and decides.",
+            self.fewer_late
         ))
     }
+}
+
+/// The other hours of a machine group in words.
+pub(super) fn told(
+    way: Way,
+    shift: Option<&str>,
+    group: &str,
+    hours: &[Exception],
+) -> Option<String> {
+    let (first, last) = (hours.first()?, hours.last()?);
+    let way = match way {
+        Way::Saturday => "Work on Saturdays".to_owned(),
+        Way::SecondShift => shift.map_or_else(
+            || "A second shift".to_owned(),
+            |own| format!("The shift {own} on top"),
+        ),
+    };
+    Some(format!(
+        "{way} at {group} from {} through {} ({} hours a day per machine)",
+        first.from, last.through, first.hours
+    ))
 }
 
 fn late(load: &Workload) -> usize {

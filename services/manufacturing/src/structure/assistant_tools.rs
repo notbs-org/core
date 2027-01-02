@@ -22,6 +22,7 @@ use nabs_values::{Decimal, Quantity};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 fn sku_param() -> Param {
     Param::new("sku", ParamType::Text, "The SKU of the article").required()
@@ -174,7 +175,8 @@ fn steps_spec() -> Spec {
         description: "The work steps of open customer orders and quotations on the machine \
                       groups, with open hours, when each is planned, what began or is done, and whether \
                       the order is ready before its delivery date, behind the orders due \
-                      earlier. At risk: a week with its work is over 100 percent."
+                      earlier. At risk: a week with its work is over 100 percent. Asked for one \
+                      quotation, the note says what would bring it in time and who would wait."
             .into(),
         permission: workload::READ.into(),
         kind: "order".into(),
@@ -300,16 +302,21 @@ async fn run(
             Ok(load) => load,
             Err(error) => return error.into_response(),
         };
-        let group = text("group");
+        let (group, order) = (text("group"), text("order"));
         let rows = if spec.name == "machine_workload" {
             machine_weeks(&load, group.as_deref())
         } else {
             let late = text("late").is_some();
-            work_steps(&load, text("order").as_deref(), group.as_deref(), late)
+            work_steps(&load, order.as_deref(), group.as_deref(), late)
         };
         let total = rows.len() as u64;
         let mut table = Table::new(&spec, arguments, rows, total);
         table.note = (load.relief.first()).and_then(|best| best.told(&load));
+        if let Some(id) = one_quotation(&load, order.as_deref())
+            && let Ok(Some(told)) = workload::promise::told(&app, &headers, scope, id).await
+        {
+            table.note = Some(told);
+        }
         return Json(table).into_response();
     }
     let sku = text("sku").unwrap_or_default().to_ascii_uppercase();
@@ -641,6 +648,19 @@ fn machine_weeks(load: &Workload, group: Option<&str>) -> Vec<Map<String, Value>
         .collect()
 }
 
+/// The order or quotation has this number, or a customer with this name.
+fn named(job: &workload::JobView, order: Option<&str>) -> bool {
+    let known = [&job.number, &job.customer].into_iter().flatten();
+    order.is_none() || known.into_iter().any(|text| part_of(text, order))
+}
+
+/// The quotation that is asked for, if it is the only record meant.
+fn one_quotation(load: &Workload, order: Option<&str>) -> Option<Uuid> {
+    let mut meant = (load.jobs.iter()).filter(|job| order.is_some() && named(job, order));
+    let job = meant.next()?;
+    (job.kind == Kind::Quotation && meant.next().is_none()).then_some(job.id)
+}
+
 fn work_steps(
     load: &Workload,
     order: Option<&str>,
@@ -654,10 +674,7 @@ fn work_steps(
     };
     let mut rows = Vec::new();
     for job in &load.jobs {
-        let known = [&job.number, &job.customer].into_iter().flatten();
-        if (late && !job.late && !job.full_week)
-            || (order.is_some() && !known.into_iter().any(|text| part_of(text, order)))
-        {
+        if (late && !job.late && !job.full_week) || !named(job, order) {
             continue;
         }
         for step in &job.steps {
