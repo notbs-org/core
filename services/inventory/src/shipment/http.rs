@@ -32,7 +32,7 @@ const DB_TIME: Duration = Duration::from_secs(8);
 pub(crate) fn routes(router: Router<Inventory>) -> Router<Inventory> {
     let units = super::instances::routes(super::changes::routes(super::building::routes(router)));
     let units = super::maintenance::routes(super::warranty::routes(super::cases::routes(units)));
-    super::parcels::routes(units).route(
+    super::parcels::routes(super::tools::routes(units)).route(
         "/v1/inventory/sales-orders/{order_id}/shipments",
         get(read_order)
             .post(ship)

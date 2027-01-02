@@ -72,8 +72,8 @@ pub(crate) async fn start(
         key: Key::new(order.scope, order.sku, serial),
         instance_id: id.to_string(),
         shipment_id: None,
-        sales_order_id: order.sales_order.to_string(),
-        line_id: order.line.to_string(),
+        sales_order_id: Some(order.sales_order.to_string()),
+        line_id: Some(order.line.to_string()),
         shipped_at: None,
         shipped_by: None,
         customer_id: None,
@@ -84,6 +84,7 @@ pub(crate) async fn start(
         built_at,
         installed_in: None,
         service: None,
+        tool: None,
         warranty_end: None,
     };
     match units(db).insert_one(&unit).session(session).await {

@@ -251,6 +251,33 @@ def prove_building(port, mongo, db):
     record(second, 201, installed=[part(fits, "v1.2")])
 
 
+def prove_tools(port, mongo, db):
+    """A tool goes to somebody and comes back in one step; off the list it keeps its file."""
+    drill, wrench = (str(uuid4()) for _ in range(2))
+    for id, serial in ((drill, "DRILL-1"), (wrench, "WRENCH-1")):
+        key = dict(tenantId=identity.TENANT, organizationId=identity.ORGANIZATION, sku="NM-TOOL", serialNumber=serial)
+        mongo(db + f"""dbi.shipped_serial_numbers.insertOne(Object.assign(
+            {json.dumps(dict(_id=key, instanceId=id, tool={}))}, {{startedAt: new Date()}}));""")
+
+    def tools():
+        return [(row["instance_id"], row.get("holder")) for row in find(port, 200, {"state": "tool"})["items"]]
+    assert tools() == [(wrench, None), (drill, None)]
+    assert not {drill, wrench} & {row["instance_id"] for row in find(port, 200, {"state": "in_house"})["items"]}
+    holder = f"tools/{drill}/holder"
+    out = call(port, 200, "PUT", holder, {"holder": "Kim Example"})
+    assert (out["state"], out["holder"]) == ("tool", "Kim Example") and out["held_since"], out
+    assert "sales_order_id" not in out, out
+    assert tools() == [(drill, "Kim Example"), (wrench, None)], "what is out comes first"
+    call(port, 422, "PUT", holder, {"holder": " "})
+    call(port, 404, "PUT", f"tools/{uuid4()}/holder", {"holder": None})
+    call(port, 403, "PUT", holder, {"holder": None}, subject="synthetic-planning-reader")
+    back = call(port, 200, "PUT", holder, {"holder": None})
+    assert "holder" not in back and "held_since" not in back, back
+    gone = call(port, 200, "DELETE", f"tools/{drill}")
+    assert gone["state"] == "in_house" and tools() == [(wrench, None)], gone
+    call(port, 404, "DELETE", f"tools/{drill}")
+
+
 def prove_instances(inventory, env, mongo, db):
     machine, legacy = str(uuid4()), str(uuid4())
     article, version, customer = str(uuid4()), str(uuid4()), str(uuid4())
@@ -329,6 +356,7 @@ def prove_instances(inventory, env, mongo, db):
             prove_details(port, machine, cabinet, drive, drive_v1)
             prove_building(port, mongo, db)
             prove_maintenance(port, machine, customer)
+            prove_tools(port, mongo, db)
             find(port, 403, {"serial_number": "SN-2026-001"}, subject="synthetic-planning-reader")
             find(port, 403, {"serial_number": "SN-2026-001"}, organization=identity.OTHER_ORGANIZATION)
     print("Delivered unit lookup by serial number, where-used, SKU, scope and missing evidence passed")

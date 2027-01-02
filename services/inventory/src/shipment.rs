@@ -25,6 +25,7 @@ pub(crate) mod http;
 pub(crate) mod instances;
 mod maintenance;
 mod parcels;
+mod tools;
 mod warranty;
 
 use crate::warehouse::journal;
@@ -712,9 +713,13 @@ async fn claim_serial_numbers(
             set.remove("articleVersion");
         }
         set.insert("components", bson::to_bson(&parts).map_err(Error::custom)?);
-        rows.update_one(doc! {"_id": key}, doc! {"$set": set})
-            .session(&mut *session)
-            .await?;
+        // A tool that is sold is none any more.
+        rows.update_one(
+            doc! {"_id": key},
+            doc! {"$set": set, "$unset": {"tool": ""}},
+        )
+        .session(&mut *session)
+        .await?;
     }
     Ok(())
 }

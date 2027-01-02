@@ -48,6 +48,8 @@ pub(super) enum Stage {
     WarrantyOver,
     /// Built here and not delivered.
     InHouse,
+    /// The company uses it itself.
+    Tool,
 }
 
 impl Stage {
@@ -57,6 +59,7 @@ impl Stage {
             Self::InWarranty => "in_warranty",
             Self::WarrantyOver => "warranty_over",
             Self::InHouse => "in_house",
+            Self::Tool => "tool",
         }
     }
 }

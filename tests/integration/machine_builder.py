@@ -926,6 +926,14 @@ def main():
         assert status == 200 and noted.get("parcels", []) == sent, (status, noted)
     assert shippable(order["id"])[0]["shipments"][0]["parcels"] == [parcel]
     assert to_announce() == []
+    tools, technician = "/v1/inventory/tools", "synthetic-service-technician"
+    for expected in (201, 200):
+        status, _, tool = inventory(tools, {"sku": MACHINE, "serial_number": "OWN-1"}, subject=technician)
+        assert (status, tool["state"], tool["serial_number"]) == (expected, "tool", "OWN-1"), (status, tool)
+    for sku, serial, expected, reason in ((SPARE, "OWN-2", 422, "inventory-tool-without-serial-number"),
+                                          (MACHINE, first_serial, 409, "inventory-tool-not-in-house")):
+        status, _, problem = inventory(tools, {"sku": sku, "serial_number": serial}, subject=technician)
+        assert status == expected and problem["type"].endswith("/" + reason), (status, problem)
 
     # The supplier delivers a newer compatible release on the second trip.
     ordered_version = machine_po["lines"][0]["article_version"]

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Inventory
-  version: 1.38.0
+  version: 1.39.0
   description: Inventory-owned stock evidence and reservation outcomes. An outstanding quantity is not a purchase commitment or authorization to ship. An article is kept in one unit (EA for pieces, else such as M or KG); a command that names another one is refused with 409, inventory-other-unit, and a detail that names the unit. Refusals (409, 422) of goods receipts and shipments are application/problem+json whose type is https://notbs.org/problems/ followed by a stable code (for example inventory-over-shipment) and whose detail says in English what to change; serial number refusals name the rule or serial number.
 security:
   - AccessToken: []
@@ -1576,7 +1576,7 @@ paths:
         serial_number; or (where-used) units containing an article and/or version, directly or
         inside a numbered part one level down. serial_number, contains_* and the list filters
         (customer_id, query, state, offset) exclude each other.
-        Units still in house show with a serial number, sku, query, contains_* or state=in_house only.
+        Units still in house show with a serial number, sku, query, contains_*, state=in_house or state=tool only.
         Newest delivery first, at most 50; total counts all matches. Version, article and
         customer are omitted where the delivery recorded no evidence for them.
       parameters:
@@ -1584,7 +1584,7 @@ paths:
         - { in: query, name: sku, schema: { $ref: '#/components/schemas/ReceiptSku' } }
         - { in: query, name: customer_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: query, schema: { $ref: '#/components/schemas/SerialNumber' }, description: 'How the serial number or SKU starts, the serial number of a part that is or was in the unit, or a detail of the unit or of a part in it now.' }
-        - { in: query, name: state, schema: { type: string, enum: [commissioning, in_warranty, warranty_over, in_house] }, description: 'in_house: built or being built here, not delivered and not inside another unit.' }
+        - { in: query, name: state, schema: { type: string, enum: [commissioning, in_warranty, warranty_over, in_house, tool] }, description: 'in_house: built or being built here, not delivered and not inside another unit. tool: used by the company itself, those handed out last first.' }
         - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
         - { in: query, name: contains_article_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
         - { in: query, name: contains_version_id, schema: { $ref: '#/components/schemas/CanonicalId' } }
@@ -1901,6 +1901,97 @@ paths:
         '403': { description: Missing exact permission in this scope }
         '404': { description: No such delivered unit in this scope }
         '422': { description: Not a date }
+        '503': { description: Storage unavailable }
+  /v1/inventory/tools:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: addTool
+      description: >
+        Requires inventory.instance.read, inventory.instance.change and master-data.article.read.
+        Lists a unit the company uses itself, such as a drill, a torque wrench or a fixture. It has
+        a file like any other unit. One that was built here keeps its file; a bought one gets a new
+        one. The tools are listed with findDeliveredInstances and state=tool. Stock is not changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sku, serial_number]
+              properties:
+                sku: { $ref: '#/components/schemas/ReceiptSku' }
+                serial_number: { $ref: '#/components/schemas/SerialNumber' }
+      responses:
+        '201':
+          description: The tool with its new file.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveredInstance' }
+        '200':
+          description: The unit had a file already and is a tool now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveredInstance' }
+        '400': { description: 'Invalid scope or body' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '409': { description: 'problem+json inventory-tool-not-in-house: the unit was delivered or built into another one' }
+        '422': { description: 'problem+json inventory-tool-without-serial-number: the article has no serial numbers' }
+        '503': { description: Storage or Master Data unavailable }
+  /v1/inventory/tools/{instance_id}:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    delete:
+      operationId: removeTool
+      description: Requires inventory.instance.read and inventory.instance.change. Takes the unit off the list of tools; its file stays.
+      responses:
+        '200':
+          description: The unit, no longer a tool.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveredInstance' }
+        '400': { description: Invalid scope or ID }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such tool in this scope }
+        '503': { description: Storage unavailable }
+  /v1/inventory/tools/{instance_id}/holder:
+    parameters:
+      - { in: header, name: X-Nabs-Tenant, required: true, schema: { type: string, format: uuid } }
+      - { in: header, name: X-Nabs-Organization, required: true, schema: { type: string, format: uuid } }
+      - { in: path, name: instance_id, required: true, schema: { $ref: '#/components/schemas/CanonicalId' } }
+    put:
+      operationId: handTool
+      description: Requires inventory.instance.read and inventory.instance.change. Hands the tool out, on to the next person or, with null, takes it back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                holder:
+                  description: Who has it now or where it is; null when it is back.
+                  oneOf:
+                    - { $ref: '#/components/schemas/ToolHolder' }
+                    - { type: 'null' }
+      responses:
+        '200':
+          description: The tool with who has it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeliveredInstance' }
+        '400': { description: 'Invalid scope, ID or body' }
+        '401': { description: Missing or invalid bearer token }
+        '403': { description: Missing exact permission in this scope }
+        '404': { description: No such tool in this scope }
+        '422': { description: 'An empty or too long name' }
         '503': { description: Storage unavailable }
   /v1/inventory/instances/{instance_id}/changes:
     parameters:
@@ -3093,7 +3184,7 @@ components:
       type: object
       additionalProperties: false
       description: A unit with a serial number. shipment_id and shipped_at are absent while it is in house.
-      required: [instance_id, serial_number, sku, sales_order_id]
+      required: [instance_id, serial_number, sku]
       properties:
         instance_id: { $ref: '#/components/schemas/CanonicalId' }
         serial_number: { $ref: '#/components/schemas/SerialNumber' }
@@ -3102,9 +3193,11 @@ components:
         version_id: { $ref: '#/components/schemas/CanonicalId' }
         version: { type: string, description: The version it was built or shipped in, for example v1.1. }
         shipment_id: { $ref: '#/components/schemas/CanonicalId' }
-        sales_order_id: { $ref: '#/components/schemas/CanonicalId' }
+        sales_order_id: { $ref: '#/components/schemas/CanonicalId', description: 'The order it ships with, before that the one it was built for. A bought tool has none.' }
         customer_id: { $ref: '#/components/schemas/CanonicalId' }
         shipped_at: { type: string, format: date-time }
+        holder: { $ref: '#/components/schemas/ToolHolder' }
+        held_since: { type: string, format: date-time, description: When the tool was handed to its holder. }
         open_cases: { type: integer, minimum: 0, description: Service cases of this unit that are not done. }
         state: { $ref: '#/components/schemas/InstanceServiceState' }
         accepted_on: { type: string, format: date, description: The day of the work that closed its commissioning case. }
@@ -3166,11 +3259,17 @@ components:
         lots: { type: array, maxItems: 10, description: The lots received last., items: { $ref: '#/components/schemas/SerialNumber' } }
     InstanceServiceState:
       type: string
-      enum: [building, in_house, installed, commissioning, in_warranty, warranty_over]
+      enum: [building, in_house, installed, commissioning, in_warranty, warranty_over, tool]
       description: >
-        In house: building, then in_house, or installed while it sits in another unit. Delivered:
+        In house: building, then in_house, or installed while it sits in another unit; tool while the
+        company uses it itself. Delivered:
         commissioning while a commissioning case is open, else whether the warranty still runs. Absent while the
         company set no months and nothing was agreed.
+    ToolHolder:
+      description: Who has the tool or where it is; absent while it is in its place.
+      type: string
+      minLength: 1
+      maxLength: 80
     ServiceSettings:
       type: object
       additionalProperties: false

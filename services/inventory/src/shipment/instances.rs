@@ -1,8 +1,8 @@
 //! One record per serial number of an article: started when a unit is built here, else when it
 //! ships. Its key keeps a number from being used twice.
 use super::components::Component;
-use super::warranty;
 use super::{ArticleVersion, Command, Pick, Rejected, SERIAL_NUMBERS, ShippedQuantity, reject};
+use super::{tools, warranty};
 use crate::query::{Inventory, authorize};
 use axum::{
     Json, Router,
@@ -80,9 +80,11 @@ pub(super) struct Instance {
     /// Absent while the unit is in house.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) shipment_id: Option<String>,
-    /// The order it ships with, before that the one it was built for.
-    pub(super) sales_order_id: String,
-    pub(super) line_id: String,
+    /// The order it ships with, before that the one it was built for; a bought tool has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sales_order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) line_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) shipped_at: Option<DateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +110,9 @@ pub(super) struct Instance {
     /// What service added since the delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) service: Option<warranty::Service>,
+    /// Set while the company uses it as a tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tool: Option<tools::Tool>,
     /// Computed by a search, never stored.
     #[serde(default, skip_serializing)]
     pub(super) warranty_end: Option<String>,
@@ -166,8 +171,8 @@ impl Delivery<'_> {
                 key: Key::new(scope, self.sku, serial),
                 instance_id: Uuid::new_v4().to_string(),
                 shipment_id: Some(self.command.shipment_id.to_string()),
-                sales_order_id: self.command.order_id.to_string(),
-                line_id: line.line_id.to_string(),
+                sales_order_id: Some(self.command.order_id.to_string()),
+                line_id: Some(line.line_id.to_string()),
                 shipped_at: Some(self.shipped_at),
                 shipped_by: Some(scope.actor.to_string()),
                 customer_id: self.customer.map(|id| id.to_string()),
@@ -178,6 +183,7 @@ impl Delivery<'_> {
                 built_at: None,
                 installed_in: None,
                 service: None,
+                tool: None,
                 warranty_end: None,
             };
             rows.push(instance);
@@ -267,14 +273,14 @@ pub(crate) fn spec() -> Spec {
             Param::new("contains_article_id", ParamType::Id, "Installed article, also inside a numbered part"),
             Param::new("contains_version_id", ParamType::Id, "Installed version"),
             Param::new("current", ParamType::Boolean, "Match parts after service changes"),
-            Param::new("state", ParamType::Choice, "Being commissioned, the warranty runs or is over, or built here and not delivered")
-                .choices(&["commissioning", "in_warranty", "warranty_over", "in_house"]),
+            Param::new("state", ParamType::Choice, "Being commissioned, the warranty runs or is over, built here and not delivered, or a tool of the company (Werkzeug, Prüfmittel) with who has it")
+                .choices(&["commissioning", "in_warranty", "warranty_over", "in_house", "tool"]),
             Param::new("limit", ParamType::Integer, "Newest deliveries first").maximum(50),
         ],
         columns: [
             ("serial_number", "Serial number"), ("sku", "SKU"), ("version", "Version"),
             ("customer_id", "Customer ID"), ("shipped_at", "Shipped at"),
-            ("state", "Service state"), ("installed_in", "Installed in"), ("accepted_on", "Accepted on"), ("warranty_until", "Warranty until"), ("open_cases", "Open service cases"),
+            ("state", "Service state"), ("holder", "Tool is with"), ("installed_in", "Installed in"), ("accepted_on", "Accepted on"), ("warranty_until", "Warranty until"), ("open_cases", "Open service cases"),
             ("details", "Details"), ("found_by", "Found by"),
             ("article_id", "Article ID"), ("version_id", "Version ID"),
             ("instance_id", "Instance ID"), ("delivery_note", "Delivery note"),
@@ -462,8 +468,10 @@ async fn find(
         Some("in_house") => {
             pipeline.push(doc! {"$match": {
                 "shippedAt": {"$exists": false}, "installedIn": {"$exists": false},
+                "tool": {"$exists": false},
             }});
         }
+        Some("tool") => pipeline.push(doc! {"$match": {"tool": {"$exists": true}}}),
         Some(state) => {
             let day = if state == "in_warranty" {
                 doc! {"$gte": &today}
@@ -486,7 +494,7 @@ async fn find(
     }
     pipeline.extend([
         doc! {"$facet": {
-            "units": [{"$sort": {"shippedAt": -1, "startedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
+            "units": [{"$sort": {"shippedAt": -1, "tool.since": -1, "startedAt": -1, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
             "counts": [{"$count": "total"}],
         }},
         doc! {"$project": {"units": 1, "total": {"$ifNull": [{"$first": "$counts.total"}, 0]}}},
@@ -524,9 +532,9 @@ async fn find(
             ("serial_number".into(), instance.key.serial_number.into()),
             ("sku".into(), instance.key.sku.into()),
             ("instance_id".into(), instance.instance_id.clone().into()),
-            ("sales_order_id".into(), instance.sales_order_id.into()),
         ]);
         let delivered = instance.shipped_at.is_some();
+        let building = instance.assembly_order_id.is_some() && instance.built_at.is_none();
         for (field, at) in [
             ("shipped_at", instance.shipped_at),
             ("built_at", instance.built_at),
@@ -537,6 +545,7 @@ async fn find(
             }
         }
         for (field, id) in [
+            ("sales_order_id", instance.sales_order_id),
             ("shipment_id", instance.shipment_id),
             ("assembly_order_id", instance.assembly_order_id),
         ] {
@@ -552,12 +561,15 @@ async fn find(
             &today,
         );
         if !delivered {
-            let state = match (&instance.installed_in, instance.built_at) {
+            let state = match (&instance.installed_in, building) {
                 (Some(_), _) => "installed",
-                (None, Some(_)) => "in_house",
-                (None, None) => "building",
+                (None, false) => "in_house",
+                (None, true) => "building",
             };
             row.insert("state".into(), state.into());
+        }
+        if let Some(tool) = instance.tool {
+            tool.describe(&mut row)?;
         }
         parents.push(instance.installed_in);
         if let Some(found_by) = found_by {
