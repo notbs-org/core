@@ -221,6 +221,10 @@ def main():
     done = expected_in_inventory(draft["purchase_order_id"], "received")
     assert done and [row["receipt_id"] for row in done["receipts"]] == [
         nothing["receipt_id"], first["receipt_id"], second["receipt_id"]]
+    # The assistant lists both receipts of the purchase order, not the refused delivery.
+    status, _, table = inventory("/v1/assistant/tools/goods_received", {"until": "2999-12-31"})
+    arrived = [row for row in table["rows"] if row["purchase_order_id"] == draft["purchase_order_id"]]
+    assert status == 200 and len(arrived) == 2 and all(row["goods"] for row in arrived), table
     status, _, history = inventory(f"/v1/inventory/timeline/order-purchase-order/{draft['purchase_order_id']}")
     assert status == 200 and [entry["title"]["params"]["complete"] for entry in history["entries"]] == [
         "true", "false", "false"], history

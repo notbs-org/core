@@ -12,6 +12,7 @@
 //! are kept on the receipt with their reason: they change no stock and the line stays open.
 pub(crate) mod events;
 pub(crate) mod http;
+pub(crate) mod received;
 pub(crate) mod releases;
 pub(crate) mod stock;
 pub(crate) mod timeline;

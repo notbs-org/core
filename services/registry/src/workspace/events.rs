@@ -122,6 +122,7 @@ fn kind(tool: &str) -> &'static str {
         | "purchase_order_by_number"
         | "purchase_order_receipts"
         | "open_po_lines"
+        | "goods_received"
         | "supplier_reliability"
         | "open_supplier_invoices"
         | "supplier_invoices_to_check"
